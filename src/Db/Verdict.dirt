@@ -50,7 +50,7 @@ fn Db.Verdict.verify(+db:String,+br:String,+name:String,+s:String,+key:String,+g
         let code = if plan==1 { "BV64" } else { "FOLD64" };
         Db.Verdict.save(db,br,name,s,key,goal,engine,code,false)
     } else if plan==2 {
-        // WHY: Search with opaque folds. Replay on the complete original subject before persistence.
+        // WHY: Search with opaque folds first, then fall back to full verification if opaque folds cannot discharge the law.
         let prior = if reuse && db!="" { Smt.Cert.lookup(db,br,name,s) } else { "" };
         let hit = prior!="" && Smt.Replay.check(s,prior);
         let candidate = if hit { prior } else {
@@ -59,7 +59,10 @@ fn Db.Verdict.verify(+db:String,+br:String,+name:String,+s:String,+key:String,+g
             };
             Smt.Derive.issue(body.finish().strip_suffix("\n"))
         };
-        if candidate=="" || (!hit && !Smt.Replay.check(s,candidate)) { (0.to_u64(),4.to_u64()) } else {
+        if candidate=="" || (!hit && !Smt.Replay.check(s,candidate)) {
+            if engine!="" { Db.StageProof.verify(db,br,name,s,key,goal,engine) }
+            else { (Db.Receipt.verify(db,br,name,s,key,goal,reuse,trusted),0.to_u64()) }
+        } else {
             Db.Verdict.save(db,br,name,s,key,goal,engine,candidate,hit)
         }
     } else if engine!="" { Db.StageProof.verify(db,br,name,s,key,goal,engine) }

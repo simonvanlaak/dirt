@@ -449,20 +449,22 @@ fn Db.Query.import_passes(+db: String, +branch: String, +path: String, +sel: Str
     let +cov = Core.Fs.read_or(path, "");
     let +lines = cov.split("\n");
     let +allowed = f",${sel},";
-    // WHY: The last fragment may be a torn write, even if it spells another selected name.
     let +valid = for acc = Core.Str.empty_strs(); i in 0..lines.len().sat_sub(1) {
         let +name = lines.get_str(i);
         if name != "" && !name.contains(",") && allowed.contains(f",${name},") { acc.push(name) } else { acc }
     };
     let +n = if valid.len() == 0 || !Db.BagDeps.ensure(db, branch) { 0 } else {
-        let (external, stamp) = Db.HostTests.external_inputs(db, branch);
-        let (plain, bins) = for pair = (Core.Str.empty_strs(), Core.Str.empty_strs()); name in valid {
-            let (a, b) = pair;
-            if external.contains(f",${name},") { (a, b.push(name)) } else { (a.push(name), b) }
+        let (cli_ext, cli_st, comp_ext, comp_st) = Db.HostTests.external_buckets(db, branch);
+        let (plain, cli_bins, comp_bins) = for tri = (Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs()); name in valid {
+            let (a, b, c) = tri;
+            if comp_ext.contains(f",${name},") { (a, b, c.push(name)) }
+            else if cli_ext.contains(f",${name},") { (a, b.push(name), c) }
+            else { (a.push(name), b, c) }
         };
-        if external == "ERROR" { 0 } else {
-            let +saved = Db.Query.record_cov_loop_ex(plain.len().wrap_add(1), db, branch, plain, 0, 0, true, hfp);
-            Db.Query.record_cov_loop_ex(bins.len().wrap_add(1), db, branch, bins, 0, saved, true, hfp.concat(stamp))
+        if cli_ext == "ERROR" { 0 } else {
+            let +s1 = Db.Query.record_cov_loop_ex(plain.len().wrap_add(1), db, branch, plain, 0, 0, true, hfp);
+            let +s2 = Db.Query.record_cov_loop_ex(cli_bins.len().wrap_add(1), db, branch, cli_bins, 0, s1, true, hfp.concat(cli_st));
+            Db.Query.record_cov_loop_ex(comp_bins.len().wrap_add(1), db, branch, comp_bins, 0, s2, true, hfp.concat(comp_st))
         }
     };
     let _rm = Core.Fs.rm_quiet(path);

@@ -28,6 +28,8 @@ fn Db.Merge.apply_delta_to_main(+db: String, +st: String, +src_branch: String, +
         .push(Core.Sql.create_table("check_snap").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
         .push(Core.Sql.delete_from("check_snap").where_eq("branch", st))
         .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
+        .push(Core.Sql.delete_from("def_iface").where_eq("branch", "main").where_in_sub("name", del_sub))
+        .push(Core.Sql.insert_or_replace("def_iface").from_select("branch, name, iface_hash, impl_hash", Core.Sql.from("def_iface").select("'main', name, iface_hash, impl_hash").where_eq("branch", src_branch).where_in_sub("name", chg_sub)))
         .push(Core.Sql.delete_from("def_iface").where_eq("branch", st));
     let +tx = if ue {
         tx0.push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", Core.Sql.from("cov_syms").select("id").where_eq("val", st)))
@@ -90,6 +92,7 @@ fn Db.Merge.commit_staged_direct(
                 let _cm = Io.println(f"commutative_merge: ${src_branch} (disjoint from concurrent main update; 0 re-tests needed)");
                 Db.Merge.apply_delta_to_main(db, st, src_branch, snap_br)
             } else {
+                let _pm = Core.Sql.run_tx(db, Db.Merge.promote_meta_tx(Core.Sql.tx(), st));
                 Db.Obligations.promote(db, st, Db.Merge.promote_tx_ex(st, src_branch, snap_br, ub, ue))
             };
             if pr.starts_with("ERROR") {
@@ -198,7 +201,7 @@ fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: bool, keep: bo
         let +source = Db.Identity.source(db, src_branch);
         let +normal = job != "" && Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("1").where_int_eq("id", job).where_eq("mode", "").limit(1)) == "1";
         let _stage = Db.QueueRun.publish(db, job, "staging");
-        let +sr = Core.Sql.run_tx(db, Db.Merge.stage_tx_ex(st, src_branch, snap_br, ub));
+        let +sr = Core.Sql.run_tx(db, Db.Merge.stage_iface_tx(Db.Merge.stage_tx_ex(st, src_branch, snap_br, ub), st, src_branch, ub));
         if source.is_empty() || normal && Db.QueueRun.matches_source(db, job, src_branch, source) == false {
             let _clear = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
             let _stale = Io.println("error: MergeSourceChanged (branch changed during staging)");
@@ -324,6 +327,14 @@ fn Db.Merge.preflight_result(grc: u64, brc: u64, vrc: u64, trc: u64) -> u64 need
     }
 }
 
+fn Db.Merge.promote_meta_tx(+tx: DbQuery, +st: String) -> DbQuery {
+    tx.push(Smt.Cert.hint_schema())
+        .push(Core.Sql.insert_or_replace("proof_hints").from_select("branch, law_name, goal, steps", Core.Sql.from("proof_hints").select("'main', law_name, goal, steps").where_eq("branch", st)))
+        .push(Core.Sql.delete_from("proof_hints").where_eq("branch", st))
+        .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
+        .push(Core.Sql.insert_or_replace("def_iface").from_select("branch, name, iface_hash, impl_hash", Core.Sql.from("def_iface").select("'main', name, iface_hash, impl_hash").where_eq("branch", st)))
+}
+
 fn Db.Merge.promote_tx(+st: String, +src_branch: String, +snap_br: String) -> DbQuery {
     Core.Sql.tx()
         .push(Core.Sql.delete_from("defs").where_eq("branch", "main"))
@@ -380,6 +391,19 @@ fn Db.Merge.promote_tx_ex(+st: String, +src_branch: String, +snap_br: String, us
                 .push(Core.Sql.delete_from("test_cov_b").where_eq("branch", st))
         }
     }
+}
+
+fn Db.Merge.stage_iface_tx(+tx: DbQuery, +st: String, +src_branch: String, use_blobs: bool) -> DbQuery {
+    let +dtbl = Db.CovCompact.defs_table(use_blobs);
+    let +sq = Core.Query.sql_quote(src_branch);
+    let +stq = Core.Query.sql_quote(st);
+    let +del_sub = Core.Sql.from_as("base_defs", "b").select("b.name").left_join(dtbl, "s", f"s.branch = ${sq} AND s.name = b.name").where_eq("b.branch", src_branch).where_null("s.name");
+    let +mod_if = Core.Sql.from_as("def_iface", "i").select(f"${stq}, i.name, i.iface_hash, i.impl_hash").join(dtbl, "s", f"s.branch = ${sq} AND s.name = i.name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("i.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')");
+    tx.push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
+        .push(Core.Sql.delete_from("def_iface").where_eq("branch", st))
+        .push(Core.Sql.insert_or_ignore("def_iface").from_select("branch, name, iface_hash, impl_hash", Core.Sql.from("def_iface").select(f"${stq}, name, iface_hash, impl_hash").where_eq("branch", "main")))
+        .push(Core.Sql.delete_from("def_iface").where_eq("branch", st).where_in_sub("name", del_sub))
+        .push(Core.Sql.insert_or_replace("def_iface").from_select("branch, name, iface_hash, impl_hash", mod_if))
 }
 
 fn Db.Merge.stage_tx(+st: String, +src_branch: String, +snap_br: String) -> DbQuery {
@@ -455,7 +479,11 @@ law Db.Merge.clamp_verify_slots_bounds(raw: u64, sh: bool) -> {
 }
 
 law Db.Merge.tx_helpers_sound(flag: bool) -> {
-    flag == true || flag == false || Db.Merge.stage_tx("s", "b", "p").op == "TX" || Db.Merge.promote_tx("s", "b", "p").op == "TX"
+    flag == true || flag == false
+        || Db.Merge.stage_tx("s", "b", "p").op == "TX"
+        || Db.Merge.promote_tx("s", "b", "p").op == "TX"
+        || Db.Merge.stage_iface_tx(Core.Sql.tx(), "s", "b", flag).op == "TX"
+        || Db.Merge.promote_meta_tx(Core.Sql.tx(), "s").op == "TX"
 }
 
 law Db.Merge.verify_limits(n: u64, selfhost: bool) -> {

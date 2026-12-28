@@ -216,9 +216,8 @@ fn Db.Build.db_check_finish_ir(
                 if problem.starts_with("CheckInputsChanged") { 9 } else { 3 }
             } else {
                 let +seal = if headers == "" { "" } else { Db.Lowering.publish(db, branch, headers, keys, im, syms) };
-                let _publish = if profile { Db.Stats.proof_sample("-", "publish", 0, 0) } else { true };
                 let _issued = Db.Receipt.publish(slot, db, branch, ch, cr, checked, seal);
-                let _sn = Db.Inspect.save_verified_snap(db, branch, Core.Hash.content_hash(f"dirt-toolchain-v6\n${tools}"));
+                let _sn = Db.Inspect.save_verified_snap(db, branch, Db.Identity.snap_key(db, branch));
                 let _p = if as_json { Io.println(f"{\"ok\":true,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}") } else { Io.println("check: ok") };
                 0
             }
@@ -269,6 +268,59 @@ fn Db.Build.direct_scoped(+src: String, +out_path: String, +target: String) -> u
     }
 }
 
+fn Db.Build.finish_check_ir(
+    +db: String,
+    +branch: String,
+    +manifest: String,
+    +ch: String,
+    +tools: String,
+    as_json: bool,
+    scoped: bool,
+    reuse: bool,
+    +slot: String,
+    +trusted: Map<String, u64>,
+    +im: IrMod,
+    +syms: SymTables,
+    +headers: String,
+    +keys: Map<String, String>,
+    prior_n: u64,
+    inc_ok: bool,
+    profile: bool,
+) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io, Arena } {
+    let +cr = if im.err != "" {
+        CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im.err }
+    } else {
+        let _emit = if profile { Db.Stats.proof_sample("-", "emit", 0, 0) } else { true };
+        Ir.EmitSmt.mod(im, syms)
+    };
+    if cr.err != "" {
+        let +errs = cr.err.split("\n@@ERR@@\n");
+        if as_json {
+            let +j = Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new());
+            let _p = Io.println(f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":${errs.len()},\"errors\":[${j}]}");
+            (5, j, false)
+        } else {
+            let _pr = Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "error: ", true);
+            let +fixable = if cr.err.contains("MissingCapability") { Db.Build.count_fixable_missing_caps(db, branch, errs) } else { 0 };
+            let _hf = if fixable > 0 { Io.println(f"hint: ${fixable.to_string()} MissingCapability error(s) can be auto-fixed — run `dirt check --fix`") } else { true };
+            (5, Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new()), false)
+        }
+    } else {
+        let _stage = if profile { Db.Stats.proof_sample("-", "stage", 0, 0) } else { true };
+        let +rc = Db.Build.db_check_finish_ir(db, branch, ch, tools, as_json, cr, im, syms, true, scoped, reuse, slot, trusted, headers, keys, profile);
+        let _drift = if rc == 9 {
+            let +current = Db.Identity.check_inputs(db, branch);
+            let +changed = for diff = ""; field in "source_blake3 closure_blake3 workspace_version compiler_sha256 compiler_build prover backend host toolchain sqlite_sha256 pq_sha256 declared resolved mode target config policy".split(" ") {
+                if Core.Str.extract_json_str(manifest, field) != Core.Str.extract_json_str(current, field) { diff.concat(" ").concat(field) } else { diff }
+            };
+            let +reason = if changed == "" || current == "" { "verification inputs changed during check" } else { changed.trim() };
+            Io.println(Db.LawReq.fmt_gate_err(branch, "CheckInputsChanged", reason, "Inspect dirt status --short and rerun dirt check to reuse eligible proofs.", as_json))
+        } else { true };
+        let _report = if rc == 0 && prior_n > 0 && as_json == false { Io.println(f"local lowering: ${prior_n}/${keys.len()} reused") } else if rc == 0 && inc_ok && as_json == false { Io.println("check_slice: incremental") } else { true };
+        (rc, "", false)
+    }
+}
+
 fn Db.Build.finish_tee_batch(
     +db: String,
     +branch: String,
@@ -296,11 +348,19 @@ fn Db.Build.load_cached_verdicts(+db: String, +branch: String, +base: Map<String
     } else {
         let +brs = Core.Str.empty_strs().push(branch).push("main").push("$shared");
         let +raw = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("DISTINCT law_name || '|' || hash").where_in("branch", brs).where_eq("status", "pass"));
-        if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        let +m1 = if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
             base
         } else {
             for m = base; row in raw.split("\n") {
                 if row == "" { m } else { m.insert("pass:".concat(row), 1) }
+            }
+        };
+        let +hraw = Core.Sql.run_ro(db, Core.Sql.from("proof_hints").select("DISTINCT law_name || '|' || goal").where_in("branch", brs));
+        if hraw == "" || hraw == "OK" || hraw.starts_with("ERROR") {
+            m1
+        } else {
+            for m = m1; row in hraw.split("\n") {
+                if row == "" { m } else { m.insert("goal:".concat(row), 1) }
             }
         }
     }
@@ -399,45 +459,20 @@ fn Db.Build.run_check_body(+db: String, +branch: String, +manifest: String, +too
         let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "CheckInputsChanged", "source_blake3", "Inspect dirt diff --names and rerun dirt check.", as_json));
         (9, "", false)
     } else {
-        let (input,ts) = Emit.Remote.scoped_input(src);
-        let +eligible = slot != "" && src.len() <= 524288 && ts.err == "" && src.contains("@") == false && src.contains("while") == false && src.contains("\"") == false && src.contains("/*") == false && src.contains("//") == false;
-        let (headers, keys) = if eligible { Db.Lowering.index(input, ts, src.len()) } else { ("", Core.Str.empty_str_map()) };
-        let +prior = Db.Lowering.read(db, branch, headers, keys, trusted);
-        let +memo = if prior.len() == 0 { prior } else { prior.insert("$partial_lower", "1") };
-        let _lower = if profile { Db.Stats.proof_sample("-", "lower", 0, 0) } else { true };
-        let +out = Emit.Build.lower_selected(input, ts, false, true, memo);
-        let (im, syms) = (out.im, out.syms);
-        let +cr = if im.err != "" {
-            CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im.err }
+        let (inc_ok, inc_im, inc_syms) = Db.Build.try_incr_lower(db, branch, reuse);
+        if inc_ok {
+            Db.Build.finish_check_ir(db, branch, manifest, ch, tools, as_json, true, true, slot, trusted, inc_im, inc_syms, "", Core.Str.empty_str_map(), 0, true, profile)
         } else {
-            let _emit = if profile { Db.Stats.proof_sample("-", "emit", 0, 0) } else { true };
-            Ir.EmitSmt.mod(im, syms)
-        };
-        if cr.err != "" {
-            let +errs = cr.err.split("\n@@ERR@@\n");
-            if as_json {
-                let +j = Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new());
-                let _p = Io.println(f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":${errs.len()},\"errors\":[${j}]}");
-                (5, j, false)
-            } else {
-                let _pr = Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "error: ", true);
-                let +fixable = if cr.err.contains("MissingCapability") { Db.Build.count_fixable_missing_caps(db, branch, errs) } else { 0 };
-                let _hf = if fixable > 0 { Io.println(f"hint: ${fixable.to_string()} MissingCapability error(s) can be auto-fixed — run `dirt check --fix`") } else { true };
-                (5, Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new()), false)
-            }
-        } else {
-            let _stage = if profile { Db.Stats.proof_sample("-", "stage", 0, 0) } else { true };
-            let +rc = Db.Build.db_check_finish_ir(db, branch, ch, tools, as_json, cr, im, syms, true, false, reuse, slot, trusted, headers, keys, profile);
-            let _drift = if rc == 9 {
-                let +current = Db.Identity.check_inputs(db, branch);
-                let +changed = for diff = ""; field in "source_blake3 closure_blake3 workspace_version compiler_sha256 compiler_build prover backend host toolchain sqlite_sha256 pq_sha256 declared resolved mode target config policy".split(" ") {
-                    if Core.Str.extract_json_str(manifest, field) != Core.Str.extract_json_str(current, field) { diff.concat(" ").concat(field) } else { diff }
-                };
-                let +reason = if changed == "" || current == "" { "verification inputs changed during check" } else { changed.trim() };
-                Io.println(Db.LawReq.fmt_gate_err(branch, "CheckInputsChanged", reason, "Inspect dirt status --short and rerun dirt check to reuse eligible proofs.", as_json))
-            } else { true };
-            let _report = if rc == 0 && prior.len() > 0 && as_json == false { Io.println(f"local lowering: ${prior.len()}/${keys.len()} reused") } else { true };
-            (rc, "", false)
+            let (input, ts) = Emit.Remote.scoped_input(src);
+            let +eligible = slot != "" && src.len() <= 524288 && ts.err == "" && src.contains("@") == false && src.contains("while") == false && src.contains("\"") == false && src.contains("/*") == false && src.contains("//") == false;
+            let (headers, keys) = if eligible { Db.Lowering.index(input, ts, src.len()) } else { ("", Core.Str.empty_str_map()) };
+            let +prior = Db.Lowering.read(db, branch, headers, keys, trusted);
+            let +prior_n = prior.len();
+            let +memo = if prior_n == 0 { prior } else { prior.insert("$partial_lower", "1") };
+            let _lower = if profile { Db.Stats.proof_sample("-", "lower", 0, 0) } else { true };
+            let +out = Emit.Build.lower_selected(input, ts, false, true, memo);
+            let +scoped = reuse && branch != "main" && Db.Policy.is_self_hosting(db);
+            Db.Build.finish_check_ir(db, branch, manifest, ch, tools, as_json, scoped, reuse, slot, trusted, out.im, out.syms, headers, keys, prior_n, false, profile)
         }
     }
 }
@@ -485,6 +520,21 @@ fn Db.Build.target_scoped(+db: String, +branch: String, +out_path: String, +targ
                     }
                 }
             }
+        }
+    }
+}
+
+fn Db.Build.try_incr_lower(+db: String, +branch: String, reuse: bool) -> (bool, IrMod, SymTables) needs { Process, Sqlite } {
+    let +empty_im = Emit.Build.lower_dirt_ir_opts("", false, false);
+    if reuse == false || branch == "main" || Db.Policy.is_self_hosting(db) == false {
+        (false, empty_im.0, empty_im.1)
+    } else {
+        let +inc = Db.Inspect.db_check_incr_slice(db, branch);
+        if inc == "" {
+            (false, empty_im.0, empty_im.1)
+        } else {
+            let (im, syms) = Emit.Build.lower_dirt_ir_opts(inc, false, true);
+            if im.err == "" { (true, im, syms) } else { (false, empty_im.0, empty_im.1) }
         }
     }
 }
@@ -560,12 +610,12 @@ fn Db.Build.verify_laws_arena_inner(
         let _start = if profile { Db.Stats.proof_sample(lname, "verify", smt.len(), 0) } else { true };
         let mk = Arena.mark();
         let +sh = Core.Hash.z3_verdict_key(smt, z3_ver, "500000", compiler_hash);
+        let +goal = Core.Hash.z3_verdict_key(Smt.Cert.hint_key(smt), z3_ver, "500000", compiler_hash);
         let (verdict, reason) = if stage_engine != "" && trusted.contains("stage:".concat(Smt.Cert.subject(lname, smt))) {
             (1.to_u64(), 0.to_u64())
-        } else if reuse && stage_engine == "" && trusted.contains(f"pass:${lname}|${sh}") {
+        } else if reuse && stage_engine == "" && (trusted.contains(f"pass:${lname}|${sh}") || trusted.contains(f"goal:${lname}|${goal}")) {
             (1.to_u64(), 0.to_u64())
         } else {
-            let +goal = Core.Hash.z3_verdict_key(Smt.Cert.hint_key(smt), z3_ver, "500000", compiler_hash);
             Db.Verdict.verify(db_path,branch,lname,smt,sh,goal,stage_engine,reuse,trusted,profile)
         };
         let +nm = if reason == 1 { missing +| 1 } else { missing };

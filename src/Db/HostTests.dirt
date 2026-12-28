@@ -43,6 +43,20 @@ fn Db.HostTests.closure_id(+db: String, +branch: String) -> String needs { Sqlit
     }
 }
 
+fn Db.HostTests.compiler_core_id(+db: String, +branch: String) -> String needs { Sqlite } {
+    let +comp_or = Core.Sql.pred()
+        .where("name", "LIKE", "Lex.%").where("name", "LIKE", "Syntax.%").where("name", "LIKE", "Compiler.%").where("name", "LIKE", "Proof.%")
+        .where("name", "LIKE", "Parse.%").where("name", "LIKE", "Ir.%").where("name", "LIKE", "Type.%").where("name", "LIKE", "Check.%")
+        .where("name", "LIKE", "Smt.%").where("name", "LIKE", "Emit.%").where("name", "LIKE", "Boot.%").where("name", "LIKE", "Cli.Build.%")
+        .where("name", "LIKE", "Core.%").where("name", "LIKE", "Rt.%");
+    let +excluded = Core.Str.empty_strs().push("law").push("proof").push("host_test");
+    let +sub = Core.Sql.from("defs").select("name, kind, ord, hash")
+        .where_eq("branch", branch).where_not_in("kind", excluded).where_or(comp_or).where("name", "NOT LIKE", "Rt.Test%")
+        .order_by("ord", "").order_by("name", "");
+    let +raw = Core.Sql.run_ro(db, Core.Sql.from_sub(sub).select("COALESCE(GROUP_CONCAT(name || ':' || kind || ':' || ord || ':' || hash, ','), '')"));
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") { "" } else { Core.Hash.content_hash("compiler-core-v1\n".concat(raw)) }
+}
+
 fn Db.HostTests.complete(+out:String,n:u64) -> bool {
     n > 0 && out.starts_with("0\n") && out.trim().ends_with(f"\nhost_tests: ${n.to_string()}/${n.to_string()} passed")
 }
@@ -56,6 +70,34 @@ fn Db.HostTests.expected(+input:String) -> u64 {
             if parts.kinds.get_str(i) == "host_test" { (total.wrap_add(1),found || parts.names.get_str(i).starts_with("Conformance.")) } else { (total,found) }
         };
         if generated { count } else { 0 }
+    }
+}
+
+fn Db.HostTests.external_buckets(+db: String, +branch: String) -> (String, String, String, String) needs { Sqlite } {
+    let (all_names, cli_stamp) = Db.HostTests.external_inputs(db, branch);
+    if all_names == "" || all_names == "ERROR" {
+        (all_names, cli_stamp, "", "")
+    } else {
+        let +cid = Db.HostTests.compiler_core_id(db, branch);
+        if cid == "" {
+            (all_names, cli_stamp, "", "")
+        } else {
+            let (cli_sb, comp_sb) = for (a, b) = (StrBuf::new(), StrBuf::new()); nm in all_names.split(",") {
+                if nm == "" {
+                    (a, b)
+                } else {
+                    let +is_comp = (nm.starts_with("Rt.TestS") && nm.starts_with("Rt.TestSVcs") == false)
+                        || nm.starts_with("Rt.TestProof.") || nm.starts_with("Rt.TestProf.") || nm.starts_with("Rt.TestSpace.")
+                        || nm.starts_with("Test.Proof.") || nm.starts_with("Test.Conform.") || nm.starts_with("Test.Strings.");
+                    if is_comp { (a, b.push(",").push(nm)) } else { (a.push(",").push(nm), b) }
+                }
+            };
+            let +cli_raw = cli_sb.finish();
+            let +comp_raw = comp_sb.finish();
+            let +cli_names = if cli_raw == "" { "" } else { cli_raw.concat(",") };
+            let +comp_names = if comp_raw == "" { "" } else { comp_raw.concat(",") };
+            (cli_names, cli_stamp, comp_names, if comp_names == "" { "" } else { f":cbin:${cid}" })
+        }
     }
 }
 

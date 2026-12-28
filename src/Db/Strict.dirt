@@ -1,3 +1,21 @@
+fn Db.Strict.changed_hosts(+db: String, +st: String) -> String needs { Sqlite } {
+    let +sq = Core.Query.sql_quote(st);
+    let +chg = Core.Sql.from_as("defs", "s").select("s.name")
+        .left_join("defs", "m", "m.branch = 'main' AND m.name = s.name")
+        .where_eq("s.branch", st).where_col("s.hash", "!=", "COALESCE(m.hash, '')")
+        .union(Core.Sql.from_as("defs", "m").select("m.name")
+            .left_join("defs", "s", f"s.branch = ${sq} AND s.name = m.name")
+            .where_eq("m.branch", "main").where_null("s.name"));
+    let +rev = Core.Sql.from("chg").select("name")
+        .union(Core.Sql.from_as("def_deps", "d").select("d.def_name").join("rev", "r", "d.dep_name = r.name").where_eq("d.branch", st));
+    let +q = Core.Sql.from_as("defs", "s")
+        .with_cte("chg", "name", chg)
+        .with_recursive("rev", "name", Core.Sql.from("chg").select("name"), Core.Sql.from_as("def_deps", "d").select("d.def_name").join("rev", "r", "d.dep_name = r.name").where_eq("d.branch", st))
+        .select("s.name").join("rev", "r", "r.name = s.name")
+        .where_eq("s.branch", st).where_eq("s.kind", "host_test").order_by("s.name", "");
+    Core.Sql.run_ro(db, q)
+}
+
 fn Db.Strict.functions(+db: String, +st: String, +im: IrMod, +syms: SymTables, +names: Vec<String>) -> String needs { Sqlite } {
     let +same = Db.Strict.unchanged(db, st, "fn");
     let +prior = if same == "" { "" } else { "\n".concat(Db.Strict.uncovered(db, "main")).concat("\n") };
@@ -72,5 +90,20 @@ fn Db.Strict.uncovered(+db: String, +st: String) -> String needs { Sqlite } {
     let +runtime = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", st).where_col("a.def_name", "=", "s.name").where_eq("a.attr", "runtime");
     let +q = Core.Sql.from_as("defs", "s").with_recursive("lcov", "name", Db.Schema.lcov_base(st, false), Db.Schema.cov_rec(st, "lcov")).select("s.name").left_join("lcov", "c", "c.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "fn").where_ne("s.name", "main").where_not_exists(runtime).where_null("c.name");
     Core.Sql.run_ro(db, q.order_by("s.name", ""))
+}
+
+fn Db.Strict.uncovered_changed(+db: String, +st: String) -> String needs { Sqlite } {
+    let +all = Db.Strict.uncovered(db, st);
+    if all == "" || all == "OK" || all.starts_with("ERROR") {
+        all
+    } else {
+        let +same = Db.Strict.unchanged(db, st, "fn");
+        let +prior = "\n".concat(Db.Strict.uncovered(db, "main")).concat("\n");
+        let +out = for sb = StrBuf::new(); nm in all.split("\n") {
+            let +key = f"\n${nm}\n";
+            if nm == "" || (same.contains(key) && prior.contains(key)) { sb } else { sb.push(nm).push("\n") }
+        };
+        out.finish().strip_suffix("\n")
+    }
 }
 

@@ -534,16 +534,15 @@ fn Db.QueryCli.select_affected_tests(+db: String, +branch: String, +hfp: String)
     if hfp == "" || !indexed {
         Core.Sql.run(db, Core.Sql.from_as(dtbl, "d").select("COALESCE(GROUP_CONCAT(d.name, ','), '')").where_eq("d.branch", branch).where_eq("d.kind", "host_test"))
     } else {
-        let (external, stamp) = Db.HostTests.external_inputs(db, branch);
-        if external == "ERROR" { "ERROR: external test inputs" } else {
-            let +local = Db.CovCompact.cov_valid_pred_ex(branch, branch, ub, hfp, external, stamp);
-            let +shared = Db.CovCompact.cov_valid_pred_ex(branch, "$shared", ub, hfp, external, stamp);
+        let (cli_ext, cli_st, comp_ext, comp_st) = Db.HostTests.external_buckets(db, branch);
+        if cli_ext == "ERROR" { "ERROR: external test inputs" } else {
+            let +local = Db.CovCompact.cov_valid_pred_buckets(branch, branch, ub, hfp, cli_ext, cli_st, comp_ext, comp_st);
+            let +shared = Db.CovCompact.cov_valid_pred_buckets(branch, "$shared", ub, hfp, cli_ext, cli_st, comp_ext, comp_st);
             let +miss = Core.Query.where_not(Core.Sql.pred(), "AND", local);
             let +stale = Core.Query.where_not(miss, "AND", shared);
             let +uncached = if Db.Compact.has_cov_edges(db) {
-                Core.Query.where_not(stale, "AND", Db.CovCompact.cov_valid_pred_ex(branch, "$previous", ub, hfp, external, stamp))
+                Core.Query.where_not(stale, "AND", Db.CovCompact.cov_valid_pred_buckets(branch, "$previous", ub, hfp, cli_ext, cli_st, comp_ext, comp_st))
             } else { stale };
-            // WHY: Keep dangling edges in this check. A pass from before indexing cannot cover a removed library.
             let +refs = Core.Sql.from("def_deps").select("def_name, dep_name").where_eq("branch", branch).where("dep_name", "LIKE", "%.bundle").group_by("def_name, dep_name");
             let +q = Core.Sql.from_as(dtbl, "d").with_cte("bag_refs", "caller, owner", refs);
             Core.Sql.run(db, q.select("COALESCE(GROUP_CONCAT(d.name, ','), '')").where_eq("d.branch", branch).where_eq("d.kind", "host_test").where_or(Core.Query.where_group(Core.Sql.pred(), "AND", uncached, "AND")))

@@ -304,6 +304,42 @@ host_test Test.Queue.selftest_directed_footprint_and_commutativity() {
     } } } }
 }
 
+host_test Test.Queue.selftest_incr_check_and_subprocess_buckets() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-buckets-XXXXXX", "", "", "");
+        if mk.starts_with("0\n/tmp/apparent-dev-dirt-buckets-") == false { 1 } else {
+            let +dir = Core.Text.first_out_line(mk);
+            let +db = dir.concat("/fixture.db");
+            let +path = dir.concat("/passes");
+            let _init = Db.Store.db_init(db);
+            let _sb = Db.Vcs.db_branch_create(db, "seed");
+            let +seed = "@@tee\nfn Emit.Build.compile_dirt_source(x: u64) -> u64 { x }\nfn Db.Ops.helper(x: u64) -> u64 { x }\nfn main() -> u64 { Emit.Build.compile_dirt_source(Db.Ops.helper(1)) }\nhost_test Rt.TestSLang.sub() { if \"DIRT_BRANCH_BIN\" != \"\" { 0 } else { 1 } }\nhost_test Test.Cli.sub() { if \"DIRT_BRANCH_BIN\" != \"\" { 0 } else { 1 } }\n";
+            let _s = Db.Store.db_batch_core(db, "seed", seed, "seed", false, true);
+            let _ea = Db.Store.ensure_def_attrs(db, "seed");
+            let _pm0 = Core.Sql.run_tx(db, Db.Merge.promote_meta_tx(Core.Sql.tx(), "seed"));
+            let _pm = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("seed", "seed", "_m0_seed", Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+            let _sn = Db.Inspect.db_save_check_snap(db, "main");
+            let _cv = Db.Schema.ensure_test_cov(db);
+            let _b = Db.Vcs.db_branch_create(db, "dev");
+            let _w = Core.Fs.write_ok(path, "Rt.TestSLang.sub\nTest.Cli.sub\n");
+            let +saved = Db.Query.import_passes(db, "dev", path, "Rt.TestSLang.sub,Test.Cli.sub", "fp");
+            let +hit0 = Db.QueryCli.select_affected_tests(db, "dev", "fp");
+            let _e1 = Db.Store.db_tee_src_core(db, "dev", "Db.Ops.helper", "fn Db.Ops.helper(x: u64) -> u64 { x.sat_add(1) }", "edit db");
+            let +after_db = Db.QueryCli.select_affected_tests(db, "dev", "fp");
+            let (inc_ok, _im, _sy) = Db.Build.try_incr_lower(db, "dev", true);
+            let +uc = Db.Strict.uncovered_changed(db, "dev");
+            let +ch = Db.Strict.changed_hosts(db, "dev");
+            let _e2 = Db.Store.db_tee_src_core(db, "dev", "Emit.Build.compile_dirt_source", "fn Emit.Build.compile_dirt_source(x: u64) -> u64 { x.sat_add(2) }", "edit emit");
+            let +after_comp = Db.QueryCli.select_affected_tests(db, "dev", "fp");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(saved == 2 && (hit0 == "" || hit0 == "OK"), f"both bucket passes cached: saved=${saved} hit0=${hit0}")
+                .wrap_add(assert(after_db.contains("Test.Cli.sub") && after_db.contains("Rt.TestSLang.sub") == false, f"Db edit invalidates CLI bucket only: ${after_db}"))
+                .wrap_add(assert(after_comp.contains("Test.Cli.sub") && after_comp.contains("Rt.TestSLang.sub"), f"Emit edit invalidates both buckets: ${after_comp}"))
+                .wrap_add(assert(inc_ok && uc.contains("Db.Ops.helper") && (ch == "" || ch == "OK"), f"incr lower and scoped gates: inc=${inc_ok} uc=${uc} ch=${ch}"))
+        }
+    }
+}
+
 host_test Test.Queue.selftest_incremental_rebase() {
     provide { RealFs, RealArena, RealEnv, RealProcess, RealSqlite, RealIo } {
         let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-rebase-XXXXXX", "", "", "");

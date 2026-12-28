@@ -111,12 +111,8 @@ fn Db.Inspect.db_build_web(+db: String, +branch: String, +out_path: String) -> u
 }
 
 fn Db.Inspect.db_check_incr_slice(+db: String, +branch: String) -> String needs { Process, Sqlite } {
-    let _t1 = Db.Schema.ensure_check_snap(db);
-    let _t2 = Db.Schema.ensure_def_iface(db);
-    let +has_br = Core.Sql.run(db, Core.Sql.from("check_snap").select("COUNT(*)").where_eq("branch", branch));
-    let +has_m = if has_br == "0" && branch != "main" { Core.Sql.run(db, Core.Sql.from("check_snap").select("COUNT(*)").where_eq("branch", "main")) } else { "0" };
-    let +snap_br = if has_br != "0" && has_br != "" && has_br != "OK" { branch } else if has_m != "0" && has_m != "" && has_m != "OK" { "main" } else { "" };
-    if snap_br == "" || Db.Schema.get_meta(db, f"check-snap:${snap_br}") != Db.Identity.fingerprint(db) {
+    let +snap_br = Db.Inspect.incr_snap_branch(db, branch);
+    if snap_br.is_empty() {
         ""
     } else {
         let +bq = Core.Query.sql_quote(branch);
@@ -131,12 +127,13 @@ fn Db.Inspect.db_check_incr_slice(+db: String, +branch: String) -> String needs 
             ""
         } else {
             let +changed = Core.Sql.run(db, Core.Sql.from_as("defs", "d").select("COALESCE(GROUP_CONCAT(d.name, ','), '')").left_join("check_snap", "s", f"s.branch = ${sq} AND s.name = d.name").where_eq("d.branch", branch).where_or(chg_or));
-            if changed == "" || changed == "OK" || changed.starts_with("ERROR") {
+            if changed.is_empty() || changed == "OK" || changed.starts_with("ERROR") {
                 ""
             } else {
                 let +ch = Core.Query.with_where(Core.Sql.from("defs").select("name").where_eq("branch", branch), "AND", "',' || name || ','", "", "INSTR", f",${changed},");
                 let +rev_l = Core.Sql.from("ch").select("name").union(Core.Sql.from_as("def_deps", "d").select("d.def_name").join("rev_laws", "r", "d.dep_name = r.name").where_eq("d.branch", branch));
-                let +seeds = Core.Sql.from("ch").select("name").union(Core.Sql.from_as("def_deps", "d").select("d.def_name").join("ch", "c", "d.dep_name = c.name").where_eq("d.branch", branch)).union(Core.Sql.from_as("rev_laws", "r").select("r.name").join("defs", "x", f"x.branch = ${bq} AND x.name = r.name").where_eq("x.kind", "law"));
+                let +check_ks = Core.Str.empty_strs().push("law").push("host_test");
+                let +seeds = Core.Sql.from("ch").select("name").union(Core.Sql.from_as("def_deps", "d").select("d.def_name").join("ch", "c", "d.dep_name = c.name").where_eq("d.branch", branch)).union(Core.Sql.from_as("rev_laws", "r").select("r.name").join("defs", "x", f"x.branch = ${bq} AND x.name = r.name").where_in("x.kind", check_ks));
                 let +need_step = Core.Query.with_join(Core.Sql.from_as("need", "n").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", f"d.branch = ${bq} AND d.def_name = n.name");
                 let +need = Core.Sql.from("seeds").select("name").union(Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("kind", "impl")).union(need_step);
                 let +keep = Core.Sql.pred().where_in("kind", Core.Query.decl_kinds()).where_in_sub("name", Core.Sql.from("need").select("name"));
@@ -376,7 +373,7 @@ fn Db.Inspect.db_fuzz(+db: String, +branch: String, +target: String, +iters_s: S
 }
 
 fn Db.Inspect.db_save_check_snap(+db: String, +branch: String) -> String needs { Process, Sqlite } {
-    Db.Inspect.save_verified_snap(db, branch, Db.Identity.fingerprint(db))
+    Db.Inspect.save_verified_snap(db, branch, Db.Identity.snap_key(db, branch))
 }
 
 fn Db.Inspect.fmt_diag_json(+db: String, +branch: String, +err: String) -> String needs { Sqlite } {
@@ -474,6 +471,17 @@ fn Db.Inspect.fuzz_u64_cast(+ty: String, +var_name: String) -> String {
     } else {
         var_name
     }
+}
+
+fn Db.Inspect.incr_snap_branch(+db: String, +branch: String) -> String needs { Process, Sqlite } {
+    let _t1 = Db.Schema.ensure_check_snap(db);
+    let _t2 = Db.Schema.ensure_def_iface(db);
+    let +has_br = Core.Sql.run(db, Core.Sql.from("check_snap").select("COUNT(*)").where_eq("branch", branch));
+    let +has_m = if has_br == "0" && branch != "main" { Core.Sql.run(db, Core.Sql.from("check_snap").select("COUNT(*)").where_eq("branch", "main")) } else { "0" };
+    let +snap_br = if has_br != "0" && has_br.is_empty() == false && has_br != "OK" { branch } else if has_m != "0" && has_m.is_empty() == false && has_m != "OK" { "main" } else { "" };
+    let +saved_fp = if snap_br.is_empty() { "" } else { Db.Schema.get_meta(db, f"check-snap:${snap_br}") };
+    let +fp_ok = saved_fp.is_empty() == false && (saved_fp == Db.Identity.snap_key(db, branch) || saved_fp == Db.Identity.fingerprint(db));
+    if fp_ok { snap_br } else { "" }
 }
 
 fn Db.Inspect.print_cached_laws_loop(rem: u64, +laws: Vec<String>, i: u64) -> u64 needs { Io } {

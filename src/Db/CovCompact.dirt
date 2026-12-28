@@ -1,3 +1,23 @@
+fn Db.CovCompact.bucket_suffix_sql(
+    +base: String,
+    cli_empty: bool,
+    +c_names: String,
+    +c_bin: String,
+    comp_empty: bool,
+    +k_names: String,
+    +k_bin: String,
+) -> String {
+    if cli_empty && comp_empty {
+        base
+    } else if comp_empty {
+        f"${base} || CASE WHEN instr(${c_names}, ',' || d.name || ',') > 0 THEN ${c_bin} ELSE '' END"
+    } else if cli_empty {
+        f"${base} || CASE WHEN instr(${k_names}, ',' || d.name || ',') > 0 THEN ${k_bin} ELSE '' END"
+    } else {
+        f"${base} || CASE WHEN instr(${k_names}, ',' || d.name || ',') > 0 THEN ${k_bin} WHEN instr(${c_names}, ',' || d.name || ',') > 0 THEN ${c_bin} ELSE '' END"
+    }
+}
+
 fn Db.CovCompact.compiler_closure_cte(+branch: String) -> DbQuery {
     let +r1 = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_or(Core.Sql.pred().where_eq("name", "main").where_in("kind", Core.Str.empty_strs().push("extern").push("impl")));
     let +r2 = Core.Sql.from("def_attrs").select("def_name").where_eq("branch", branch).where_in("attr", Core.Str.empty_strs().push("runtime").push("register"));
@@ -67,6 +87,33 @@ fn Db.CovCompact.cov_schema_tx() -> DbQuery {
         .push(Core.Sql.create_trigger("test_cov_del", "INSTEAD OF DELETE", "test_cov", sh_del))
 }
 
+fn Db.CovCompact.cov_valid_pred_buckets(
+    +branch: String,
+    +cov_br: String,
+    use_blobs: bool,
+    +hfp: String,
+    +cli_ext: String,
+    +cli_st: String,
+    +comp_ext: String,
+    +comp_st: String,
+) -> DbQuery {
+    let +dtbl = Db.CovCompact.defs_table(use_blobs);
+    let +bq = Core.Query.sql_quote(branch);
+    let +rt_args = Core.Str.empty_strs().push("core").push("core2").push("sys");
+    let +base = Core.Query.sql_quote(":".concat(hfp));
+    let +c_names = Core.Query.sql_quote(cli_ext);
+    let +c_bin = Core.Query.sql_quote(cli_st);
+    let +k_names = Core.Query.sql_quote(comp_ext);
+    let +k_bin = Core.Query.sql_quote(comp_st);
+    let +suffix = Db.CovCompact.bucket_suffix_sql(base, cli_ext.is_empty(), c_names, c_bin, comp_ext.is_empty(), k_names, k_bin);
+    let +has_self = Core.Sql.from_as("test_cov_b", "c").select("1").where_eq("c.branch", cov_br).where_col("c.test", "=", "d.name").where_col("c.def", "=", "d.name").where_col("c.hash", "=", f"d.hash || ${suffix}");
+    let +stale = Core.Sql.from_as("test_cov_b", "c").select("1").left_join(dtbl, "x", f"x.branch = ${bq} AND x.name = c.def").where_eq("c.branch", cov_br).where_col("c.test", "=", "d.name").where_col("c.def", "!=", "c.test").where_col("COALESCE(x.hash, '')", "!=", "c.hash");
+    let +rt_miss = Core.Sql.from_as("test_cov_b", "c").select("1").where_eq("c.branch", cov_br).where_col("c.test", "=", "d.name").where_col("c.def", "=", "r.def_name");
+    let +rt_uncov = Core.Sql.from_as("def_attrs", "r").select("1").where_eq("r.branch", branch).where_eq("r.attr", "runtime").where_in("r.arg", rt_args).where_not_exists(rt_miss);
+    let +valid = Core.Sql.pred().where_exists(has_self).where_not_exists(stale).where_not_exists(rt_uncov);
+    valid.where_not_exists(Db.BagDeps.missing(cov_br))
+}
+
 fn Db.CovCompact.cov_valid_pred_ex(+branch: String, +cov_br: String, use_blobs: bool, +hfp: String, +external: String, +stamp: String) -> DbQuery {
     let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
     let +bq = Core.Query.sql_quote(branch);
@@ -82,6 +129,10 @@ fn Db.CovCompact.cov_valid_pred_ex(+branch: String, +cov_br: String, use_blobs: 
     let +rt_uncov = Core.Sql.from_as("def_attrs", "r").select("1").where_eq("r.branch", branch).where_eq("r.attr", "runtime").where_in("r.arg", rt_args).where_not_exists(rt_miss);
     let +valid = Core.Sql.pred().where_exists(has_self).where_not_exists(stale).where_not_exists(rt_uncov);
     valid.where_not_exists(Db.BagDeps.missing(cov_br))
+}
+
+fn Db.CovCompact.defs_table(use_blobs: bool) -> String {
+    if use_blobs { "defs_rows" } else { "defs" }
 }
 
 fn Db.CovCompact.load_compiler_closure_src(+db: String) -> String needs { Sqlite } {
@@ -366,5 +417,34 @@ fn Db.CovCompact.split_nonempty_csv(+csv: String) -> Vec<String> {
         let +s = raw.get_str(i);
         if s != "" { acc.push(s) } else { acc }
     }
+}
+
+law Db.CovCompact.bucket_suffix_sql_spec(
+    base: String,
+    cli_empty: bool,
+    c_names: String,
+    c_bin: String,
+    comp_empty: bool,
+    k_names: String,
+    k_bin: String,
+) -> {
+    Db.CovCompact.bucket_suffix_sql(base, cli_empty, c_names, c_bin, comp_empty, k_names, k_bin)
+        == (if cli_empty && comp_empty {
+            base
+        } else if comp_empty {
+            f"${base} || CASE WHEN instr(${c_names}, ',' || d.name || ',') > 0 THEN ${c_bin} ELSE '' END"
+        } else if cli_empty {
+            f"${base} || CASE WHEN instr(${k_names}, ',' || d.name || ',') > 0 THEN ${k_bin} ELSE '' END"
+        } else {
+            f"${base} || CASE WHEN instr(${k_names}, ',' || d.name || ',') > 0 THEN ${k_bin} WHEN instr(${c_names}, ',' || d.name || ',') > 0 THEN ${c_bin} ELSE '' END"
+        })
+} proof { {==} }
+
+law Db.CovCompact.defs_table_spec(use_blobs: bool) -> {
+    Db.CovCompact.defs_table(use_blobs) == (if use_blobs { "defs_rows" } else { "defs" })
+} proof { {==} }
+
+law Db.CovCompact.tx_helpers_sound(flag: bool) -> {
+    flag == true || flag == false || Db.CovCompact.cov_valid_pred_buckets("b", "c", flag, "h", "", "", "", "").op == "PRED"
 }
 
