@@ -1,0 +1,29 @@
+host_test Test.HydrateLinks.selftest_expanded_bundle_keeps_law_links() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-links-XXXXXX", "", "", ""));
+        let +db = dir.concat("/dirt.db");
+        let +src = "fn Lib.inc(x: u64) -> u64 { x +% 1 }\n\nlaw Lib.inc_ok(x: u64) -> { Lib.inc(x) == x +% 1 }\n";
+        let _mk = Core.Proc.run_out("mkdir", dir.concat("/src"), "", "", "", "");
+        let _w1 = Core.Fs.write_ok(dir.concat("/src/_manifest.txt"), "Lib.dirt\n");
+        let _w2 = Core.Fs.write_ok(dir.concat("/src/Lib.dirt"), src);
+        let _git = Core.Proc.run_out("sh", "-c", f"cd '${dir}' && git init -q -b main && git add -A && git -c user.name=T -c user.email=t@t commit -qm seed", "", "", "");
+        let _first = Db.Repo.hydrate_main_core(db, dir.concat("/"));
+        let +links = Core.Sql.from("def_deps").select("dep_name").where_eq("branch", "main").where_eq("def_name", "Lib.inc_ok");
+        let +before = Core.Sql.run(db, links);
+        let _bundle = Core.Sql.run(db, Core.Sql.tx()
+            .push(Core.Sql.insert_into("defs").set("branch", "main").set("name", "Lib.bundle").set("kind", "module").set("hash", "h").set_int("ord", "9").set("src", "fn Lib.inc(x: u64) -> u64 { x +% 1 }"))
+            .push(Core.Sql.delete_from("defs").where_eq("branch", "main").where_eq("name", "Lib.inc"))
+            .push(Core.Sql.delete_from("def_deps").where_eq("branch", "main"))
+            .push(Core.Sql.insert_into("def_deps").set("branch", "main").set("def_name", "Lib.inc_ok").set("dep_name", "Lib.bundle")));
+        let +bundled = Core.Sql.run(db, links);
+        let _second = Db.Repo.hydrate_main_core(db, dir.concat("/"));
+        let +note = Core.Sql.run(db, Core.Sql.from("snapshots").select("detail").where_eq("action", "hydrate"));
+        let +after = Core.Sql.run(db, links);
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(note.contains("removed=1"), f"hydrate: ${note}")
+            .wrap_add(assert_eq(before, "Lib.inc", "initial link"))
+            .wrap_add(assert_eq(bundled, "Lib.bundle", "bundled link"))
+            .wrap_add(assert_eq(after, "Lib.inc", "an unchanged law links to the expanded function"))
+    }
+}
+

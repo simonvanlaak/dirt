@@ -1,0 +1,60 @@
+fn Db.BagScope.entry(rem: u64, +ar: IrArena, n: u64) -> bool {
+    if rem == 0 || ar.op.get_u64(n) != 32 { false }
+    else { ar.d.get_u64(n) != 0 || Db.BagScope.entry(rem.sat_sub(1), ar, ar.a.get_u64(n)) }
+}
+
+fn Db.BagScope.listed(+db: String, +st: String, +kind: String, reached: bool) -> String needs { Sqlite } {
+    if Db.BagScope.matches(db) == false { "" } else {
+        let +sq = Core.Query.sql_quote(st);
+        let +frozen = if kind == "fn" { Db.BagBaseline.functions() } else { Db.BagBaseline.tests() };
+        let +changed = Core.Sql.from_as("defs", "s").select("s.name")
+            .left_join("defs", "m", "m.branch = 'main' AND m.name = s.name")
+            .where_eq("s.branch", st).where_col("s.hash", "!=", "COALESCE(m.hash, '')")
+            .union(Core.Sql.from_as("defs", "m").select("m.name")
+                .left_join("defs", "s", f"s.branch = ${sq} AND s.name = m.name")
+                .where_eq("m.branch", "main").where_null("s.name"));
+        // WHY: A definition loses its exception when anything it reaches has changed.
+        let +rows = Core.Sql.run_ro(db, Core.Sql.from_as("defs", "s").with_cte("chg", "name", changed)
+            .with_recursive("rev", "name", Core.Sql.from("chg").select("name"), Core.Sql.from_as("def_deps", "d").select("d.def_name").join("rev", "r", "d.dep_name = r.name").where_eq("d.branch", if reached { st } else { "" }))
+            .select("s.name").left_join("rev", "r", "r.name = s.name")
+            .where_eq("s.branch", st).where_eq("s.kind", kind).where_in("s.hash", frozen.split(",")).where_null("r.name").order_by("s.name", ""));
+        if rows == "" || rows == "OK" || rows.starts_with("ERROR") { "" } else { f"\n${rows}\n" }
+    }
+}
+
+fn Db.BagScope.matches(+db: String) -> bool needs { Sqlite } {
+    // WHY: Bag packages never ship these tests, so importing a package or one frozen test does not match.
+    let +marks = Core.Str.empty_strs().push("Test.Bags.selftest_infra_retry").push("Test.Bags.selftest_infra_review").push("Test.Cf.multiple").push("Test.Cf.resources")
+        .push("Infra.execute").push("Yaml.load").push("Json.items").push("Cf.Host.template").push("Bench.run").push("Ui.badge");
+    let +n = Core.Sql.run_ro(db, Core.Sql.from("defs").select("count(*)").where_eq("branch", "main").where_in("name", marks));
+    n == "10" && Db.Policy.is_self_hosting(db) == false
+}
+
+fn Db.BagScope.touched(+db: String, +st: String) -> String needs { Sqlite } {
+    if Db.BagScope.matches(db) == false { "" } else {
+        let +edited = Core.Sql.from_as("defs", "e").select("e.name")
+            .left_join("defs", "o", "o.branch = 'main' AND o.name = e.name AND o.hash = e.hash")
+            .where_eq("e.branch", st).where_eq("e.kind", "fn").where_null("o.name");
+        let +old = Core.Sql.from_as("defs", "l").select("l.name")
+            .left_join("defs", "n", f"n.branch = ${Core.Query.sql_quote(st)} AND n.name = l.name AND n.hash = l.hash")
+            .where_eq("l.branch", "main").where_in("l.kind", "law,proof".split(",")).where_null("n.name");
+        let +new = Core.Sql.from_as("defs", "l").select("l.name")
+            .left_join("defs", "n", "n.branch = 'main' AND n.name = l.name AND n.hash = l.hash")
+            .where_eq("l.branch", st).where_in("l.kind", "law,proof".split(",")).where_null("n.name");
+        let +before = Core.Sql.from("def_deps").select("dep_name").where_eq("branch", "main").where_in_sub("def_name", old);
+        let +after = Core.Sql.from("def_deps").select("dep_name").where_eq("branch", st).where_in_sub("def_name", new);
+        let +direct = Core.Sql.run_ro(db, edited.union(before).union(after));
+        // WHY: The first law that reaches a function must also be strong enough to protect it.
+        let +first = Db.Strict.uncovered(db, "main");
+        if direct.starts_with("ERROR") || first.starts_with("ERROR") { "ERROR" } else { f"\n${direct}\n${first}\n" }
+    }
+}
+
+fn Db.BagScope.unchanged(+db: String, +st: String, +kind: String) -> String needs { Sqlite } {
+    Db.BagScope.listed(db, st, kind, true)
+}
+
+law Db.BagScope.entry_layers(ar: IrArena, n: u64) -> {
+    Db.BagScope.entry(1, ar, n) == (if ar.op.get_u64(n) != 32 { false } else { ar.d.get_u64(n) != 0 })
+}
+

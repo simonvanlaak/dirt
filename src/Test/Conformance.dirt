@@ -1,0 +1,23 @@
+host_test Test.Conformance.selftest_bool_text() {
+    provide { RealFs, RealProcess, RealEnv, RealIo, RealSqlite } {
+        let job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-booltext-XXXXXX", "", "", ""));
+        let source = "@export fn Ab.text(n: u64) -> String { (n == 1).to_string() }\nlaw Ab.words(n: u64) -> { if n == 1 { Ab.text(n) == \"1\" } else { Ab.text(n) == \"0\" } }\n";
+        let checked = source.concat("fn main() -> u64 { if Ab.text(1) == \"1\" && Ab.text(0) == \"0\" && f\"${1 < 2}|${2 < 1}\" == \"1|0\" { 0 } else { 1 } }\n");
+        if !job.starts_with("/tmp/apparent-dev-dirt-booltext-") || !Core.Fs.write_ok(f"${job}/text.dirt", checked) { 1 } else {
+            let built = Core.Proc.run_out(Env.get("DIRT_BRANCH_BIN"), f"${job}/text.dirt", f"${job}/native", "", "", "");
+            let native = Core.Proc.run_out(f"${job}/native", "", "", "", "", "");
+            let portable = source.concat("fn main() -> u64 { 0 }\n");
+            let web = Db.Build.build_direct_wasm(portable, f"${job}/web.wasm") == 0;
+            let read = "const e = new WebAssembly.Instance(new WebAssembly.Module(require('fs').readFileSync(process.argv[1]))).exports; const text = n => { let p = Number(Object.entries(e).find(([k]) => k.includes('text'))[1](n)), m = new Uint8Array(e.memory.buffer), s = ''; while (m[p]) s += String.fromCharCode(m[p++]); return s }; process.stdout.write(text(1n) + '|' + text(0n))";
+            // WHY: Plain WebAssembly links no number formatter and refuses this build. It must never print other text.
+            let wasm = if web { Core.Proc.run_out("node", "-e", read, f"${job}/web.wasm", "", "") } else { "not built" };
+            // WHY: ARM64 output cannot run here. Check that it builds.
+            let arm = Db.Build.build_direct_target(portable, f"${job}/arm", "aarch64-linux-gnu") == 0;
+            let _words = Core.Fs.write_ok(f"${job}/words.dirt", "law Ab.words(b: bool) -> { if b { b.to_string() == \"true\" } else { b.to_string() == \"false\" } }\nfn main() -> u64 { 0 }\n");
+            let words = Core.Proc.run_out(Env.get("DIRT_BRANCH_BIN"), f"${job}/words.dirt", f"${job}/words", "", "", "");
+            let _clean = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(built.starts_with("0\n") && native.starts_with("0\n") && (!web || wasm.starts_with("0\n1|0")) && arm && words.contains("LawFalsified (Ab.words)"), f"proved bool text is what programs print: build=${built} native=${native} wasm=${wasm} arm=${arm} words=${words}")
+        }
+    }
+}
+

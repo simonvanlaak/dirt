@@ -54,6 +54,21 @@ law Smt.Laws.operator_classes(x: String, y: String) -> {
     && Smt.Term.is_selector("opt__val") && Smt.Term.is_selector("fld__name") && Smt.Term.is_selector("opt__some") == false
 }
 
+law Smt.Laws.split_to_arr_base(rem: u64, parts: Vec<String>, idx: u64, acc: String) -> {
+ Smt.Coll.split_to_arr(0, parts, idx, acc) == acc
+ && (!(idx >= parts.len()) || Smt.Coll.split_to_arr(rem, parts, idx, acc) == acc)
+}
+
+law Smt.Laws.split_to_arr_escape(acc: String) -> {
+ Smt.Coll.split_to_arr(1, Vec::new().push("a\"b\\c\n\r\t"), 0, acc) == f"(arr.push ${acc} \"a\\\"b\\\\c\\n\\r\\t\")"
+ && Smt.Coll.split_to_arr(1, Vec::new().push(""), 0, acc) == f"(arr.push ${acc} \"\")"
+}
+
+law Smt.Laws.split_to_arr_step(rem: u64, parts: Vec<String>, idx: u64, acc: String) -> {
+ !(rem > 0 && idx < parts.len())
+ || Smt.Coll.split_to_arr(rem, parts, idx, acc) == Smt.Coll.split_to_arr(rem.sat_sub(1), parts, idx.wrap_add(1), f"(arr.push ${acc} ${Core.Fmt.dirt_quote(parts.get_str(idx))})")
+}
+
 law Smt.Laws.step_kind_bound(+s: String) -> {
     Smt.ProofAst.step_kind(s) <= 5
         && ((s == "{==}") == false || Smt.ProofAst.step_kind(s) == 1)
@@ -62,6 +77,85 @@ law Smt.Laws.step_kind_bound(+s: String) -> {
 
 law Smt.Laws.step_target_refl(+s: String) -> {
     (s == "") == false || Smt.ProofAst.step_target(s) == ""
+}
+
+law Smt.Laws.str_is_lit_invalid(s: String) -> {
+ ((s.starts_with("\"") || !Smt.Str.is_lit(s)) && (!Smt.Str.is_lit("") && !Smt.Str.is_lit("\"")))
+ && (((!Smt.Str.is_lit("\"a") && !Smt.Str.is_lit("\"\\\"")) && (!Smt.Str.is_lit("\"\\\\\\\"") && !Smt.Str.is_lit("\"\\\\\"a\"")))
+ && (!Smt.Str.is_lit("\"a\" \"b\"") && !Smt.Str.is_lit("\"a\"\"b\"")))
+}
+
+law Smt.Laws.str_is_lit_valid(s: String) -> {
+ ((!(s.len() < 2) || !Smt.Str.is_lit(s)) && Smt.Str.is_lit("\"\""))
+ && ((Smt.Str.is_lit("\"abc\"") && Smt.Str.is_lit("\"\\\"a\\\\b\\\"\"")) && Smt.Str.is_lit("\"a\\\\\\\"b\""))
+}
+
+law Smt.Laws.str_norm_ternary_replace(x: String) -> {
+ Smt.Str.norm_ternary("str.other", x, "b", "c") == f"(str.other ${x} b c)"
+ && Smt.Str.norm_ternary("str.replace", "\"aba\"", "\"a\"", "\"x\"") == "\"xbx\""
+ && Smt.Str.norm_ternary("str.replace", "\"aaa\"", "\"aa\"", "\"b\"") == "\"ba\""
+}
+
+law Smt.Laws.str_norm_ternary_replace_esc(x: String) -> {
+ Smt.Str.norm_ternary("str.other", x, "b", "c") == f"(str.other ${x} b c)"
+ && Smt.Str.norm_ternary("str.replace", "\"\\\"b\"", "\"\\\"\"", "\"\\\\\"") == "\"\\\\b\""
+}
+
+law Smt.Laws.str_norm_ternary_replace_sym(x: String) -> {
+ Smt.Str.norm_ternary("str.other", x, "b", "c") == f"(str.other ${x} b c)"
+ && Smt.Str.norm_ternary("str.replace", "a", "b", "c") == "(str.replace a b c)"
+}
+
+law Smt.Laws.str_norm_ternary_slice(x: String) -> {
+ (Smt.Str.norm_ternary("str.other", x, "b", "c") == f"(str.other ${x} b c)" && Smt.Str.norm_ternary("str.slice", "\"abc\"", "1", "2") == "\"b\"")
+ && (Smt.Str.norm_ternary("str.slice", "\"abc\"", "2", "1") == "\"\"" && Smt.Str.norm_ternary("str.slice", "\"abc\"", "0", "9") == "\"abc\"")
+}
+
+law Smt.Laws.str_norm_ternary_slice_esc(x: String) -> {
+ Smt.Str.norm_ternary("str.other", x, "b", "c") == f"(str.other ${x} b c)"
+ && Smt.Str.norm_ternary("str.slice", "\"\\\"b\"", "0", "1") == "\"\\\"\""
+ && Smt.Str.norm_ternary("str.slice", "s", "i", "j") == "(str.slice s i j)"
+}
+
+law Smt.Laws.str_norm_ternary_symbolic(value: String, i: String, p: String) -> {
+ Smt.Str.norm_ternary("str.slice", value, i, i) == "\"\""
+ && Smt.Str.norm_ternary("str.replace", value, i, i) == value
+ && Smt.Str.norm_ternary("str.replace", value, "\"\"", p) == value
+} proof { {==} }
+
+law Smt.Laws.str_norm_ternary_word_guard(a: String, b: String, c: String) -> {
+ if b == c {
+  Smt.Str.norm_ternary("str.slice", a, b, c) == "\"\""
+ } else if Smt.Str.is_lit(a) && Smt.Exact.word(b) && Smt.Exact.word(c) {
+  Smt.Str.norm_ternary("str.slice", a, b, c) == Core.Fmt.dirt_quote(Smt.Str.unquote(a).slice(Core.Str.str_to_u64(b), Core.Str.str_to_u64(c)))
+ } else {
+  Smt.Str.norm_ternary("str.slice", a, b, c) == f"(str.slice ${a} ${b} ${c})"
+ }
+} proof { {==} }
+
+law Smt.Laws.str_norm_unary_int(s: String) -> {
+ ((Smt.Str.norm_unary("int.to_str", "0") == "\"0\"" && Smt.Str.norm_unary("int.to_str", "42") == "\"42\"")
+ && (Smt.Str.norm_unary("int.to_str", "(- 42)") == "\"-42\"" && Smt.Str.norm_unary("int.to_str", "(- 0)") == "(int.to_str (- 0))"))
+ && (((Smt.Str.norm_unary("int.to_str", "-0") == "(int.to_str -0)" && Smt.Str.norm_unary("int.to_str", "-1") == "(int.to_str -1)")
+ && (Smt.Str.norm_unary("int.to_str", "01") == "(int.to_str 01)" && Smt.Str.norm_unary("int.to_str", "(- 01)") == "(int.to_str (- 01))"))
+ && (Smt.Str.norm_unary("int.to_str", "v") == "(int.to_str v)" && Smt.Str.norm_unary("other", s) == f"(other ${s})"))
+}
+
+law Smt.Laws.str_norm_unary_trim(s: String) -> {
+ Smt.Str.norm_unary("other", s) == f"(other ${s})"
+ && Smt.Str.norm_unary("str.trim", "v") == "(str.trim v)"
+ && Smt.Str.norm_unary("str.trim", "\" a \"") == "\"a\""
+ && Smt.Str.norm_unary("str.trim", "\"\\ta\\n\"") == "\"a\""
+}
+
+law Smt.Laws.str_norm_unary_trim_bs(s: String) -> {
+ Smt.Str.norm_unary("other", s) == f"(other ${s})"
+ && Smt.Str.norm_unary("str.trim", "\" \\\\ \"") == "\"\\\\\""
+}
+
+law Smt.Laws.str_norm_unary_trim_esc(s: String) -> {
+ Smt.Str.norm_unary("other", s) == f"(other ${s})"
+ && Smt.Str.norm_unary("str.trim", "\" \\\" \"") == "\"\\\"\""
 }
 
 law Smt.Laws.str_unquote_spec(s: String) -> {

@@ -1,0 +1,88 @@
+host_test Test.Mirror.selftest_mirror_protects_checkout() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dt_keep_XXXXXX", "", "", "")).trim();
+        let +db = f"${base}/work/dirt.db";
+        let +sh = r#"set -eu
+B="$1"
+c() { git add -A; git -c user.email=t@t -c user.name=T commit -qm "$1"; }
+case "$2" in
+setup)
+  git init -q --bare -b main "$B/bare.git"
+  git init -q -b main "$B/work"
+  cd "$B/work"
+  git config user.email t@t
+  git config user.name T
+  echo 'dirt.db*' > .gitignore
+  echo one > README.md
+  echo note > NOTES
+  c init
+  git push -q "$B/bare.git" main
+  git clone -q "$B/bare.git" "$B/other"
+  cd "$B/other"
+  mkdir -p .github/scripts
+  echo two > README.md
+  cat > .github/scripts/ci-gate.sh <<GATE
+echo ran >> '$B/ran'
+[ ! -e '$B/raced' ] || exit 0
+touch '$B/raced'
+cd '$B/other'
+echo late > LATE
+git add LATE
+git -c user.email=t@t -c user.name=T commit -qm late
+git push -q origin main
+GATE
+  c remote
+  git push -q origin main
+  cd "$B/work"
+  echo mine > README.md
+  echo staged > NOTES
+  git add NOTES;;
+drop) git -C "$B/work" checkout -q README.md;;
+conflict)
+  cd "$B/other"
+  git pull -q origin main
+  echo theirs > README.md
+  c theirs
+  git push -q origin main
+  cd "$B/work"
+  echo ours > README.md
+  git -c user.email=t@t -c user.name=T commit -qm ours README.md;;
+undo) git -C "$B/work" reset -q --soft HEAD~1; git -C "$B/work" reset -q README.md; git -C "$B/work" checkout -q README.md;;
+esac
+cd "$B/work"
+git --git-dir="$B/bare.git" log --first-parent --format=%s main | tr '\n' ' '
+[ "$(git rev-parse main)" = "$(git --git-dir="$B/bare.git" rev-parse main)" ] && echo same || echo behind
+cat README.md
+git status --porcelain
+grep -c ran "$B/ran" || true
+[ ! -e .git/index.lock ]"#;
+        let +made = Core.Proc.run_out("sh", "-c", sh, "_", base, "setup");
+        let _i = Db.Store.db_init(db);
+        let _d = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "Foo.bar").set("kind", "fn").set("hash", "h1").set_int("ord", "0").set("src", "fn Foo.bar() -> u64 { 42 }"));
+        let _r = Db.Vcs.db_remote_set(db, "src/", f"${base}/bare.git", "main");
+        let +first = Db.Vcs.db_push_mirror(db, "mirror");
+        let +kept = Core.Proc.run_out("sh", "-c", sh, "_", base, "show");
+        let _drop = Core.Proc.run_out("sh", "-c", sh, "_", base, "drop");
+        let +second = Db.Vcs.db_push_mirror(db, "mirror");
+        let +moved = Core.Proc.run_out("sh", "-c", sh, "_", base, "show");
+        let +split = Core.Proc.run_out("sh", "-c", sh, "_", base, "conflict");
+        let +third = Db.Vcs.db_push_mirror(db, "mirror");
+        let +stopped = Core.Proc.run_out("sh", "-c", sh, "_", base, "show");
+        let +why = Db.Repo.meta_or(db, "mirror_gate_error", "");
+        let _undo = Core.Proc.run_out("sh", "-c", sh, "_", base, "undo");
+        let +fourth = Db.Vcs.db_push_mirror(db, "mirror");
+        let +cleared = Db.Repo.meta_or(db, "mirror_gate_error", "");
+        let _rm = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        assert(made.starts_with("0\n"), f"setup: ${made}")
+            .wrap_add(assert_eq(first, 0, "push while the remote moves"))
+            .wrap_add(assert_eq(kept.trim(), "0\nmirror late remote init behind\nmine\nM  NOTES\n M README.md\n2", "both gates ran, overlapping edit and staged edit kept"))
+            .wrap_add(assert_eq(second, 0, "push without overlapping edit"))
+            .wrap_add(assert_eq(moved.trim(), "0\nmirror late remote init same\ntwo\nM  NOTES\n2", "checkout caught up, staged edit kept"))
+            .wrap_add(assert_eq(third, 8, "conflict stops the push"))
+            .wrap_add(assert_eq(stopped, split, "conflict changes nothing"))
+            .wrap_add(assert(why.contains("conflicts with the remote"), f"queue reason: ${why}"))
+            .wrap_add(assert_eq(fourth, 0, "push after the conflict is gone"))
+            .wrap_add(assert_eq(cleared, "", "queue reason cleared"))
+    }
+}
+

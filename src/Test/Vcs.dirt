@@ -304,6 +304,41 @@ host_test Test.Vcs.selftest_fast_eval_probe() {
     } } } }
 }
 
+host_test Test.Vcs.selftest_hydrate_only_on_source_change() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dt_hyd_XXXXXX", "", "", "")).trim();
+        let +db = f"${base}/dirt.db";
+        let +commit = r#"set -eu
+cd "$1"
+git init -q -b main .
+echo 'dirt.db*' > .gitignore
+mkdir -p src
+echo Alpha.dirt > src/_manifest.txt
+printf '%s\n' "$2" > src/Alpha.dirt
+echo start > README.md
+git add -A
+git -c user.email=t@t -c user.name=T commit -qm c"#;
+        let +one = Core.Proc.run_out("sh", "-c", commit, "_", base, "fn Alpha.f() -> u64 { 1 }");
+        let _h = Db.Repo.ensure_repo_db_synced(db);
+        let +kept = "fn Alpha.f() -> u64 { 7 }";
+        let _e = Core.Sql.run(db, Core.Sql.update("defs").set("src", kept).where_eq("branch", "main").where_eq("name", "Alpha.f"));
+        let _c2 = Core.Proc.run_out("sh", "-c", "cd \"$1\" && echo docs > README.md && git -c user.email=t@t -c user.name=T commit -qam docs", "_", base, "");
+        let +docs = Db.Repo.ensure_repo_db_synced(db);
+        let +same = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", "main").where_eq("name", "Alpha.f"));
+        let +head = Db.Repo.meta_or(db, "git_head", "") == Db.Repo.git_head_sha(base);
+        let _c3 = Core.Proc.run_out("sh", "-c", commit, "_", base, "fn Alpha.f() -> u64 { 2 }");
+        let +changed = Db.Repo.ensure_repo_db_synced(db);
+        let +next = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", "main").where_eq("name", "Alpha.f"));
+        let _rm = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        assert(one.starts_with("0\n"), f"setup: ${one}")
+            .wrap_add(assert_eq(docs, 0, "commit without source changes"))
+            .wrap_add(assert_eq(same, kept, "database definitions kept"))
+            .wrap_add(assert(head, "head recorded"))
+            .wrap_add(assert_eq(changed, 0, "commit with source changes"))
+            .wrap_add(assert(next.contains("{ 2 }"), f"source change imported: ${next}"))
+    }
+}
+
 host_test Test.Vcs.selftest_mirror_ci_gate() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
         let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dt_gate_XXXXXX", "", "", "")).trim();
@@ -343,6 +378,104 @@ git push -q "$1/bare.git" main"#;
             .wrap_add(assert_eq(opened, 0, "passing gate allows the push"))
             .wrap_add(assert_eq(after.trim(), "0\nallowed", "remote main updated"))
             .wrap_add(assert_eq(cleared, "", "gate reason cleared"))
+    }
+}
+
+host_test Test.Vcs.selftest_mirror_follows_remote() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dt_sync_XXXXXX", "", "", "")).trim();
+        let +db = f"${base}/work/dirt.db";
+        let +setup = r#"set -eu
+git init -q --bare -b main "$1/bare.git"
+git init -q -b main "$1/work"
+cd "$1/work"
+git config user.email t@t
+git config user.name T
+mkdir src
+echo 'dirt.db*' > .gitignore
+echo one > README.md
+echo note > NOTES
+echo 'fn Old.x() -> u64 { 1 }' > src/Old.dirt
+git add .
+git commit -qm init
+git push -q "$1/bare.git" main
+git clone -q "$1/bare.git" "$1/other"
+cd "$1/other"
+mkdir -p .github/scripts
+echo two > README.md
+echo "echo ran >> '$1/ran'" > .github/scripts/ci-gate.sh
+git add .
+git -c user.email=t@t -c user.name=T commit -qm merged-pr
+git push -q origin main
+echo edited > "$1/work/NOTES""#;
+        let +made = Core.Proc.run_out("sh", "-c", setup, "_", base, "");
+        let _i = Db.Store.db_init(db);
+        let _d = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "Foo.bar").set("kind", "fn").set("hash", "h1").set_int("ord", "0").set("src", "fn Foo.bar() -> u64 { 42 }"));
+        let _r = Db.Vcs.db_remote_set(db, "src/", f"${base}/bare.git", "main");
+        let +pushed = Db.Vcs.db_push_mirror(db, "mirror");
+        let +again = Db.Vcs.db_push_mirror(db, "mirror");
+        let +verify = r#"cd "$1/work"
+git --git-dir="$1/bare.git" log --format=%s main | tr '\n' ' '
+[ "$(git rev-parse main)" = "$(git --git-dir="$1/bare.git" rev-parse main)" ] && echo same
+cat README.md NOTES "$1/ran"
+git status --porcelain"#;
+        let +state = Core.Proc.run_out("sh", "-c", verify, "_", base, "");
+        let _rm = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        assert(made.starts_with("0\n"), f"sync repo setup: ${made}")
+            .wrap_add(assert_eq(pushed, 0, "push on top of a merged pull request"))
+            .wrap_add(assert_eq(again, 0, "unchanged push"))
+            .wrap_add(assert_eq(state.trim(), "0\nmirror merged-pr init same\ntwo\nedited\nran\n M NOTES", "linear history, one gate run and local edits kept"))
+    }
+}
+
+host_test Test.Vcs.selftest_mirror_joins_diverged_main() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dt_join_XXXXXX", "", "", "")).trim();
+        let +db = f"${base}/work/dirt.db";
+        let +setup = r#"set -eu
+git init -q --bare -b main "$1/bare.git"
+git init -q -b main "$1/work"
+cd "$1/work"
+git config user.email t@t
+git config user.name T
+mkdir src
+echo 'dirt.db*' > .gitignore
+echo one > README.md
+echo note > NOTES
+echo 'fn Old.x() -> u64 { 1 }' > src/Old.dirt
+git add .
+git commit -qm init
+git push -q "$1/bare.git" main
+git clone -q "$1/bare.git" "$1/other"
+cd "$1/other"
+mkdir -p .github/scripts
+echo two > README.md
+echo "echo ran >> '$1/ran'" > .github/scripts/ci-gate.sh
+git add .
+git -c user.email=t@t -c user.name=T commit -qm merged-pr
+git push -q origin main
+cd "$1/work"
+echo mine > LOCAL
+git add LOCAL
+git commit -qm unpushed
+echo edited > NOTES"#;
+        let +made = Core.Proc.run_out("sh", "-c", setup, "_", base, "");
+        let _i = Db.Store.db_init(db);
+        let _d = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "Foo.bar").set("kind", "fn").set("hash", "h1").set_int("ord", "0").set("src", "fn Foo.bar() -> u64 { 42 }"));
+        let _r = Db.Vcs.db_remote_set(db, "src/", f"${base}/bare.git", "main");
+        let +pushed = Db.Vcs.db_push_mirror(db, "mirror");
+        let +again = Db.Vcs.db_push_mirror(db, "mirror");
+        let +verify = r#"cd "$1/work"
+git --git-dir="$1/bare.git" log --first-parent --format=%s main | tr '\n' ' '
+[ "$(git rev-parse main)" = "$(git --git-dir="$1/bare.git" rev-parse main)" ] && echo same
+cat README.md LOCAL NOTES "$1/ran"
+git status --porcelain"#;
+        let +state = Core.Proc.run_out("sh", "-c", verify, "_", base, "");
+        let _rm = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        assert(made.starts_with("0\n"), f"sync repo setup: ${made}")
+            .wrap_add(assert_eq(pushed, 0, "push after main diverged"))
+            .wrap_add(assert_eq(again, 0, "unchanged push"))
+            .wrap_add(assert_eq(state.trim(), f"0\nmirror Merge remote main unpushed init same\ntwo\nmine\nedited\nran\n M NOTES", "both histories, one gate run and local edits kept"))
     }
 }
 

@@ -1,0 +1,26 @@
+host_test Test.ObligationSlice.closure() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let _fn = Db.Store.db_tee_src_core(db, "new", "tag", "fn tag(n: u64) -> u64 { if n == 7 { 1 } else { 2 } }", "candidate");
+            let _outer = Db.Store.db_tee_src_core(db, "new", "outer", "fn outer(n: u64) -> u64 { tag(n) }", "reaches tag through one more call");
+            let _law = Db.Store.db_tee_src_core(db, "new", "tags", "law tags(n: u64) -> { outer(n) == (if n == 7 { 1 } else { 2 }) }", "exact");
+            let _other = Db.Store.db_tee_src_core(db, "new", "unrelated", "fn unrelated() -> u64 { 3 }", "outside the closure");
+            let _impl = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "new").set("name", "Show_tag__u64").set("kind", "impl").set("hash", "h").set("src", "/* impl of tag */"));
+            let _far = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "new").set("name", "Show_unrelated__u64").set("kind", "impl").set("hash", "h").set("src", "/* impl of unrelated */"));
+            let _dep = Core.Sql.run(db, Core.Sql.insert_into("def_deps").set("branch", "new").set("def_name", "Show_tag__u64").set("dep_name", "helper"));
+            let _helper = Db.Store.db_tee_src_core(db, "new", "helper", "fn helper() -> u64 { 4 }", "reached only through the impl");
+            let +slice = Db.ExampleProof.slice(db, "new", "tags", true);
+            let +bare = Db.ExampleProof.slice(db, "new", "tags", false);
+            let +none = Db.ExampleProof.slice(db, "new", "", true);
+            let +ordered = slice.split("fn outer(").get_str(0).contains("fn tag(") && slice.split("law tags(").get_str(0).contains("fn helper(");
+            let +kept = bare.contains("fn tag(") && bare.contains("fn outer(") && bare.contains("impl of tag");
+            let +inside = slice.contains("fn tag(") && slice.contains("fn outer(") && slice.contains("law tags(") && slice.contains("impl of tag") && slice.contains("fn helper(");
+            let +outside = slice.contains("fn unrelated") || slice.contains("impl of unrelated") || bare.contains("law tags(");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(inside && ordered && kept && outside == false && none == "", f"slice=${slice} bare=${bare}")
+        }
+    }
+}
+

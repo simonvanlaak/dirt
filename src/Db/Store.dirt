@@ -37,9 +37,7 @@ fn Db.Store.batch_apply_loop(rem: u64, +db: String, +tmp: String, +secs: Vec<Str
         } else if op == "tee" {
             Db.Store.batch_tee(db, tmp, body, msg)
         } else if op == "rm" {
-            let +or_p = Core.Sql.pred().where_eq("def_name", arg).where_eq("dep_name", arg);
-            let +r = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.delete_from("defs").where_eq("branch", tmp).where_eq("name", arg)).push(Core.Sql.delete_from("def_deps").where_eq("branch", tmp).where_or(or_p)));
-            if r.starts_with("ERROR") { "error: DbWriteFailed" } else { f"removed: ${arg}" }
+            Db.Batch.batch_rm(db, tmp, arg)
         } else if op == "mv" {
             Db.Refactor.batch_mv(db, tmp, header, msg)
         } else {
@@ -50,6 +48,33 @@ fn Db.Store.batch_apply_loop(rem: u64, +db: String, +tmp: String, +secs: Vec<Str
         } else {
             Db.Store.batch_apply_loop(rem.sat_sub(1), db, tmp, secs, i.wrap_add(1), msg, if res == "skip" { log } else { log.push(f"  ${i.wrap_add(1)}. ${res}\n") })
         }
+    }
+}
+
+fn Db.Store.batch_run_tmp(+db: String, +branch: String, +tmp: String, +secs: Vec<String>, +msg: String, dry: bool, run_check: bool) -> String needs { Sqlite } {
+    let +res = Db.Store.batch_apply_loop(secs.len().wrap_add(1), db, tmp, secs, 0, msg, StrBuf::new());
+    let +ok = res.starts_with("ok\n");
+    let +changed = if ok && run_check {
+        Core.Sql.run(db, Core.Sql.from_as("defs", "t").select("COALESCE(GROUP_CONCAT(t.name, ','), '')").left_join("defs", "o", f"o.branch = ${Core.Query.sql_quote(branch)} AND o.name = t.name").where_eq("t.branch", tmp).where_col("t.hash", "!=", "COALESCE(o.hash, '')"))
+    } else {
+        ""
+    };
+    let +saved = if ok && dry == false { Db.Refactor.batch_commit_tmp(db, branch, tmp) } else { "OK" };
+    let +pc_err = if ok && run_check && changed != "" && changed != "OK" && changed.starts_with("ERROR") == false {
+        let +sl = Core.Scan.precheck_slice_src(db, if dry { tmp } else { branch }, f",${changed},");
+        if sl != "" { Db.Precheck.check_slice(db, if dry { tmp } else { branch }, sl) } else { "" }
+    } else {
+        ""
+    };
+    let _cl = Core.Sql.run_tx(db, Db.Schema.branch_drop_full_tx_ex(tmp, Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+    let +pc_fmt = Db.Diag.actionable(pc_err).replace("\n@@ERR@@\n", "\ncheck_warn: ");
+    let +warn_s = if pc_fmt != "" { f"check_warn: ${pc_fmt}\n" } else { "" };
+    if saved.starts_with("ERROR") {
+        "error: DbWriteFailed\nbatch: nothing applied"
+    } else if ok {
+        f"${warn_s}${Core.Batch.summary(secs.len(), dry)}\n${res.slice(3, res.len())}"
+    } else {
+        f"${res}\nbatch: nothing applied"
     }
 }
 
@@ -84,7 +109,10 @@ fn Db.Store.db_batch(+db: String, +branch: String, +msg: String, dry: bool, run_
 fn Db.Store.db_batch_cli(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Sqlite, Io } {
     let +farg = if argc >= 5 && av.get_str(4) != "-" && av.get_str(4).starts_with("--") == false { av.get_str(4) } else { "" };
     let +raw_in = if farg != "" { Core.Fs.read_or(farg, "") } else { Core.Util.read_stdin_all() };
-    Db.Store.db_batch_src(av.get_str(2), av.get_str(3), raw_in, Core.Args.flag_value(av, "--msg"), Core.Args.has_flag(av, "--dry-run"), Core.Args.has_flag(av, "--no-check") == false)
+    if farg != "" && raw_in == "" && Fs.exists(farg) == false {
+        let _e = Io.println(f"error: FileNotFound (${farg})");
+        1
+    } else { Db.Store.db_batch_src(av.get_str(2), av.get_str(3), raw_in, Core.Args.flag_value(av, "--msg"), Core.Args.has_flag(av, "--dry-run"), Core.Args.has_flag(av, "--no-check") == false) }
 }
 
 fn Db.Store.db_batch_core(+db: String, +branch: String, +raw_in: String, +msg: String, dry: bool, run_check: bool) -> String needs { Sqlite } {
@@ -92,30 +120,13 @@ fn Db.Store.db_batch_core(+db: String, +branch: String, +raw_in: String, +msg: S
         "error: ProtectedBranch"
     } else {
         let +secs = Core.Patch.split_batch_secs(raw_in);
-        let +tmp = f"_batch_${branch}";
-        let +cp = Db.Refactor.batch_copy_tmp(db, tmp, branch);
-        let +res = if cp.starts_with("ERROR") { "error: DbWriteFailed" } else { Db.Store.batch_apply_loop(secs.len().wrap_add(1), db, tmp, secs, 0, msg, StrBuf::new()) };
-        let +ok = res.starts_with("ok\n");
-        let +changed = if ok && run_check {
-            Core.Sql.run(db, Core.Sql.from_as("defs", "t").select("COALESCE(GROUP_CONCAT(t.name, ','), '')").left_join("defs", "o", f"o.branch = ${Core.Query.sql_quote(branch)} AND o.name = t.name").where_eq("t.branch", tmp).where_col("t.hash", "!=", "COALESCE(o.hash, '')"))
-        } else {
-            ""
-        };
-        let _sw = if ok && dry == false { Db.Refactor.batch_commit_tmp(db, branch, tmp) } else { "OK" };
-        let +pc_err = if ok && run_check && changed != "" && changed != "OK" && changed.starts_with("ERROR") == false {
-            let +sl = Core.Scan.precheck_slice_src(db, if dry { tmp } else { branch }, f",${changed},");
-            if sl != "" { Db.Precheck.check_slice(db, if dry { tmp } else { branch }, sl) } else { "" }
-        } else {
-            ""
-        };
-        let _cl = Db.Refactor.batch_clean_tmp(db, tmp);
-        let +pc_fmt = Db.Diag.actionable(pc_err).replace("\n@@ERR@@\n", "\ncheck_warn: ");
-        let +warn_s = if pc_fmt != "" { f"check_warn: ${pc_fmt}\n" } else { "" };
-        if ok {
-            if dry { f"${warn_s}batch: dry-run ok, nothing written\n${res.slice(3, res.len())}" } else { f"${warn_s}batch: applied\n${res.slice(3, res.len())}" }
-        } else {
-            f"${res}\nbatch: nothing applied"
-        }
+        let +issue = Core.Batch.issue(Core.Batch.preamble(raw_in.len() +% 1, raw_in.split("\n"), 0), secs);
+        let +tmp = if issue == "" { Db.Batch.batch_tmp_name(db, branch) } else { "" };
+        if issue != "" {
+            f"${issue}\nbatch: nothing applied"
+        } else if tmp == "" || Db.Refactor.batch_copy_tmp(db, tmp, branch).starts_with("ERROR") {
+            "error: DbWriteFailed\nbatch: nothing applied"
+        } else { Db.Store.batch_run_tmp(db, branch, tmp, secs, msg, dry, run_check) }
     }
 }
 

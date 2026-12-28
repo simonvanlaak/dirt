@@ -1,19 +1,62 @@
 const Db.QueueRun.HOST_GATE: String = r#"set -eu
-a=$0.0
-b=$0.1
+me=${DIRT_SLOT_JOB:+job=$DIRT_SLOT_JOB db=${DIRT_SLOT_DB:-}}
+job=${DIRT_SLOT_JOB:-}
+db=${DIRT_SLOT_DB:-}
+exe=${DIRT_SLOT_EXE:-}
+retry=${DIRT_SLOT_RETRY:-}
+unset DIRT_SLOT_JOB DIRT_SLOT_DB DIRT_SLOT_EXE DIRT_SLOT_RETRY
+main=$0
+case "$0" in *-small-v1) main=${0%-small-v1}-v1 ;; esac
+own=$0
+# A job that ran out of memory is not small.
+[ -z "$retry" ] || own=$main
+a=$own.0
+b=$own.1
 for d in "$a" "$b"; do
     if ! [ -d "$d" ]; then mkdir -m 755 "$d" 2>/dev/null || [ -d "$d" ] || exit 3; fi
     [ ! -L "$d" ] || exit 3
 done
-if [ /proc/self/fd/8 -ef "$a" ] || [ /proc/self/fd/8 -ef "$b" ]; then
-    flock -n 8 || exit 3
-    exec "$@"
-fi
+# A small job may run inside either pair. A large one never runs inside a small slot.
+for d in "$a" "$b" "$main.0" "$main.1"; do
+    if [ /proc/self/fd/8 -ef "$d" ]; then
+        flock -n 8 || exit 3
+        exec "$@"
+    fi
+done
+holders() {
+    by=
+    lost=
+    for d in "$a" "$b"; do
+        pid=
+        who=
+        read -r pid who 2>/dev/null <"$d/holder" || :
+        # Only the process whose open slot carries the lock is the holder.
+        if [ -z "$who" ] || ! [ "/proc/$pid/fd/8" -ef "$d" ] || ! grep -q '^lock:.*FLOCK' "/proc/$pid/fdinfo/8" 2>/dev/null; then
+            who=unknown
+            lost=1
+        fi
+        by="${by:+$by and }$who"
+    done
+}
+said=
+late=0
 while :; do
     for d in "$a" "$b"; do
         exec 8<"$d"
-        if flock -n -E 75 8; then exec "$@"; else [ "$?" = 75 ] || exit 3; fi
+        if flock -n -E 75 8; then
+            { printf '%s %s\n' "$$" "${me:-unnamed (CI gate)}" >"$d/holder.new" && mv -f "$d/holder.new" "$d/holder"; } 2>/dev/null || :
+            exec "$@"
+        else [ "$?" = 75 ] || exit 3; fi
     done
+    holders
+    # A new holder publishes its name just after it takes the lock.
+    late=$((late + 1))
+    [ -n "$lost" ] || late=0
+    if [ "$by" != "$said" ] && { [ "$late" = 0 ] || [ "$late" -gt 5 ]; }; then
+        said=$by
+        note="slots=$own held by $by"
+        [ -n "$exe" ] && "$exe" merge "$db" --queue-worker "wait $job $note" 8<&- >/dev/null 2>&1 || echo "merge_waiting: $note"
+    fi
     sleep 0.2
 done"#;
 
@@ -22,6 +65,14 @@ fn Db.QueueRun.check_compose_invariants(+db: String) -> bool needs { Fs, Process
     let +vrc = if brc == 0 { Db.Policy.db_check_visibility(db, "main") } else { brc };
     let +trc = if vrc == 0 { Db.Topology.db_check_topology(db, "main") } else { vrc };
     trc == 0
+}
+
+fn Db.QueueRun.claim(+db: String, +id: String, +seen: String, spare_oom: bool) -> bool needs { Sqlite } {
+    let +newer = Core.Sql.from("merge_queue").select("1").where_eq("status", "queued").where_col("front", ">", seen);
+    let +take = Core.Sql.update("merge_queue").set("status", "verifying").where_int_eq("id", id).where_eq("status", "queued").where_not_exists(newer);
+    let +guarded = if spare_oom { take.where_not_exists(Core.Sql.from("meta").select("1").where_eq("key", "merge_queue_oom")) } else { take };
+    let +mine = Core.Sql.from("merge_queue").select("id").where_int_eq("id", id).where_col("changes()", "=", "1");
+    Core.Sql.run_tx(db, Core.Sql.tx().push(guarded).push(mine)) == id
 }
 
 fn Db.QueueRun.dispatch_merge_cli(+av: Vec<String>, +db: String, +target: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
@@ -36,11 +87,14 @@ fn Db.QueueRun.dispatch_merge_cli(+av: Vec<String>, +db: String, +target: String
         Db.Queue.run_worker(db, Core.Args.flag_value(av, "--queue-worker"))
     } else if Core.Args.has_flag(av, "--wait-job") {
         let +id = Core.Args.flag_value(av, "--wait-job");
+        let _moved = if Core.Args.has_flag(av, "--front") { Db.QueueRun.to_front(db, id) } else { false };
         Db.Queue.wait_job_loop(6000, Db.Runner.self_exe_path(), db, id, Core.Args.has_flag(av, "--sync-mirror"), if Env.get("DIRT_MERGE_PROGRESS") == "0" { 0 } else { Db.QueueRun.elapsed_ms() }, "", 0)
     } else if target == "--mirror-flush" || Core.Args.has_flag(av, "--mirror-flush") {
         Db.Queue.mirror_flush_loop(16, db)
     } else if target == "--queue" || Core.Args.has_flag(av, "--queue") {
-        Db.Queue.status_cli(db)
+        let +rc = Db.Queue.status_cli(db);
+        let _order = Db.QueueRun.print_order(db);
+        rc
     } else if Core.Args.has_flag(av, "--no-push") {
         let _e = Io.println("error: UnknownFlag (--no-push) | hint: dirt merge always queues mirror sync when a remote is configured");
         1
@@ -55,7 +109,7 @@ fn Db.QueueRun.dispatch_merge_cli(+av: Vec<String>, +db: String, +target: String
         let +mlocked = Env.get("DIRT_MERGE_LOCKED") == db.concat(".merge.lock");
         let +exe = if qworker || vlocked || mlocked { "" } else { Db.Runner.self_exe_path() };
         if qworker == false && vlocked == false && mlocked == false && exe != "" && Db.Runner.is_test_bin(exe) == false {
-            Db.Queue.enqueue_and_wait(exe, db, target, mode, keep, true, sync_m, Core.Args.has_flag(av, "--enqueue"))
+            Db.Queue.enqueue_and_wait(exe, db, target, mode, keep, true, sync_m, Core.Args.has_flag(av, "--enqueue"), Core.Args.has_flag(av, "--front"))
         } else if mode != "" {
             Db.Merge.merge_with_retries(2, db, target, true, keep, mode)
         } else {
@@ -68,6 +122,15 @@ fn Db.QueueRun.elapsed_ms() -> u64 needs { Fs, Process } {
     let +up = Core.Fs.read_or("/proc/uptime", "");
     if up == "" { Db.Stats.now_ms() } else {
         Core.Str.str_to_u64(up.split(" ").get_str(0).replace(".", "")).wrap_mul(10)
+    }
+}
+
+fn Db.QueueRun.ensure_front(+db: String) -> bool needs { Sqlite } {
+    // WHY: Older binaries create and fill this table without the column. Its default keeps their inserts valid.
+    if Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("front").limit(1)).starts_with("ERROR") {
+        Core.Sql.run(db, Core.Sql.Ddl.add_column("merge_queue", "front", "INTEGER", "NOT NULL DEFAULT 0")).starts_with("ERROR") == false
+    } else {
+        false
     }
 }
 
@@ -102,6 +165,11 @@ fn Db.QueueRun.finish_worker(+db: String, +id: String, rc: u64, +body: String) -
     if result.starts_with("ERROR") { 3 } else { rc }
 }
 
+fn Db.QueueRun.front_mark(+db: String) -> String needs { Sqlite } {
+    let _c = Db.QueueRun.ensure_front(db);
+    Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("COALESCE(MAX(front), 0)").where_eq("status", "queued"))
+}
+
 fn Db.QueueRun.leave_queue(+db: String, +job: String) -> bool needs { Sqlite, Io } {
     let +row = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("branch || '\t' || mode").where_int_eq("id", job).where_eq("status", "queued").limit(1));
     let +parts = row.split("\t");
@@ -116,6 +184,10 @@ fn Db.QueueRun.leave_queue(+db: String, +job: String) -> bool needs { Sqlite, Io
         let +save = Core.Sql.update("merge_queue").set("status", "failed").set_int("exit_code", "9").set("output", f"error: ${why}").where_int_eq("id", job).where_eq("status", "queued");
         Core.Sql.run(db, save).starts_with("ERROR") == false
     }
+}
+
+fn Db.QueueRun.look(+db: String, +job: String) -> String needs { Sqlite } {
+    Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("CASE WHEN status = 'verifying' AND output != '' THEN output ELSE status END").where_int_eq("id", job).limit(1))
 }
 
 fn Db.QueueRun.matches_source(+db: String, +job: String, +branch: String, +hash: String) -> bool needs { Sqlite } {
@@ -139,6 +211,13 @@ fn Db.QueueRun.mut_progress(+db: String, +job: String, done: u64, total: u64, ca
         Db.QueueRun.publish(db, job, f"mut ${done.to_string()}/${total.to_string()} cached=${cached.to_string()} ran=${ran.to_string()} skipped=${skip.to_string()} weak=${weak.to_string()} rss=${rss.to_string()}MB")
     }
 }
+
+fn Db.QueueRun.note_wait(+db: String, +text: String) -> u64 needs { Sqlite, Fs } {
+    let +job = text.split(" ").get_str(0);
+    let +saved = Db.QueueRun.publish(db, job, "waiting ".concat(text.strip_prefix(job.concat(" "))));
+    if saved.starts_with("ERROR") { 3 } else { 0 }
+}
+
 
 fn Db.QueueRun.post_commit_mirror(
     +db: String,
@@ -178,6 +257,20 @@ fn Db.QueueRun.post_commit_mirror(
     } else {
         Db.Vcs.db_write_mirror_local(db)
     }
+}
+
+fn Db.QueueRun.print_order(+db: String) -> bool needs { Sqlite, Io } {
+    let +rows = Db.QueueRun.run_rows(db);
+    let +order = for found = ""; row in rows.split("\n") {
+        let +ps = row.split("\t");
+        if ps.len() >= 3 && ps.get_str(2) == "queued" {
+            let +mark = if ps.len() > 3 { "(front)" } else { "" };
+            found.concat(" ").concat(ps.get_str(0)).concat(mark)
+        } else {
+            found
+        }
+    };
+    if order == "" { false } else { Io.println(f"run_order:${order}") }
 }
 
 fn Db.QueueRun.progress_line(+job: String, +snapshot: String, elapsed: u64, +previous: String, last: u64) -> String {
@@ -225,10 +318,34 @@ fn Db.QueueRun.reg_keys_disjoint(+db: String, +src_branch: String, +snap_br: Str
     rov == "" || rov == "OK"
 }
 
+fn Db.QueueRun.report(+db: String, +job: String, elapsed: u64, +previous: String, last: u64) -> (String, u64) needs { Sqlite, Process, Io } {
+    let +st = Db.QueueRun.look(db, job);
+    let +line = if st.starts_with("retry ") && previous != "retry" { f"merge_retry: job=${job} ${st.strip_prefix("retry ")}" } else if st.starts_with("waiting ") && previous != "waiting" { Db.QueueRun.wait_line(job, st.strip_prefix("waiting "), true) } else { Db.QueueRun.progress_line(job, st, elapsed, previous, last) };
+    if line == "" { (previous, last) } else {
+        let _show = Db.QueueRun.show(line);
+        (st.split(" ").get_str(0), elapsed)
+    }
+}
+
 fn Db.QueueRun.retry_mb(left: u64, rc: u64, +stage: String, mb: u64, room: u64) -> u64 {
     let twice = mb.sat_add(mb);
     let next = if twice < room { twice } else if room > mb { room } else { mb };
     if rc != 137 || left == 0 || stage == "commit" || stage == "mirror" || (left == 1 && room <= mb) { 0 } else { next }
+}
+
+
+fn Db.QueueRun.run_rows(+db: String) -> String needs { Sqlite } {
+    let _c = Db.QueueRun.ensure_front(db);
+    let +states = Core.Str.empty_strs().push("verifying").push("queued");
+    Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("id || '\t' || is_barrier || '\t' || status || CASE WHEN front > 0 AND status = 'queued' THEN '\tfront' ELSE '' END").where_in("status", states).order_by("status", "DESC").order_by("front * (status = 'queued')", "DESC").order_by("id", "ASC"))
+}
+
+fn Db.QueueRun.show(+line: String) -> bool needs { Process, Io } {
+    // WHY: Io holds piped output back until exit. A waiting client must see each line at once.
+    match Process.exec("printf %s\\n".split(" ").push(line), Core.Str.empty_strs(), false, "", 0, "", "") {
+        Ok(code) => if code == 0 { true } else { Io.println(line) },
+        Err(_e) => Io.println(line),
+    }
 }
 
 
@@ -254,26 +371,46 @@ fn Db.QueueRun.timed_step(+prev: String, +next: String, +saved: String) -> Strin
     if next == "" { report } else { f"${now.to_string()}\t${report}" }
 }
 
+fn Db.QueueRun.to_front(+db: String, +job: String) -> bool needs { Sqlite, Io } {
+    let _c = Db.QueueRun.ensure_front(db);
+    let _u = Core.Sql.run(db, Core.Sql.set_sub(Core.Sql.update("merge_queue"), "front", Core.Sql.from("merge_queue").select("COALESCE(MAX(front), 0) + 1")).where_int_eq("id", job).where_eq("status", "queued"));
+    let +moved = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("1").where_int_eq("id", job).where_eq("status", "queued").where_col("front", ">", "0").limit(1)) == "1";
+    let _p = Io.println(if moved { f"merge_front: job=${job} moved ahead of queued jobs" } else { f"merge_front: job=${job} is not queued, order unchanged" });
+    moved
+}
+
+fn Db.QueueRun.wait_line(job: String, note: String, fresh: bool) -> String {
+    if fresh { "merge_waiting: job=".concat(job).concat(" ").concat(note) } else { "" }
+}
+
+
 fn Db.QueueRun.warn_overlap(+db: String, +job: String) -> bool needs { Sqlite, Io } {
     let +mine = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("footprint").where_int_eq("id", job).limit(1));
-    let +active = Core.Str.empty_strs().push("queued").push("verifying");
-    let +ahead = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("id").where_in("status", active).where_col("id", "<", job).order_by("id", "ASC"));
-    for shown = false; id in ahead.split("\n") {
-        let +theirs = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("footprint").where_int_eq("id", id).limit(1));
-        let +other = f"\n${theirs}\n";
-        let +both = for found = Core.Str.empty_strs(); ln in mine.split("\n") {
-            if ln.starts_with("W:") && other.contains(f"\n${ln}\n") { found.push(ln.strip_prefix("W:")) } else { found }
-        };
-        if both.is_empty() { shown } else {
-            Io.println(f"merge_overlap: job=${job} and job=${id} ahead of it both change ${Core.Text.summarize_csv(both, 8)} | hint: expect MergeConflict if job ${id} lands. Rebase after it finishes")
+    let +ahead = Db.QueueRun.run_rows(db);
+    for shown = false; row in ahead.split("\n") {
+        let +id = row.split("\t").get_str(0);
+        if id == job {
+            break shown
+        } else {
+            let +theirs = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("footprint").where_int_eq("id", id).limit(1));
+            let +other = f"\n${theirs}\n";
+            let +both = for found = Core.Str.empty_strs(); ln in mine.split("\n") {
+                if ln.starts_with("W:") && other.contains(f"\n${ln}\n") { found.push(ln.strip_prefix("W:")) } else { found }
+            };
+            if both.is_empty() { shown } else {
+                Io.println(f"merge_overlap: job=${job} and job=${id} ahead of it both change ${Core.Text.summarize_csv(both, 8)} | hint: expect MergeConflict if job ${id} lands. Rebase after it finishes")
+            }
         }
     }
 }
 
-fn Db.QueueRun.watch_queued(+db: String, +job: String, rem: u64) -> bool needs { Sqlite, Io } {
-    // WHY: A queued job that can no longer merge must not wait for a lane to report it.
+fn Db.QueueRun.watch_queued(+db: String, +job: String, rem: u64) -> bool needs { Sqlite, Io, Arena } {
+    // WHY: A reset after a print would free collected output. A long wait still drops each look's source.
     let _warn = if rem == 6000 { Db.QueueRun.warn_overlap(db, job) } else { false };
-    if rem.wrap_rem(40) == 0 { Db.QueueRun.leave_queue(db, job) } else { false }
+    let mark = Arena.mark();
+    let +left = if rem.wrap_rem(40) == 0 { Db.QueueRun.leave_queue(db, job) } else { false };
+    let _drop = if left { false } else { Arena.reset(mark) };
+    left
 }
 
 fn Db.QueueRun.worker_job(+db: String) -> String needs { Env } {
@@ -288,6 +425,12 @@ law Db.QueueRun.retry_budget(left: u64, rc: u64, stage: String, mb: u64, room: u
         && (allowed == false || room <= mb || next == grown)
         && (allowed == false || room > mb || left == 1 || next == mb)
         && (left != 1 || room > mb || next == 0)
+}
+
+
+law Db.QueueRun.wait_line_spec(job: String, note: String, fresh: bool) -> {
+    let got = Db.QueueRun.wait_line(job, note, fresh);
+    (fresh || got == "") && (fresh == false || got == "merge_waiting: job=".concat(job).concat(" ").concat(note))
 }
 
 

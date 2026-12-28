@@ -106,6 +106,12 @@ fn Core.Patch.find_hunk_matches(+cur: Vec<String>, +old_ls: Vec<String>) -> (u64
     }
 }
 
+fn Core.Patch.hunk_state(state: u64, +ln: String) -> u64 {
+    if state == 3 {
+        if ln.trim() == "" { 3 } else { 4 }
+    } else if ln.starts_with("@@") { 1 } else if ln.starts_with("*** End Patch") { 3 } else if state != 0 && (ln.starts_with(" ") || ln.starts_with("-") || ln.starts_with("+") || ln.starts_with("\\")) { 1 } else if state == 1 && ln == "" { 2 } else if Core.Patch.is_header_line(ln) { 0 } else { 4 }
+}
+
 fn Core.Patch.is_batch_op_line(+ln: String) -> bool {
     if ln.starts_with("@@") && ln.len() > 2 {
         let +b = ln.byte_at(2);
@@ -113,6 +119,11 @@ fn Core.Patch.is_batch_op_line(+ln: String) -> bool {
     } else {
         false
     }
+}
+
+fn Core.Patch.is_header_line(+ln: String) -> bool {
+    ln.trim() == "" || ln.starts_with("diff ") || ln.starts_with("index ") || ln.starts_with("--- ") || ln.starts_with("+++ ")
+        || ln.starts_with("*** Begin Patch") || ln.starts_with("*** Update File:") || ln.starts_with("*** End of File")
 }
 
 fn Core.Patch.is_hunk_content_line(+ls: Vec<String>, idx: u64) -> bool {
@@ -295,6 +306,23 @@ fn Core.Patch.split_multi_loop(rem: u64, +ls: Vec<String>, i: u64, +cur_name: St
             Core.Patch.split_multi_loop(rem.sat_sub(1), ls, i.wrap_add(1), cur_name, nb, names, diffs)
         }
     }
+}
+
+fn Core.Patch.stray(+def_name: String, +raw: String) -> String {
+    let +ls = raw.replace("\r\n", "\n").split("\n");
+    Core.Patch.stray_from(ls.len(), def_name, ls, 0, 0)
+}
+
+fn Core.Patch.stray_from(rem: u64, +def_name: String, +ls: Vec<String>, i: u64, state: u64) -> String {
+    if rem == 0 || i >= ls.len() { "" } else {
+        let +ln = ls.get_str(i);
+        let +next = Core.Patch.hunk_state(state, ln);
+        if next == 4 { Core.Patch.stray_line(def_name, ln) } else { Core.Patch.stray_from(rem -| 1, def_name, ls, i +% 1, next) }
+    }
+}
+
+fn Core.Patch.stray_line(+def_name: String, +ln: String) -> String {
+    f"error: InvalidPatchFormat (${def_name}: unexpected line outside a hunk: ${ln.trim()}) | hint: start context lines with a space, removed lines with -, added lines with +"
 }
 
 fn Core.Patch.strip_header_path(+raw: String) -> String {

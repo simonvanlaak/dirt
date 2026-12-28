@@ -1,0 +1,14 @@
+fn Db.Batch.batch_rm(+db: String, +tmp: String, +name: String) -> String needs { Sqlite } {
+    let +found = Core.Sql.run(db, Core.Sql.from("defs").select("1").where_eq("branch", tmp).where_eq("name", name).limit(1));
+    if found.starts_with("ERROR") { "error: DbReadFailed" } else if found != "1" { f"error: DefNotFound (${name})" } else {
+        let +or_p = Core.Sql.pred().where_eq("def_name", name).where_eq("dep_name", name);
+        let +r = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.delete_from("defs").where_eq("branch", tmp).where_eq("name", name)).push(Core.Sql.delete_from("def_deps").where_eq("branch", tmp).where_or(or_p)));
+        if r.starts_with("ERROR") { "error: DbWriteFailed" } else { f"removed: ${name}" }
+    }
+}
+
+fn Db.Batch.batch_tmp_name(+db: String, +branch: String) -> String needs { Sqlite } {
+    let +token = Core.Sql.run(db, Core.Sql.from_sub(Core.Sql.from("branches").select("COUNT(*)")).select("lower(hex(randomblob(16)))"));
+    if token.len() == 32 { f"_batch_${branch}_${token}" } else { "" }
+}
+

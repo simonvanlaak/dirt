@@ -56,7 +56,8 @@ fn Db.Queue.drain_loop(rem: u64, +exe: String, +db: String) -> u64 needs { Fs, P
     if rem == 0 {
         0
     } else {
-        let +raw = Core.Sql.run(db, Core.Sql.from("merge_queue").select("id || '\t' || is_barrier").where_eq("status", "queued").order_by("id", "ASC"));
+        let +seen = Db.QueueRun.front_mark(db);
+        let +raw = Core.Sql.run(db, Core.Sql.from("merge_queue").select("id || '\t' || is_barrier").where_eq("status", "queued").order_by("front", "DESC").order_by("id", "ASC"));
         if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
             0
         } else {
@@ -66,10 +67,12 @@ fn Db.Queue.drain_loop(rem: u64, +exe: String, +db: String) -> u64 needs { Fs, P
             let +slots = if bars.get_u64(0) != 0 || Core.Str.str_to_u64(oom) != 0 { 1 } else { 2 };
             let +worker = Db.Queue.fresh_exe(exe, db);
             let +wave = Db.Queue.pick_wave_indices(fps, bars, 1);
+            let +head = if wave.len() == 0 { "" } else { ids.get_str(wave.get_u64(0)) };
             if wave.len() == 0 {
                 0
+            } else if Db.QueueRun.claim(db, head, seen, false) == false {
+                Db.Queue.drain_loop(rem.sat_sub(1), exe, db)
             } else {
-                let _mv = Db.Queue.mark_wave_verifying_loop(wave.len().wrap_add(1), db, ids, wave, 0);
                 let _run = if (slots > 1 || worker != exe) && exe != "" && Db.Runner.is_test_bin(exe) == false {
                     let +start = f"pids=; slots=${slots.to_string()}; ";
                     let +launch = Db.Queue.build_wave_cmd_loop(wave.len().wrap_add(1), exe, db, ids, wave, 0, start);
@@ -90,13 +93,13 @@ fn Db.Queue.drain_loop(rem: u64, +exe: String, +db: String) -> u64 needs { Fs, P
 }
 
 fn Db.Queue.enqueue(+db: String, +target: String, +mode: String, keep: bool, do_push: bool) -> u64 needs { Sqlite } {
-    Db.Queue.submit(db, target, mode, keep, do_push, Db.QueueBudget.parse_ask(""))
+    Db.Queue.submit(db, target, mode, keep, do_push, Db.QueueBudget.parse_ask(""), false)
 }
 
-fn Db.Queue.enqueue_and_wait(+exe: String, +db: String, +target: String, +mode: String, keep: bool, do_push: bool, sync_mirror: bool, detached: bool) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
+fn Db.Queue.enqueue_and_wait(+exe: String, +db: String, +target: String, +mode: String, keep: bool, do_push: bool, sync_mirror: bool, detached: bool, front: bool) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
     let +proposal = target.starts_with("p") && target.len() > 1 && Syntax.Ascii.is_digit(target.byte_at(1)) && Db.Store.branch_exists(db, target) == false;
     let +rc = if mode == "" && proposal == false { Db.Merge.preflight_conflicts(db, target) } else { 0 };
-    let +jid = if rc == 0 { Db.Queue.submit(db, target, mode, keep, do_push, Db.QueueBudget.read_ask()) } else { 0 };
+    let +jid = if rc == 0 { Db.Queue.submit(db, target, mode, keep, do_push, Db.QueueBudget.read_ask(), front) } else { 0 };
     let _note = if Env.get("DIRT_MERGE_CONCURRENCY") == "" { true } else { Io.println("note: DIRT_MERGE_CONCURRENCY is ignored. The queue sizes itself. Use --memory-mb and --jobs for this job.") };
     if rc != 0 { rc } else if jid == 0 {
         let _e = Io.println("error: MergeQueueEnqueueFailed");
@@ -114,7 +117,7 @@ fn Db.Queue.enqueue_and_wait(+exe: String, +db: String, +target: String, +mode: 
 
 fn Db.Queue.ensure_tables(+db: String) -> String needs { Sqlite } {
     let _r = Db.QueueBudget.ensure(db);
-    Core.Sql.run(
+    let _q = Core.Sql.run(
         db,
         Core.Sql.create_table("merge_queue")
             .col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT")
@@ -127,7 +130,9 @@ fn Db.Queue.ensure_tables(+db: String) -> String needs { Sqlite } {
             .col("footprint", "TEXT", "NOT NULL DEFAULT ''")
             .col("exit_code", "INTEGER", "NOT NULL DEFAULT 0")
             .col("output", "TEXT", "NOT NULL DEFAULT ''")
-    )
+    );
+    let _f = Db.QueueRun.ensure_front(db);
+    _q
 }
 
 fn Db.Queue.footprint_has_compiler_loop(rem: u64, +lines: Vec<String>, idx: u64) -> bool {
@@ -302,16 +307,6 @@ fn Db.Queue.mark_mirror_dirty(+db: String, +main_h: String, +cmsg: String, +old_
     if r.starts_with("ERROR") { 3 } else { 0 }
 }
 
-fn Db.Queue.mark_wave_verifying_loop(rem: u64, +db: String, +ids: Vec<String>, +wave: Vec<u64>, idx: u64) -> u64 needs { Sqlite } {
-    if rem == 0 || idx >= wave.len() {
-        0
-    } else {
-        let +id_s = ids.get_str(wave.get_u64(idx));
-        let _u = Core.Sql.run(db, Core.Sql.update("merge_queue").set_str_lit("status", "verifying").where_int_eq("id", id_s));
-        Db.Queue.mark_wave_verifying_loop(rem.sat_sub(1), db, ids, wave, idx.wrap_add(1))
-    }
-}
-
 fn Db.Queue.mirror_flush_loop(rem: u64, +db: String) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
     if rem == 0 {
         0
@@ -383,8 +378,8 @@ fn Db.Queue.pick_wave_indices_loop(
 
 fn Db.Queue.refill(+db: String, lanes: u64, room: u64) -> u64 needs { Fs, Sqlite, Io } {
     // WHY: The claim lock covers selection and marking only. Active footprints precede all waiting ones.
-    let +states = Core.Str.empty_strs().push("verifying").push("queued");
-    let +raw = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("id || '\t' || is_barrier || '\t' || status").where_in("status", states).order_by("status", "DESC").order_by("id", "ASC"));
+    let +seen = Db.QueueRun.front_mark(db);
+    let +raw = Db.QueueRun.run_rows(db);
     if raw == "" || raw == "OK" || raw.starts_with("ERROR") { 0 } else {
         let +rows = raw.split("\n");
         let +busy = for n = 0; row in rows { if row.ends_with("\tverifying") { n.wrap_add(1) } else { break n } };
@@ -394,11 +389,8 @@ fn Db.Queue.refill(+db: String, lanes: u64, room: u64) -> u64 needs { Fs, Sqlite
             if wave.len() <= busy || ids.len() != rows.len() { 0 } else {
                 let +id = ids.get_str(wave.get_u64(busy));
                 // WHY: A sibling can fail after selection. Check the handoff marker in the same transaction as the claim.
-                let +oom = Core.Sql.from("meta").select("1").where_eq("key", "merge_queue_oom");
-                let +take = Core.Sql.update("merge_queue").set("status", "verifying").where_int_eq("id", id).where_eq("status", "queued").where_not_exists(oom);
-                let +held = Core.Sql.from("merge_queue").select("id").where_int_eq("id", id).where_eq("status", "verifying");
-                let +rc = if Db.QueueBudget.admit(db, id, room) { Core.Sql.run_tx(db, Core.Sql.tx().push(take).push(held)) } else { "" };
-                let _emit = if rc == id { Io.println(id) } else { false };
+                let +won = if Db.QueueBudget.admit(db, id, room) { Db.QueueRun.claim(db, id, seen, true) } else { false };
+                let _emit = if won { Io.println(id) } else { false };
                 0
             }
         }
@@ -427,7 +419,7 @@ fn Db.Queue.run_wave_seq_loop(rem: u64, +db: String, +ids: Vec<String>, +wave: V
 
 fn Db.Queue.run_worker(+db: String, +job_id_s: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
     let +claim = job_id_s == "refill";
-    let +row = if claim { "" } else { Core.Sql.run(
+    let +row = if claim || job_id_s.starts_with("wait ") { "" } else { Core.Sql.run(
         db,
         Core.Sql.from("merge_queue")
             .select("branch || '\t' || mode || '\t' || keep || '\t' || do_push || '\t' || is_barrier")
@@ -435,7 +427,7 @@ fn Db.Queue.run_worker(+db: String, +job_id_s: String) -> u64 needs { Fs, Proces
             .limit(1)
     ) };
     let +ps = row.split("\t");
-    if claim { Db.Queue.refill(db, Db.Queue.lanes(), Db.QueueHost.free_mb()) } else if ps.len() < 5 {
+    if job_id_s.starts_with("wait ") { Db.QueueRun.note_wait(db, job_id_s.strip_prefix("wait ")) } else if claim { Db.Queue.refill(db, Db.Queue.lanes(), Db.QueueHost.free_mb()) } else if ps.len() < 5 {
         1
     } else {
         let +br = ps.get_str(0);
@@ -448,9 +440,11 @@ fn Db.Queue.run_worker(+db: String, +job_id_s: String) -> u64 needs { Fs, Proces
         if Db.Store.branch_exists(db, resolved) && Db.QueueRun.matches_source(db, job_id_s, resolved, Db.Identity.source(db, resolved)) == false {
             Db.QueueRun.finish_worker(db, job_id_s, 9, "error: MergeSourceChanged (branch changed after submission)")
         } else if exe != "" && Db.Runner.is_test_bin(exe) == false {
+            let +small = Db.QueueBudget.small(db, job_id_s, resolved, bar);
             // WHY: Nested fixture queues inherit the lock to avoid deadlock when both slots are busy.
             let +av0 = Core.Str.empty_strs()
-                .push("sh").push("-c").push(Db.QueueRun.HOST_GATE).push("/tmp/dirt-merge-v1")
+                .push(f"DIRT_SLOT_JOB=${job_id_s}").push(f"DIRT_SLOT_DB=${db}").push(f"DIRT_SLOT_EXE=${exe}")
+                .push("sh").push("-c").push(Db.QueueRun.HOST_GATE).push(Db.QueueHost.slots(small))
                 .push("env")
                 .push("-u").push("DIRT_HOST_TESTS")
                 .push(f"DIRT_QUEUE_WORKER=${db}")
@@ -459,7 +453,7 @@ fn Db.Queue.run_worker(+db: String, +job_id_s: String) -> u64 needs { Fs, Proces
                 .push(exe).push("merge").push(db).push(br);
             let +av1 = if keep { av0.push("--keep") } else { av0 };
             let +av2 = if mode == "ours" { av1.push("--ours") } else if mode == "theirs" { av1.push("--theirs") } else { av1 };
-            Db.QueueBudget.run_job(2, db, job_id_s, av2, Db.QueueBudget.plan(db, job_id_s, bar), "")
+            Db.QueueBudget.run_job(2, db, job_id_s, av2, Db.QueueBudget.plan(db, job_id_s, bar, small), "")
         } else {
             let +rc = if mode != "" {
                 Db.Merge.merge_with_retries(2, db, br, do_push, keep, mode)
@@ -507,7 +501,7 @@ fn Db.Queue.status_cli(+db: String) -> u64 needs { Fs, Sqlite, Io } {
     0
 }
 
-fn Db.Queue.submit(+db: String, +target: String, +mode: String, keep: bool, do_push: bool, +ask: Db.QueueBudget.Ask) -> u64 needs { Sqlite } {
+fn Db.Queue.submit(+db: String, +target: String, +mode: String, keep: bool, do_push: bool, +ask: Db.QueueBudget.Ask, front: bool) -> u64 needs { Sqlite } {
     let _t = Db.Queue.ensure_tables(db);
     let +rbr = Db.Queue.resolve_branch_name(db, target);
     let +source = Db.Identity.source(db, rbr);
@@ -516,7 +510,7 @@ fn Db.Queue.submit(+db: String, +target: String, +mode: String, keep: bool, do_p
     let +bar = if mode != "" || fp == "" || compiler && (fp.contains("@reg:") || Db.Incremental.evidence_only(db, rbr) == false) { "1" } else { "0" };
     let +ks = if keep { "1" } else { "0" };
     let +ps = if do_push { "1" } else { "0" };
-    let +ins = Core.Sql.insert_into("merge_queue")
+    let +row = Core.Sql.insert_into("merge_queue")
             .set("branch", target)
             .set("mode", mode)
             .set_int("keep", ks)
@@ -524,38 +518,46 @@ fn Db.Queue.submit(+db: String, +target: String, +mode: String, keep: bool, do_p
             .set_str_lit("status", "queued")
             .set_int("is_barrier", bar)
             .set("footprint", fp.concat("\n@branch:").concat(rbr).concat("\n@source:").concat(source));
+    let +ins = if front { Core.Sql.set_sub(row, "front", Core.Sql.from("merge_queue").select("COALESCE(MAX(front), 0) + 1")) } else { row };
+    let +active = Core.Str.empty_strs().push("queued").push("verifying");
+    let +live = Core.Sql.from("merge_queue").select("id").where_in("status", active);
+    let +stale = Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from("merge_resources").where_col("job", "<", "last_insert_rowid() - 256"), "AND", "job", live);
     let +need = Core.Sql.insert_or_replace("merge_resources").set_lit("job", "last_insert_rowid()").set_int("barrier", bar)
         .set_int("want", ask.want.to_string()).set_int("cap", ask.cap.to_string()).set_int("tests", ask.tests.to_string());
-    let +jid = if source.is_empty() { "" } else { Core.Sql.run_tx(db, Core.Sql.tx().push(ins).push(need).push(Core.Sql.delete_from("merge_resources").where_col("job", "<", "last_insert_rowid() - 256")).push(Core.Sql.from("merge_queue").select("id").where_col("id", "=", "last_insert_rowid()"))) };
+    let +jid = if source.is_empty() { "" } else { Core.Sql.run_tx(db, Core.Sql.tx().push(ins).push(need).push(stale).push(Core.Sql.from("merge_queue").select("id").where_col("id", "=", "last_insert_rowid()"))) };
     Core.Str.str_to_u64(jid)
 }
 
 fn Db.Queue.wait_job_loop(rem: u64, +exe: String, +db: String, +job_id_s: String, sync_mirror: bool, start: u64, +previous: String, last: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
-    let +st = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("CASE WHEN status = 'verifying' AND output != '' THEN output ELSE status END").where_int_eq("id", job_id_s).limit(1));
-    let +unavailable = st.is_empty() || st == "OK" || st.starts_with("ERROR");
-    if st == "done" || st == "failed" {
-        Db.QueueRun.finish_wait(db, job_id_s, sync_mirror)
-    } else if unavailable {
-        let _e = Io.println(f"error: MergeJobUnavailable (${job_id_s})");
-        3
-    } else if rem == 0 {
-        let _e = Io.println(f"error: MergeQueueTimeout (job ${job_id_s}) | resume: dirt merge --wait-job ${job_id_s}");
-        9
-    } else {
-        let _early = Db.QueueRun.watch_queued(db, job_id_s, rem);
-        let +now = if start == 0 { 0 } else { Db.QueueRun.elapsed_ms() };
-        let +elapsed = now.sat_sub(start).wrap_div(1000);
-        let +line = if st.starts_with("retry ") && previous != "retry" { f"merge_retry: job=${job_id_s} ${st.strip_prefix("retry ")}" } else { Db.QueueRun.progress_line(job_id_s, st, elapsed, previous, last) };
-        let _show = if line != "" { Io.println(line) } else { true };
-        let +next_stage = if line != "" { st.split(" ").get_str(0) } else { previous };
-        let +next_s = if line != "" { elapsed } else { last };
+    let _early = if rem == 0 { false } else { Db.QueueRun.watch_queued(db, job_id_s, rem) };
+    let mark = Arena.mark();
+    let +st = Db.QueueRun.look(db, job_id_s);
+    let +state = if st == "done" || st == "failed" { 1 } else if st.is_empty() || st == "OK" || st.starts_with("ERROR") { 2 } else if rem == 0 { 3 } else { 0 };
+    let +now = if start == 0 { 0 } else { Db.QueueRun.elapsed_ms() };
+    let +elapsed = now.sat_sub(start).wrap_div(1000);
+    let +news = state == 0 && (st.starts_with("retry ") && previous != "retry" || st.starts_with("waiting ") && previous != "waiting" || Db.QueueRun.progress_line(job_id_s, st, elapsed, previous, last) != "");
+    let _wait = if state != 0 { "" } else {
         let +res = if rem.wrap_rem(8) == 0 { Db.Queue.kick(exe, db, sync_mirror, false) } else { "200\n" };
-        let _sl = if res.starts_with("200\n") || res.starts_with("201\n") {
+        if res.starts_with("200\n") || res.starts_with("201\n") {
             Core.Proc.run_out("sleep", "0.25", "", "", "", "")
         } else {
             "0\n"
-        };
+        }
+    };
+    let _drop = Arena.reset(mark);
+    if state == 1 {
+        Db.QueueRun.finish_wait(db, job_id_s, sync_mirror)
+    } else if state == 2 {
+        let _e = Io.println(f"error: MergeJobUnavailable (${job_id_s})");
+        3
+    } else if state == 3 || rem == 0 {
+        let _e = Io.println(f"error: MergeQueueTimeout (job ${job_id_s}) | resume: dirt merge --wait-job ${job_id_s}");
+        9
+    } else if news {
+        let (next_stage, next_s) = Db.QueueRun.report(db, job_id_s, elapsed, previous, last);
         Db.Queue.wait_job_loop(rem.sat_sub(1), exe, db, job_id_s, sync_mirror, start, next_stage, next_s)
+    } else {
+        Db.Queue.wait_job_loop(rem.sat_sub(1), exe, db, job_id_s, sync_mirror, start, previous, last)
     }
 }
 

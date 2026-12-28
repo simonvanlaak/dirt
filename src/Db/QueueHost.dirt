@@ -70,9 +70,14 @@ fn Db.QueueHost.idle_cpus() -> u64 needs { Fs } {
     Db.QueueHost.cgroup_cpus(dirs, Db.QueueHost.cpu_count("/proc/self/status")).sat_sub(load)
 }
 
+fn Db.QueueHost.is_small(defs: u64, mb: u64, tests: u64) -> bool {
+    defs > 0 && defs <= 1000 && mb <= 2048 && tests <= 4
+}
+
+
 fn Db.QueueHost.quiet() -> bool needs { Process } {
-    let +probe = r#"for n in 0 1; do [ ! -d "$0.$n" ] || flock -n "$0.$n" true || exit 1; done"#;
-    Core.Proc.run_out("sh", "-c", probe, "/tmp/dirt-merge-v1", "", "").starts_with("0\n")
+    let +probe = r#"for d in "$0.0" "$0.1" "$1.0" "$1.1"; do [ ! -d "$d" ] || flock -n "$d" true || exit 1; done"#;
+    Core.Proc.run_out("sh", "-c", probe, Db.QueueHost.slots(false), Db.QueueHost.slots(true), "").starts_with("0\n")
 }
 
 fn Db.QueueHost.share(cpus: u64, load: u64) -> u64 {
@@ -80,6 +85,11 @@ fn Db.QueueHost.share(cpus: u64, load: u64) -> u64 {
     let half = cpus.wrap_div(2);
     let idle = cpus.sat_sub(load);
     if idle > half { idle } else { half }
+}
+
+fn Db.QueueHost.slots(small: bool) -> String {
+    // WHY: Every project on the host shares these folders. A caller that could choose its own would escape the limit.
+    if small { "/tmp/dirt-merge-small-v1" } else { "/tmp/dirt-merge-v1" }
 }
 
 fn Db.QueueHost.test_cpus() -> u64 needs { Fs } {
@@ -98,11 +108,23 @@ law Db.QueueHost.headroom_spec(ceiling: u64, used: u64, reclaimable: u64) -> {
     got <= ceiling && (used <= reclaimable || got == ceiling.sat_sub(used.sat_sub(reclaimable))) && (used > reclaimable || got == ceiling)
 }
 
+law Db.QueueHost.is_small_spec(defs: u64, mb: u64, tests: u64) -> {
+    let got = Db.QueueHost.is_small(defs, mb, tests);
+    (got == false || (defs >= 1 && defs < 1001 && mb < 2049 && tests < 5))
+        && (got || defs == 0 || defs > 1000 || mb > 2048 || tests > 4)
+}
+
+
 law Db.QueueHost.share_spec(cpus: u64, load: u64) -> {
     let got = Db.QueueHost.share(cpus, load);
     let half = cpus.wrap_div(2);
     let idle = cpus.sat_sub(load);
     got >= half && got >= idle && (got == half || got == idle)
+}
+
+law Db.QueueHost.slots_spec(small: bool) -> {
+    let got = Db.QueueHost.slots(small);
+    (small == false || got == "/tmp/dirt-merge-small-v1") && (small || got == "/tmp/dirt-merge-v1")
 }
 
 law Db.QueueHost.work_file_spec(db: String, id: String) -> {

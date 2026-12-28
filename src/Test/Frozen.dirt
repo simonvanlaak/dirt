@@ -1,0 +1,74 @@
+fn Test.Frozen.gate(+db: String, +st: String) -> String needs { Sqlite } {
+    let (law, test) = Db.LawReq.check_gates(db, st);
+    f"law=${law} test=${test}"
+}
+
+fn Test.Frozen.seed(+job: String) -> String needs { Process, Fs, Sqlite, Io, Env } {
+    let +seed = job.concat("/dirt.db");
+    let _ = Db.Store.db_tee_src_core(seed, "seed", "Cf.op_env_get", "fn Cf.op_env_get() -> String { \"CfEnv.get\" }", "frozen");
+    let _ = Db.Store.db_tee_src_core(seed, "seed", "Cf.jstr", "fn Cf.jstr(+s: String) -> String {\n    \"\\\"\".concat(s.json_escape()).concat(\"\\\"\")\n}", "frozen");
+    let _ = Db.Store.db_tee_src_core(seed, "seed", "Cf.response_json", "fn Cf.response_json(status: u64, +headers_json: String, +body: String) -> String {\n    let +h = if headers_json == \"\" { \"{}\" } else { headers_json };\n    f\"{\\\"status\\\":${status},\\\"headers\\\":${h},\\\"body\\\":\".concat(Cf.jstr(body)).concat(\"}\")\n}", "frozen");
+    let _ = Db.Store.db_tee_src_core(seed, "seed", "Test.Bags.selftest_response_json", "host_test Test.Bags.selftest_response_json() {\n    let +empty = Cf.response_json(204, \"\", \"\");\n    let +custom = Cf.response_json(201, \"{\\\"x\\\":\\\"y\\\"}\", \"saved\");\n    if empty == \"{\\\"status\\\":204,\\\"headers\\\":{},\\\"body\\\":\\\"\\\"}\"\n        && custom == \"{\\\"status\\\":201,\\\"headers\\\":{\\\"x\\\":\\\"y\\\"},\\\"body\\\":\\\"saved\\\"}\" { 0 } else { 1 }\n}", "frozen");
+    let _tag = Db.Store.db_tee_src_core(seed, "seed", "tag", "fn tag(n: u64) -> u64 { if n == 7 { 1 } else { 2 } }", "covered");
+    let _law = Db.Store.db_tee_src_core(seed, "seed", "tags", "law tags(n: u64) -> { tag(n) <= 2 && (n +| 0) == n }", "weak");
+    for _done = ""; nm in "Infra.execute,Yaml.load,Json.items,Cf.Host.template,Bench.run,Ui.badge".split(",") {
+        Db.Store.db_tee_src_core(seed, "seed", nm, f"fn ${nm}() -> String needs { Env } { Env.get(\"HOME\") }", "marker")
+    };
+    for _done = ""; nm in "Test.Bags.selftest_infra_retry,Test.Bags.selftest_infra_review,Test.Cf.multiple,Test.Cf.resources".split(",") {
+        Db.Store.db_tee_src_core(seed, "seed", nm, f"host_test ${nm}() { provide { RealEnv } { if Env.get(\"HOME\") == Cf.response_json(204, \"\", \"\") { 1 } else { 0 } } }", "marker")
+    };
+    let +dir = job.concat("/copy/src/");
+    let _mk = Core.Proc.run_out("mkdir", "-p", dir, "", "", "");
+    let _ex = Db.Vcs.db_export_dir(seed, "seed", dir);
+    let +db = job.concat("/copy/dirt.db");
+    let _hy = Db.Repo.hydrate_main_from_src(db, job.concat("/copy/"), true);
+    db
+}
+
+host_test Test.Frozen.bags_baseline() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = Test.Frozen.seed(job);
+            let _a = Db.Vcs.db_branch_create(db, "same");
+            let +law = Test.Frozen.gate(db, "same");
+            let +idle = Db.ExampleProof.mutation_targets(db, "same");
+            let _b = Db.Vcs.db_branch_create(db, "dep");
+            let _dep = Db.Store.db_tee_src_core(db, "dep", "Cf.jstr", "fn Cf.jstr(+s: String) -> String { s.concat(\"x\") }", "changed callee");
+            let +law2 = Test.Frozen.gate(db, "dep");
+            let +kept = Db.BagScope.unchanged(db, "dep", "fn");
+            let +hosts = Db.BagScope.unchanged(db, "dep", "host_test");
+            let _c = Db.Vcs.db_branch_create(db, "extra");
+            let _new = Db.Store.db_tee_src_core(db, "extra", "extra", "fn extra(n: u64) -> u64 { n +| 1 }", "uncovered");
+            let +law3 = Test.Frozen.gate(db, "extra");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(law == "law= test=" && idle.trim() == "", f"${law} idle=${idle}") +%
+            assert(law2.contains("Cf.response_json") && law2.contains("Cf.jstr") && kept == "\nCf.op_env_get\n" && hosts == "", f"law=${law2} kept=${kept} hosts=${hosts}") +%
+            assert(law3 == "law=extra test=", law3)
+        }
+    }
+}
+
+host_test Test.Frozen.bags_mutation() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = Test.Frozen.seed(job);
+            let _a = Db.Vcs.db_branch_create(db, "first");
+            let _law = Db.Store.db_tee_src_core(db, "first", "reply", "law reply(n: u64) -> { Cf.response_json(n, \"\", \"\").len() > 0 }", "first weak law");
+            let +first = Db.ExampleProof.mutation_targets(db, "first");
+            let _b = Db.Vcs.db_branch_create(db, "moved");
+            let _law2 = Db.Store.db_tee_src_core(db, "moved", "tags", "law tags(n: u64) -> { Cf.op_env_get().len() > 0 && (n +| 0) == n }", "redirected law");
+            let +moved = Db.ExampleProof.mutation_targets(db, "moved");
+            let _c = Db.Vcs.db_branch_create(db, "gone");
+            let _drop = Core.Sql.run(db, Core.Sql.delete_from("defs").where_eq("branch", "main").where_eq("name", "Bench.run"));
+            let +other = Db.BagScope.unchanged(db, "gone", "fn").concat(Db.LawReq.host_baseline(db, "gone")).concat(Db.BagScope.touched(db, "gone"));
+            let +full = Db.ExampleProof.mutation_targets(db, "gone");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(first.contains("Cf.response_json") && first.contains("Cf.jstr") && first.contains("tag") == false, f"first=${first}") +%
+            assert(moved.contains("Cf.op_env_get"), f"moved=${moved}") +%
+            assert(other == "" && full == "tag", f"other=${other} full=${full}")
+        }
+    }
+}
+

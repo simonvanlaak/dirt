@@ -36,7 +36,7 @@ fn Db.Mut.check_fn_scoped(+db: String, +st: String, +fname: String, +prover: Str
                     } else {
                         let +pre = padded.slice(1, pos.wrap_add(1));
                         let +post = padded.slice(pos.wrap_add(1).wrap_add(fn_src.len()), padded.len());
-                        let (killed, stopped) = Db.Mut.run_fn_mutants_loop(total.wrap_add(1), 0, mut_fns, pre, post, exe, slice_src, fname);
+                        let (killed, stopped) = Db.MutPool.run(mut_fns, pre, post, exe, slice_src, fname);
                         let +missing = Db.Mut.unaccounted(total, killed);
                         if stopped { (1, false, true, true) } else if missing == 0 {
                             let _c1 = Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", "$shared").set("law_name", ckey).set("hash", fmh).set("status", "pass"));
@@ -393,11 +393,10 @@ fn Db.Mut.run_mutations_loop(rem: u64, idx: u64, +muts: Vec<String>, killed: u64
 fn Db.Mut.run_one_mutant(+pre: String, +mut_fn: String, +post: String, +exe: String) -> u64 needs { Fs, Process, Sqlite, Arena } {
     let +ms = pre.concat(mut_fn).concat(post);
     if exe != "" && Db.Runner.is_test_bin(exe) == false {
-        let +mh = Core.Hash.content_hash(ms).slice(0, 16);
-        let +tmp_in = f"/tmp/dt_mut_${mh}.dirt";
-        let _w = Core.Fs.write_ok(tmp_in, ms);
-        let +out = Core.Proc.run_out("env", "DIRT_HOST_TESTS=", exe, "check", "--mut", tmp_in);
-        let _r1 = Core.Fs.rm_quiet(tmp_in);
+        let +made = Core.Proc.run_out("mktemp", "/tmp/dt_mut_XXXXXX", "", "", "", "");
+        let +tmp_in = if made.starts_with("0\n/tmp/dt_mut_") { Core.Text.first_out_line(made) } else { "" };
+        let +out = if tmp_in != "" && Db.MutPool.write_exact(tmp_in, ms) { Core.Proc.run_out("env", "DIRT_HOST_TESTS=", exe, "check", "--mut", tmp_in) } else { "" };
+        let _r1 = tmp_in != "" && Core.Fs.rm_quiet(tmp_in);
         if out.starts_with("0\n") {
             0
         } else if out.starts_with("6\n") || out.starts_with("5\n") {

@@ -3,7 +3,11 @@ fn Smt.Str.ends_with(+s: String, +suf: String) -> bool {
 }
 
 fn Smt.Str.is_lit(+s: String) -> bool {
-    s.len() >= 2 && s.starts_with("\"") && Smt.Str.ends_with(s, "\"")
+ if s.len() < 2 || !s.starts_with("\"") || !s.ends_with("\"") { false }
+ else {
+  let t = s.slice(1, s.len() -| 1).replace("\\\\", "");
+  !t.ends_with("\\") && !t.replace("\\\"", "").contains("\"")
+ }
 }
 
 fn Smt.Str.norm_binop(fuel: u64, +op: String, +a: String, +b: String) -> String {
@@ -146,35 +150,39 @@ fn Smt.Str.norm_suffix(a: String, b: String) -> String {
 }
 
 fn Smt.Str.norm_ternary(+op: String, +a: String, +b: String, +c: String) -> String {
-    if op == "str.slice" {
-        if Smt.Str.is_lit(a) && Syntax.Ascii.is_uint_str(b) && Syntax.Ascii.is_uint_str(c) {
-            Smt.Str.quote(Smt.Str.unquote(a).slice(Core.Str.str_to_u64(b), Core.Str.str_to_u64(c)))
-        } else if b == c {
-            "\"\""
-        } else {
-            f"(str.slice ${a} ${b} ${c})"
-        }
-    } else if op == "str.replace" {
-        if b == "\"\"" || b == c {
-            a
-        } else if Smt.Str.is_lit(a) && Smt.Str.is_lit(b) && Smt.Str.is_lit(c) {
-            Smt.Str.quote(Smt.Str.unquote(a).replace(Smt.Str.unquote(b), Smt.Str.unquote(c)))
-        } else {
-            f"(str.replace ${a} ${b} ${c})"
-        }
-    } else {
-        f"(${op} ${a} ${b} ${c})"
-    }
+ if op == "str.slice" {
+  if b == c {
+   "\"\""
+  } else if Smt.Str.is_lit(a) && Smt.Exact.word(b) && Smt.Exact.word(c) {
+   Core.Fmt.dirt_quote(Smt.Str.unquote(a).slice(Core.Str.str_to_u64(b), Core.Str.str_to_u64(c)))
+  } else {
+   f"(str.slice ${a} ${b} ${c})"
+  }
+ } else if op == "str.replace" {
+  if b == "\"\"" || b == c {
+   a
+  } else if Smt.Str.is_lit(a) && Smt.Str.is_lit(b) && Smt.Str.is_lit(c) {
+   Core.Fmt.dirt_quote(Smt.Str.unquote(a).replace(Smt.Str.unquote(b), Smt.Str.unquote(c)))
+  } else {
+   f"(str.replace ${a} ${b} ${c})"
+  }
+ } else {
+  f"(${op} ${a} ${b} ${c})"
+ }
 }
 
 fn Smt.Str.norm_unary(+op: String, +sub: String) -> String {
-    if op == "str.trim" {
-        if Smt.Str.is_lit(sub) { Smt.Str.quote(Smt.Str.unquote(sub).trim()) } else { f"(str.trim ${sub})" }
-    } else if op == "int.to_str" {
-        if Smt.Eval.is_int_str(sub) { f"\"${sub}\"" } else { f"(int.to_str ${sub})" }
-    } else {
-        f"(${op} ${sub})"
-    }
+ if op == "str.trim" {
+  if Smt.Str.is_lit(sub) { Core.Fmt.dirt_quote(Smt.Str.unquote(sub).trim()) } else { f"(str.trim ${sub})" }
+ } else if op == "int.to_str" {
+  let mag = Smt.Exact.magnitude(sub);
+  if sub == "0" { "\"0\"" }
+  else if Syntax.Ascii.is_uint_str(mag) && !mag.starts_with("0") {
+   if mag == sub { f"\"${sub}\"" } else { f"\"-${mag}\"" }
+  } else { f"(int.to_str ${sub})" }
+ } else {
+  f"(${op} ${sub})"
+ }
 }
 
 fn Smt.Str.quote(+s: String) -> String {

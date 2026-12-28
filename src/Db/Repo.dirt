@@ -210,6 +210,8 @@ fn Db.Repo.ensure_repo_db_synced(+db: String) -> u64 needs { Fs, Process, Sqlite
                 if saved_head != "" && cur_head != "" && saved_head != cur_head {
                     if Db.Workspace.refresh_blocked(db) {
                         0
+                    } else if Db.Repo.src_unchanged(root, saved_head, cur_head) {
+                        if Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "git_head").set("value", cur_head)).starts_with("ERROR") { 3 } else { 0 }
                     } else {
                         let (rc, _m) = Db.Repo.hydrate_main_core(db, root);
                         rc
@@ -369,7 +371,10 @@ fn Db.Repo.hydrate_prune_loop(rem: u64, +db: String, +old_rows: Vec<String>, idx
                 .push(Core.Sql.delete_from("def_deps").where_eq("branch", "main").where_or(or_p))
                 .push(Core.Sql.delete_from("def_attrs").where_eq("branch", "main").where_eq("def_name", nm))
                 .push(Core.Sql.delete_from("def_iface").where_eq("branch", "main").where_eq("name", nm));
+            // WHY: Expanding a bundle moves its users to new names while their own source and hash stay the same.
+            let +users = Core.Sql.run_ro(db, Core.Sql.from("def_deps").select("def_name").where_eq("branch", "main").where_eq("dep_name", nm)).split("\n");
             let _d = Core.Sql.run(db, tx);
+            let _rx = Db.Store.reindex_rows_loop(users.len().wrap_add(1), db, "main", users, 0, new_set, 0);
             Db.Repo.hydrate_prune_loop(rem.sat_sub(1), db, old_rows, idx.wrap_add(1), new_set, removed.wrap_add(1))
         } else {
             Db.Repo.hydrate_prune_loop(rem.sat_sub(1), db, old_rows, idx.wrap_add(1), new_set, removed)
@@ -532,6 +537,12 @@ fn Db.Repo.semantic_count_loop(rem: u64, +db: String, +br1: String, +br2: String
             Db.Repo.semantic_count_loop(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1))
         }
     }
+}
+
+fn Db.Repo.src_unchanged(+repo_root: String, +before: String, +after: String) -> bool needs { Process } {
+    // WHY: The mirror flattens package bundles, so importing it again without a source change loses them.
+    let +trees = Core.Proc.run_out("git", "-C", repo_root, "rev-parse", f"${before}:src", f"${after}:src").trim().split("\n");
+    trees.len() == 3 && trees.get_str(0) == "0" && trees.get_str(1) == trees.get_str(2)
 }
 
 fn Db.Repo.toml_get(+content: String, +key: String) -> String {

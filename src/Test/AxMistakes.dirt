@@ -1,0 +1,17 @@
+host_test Test.AxMistakes.outcomes() {
+    provide { RealFs, RealProcess } {
+        let +dir = Cli.AxBench.temp();
+        let +bin = dir.concat("/fixture");
+        let +body = "#!/bin/sh\n[ \"$1\" = bad ] && { echo 'error: Bad (x)'; echo 'hint: fix'; exit 1; }\nshift 2\ncase \"$1\" in\n  tee) read -r line; echo \"$line\" > kept; [ \"$line\" != reject ] || { echo 'error: Tee (x)' >&2; exit 5; } ;;\n  check) read -r line < kept; [ \"$line\" = accept ] || { echo \"error[$line]: no\"; echo 'help: fix'; exit 5; } ;;\n  reset) [ \"$2\" = --changed ] || exit 1; ! grep -q Stuck kept || exit 3 ;;\nesac\n";
+        let +ready = dir != "" && Core.Fs.write_ok(bin,body) && Core.Proc.run_out("/bin/chmod","700",bin,"","","").starts_with("0\n");
+        let +rows = "good\tcheck\tE\tfix\tE\n;accept\tcheck\tE\tfix\taccept\n;code\tcheck\tE\tfix\tF\n;hint\tcheck\tE\tother\tE\n;tee\tcheck\tTee\t\treject\n;stuck\tcheck\tStuck\tfix\tStuck\n;cli\tbad\tBad\tfix\t".split(";");
+        let +report = Cli.AxMistakes.replay(bin,dir,rows).1;
+        let +passed = Cli.AxMistakes.replay(bin,dir,"good\tcheck\tE\tfix\tE\n".split(";"));
+        let +removed = Cli.AxBench.cleanup(dir);
+        assert(ready && removed,"stage the fixture compiler")
+            .wrap_add(assert(report.contains("\"score\":3,\"total\":7,\"failed\":[\"accept\",\"code\",\"hint\",\"stuck\"]"),f"list every failed case by name ${report}"))
+            .wrap_add(assert(report.contains("\"reason\":\"silently accepted\"") && report.contains("\"want\":\"E: other\"") && report.contains("error: ResetFailed"),"explain why a case failed"))
+            .wrap_add(assert(passed.0 && passed.1 == "\"mistakes\":{\"score\":1,\"total\":1,\"failed\":[],\"cases\":{\"good\":{\"ok\":true}}}",f"full score ${passed.1}"))
+    }
+}
+

@@ -1,3 +1,21 @@
+host_test Cli.ScriptTests.selftest_abort_without_text() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-abort-XXXXXX", "", "", ""));
+        let +db = dir.concat("/test.db");
+        let _i = Db.Repo.db_init_quiet(db);
+        let _b = Db.Vcs.db_branch_create(db, "dev");
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +dirt = if b0 != "" { b0 } else { Db.Runner.self_exe_path() };
+        let +empty = Core.Proc.run_out(dirt, "script", db, "dev", "-e", "Dirt.abort(\"\")");
+        let +blank = Core.Proc.run_out(dirt, "script", db, "dev", "-e", "let _p = Io.println(\"step\"); Dirt.abort(\" \")");
+        let +named = Core.Proc.run_out(dirt, "script", db, "dev", "-e", "Dirt.abort(\"stop\")");
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(empty.starts_with("6\nerror: ScriptAborted (no reason given)"), f"empty reason: ${empty}")
+            .wrap_add(assert(blank.starts_with("6\nstep\nerror: ScriptAborted (no reason given)"), f"blank reason after output: ${blank}"))
+            .wrap_add(assert(named.starts_with("6\nstop") && named.contains("ScriptAborted") == false, f"given reason: ${named}"))
+    }
+}
+
 host_test Cli.ScriptTests.selftest_interp_lang_features() {
     provide { RealFs, RealProcess, RealSqlite, RealIo } {
         let +dir = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-script-test-XXXXXX", "", "", "").trim().split("\n").get_str(1);
@@ -37,6 +55,28 @@ host_test Cli.ScriptTests.selftest_interp_lang_features() {
             let _rm1 = Fs.remove_file(db).is_ok();
             let _clean = Core.Proc.run_out("rmdir", dir, "", "", "", "");
             if rc == 0 && out.contains("11|hi!|1|4|true|true|11|6|b|6|7") { 0 } else { 1 }
+        }
+    }
+}
+
+host_test Cli.ScriptTests.selftest_nested_arms_and_own_main() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +dir = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-script-test-XXXXXX", "", "", "").trim().split("\n").get_str(1);
+        if dir.starts_with("/tmp/apparent-dev-dirt-script-test-") == false { 1 } else {
+            let +db = dir.concat("/test.db");
+            let _i0 = Db.Repo.db_init_quiet(db);
+            let _p1 = Db.Store.db_tee_src_core(db, "dev", "unrelated", "fn unrelated(x: u64) -> u64 { x }", "program");
+            let _p2 = Db.Store.db_tee_src_core(db, "dev", "main", "fn main() -> u64 { unrelated(1) }", "program");
+            let +src = StrBuf::new()
+                .push("fn nest(n: u64) -> Result<Option<u64>, DirtErr> { if n == 0 { Err(DirtErr { msg: \"e\" }) } else if n == 1 { Ok(None) } else { Ok(Some(n)) } }\n")
+                .push("fn pick(n: u64) -> u64 { match nest(n) { Ok(Some(v)) => v, Ok(None) => 100, Err(_) => 200 } }\n")
+                .push("fn main() -> String { f\"${pick(0).to_string()}|${pick(1).to_string()}|${pick(8).to_string()}\" }\n")
+                .finish();
+            let +slice = Db.Runner.eval_slice_src(db, "dev", src);
+            let (rc, out) = Cli.Script.run_src(db, "dev", src, "", true, false, 100000);
+            let _rm1 = Fs.remove_file(db).is_ok();
+            let _clean = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+            if rc == 0 && out.contains("200|100|8") && slice.contains("fn unrelated(") == false { 0 } else { 1 }
         }
     }
 }

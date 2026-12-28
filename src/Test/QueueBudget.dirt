@@ -87,7 +87,7 @@ host_test Test.QueueBudget.selftest_oom_retry() {
             let _a = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "a").set("status", "verifying").set("output", "check"));
             let _b = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "b").set("status", "verifying").set("output", "check"));
             let _c = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "c").set("status", "verifying").set("output", "commit"));
-            let +script = r#"echo run >> "$0"; echo "limits=$DIRT_MAX_MEM_MB/$DIRT_TEST_JOBS"; [ "$(wc -l < "$0")" -ge "$1" ] && exit "$2"; exit 137"#;
+            let +script = r#"echo run >> "$0"; echo "limits=$DIRT_MAX_MEM_MB/$DIRT_TEST_JOBS/$DIRT_SLOT_RETRY"; [ "$(wc -l < "$0")" -ge "$1" ] && exit "$2"; exit 137"#;
             let +cmd = Core.Str.empty_strs().push("env").push("-u").push("DIRT_X").push("sh").push("-c").push(script);
             let +plan = Db.QueueBudget.Plan { mb: 8, cap: 0, tests: 3 };
             let +capped = Db.QueueBudget.Plan { mb: 8, cap: 12, tests: 3 };
@@ -106,6 +106,7 @@ host_test Test.QueueBudget.selftest_oom_retry() {
             let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
             assert(bound == 137 && tries == "2 12" && out_d.contains("with 12 MB and 1 test job") && out_d.contains("tried 12 MB") && out_d.contains("ceiling_mb=12"), f"a job ceiling binds every retry: ${tries} ${out_d}").wrap_add(assert(runs == "0\n2\n3\n1\n", f"bounded runs per job: ${runs}"))
                 .wrap_add(assert(real == 6 && out_a.starts_with("failed 6 merge_retry: job=1 out of memory at stage check with 8 MB") && out_a.contains("limits=16/1") && out_a.contains("MergeInconclusive") == false, f"a real failure on the retry is final: ${out_a}"))
+                .wrap_add(assert(out_a.contains("limits=16/1/1"), f"the retry asks for a full slot: ${out_a}"))
                 .wrap_add(assert(spent == 137 && out_b.contains("limits=32/1") && out_b.contains("error: MergeInconclusive (out of memory at stage startup, tried 32 MB)"), f"spent retries are inconclusive: ${out_b}"))
                 .wrap_add(assert(late == 137 && out_c.contains("merge_retry") == false && out_c.contains("main may already contain"), f"no retry once the commit started: ${out_c}"))
         }

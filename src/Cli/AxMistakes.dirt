@@ -1,0 +1,114 @@
+fn Cli.AxMistakes.first(+out: String) -> String {
+    out.replace("error: ","error[").split("error[").get_str(1)
+}
+
+fn Cli.AxMistakes.item(+name: String, +reason: String, +want: String, +text: String) -> String {
+    if reason == "" { f"\"${name}\":{\"ok\":true}" }
+    else { f"\"${name}\":{\"ok\":false,\"reason\":\"${reason}\",\"want\":\"${want}\",\"output\":\"${text}\"}" }
+}
+
+fn Cli.AxMistakes.replay(+bin: String, +dir: String, +rows: Vec<String>) -> (bool,String) needs { Fs, Process } {
+    let (items,failed) = for (v,bad) = (Core.Str.empty_strs(),Core.Str.empty_strs()); row in rows {
+        let +cols = row.split("\t");
+        let +code = cols.get_str(2);
+        let +hint = cols.get_str(3);
+        let +got = Cli.AxMistakes.reply(bin,dir,cols.get_str(1),cols.get_str(4));
+        let +out = f"${got.out}\n${got.err}";
+        let +text = if out.is_valid_utf8() { out.json_escape() } else { "non-UTF-8 diagnostics" };
+        let +reason = Cli.AxMistakes.verdict(got.rc,out,code,hint);
+        let +name = cols.get_str(0).json_escape();
+        let +want = f"${code}: ${hint}".json_escape();
+        (v.push(Cli.AxMistakes.item(name,reason,want,text)),if reason == "" { bad } else { bad.push(f"\"${name}\"") })
+    };
+    (failed.is_empty(),Cli.AxMistakes.report(items,failed))
+}
+
+fn Cli.AxMistakes.reply(+bin: String, +dir: String, +cmd: String, +source: String) -> Cli.AxBench.Output needs { Fs, Process } {
+    if source == "" { Cli.AxBench.run(bin,dir,cmd,"",true) } else {
+        let +stored = Cli.AxBench.run(bin,dir,"tee --msg benchmark",source,false);
+        if stored.rc != 0 { stored } else {
+            let +result = Cli.AxBench.run(bin,dir,cmd,"",false);
+            let +reset = Cli.AxBench.run(bin,dir,"reset --changed","",false);
+            if reset.rc == 0 { result } else { Cli.AxBench.Output { rc: 3, out: "", err: "error: ResetFailed", bytes: 0 } }
+        }
+    }
+}
+
+fn Cli.AxMistakes.report(+items: Vec<String>, +failed: Vec<String>) -> String {
+    let +total = items.len();
+    let +score = total.sat_sub(failed.len());
+    let +names = Cli.Registry.join(failed,",");
+    let +cases = Cli.Registry.join(items,",");
+    f"\"mistakes\":{\"score\":${score},\"total\":${total},\"failed\":[${names}],\"cases\":{${cases}}}"
+}
+
+fn Cli.AxMistakes.rows() -> Vec<String> {
+    Vec::new()
+        .push("usize\tcheck\tUnknownType\tuse u64 instead of usize\tfn Ax.f(x: usize) -> u64 { 0 }")
+        .push("i32\tcheck\tUnknownType\tuse i64 (signed) or u32 (unsigned)\tfn Ax.f(x: u64) -> i32 { 0 }")
+        .push("unknown_type\tcheck\tUnknownType\tcheck the spelling with 'dirt find'\tfn Ax.f(x: Strng) -> u64 { 0 }")
+        .push("missing_field\tcheck\tMissingField\tset every field\tstruct Ax.P { x: u64, y: u64 }\nfn Ax.f() -> u64 { let p = Ax.P { x: 1 }; p.x }")
+        .push("misspelled_field\tcheck\tUnknownField\tvalid fields of Ax.P: x, y\tstruct Ax.P { x: u64, y: u64 }\nfn Ax.f() -> u64 { let p = Ax.P { x: 1, yy: 2 }; p.x }")
+        .push("bare_variant\tcheck\tUnknownPattern\tuse Ax.Co::Red\tenum Ax.Co { Red, Blue }\nfn Ax.f(c: Ax.Co) -> u64 { match c { Red => 1, Blue => 2 } }")
+        .push("missing_arm\tcheck\tNonExhaustiveMatch\tadd 'Ax.Co::Blue => ...'\tenum Ax.Co { Red, Blue }\nfn Ax.f(c: Ax.Co) -> u64 { match c { Ax.Co::Red => 1 } }")
+        .push("unreachable_arm\tcheck\tUnreachableArm\tmove the catch-all arm last\tenum Ax.Co { Red, Blue }\nfn Ax.f(c: Ax.Co) -> u64 { match c { Ax.Co::Red => 1, _ => 2, Ax.Co::Blue => 3 } }")
+        .push("dropped_result\tcheck\tDroppedResult\tpropagate with '?'\terror Ax.E : Root { code: u64 }\nfn Ax.g(x: u64) -> Result<u64, Ax.E> { Ok(x) }\nfn Ax.f(x: u64) -> u64 { Ax.g(x); x }")
+        .push("string_error\tcheck\tStringErrorForbidden\tdefine a typed 'error Name : Root\tfn Ax.f(x: u64) -> Result<u64, String> { Ok(x) }")
+        .push("missing_capability\tcheck\tMissingCapability\tadd 'needs { Io }'\tfn Ax.f() -> bool { Io.println(\"a\") }")
+        .push("false_law\tcheck\tLawFalsified\t18446744073709551615\tlaw Ax.l(x: u64) -> { x +% 1 > x }")
+        .push("let_mut\tcheck\tSyntaxError\tuse 'let +x = ...'\tfn Ax.f(x: u64) -> u64 { let mut y = x; y }")
+        .push("println_macro\tcheck\tUnknownVar\tuse Io.println(\tfn Ax.f(x: u64) -> u64 { println!(\"a\"); x }")
+        .push("unwrap\tcheck\tUnknownMethod\thandle Result/Option with match\tfn Ax.f(x: Option<u64>) -> u64 { x.unwrap() }")
+        .push("bare_plus\tcheck\tTypeMismatch\tuse x +% y (wrap\tfn Ax.f(x: u64) -> u64 { x + 1 }")
+        .push("null\tcheck\tUnknownVar\tuse Option<T>\tfn Ax.f(x: u64) -> Option<u64> { null }")
+        .push("reference\tcheck\tSyntaxError\tpass '+x' instead of &\tfn Ax.f(x: &str) -> u64 { 1 }")
+        .push("async\tcheck\tSyntaxError\texplicit capabilities\tasync fn Ax.f(x: u64) -> u64 { x }")
+        .push("branch_typo\t-b typo status\tBranchNotFound\tdirt branch list\t")
+}
+
+fn Cli.AxMistakes.score(+bin: String) -> (bool,String) needs { Fs, Process } {
+    let +dir = Cli.AxBench.temp();
+    if dir == "" { (false,"\"mistakes\":{\"error\":\"cannot create workspace\"}") } else {
+        let +init = Cli.AxBench.run(bin,dir,"init","",true);
+        let +branch = Cli.AxBench.run(bin,dir,"branch create task","",true);
+        let (good,json) = if init.rc == 0 && branch.rc == 0 { Cli.AxMistakes.replay(bin,dir,Cli.AxMistakes.rows()) }
+            else { (false,"\"mistakes\":{\"error\":\"cannot prepare workspace\"}") };
+        if Cli.AxBench.cleanup(dir) { (good,json) } else { (false,"\"mistakes\":{\"error\":\"workspace cleanup failed\"}") }
+    }
+}
+
+fn Cli.AxMistakes.verdict(rc: u64, +out: String, +code: String, +hint: String) -> String {
+    let +got = Cli.AxMistakes.first(out);
+    if rc == 0 { "silently accepted" }
+    else if !got.starts_with(code.concat("]")) && !got.starts_with(code.concat(" ")) { "wrong error" }
+    else if got.contains(hint) { "" }
+    else { "wrong hint" }
+}
+
+law Cli.AxMistakes.first_spec(late: bool) -> {
+    Cli.AxMistakes.first(if late { "w\nerror: B y" } else { "a:1:2: error[A]: x\nerror: B" }) == (if late { "B y" } else { "A]: x\n" })
+    && Cli.AxMistakes.first("ok") == ""
+}
+
+law Cli.AxMistakes.item_spec(+text: String) -> {
+    Cli.AxMistakes.item("n","","w",text) == "\"n\":{\"ok\":true}"
+    && Cli.AxMistakes.item("n","r","w","o") == "\"n\":{\"ok\":false,\"reason\":\"r\",\"want\":\"w\",\"output\":\"o\"}"
+}
+
+law Cli.AxMistakes.report_spec(two: bool) -> {
+    Cli.AxMistakes.report("a b c".split(" "),if two { "x y".split(" ") } else { "x".split(" ") }) == (if two { "\"mistakes\":{\"score\":1,\"total\":3,\"failed\":[x,y],\"cases\":{a,b,c}}" } else { "\"mistakes\":{\"score\":2,\"total\":3,\"failed\":[x],\"cases\":{a,b,c}}" })
+}
+
+law Cli.AxMistakes.rows_spec(last: bool) -> {
+    let +rows = Cli.AxMistakes.rows();
+    rows.len() == 20 && (if last { rows.get_str(19) == "branch_typo\t-b typo status\tBranchNotFound\tdirt branch list\t" } else { rows.get_str(0).starts_with("usize\tcheck\tUnknownType\t") })
+}
+
+law Cli.AxMistakes.verdict_spec(rc: u64) -> {
+    Cli.AxMistakes.verdict(rc,"error: A h","A","h") == (if rc == 0 { "silently accepted" } else { "" })
+    && Cli.AxMistakes.verdict(rc,"error[A]: h","A","h") == (if rc == 0 { "silently accepted" } else { "" })
+    && Cli.AxMistakes.verdict(rc,"error[A]: x","A","h") == (if rc == 0 { "silently accepted" } else { "wrong hint" })
+    && Cli.AxMistakes.verdict(rc,"error: AB h","A","h") == (if rc == 0 { "silently accepted" } else { "wrong error" })
+    && Cli.AxMistakes.verdict(rc,"error[B]: h\nerror[A]: h","A","h") == (if rc == 0 { "silently accepted" } else { "wrong error" })
+}
+

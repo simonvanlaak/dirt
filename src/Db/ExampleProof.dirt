@@ -14,13 +14,13 @@ fn Db.ExampleProof.bind_term(fuel: u64, +key: String, +value: String, +env: Map<
     }
 }
 
-fn Db.ExampleProof.check(+db: String, +st: String) -> String needs { Sqlite } {
+fn Db.ExampleProof.check(+db: String, +st: String) -> String needs { Sqlite, Arena } {
     Db.ExampleProof.compare(db, st, "main")
 }
 
-fn Db.ExampleProof.compare(+db: String, +st: String, +base: String) -> String needs { Sqlite } {
+fn Db.ExampleProof.compare(+db: String, +st: String, +base: String) -> String needs { Sqlite, Arena } {
     let +prior = Db.Obligations.replay(db, st);
-    if prior != "" { prior } else { Db.Obligations.plan(db, st, base, Core.Sql.tx()).0 }
+    if prior != "" { prior } else { Db.Obligations.plan(db, st, base, Core.Sql.tx(), false).0 }
 }
 
 fn Db.ExampleProof.covered(fuel: u64, +goal: String, +facts: Vec<String>) -> bool {
@@ -101,9 +101,11 @@ fn Db.ExampleProof.mutation_targets(+db: String, +st: String) -> String needs { 
     let +targets = Core.Sql.from("def_deps").select("dep_name").where_eq("branch", "main").where_in_sub("def_name", revised);
     let +changed = Core.Sql.pred().where_col("s.hash", "!=", "COALESCE(m.hash, '')").where_in_sub("s.name", migrated.union(targets));
     let +covered = Core.Sql.from_as("defs", "s").with_recursive("lcov", "name", Core.Sql.from("defs").select("name").where_eq("branch", st).where_eq("kind", "law"), Db.Schema.cov_rec(st, "lcov")).select("s.name").left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").join("lcov", "c", "c.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "fn");
-    // WHY: Consumers also verify unchanged functions after an import. Only the compiler is still migrating.
-    let +checked = if Db.Policy.is_self_hosting(db) { covered.where_or(changed) } else { covered };
-    if retired.starts_with("ERROR") { retired } else { Core.Sql.run(db, checked.order_by("s.name", "")) }
+    // WHY: Consumers also verify unchanged functions after an import. The compiler and the bags are still migrating.
+    let +touched = Db.BagScope.touched(db, st);
+    let +checked = if Db.Policy.is_self_hosting(db) { covered.where_or(changed) }
+        else if touched != "" { covered.where_in("s.name", touched.split("\n")) } else { covered };
+    if retired.starts_with("ERROR") || touched.starts_with("ERROR") { "ERROR" } else { Core.Sql.run(db, checked.order_by("s.name", "")) }
 }
 
 fn Db.ExampleProof.removed(+st: String, +base: String) -> DbQuery {
@@ -144,9 +146,12 @@ fn Db.ExampleProof.slice(+db: String, +st: String, +cands_nl: String, include_la
     } else {
         let +csv = ",".concat(cands_nl.replace("\n", ",")).concat(",");
         let +base = Core.Query.with_where(Core.Sql.from("defs").select("name").where_eq("branch", st), "AND", "',' || name || ','", "", "INSTR", csv);
-        let +rec = Core.Sql.from_as("def_deps", "d").select("d.dep_name").join("need", "n", "d.def_name = n.name").where_eq("d.branch", st).union(Core.Sql.from_as("defs", "d").select("d.name").join("need", "n", "d.name LIKE ('%' || n.name || '__%')").where_eq("d.branch", st).where_eq("d.kind", "impl"));
+        // WHY: LIMIT materializes impls once, and CROSS JOIN keeps need outermost, so every step is an index or tiny scan.
+        let +impls = Core.Sql.from("defs").select("name").where_eq("branch", st).where_eq("kind", "impl").limit(9223372036854775807);
+        let +deps = Core.QueryDdl.join_on(Core.Sql.from_as("need", "n").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", Core.Sql.pred().where_eq("d.branch", st).where_col("d.def_name", "=", "n.name"));
+        let +rec = deps.union(Core.Query.with_join(Core.Sql.from_as("need", "n").select("i.name"), "CROSS JOIN", "impls", "i", "i.name LIKE ('%' || n.name || '__%')"));
         let +keep = Core.Sql.pred().where_in("kind", Core.Query.decl_kinds()).where_in_sub("name", Core.Sql.from("need").select("name"));
-        let +q = Core.Sql.from("defs").with_recursive("need", "name", base, rec).select("src || char(10)").where_eq("branch", st).where_ne("name", "main");
+        let +q = Core.Sql.from("defs").with_cte("impls", "name", impls).with_recursive("need", "name", base, rec).select("src || char(10)").where_eq("branch", st).where_ne("name", "main");
         let +filtered = if include_laws { q } else { q.where_ne("kind", "law") };
         let +res = Core.Sql.run(db, filtered.where_or(keep).order_by(Core.Query.decl_kind_order(), "").order_by("ord", "").order_by("name", ""));
         if res == "OK" || res.starts_with("ERROR") { "" } else { res }

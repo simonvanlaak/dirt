@@ -1,0 +1,34 @@
+fn Test.LawReqSlice.verdict(+db: String, incremental: bool) -> String needs { Process, Sqlite } {
+    let (ok, im, syms) = Db.Build.try_incr_lower(db, "dev", incremental);
+    let (lr, ht) = Db.LawReq.check_gates_with_ir(db, "dev", im, syms, ok, true);
+    f"${ok}:${lr}:${ht}"
+}
+
+host_test Test.LawReqSlice.selftest_incremental_gate_agrees() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-lawreq-XXXXXX", "", "", ""));
+        let +db = dir.concat("/fixture.db");
+        let _init = Db.Store.db_init(db);
+        let _seed = Db.Vcs.db_branch_create(db, "seed");
+        let +base = "@@tee\nfn Emit.Build.compile_dirt_source(x: u64) -> u64 { x }\nlaw App.Laws.compile(x: u64) -> { Emit.Build.compile_dirt_source(x) == x }\nfn App.step(x: u64) -> u64 { x +% 1 }\nlaw App.Laws.step(x: u64) -> { App.step(x) == x +% 1 }\nfn App.probe(p: String) -> String needs { Fs } { if Fs.exists(p) { \"yes\" } else { \"no\" } }\nhost_test Rt.TestApp.probe() { provide { RealFs } { if App.probe(\"/tmp\") == \"yes\" { 0 } else { 1 } } }\n";
+        let _s = Db.Store.db_batch_core(db, "seed", base, "seed", false, false);
+        let _ea = Db.Store.ensure_def_attrs(db, "seed");
+        let _pm0 = Core.Sql.run_tx(db, Db.Merge.promote_meta_tx(Core.Sql.tx(), "seed"));
+        let _pm = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("seed", "seed", "_m0_seed", Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+        let _dev = Db.Vcs.db_branch_create(db, "dev");
+        let _e1 = Db.Store.db_batch_core(db, "dev", "@@patch App.probe\n<<<OLD\n\"no\"\n===NEW\n\"none\"\n>>>END\n", "effectful edit", false, false);
+        let _n1 = Db.Inspect.db_save_check_snap(db, "dev");
+        let _e2 = Db.Store.db_batch_core(db, "dev", "@@patch App.step\n<<<OLD\nx +% 1\n===NEW\n1 +% x\n>>>END\n", "unrelated edit", false, false);
+        let +ok_inc = Test.LawReqSlice.verdict(db, true);
+        let +ok_full = Test.LawReqSlice.verdict(db, false);
+        let _e3 = Db.Store.db_batch_core(db, "dev", "@@tee\nfn App.bare(x: u64) -> u64 { x }\n", "missing law", false, false);
+        let _n2 = Db.Inspect.db_save_check_snap(db, "dev");
+        let _e4 = Db.Store.db_batch_core(db, "dev", "@@patch App.step\n<<<OLD\n1 +% x\n===NEW\nx +% 1 +% 0\n>>>END\n", "unrelated edit", false, false);
+        let +bad_inc = Test.LawReqSlice.verdict(db, true);
+        let +bad_full = Test.LawReqSlice.verdict(db, false);
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(ok_inc == "1::" && ok_full == "0::", f"an unchanged effectful function needs no law: ${ok_inc} ${ok_full}")
+            .wrap_add(assert(bad_inc == "1:App.bare:" && bad_full == "0:App.bare:", f"a missing law is still reported: ${bad_inc} ${bad_full}"))
+    }
+}
+

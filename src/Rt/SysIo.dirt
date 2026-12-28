@@ -1,9 +1,12 @@
 @runtime(sys) fn Rt.SysIo.ext__CapIo__println(msg: u64) -> u64 {
     if __dirt_gget(671) == 1 {
-        let +sb0 = __dirt_gget(670);
-        let +sb1 = if sb0 == 0 { Rt.Coll.rt__strbuf_new() } else { sb0 };
-        let +sb2 = Rt.Coll.rt__strbuf_push(Rt.Coll.rt__strbuf_push(sb1, msg), __dirt_str_ptr("\n"));
-        let _s = __dirt_gset(670, sb2);
+        let +sl = Rt.Core.rt__str_len(msg);
+        let +b = Rt.SysIo.rt_cap_room(sl.wrap_add(1));
+        let +ln = __dirt_ld64(b, 0);
+        let +at = b.wrap_add(16).wrap_add(ln);
+        let _cp = Rt.Core.rt_memcpy(at, msg, sl);
+        let _nl = __dirt_st8(at, sl, 10);
+        let _ln = __dirt_st64(b, 0, ln.wrap_add(sl).wrap_add(1));
         1
     } else {
         __dirt_print_str(msg)
@@ -15,7 +18,7 @@
 }
 
 @runtime(sys) fn Rt.SysIo.ext__RealIoCap__clear() -> u64 {
-    let _s1 = __dirt_gset(670, Rt.Coll.rt__strbuf_new());
+    let _s1 = Rt.SysIo.rt_cap_drop();
     let _s2 = __dirt_gset(671, 1);
     1
 }
@@ -27,12 +30,45 @@
 
 @runtime(sys) fn Rt.SysIo.ext__RealIoCap__drain() -> u64 {
     let _s0 = __dirt_gset(671, 0);
-    let +sb = __dirt_gget(670);
-    let _s1 = __dirt_gset(670, 0);
-    if sb == 0 {
+    let +b = __dirt_gget(670);
+    if b == 0 {
         __dirt_str_ptr("")
     } else {
-        Rt.Coll.rt__strbuf_finish(sb)
+        let +ln = __dirt_ld64(b, 0);
+        let +out = Rt.Core.rt_str_alloc(ln.wrap_add(1));
+        let _cp = Rt.Core.rt_memcpy(out, b.wrap_add(16), ln);
+        let _z = Rt.Strings.rt_str_finish(out, ln);
+        let _drop = Rt.SysIo.rt_cap_drop();
+        out
+    }
+}
+
+@runtime(sys) fn Rt.SysIo.rt_cap_drop() -> u64 {
+    let +old = __dirt_gget(670);
+    let _s = __dirt_gset(670, 0);
+    if old == 0 { 0 } else { __dirt_sys6(11, old, __dirt_ld64(old, 8), 0, 0, 0, 0) }
+}
+
+@runtime(sys) fn Rt.SysIo.rt_cap_room(extra: u64) -> u64 {
+    // WHY: Captured output outlives arena resets, so it has its own mapping: length, mapping size, then the text.
+    let +old = __dirt_gget(670);
+    let +ln = if old == 0 { 0 } else { __dirt_ld64(old, 0) };
+    let +size = if old == 0 { 0 } else { __dirt_ld64(old, 8) };
+    let +need = ln.wrap_add(extra).wrap_add(16);
+    if need <= size { old } else {
+        let +next = Rt.Coll.rt_grow_cap(64, if size == 0 { 65536 } else { size }, need);
+        let +m = __dirt_sys6(9, 0, next, 3, 34, 18446744073709551615, 0);
+        if m == 0 || m >= 18446744073709547520 {
+            let _e = Rt.SysIo.ext__RealIoCap__diagnostic(__dirt_str_ptr("error: OutOfMemory\n"));
+            __dirt_sys6(231, 137, 0, 0, 0, 0, 0)
+        } else {
+            let _cp = if old == 0 { 0 } else { Rt.Core.rt_memcpy(m.wrap_add(16), old.wrap_add(16), ln) };
+            let _drop = Rt.SysIo.rt_cap_drop();
+            let _l = __dirt_st64(m, 0, ln);
+            let _z = __dirt_st64(m, 8, next);
+            let _g = __dirt_gset(670, m);
+            m
+        }
     }
 }
 

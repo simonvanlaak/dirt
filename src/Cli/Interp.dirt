@@ -565,7 +565,12 @@ fn Cli.Interp.eval_match_arms(
         let +nxt = m.arena.list_nxt.get_u64(ahead);
         let +grd = m.arena.a.get_u64(aid);
         let +body = m.arena.b.get_u64(aid);
-        let (ok, aenv) = Cli.Interp.match_arm_check(m.arena, mem, scr, aid, env);
+        let +inner = Cli.InterpMem.val_int(mem, scr);
+        let (ok, aenv) = if Cli.Interp.nested_arm(m.arena.s1.get_str(aid), Cli.InterpMem.val_tag(mem, scr), Cli.InterpMem.val_tag(mem, inner)) {
+            (true, env.insert(m.arena.s2.get_str(aid), Cli.InterpMem.val_int(mem, inner)))
+        } else {
+            Cli.Interp.match_arm_check(m.arena, mem, scr, aid, env)
+        };
         if ok == false {
             Cli.Interp.eval_match_arms(fuel.sat_sub(1), m, mem, env, scr, nxt)
         } else if grd > 0 {
@@ -716,6 +721,13 @@ fn Cli.Interp.match_arm_check(+ar: IrArena, +mem: Cli.InterpMem.Mem, scr: u64, a
     }
 }
 
+fn Cli.Interp.nested_arm(+pk: String, outer: u64, inner: u64) -> bool {
+    if pk == "res_ok_some" { outer == 13 && inner == 11 }
+    else if pk == "res_ok_none" { outer == 13 && inner == 12 }
+    else if pk == "res_err_some" { outer == 14 && inner == 11 }
+    else { pk == "res_err_none" && outer == 14 && inner == 12 }
+}
+
 fn Cli.Interp.unquote_str(+s: String) -> String {
     if s.len() >= 3 && s.starts_with("r\"") && s.ends_with("\"") {
         s.slice(2, s.len().sat_sub(1))
@@ -724,5 +736,16 @@ fn Cli.Interp.unquote_str(+s: String) -> String {
     } else {
         s
     }
+}
+
+law Cli.Interp.nested_arm_exclusive(+pk: String, outer: u64, inner: u64) -> {
+    Cli.Interp.nested_arm(pk, outer, inner) == false || (pk.starts_with("res_") && Cli.Interp.nested_arm("enum_pay", outer, inner) == false)
+}
+
+law Cli.Interp.nested_arm_needs_both(outer: u64, inner: u64) -> {
+    Cli.Interp.nested_arm("res_ok_some", outer, inner) == (outer == 13 && inner == 11)
+        && Cli.Interp.nested_arm("res_ok_none", outer, inner) == (outer == 13 && inner == 12)
+        && Cli.Interp.nested_arm("res_err_some", outer, inner) == (outer == 14 && inner == 11)
+        && Cli.Interp.nested_arm("res_err_none", outer, inner) == (outer == 14 && inner == 12)
 }
 

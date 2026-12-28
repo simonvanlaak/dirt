@@ -384,11 +384,9 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> u64 needs { Fs, Pr
         let +repo_dir = if gm_parts.len() >= 2 { gm_parts.get_str(0) } else { "" };
         let +mirror_rel = if gm_parts.len() >= 2 { gm_parts.get_str(1) } else { "" };
         if src.starts_with("ERROR") {
-            let _e = Io.println("error: DbReadFailed");
-            3
+            Db.Vcs.mirror_failed(db, 3, "could not read main from the database")
         } else if repo_dir == "" || mirror_rel == "" {
-            let _e = Io.println("error: GitPushFailed");
-            8
+            Db.Vcs.mirror_failed(db, 8, f"no Git repository for ${exp_path}")
         } else {
             let +sk = f"${db}|${src}|${gbr}";
             let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/dirt_mirror_XXXXXX", "", "", "");
@@ -407,8 +405,7 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> u64 needs { Fs, Pr
             };
             if ok_exp == false {
                 let _rm = Core.Proc.run_out("rm", "-rf", stage, "", "", "");
-                let _e = Io.println("error: IoFailed");
-                3
+                Db.Vcs.mirror_failed(db, 3, "could not export main to files")
             } else {
                 let _pr = if Db.Vcs.seed_is_stale(db) { Db.Ops.cmd_promote(db) } else { 0 };
                 let _aux = if is_dir {
@@ -422,25 +419,18 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> u64 needs { Fs, Pr
                     0
                 };
                 let +rc = Db.Mirror.git_mirror_ephemeral(repo_dir, stage, mirror_rel, is_dir, commit_msg, grem, gbr);
+                let +perr = Core.Fs.read_or(f"${stage}.err", "").trim();
+                let _rm_err = Core.Fs.rm_quiet(f"${stage}.err");
                 if rc == 0 {
                     let _dm = Core.Sql.run(db, Core.Sql.delete_from("meta").where_in("key", Core.Str.empty_strs().push("mirror_hash").push("mirror_gate_error")));
                     let +gh = Db.Repo.git_head_sha(repo_dir);
                     let _mgh = if gh != "" { Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "git_head").set("value", gh)) } else { "OK" };
                     let _s = Core.Sql.run(db, Core.Sql.insert_into("snapshots").set("branch", "main").set("action", "git-push").set("detail", f"${grem}/${gbr}"));
                     let _p = Io.println(f"mirrored: ${exp_path} -> ${grem}/${gbr}");
+                    let _n = if perr.is_empty() { true } else { Io.println(f"note: ${perr}") };
                     0
                 } else {
-                    let +perr = Core.Fs.read_or(f"${stage}.err", "").trim();
-                    let _rm_err = Core.Fs.rm_quiet(f"${stage}.err");
-                    let _g = if rc == 5 { Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "mirror_gate_error").set("value", perr)) } else { "OK" };
-                    let _e = if rc == 5 {
-                        Io.println(f"error: CiGateFailed: ${perr} | hint: fix main with another dirt merge. The next merge retries the push")
-                    } else if perr != "" {
-                        Io.println(f"error: GitPushFailed: ${perr} | hint: run 'git fetch origin && git rebase origin/main' if non-fast-forward")
-                    } else {
-                        Io.println("error: GitPushFailed | hint: run 'git fetch origin && git rebase origin/main' if non-fast-forward")
-                    };
-                    8
+                    Db.Vcs.mirror_failed(db, if rc == 5 { 5 } else { 8 }, perr)
                 }
             }
         }
@@ -534,6 +524,19 @@ fn Db.Vcs.main_manifest_hash(+db: String) -> String needs { Sqlite } {
     let +sub = Core.Sql.from("defs").select("name, kind, ord, hash").where_eq("branch", "main").order_by("ord", "").order_by("name", "");
     let +raw = Core.Sql.run_ro(db, Core.Sql.from_sub(sub).select("COALESCE(GROUP_CONCAT(name || ':' || kind || ':' || ord || ':' || hash, ','), '')"));
     if raw.starts_with("ERROR") { "" } else { Core.Hash.content_hash(raw) }
+}
+
+fn Db.Vcs.mirror_failed(+db: String, rc: u64, +detail: String) -> u64 needs { Sqlite, Io } {
+    let +why = if detail.is_empty() { "git push failed" } else { detail };
+    let _g = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "mirror_gate_error").set("value", why));
+    let _e = if rc == 5 {
+        Io.println(f"error: CiGateFailed: ${why} | hint: fix main with another dirt merge. The next merge retries the push")
+    } else if rc == 3 {
+        Io.println(f"error: MirrorExportFailed: ${why} | hint: the next merge retries the push")
+    } else {
+        Io.println(f"error: GitPushFailed: ${why} | hint: the next merge retries the push")
+    };
+    if rc == 3 { 3 } else { 8 }
 }
 
 fn Db.Vcs.ns_collect_list(rem: u64, +names: Vec<String>, idx: u64, +seen: Map<String, u64>, +acc: Vec<String>) -> Vec<String> {

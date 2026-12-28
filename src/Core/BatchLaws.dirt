@@ -1,0 +1,90 @@
+law Core.BatchLaws.decl_spec(+s: String) -> {
+    Core.Batch.is_decl(s) == (s.starts_with("fn ") || s.starts_with("law ") || s.starts_with("host_test ") || s.starts_with("struct ") || s.starts_with("enum ") || s.starts_with("effect ") || s.starts_with("layer ") || s.starts_with("const ") || s.starts_with("type ") || s.starts_with("pub "))
+}
+
+law Core.BatchLaws.header_accepts(+s: String) -> {
+    let +ws = s.split(" ");
+    let +op = ws.get_str(0);
+    let +n = ws.len();
+    let +last = ws.get_str(n -| 1);
+    Core.Batch.header_ok(s) == (s.contains("  ") == false
+        && (if op == "tee" { n == 1 } else if op == "rm" { n == 2 } else if op == "patch" { n == 2 || (n == 3 && last == "--all") } else { n == 3 || (n > 3 && last.ends_with(".")) }))
+    && Core.Batch.header_ok("tee") && Core.Batch.header_ok("rm A.b") && Core.Batch.header_ok("patch A.b") && Core.Batch.header_ok("patch A.b --all")
+    && Core.Batch.header_ok("mv A.b A.c") && Core.Batch.header_ok("mv A. B.") && Core.Batch.header_ok("mv A.b A.c B.") && Core.Batch.header_ok("mv A.b --to B.")
+}
+
+law Core.BatchLaws.header_issue_spec(+s: String) -> {
+    let +op = s.split(" ").get_str(0);
+    let +use = Core.Batch.usage(op);
+    Core.Batch.header_issue(s) == (if use == "" { f"error: UnknownBatchOp (@@${op})\n${Core.Batch.hint("")}" } else if Core.Batch.header_ok(s) { "" } else { f"error: BatchSyntax (cannot use header: @@${s})\nhint: use ${use}" })
+    && Core.Batch.header_issue("rm A.b") == ""
+    && Core.Batch.header_issue("rm A.b A.c") == "error: BatchSyntax (cannot use header: @@rm A.b A.c)\nhint: use @@rm <def>, one line per definition"
+    && Core.Batch.header_issue("drop A.b") == f"error: UnknownBatchOp (@@drop)\n${Core.Batch.hint("")}"
+}
+
+law Core.BatchLaws.header_rejects(+s: String) -> {
+    (s.contains("  ") == false || Core.Batch.header_ok(s) == false)
+    && Core.Batch.header_ok("tee A.b") == false && Core.Batch.header_ok("rm") == false && Core.Batch.header_ok("rm A.b A.c") == false && Core.Batch.header_ok("rm  A.b") == false
+    && Core.Batch.header_ok("patch") == false && Core.Batch.header_ok("patch A.b --al") == false && Core.Batch.header_ok("patch A.b --all --all") == false
+    && Core.Batch.header_ok("mv A.b") == false && Core.Batch.header_ok("mv A.b A.c A.d") == false
+}
+
+law Core.BatchLaws.hint_spec(+s: String) -> {
+    let +ops = "ops: @@patch <def>, @@tee, @@rm <def>, @@mv <old> <new>";
+    Core.Batch.hint(s) == (if Core.Batch.is_decl(s) { "hint: use dirt tee for raw definitions, or put @@tee above them | " } else { "hint: " }).concat(ops)
+}
+
+law Core.BatchLaws.issue_spec(+s: String) -> {
+    let +none = Core.Str.empty_strs();
+    Core.Batch.issue(s, none) == (if s != "" { f"error: BatchSyntax (unrecognised line: ${s})\n${Core.Batch.hint(s)}" } else { f"error: EmptyBatch (no operations)\n${Core.Batch.hint("")}" })
+    && Core.Batch.issue("", none.push(s)) == Core.Batch.sections(1, none.push(s), 0)
+}
+
+law Core.BatchLaws.leftover_spec(+s: String) -> {
+    Core.Batch.leftover("rm", s) == s.trim() && Core.Batch.leftover("mv", s) == s.trim() && Core.Batch.leftover("tee", s) == ""
+    && Core.Batch.leftover("patch", s) == (if Core.Patch.looks_unified(s) { "" } else { s.split("\n>>>END").get_str(1).trim() })
+}
+
+law Core.BatchLaws.preamble_spec(+s: String) -> {
+    let +none = Core.Str.empty_strs();
+    Core.Batch.preamble(1, none.push(s), 0) == (if Core.Patch.is_batch_op_line(s) { "" } else { s.trim() })
+    && Core.Batch.preamble(3, none.push(" ").push("x").push("y"), 0) == "x"
+    && Core.Batch.preamble(0, none.push(s), 0) == ""
+}
+
+law Core.BatchLaws.section_header_spec(+s: String) -> {
+    let +bad = Core.Batch.header_issue(s.split("\n").get_str(0).trim());
+    (bad == "" || Core.Batch.section(s) == bad)
+    && Core.Batch.section("rm A.b A.c") == Core.Batch.header_issue("rm A.b A.c")
+    && Core.Batch.section("rm") == Core.Batch.header_issue("rm")
+    && Core.Batch.section(" rm A.b \nx") == "error: BatchSyntax (unexpected text after @@rm: x)"
+}
+
+law Core.BatchLaws.section_spec(+s: String) -> {
+    Core.Batch.section_issue("rm", s) == (if s.trim() == "" { "" } else { f"error: BatchSyntax (unexpected text after @@rm: ${s.trim()})" })
+    && Core.Batch.section_issue("tee", s) == (if s.trim() == "" { "error: EmptyBatchOp (@@tee has no definitions)" } else { "" })
+    && Core.Batch.section(" rm A.b\nx") == "error: BatchSyntax (unexpected text after @@rm: x)"
+    && Core.Batch.section("rm A.b") == ""
+    && Core.Batch.section("tee\nfn a") == ""
+}
+
+law Core.BatchLaws.sections_spec(+s: String) -> {
+    let +none = Core.Str.empty_strs();
+    Core.Batch.sections(1, none.push(s), 0) == Core.Batch.section(s)
+    && Core.Batch.sections(0, none.push("tee"), 0) == ""
+    && Core.Batch.sections(2, none.push("rm a").push("tee"), 0) == "error: EmptyBatchOp (@@tee has no definitions)"
+}
+
+law Core.BatchLaws.summary_spec(n: u64) -> {
+    let +ops = if n == 1 { "1 operation" } else { f"${n} operations" };
+    Core.Batch.summary(n, false) == f"batch: applied (${ops})" && Core.Batch.summary(n, true) == f"batch: dry-run ok, nothing written (${ops})"
+}
+
+law Core.BatchLaws.usage_spec(+s: String) -> {
+    (Core.Batch.usage(s) != "") == (s == "tee" || s == "rm" || s == "patch" || s == "mv")
+    && Core.Batch.usage("tee") == "@@tee, then definitions below"
+    && Core.Batch.usage("rm") == "@@rm <def>, one line per definition"
+    && Core.Batch.usage("patch") == "@@patch <def> [--all]"
+    && Core.Batch.usage("mv") == "@@mv <old> <new> | @@mv <def>... <Ns.>"
+}
+

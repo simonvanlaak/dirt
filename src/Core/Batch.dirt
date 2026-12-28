@@ -1,0 +1,70 @@
+fn Core.Batch.header_issue(+head: String) -> String {
+    let +op = head.split(" ").get_str(0);
+    let +use = Core.Batch.usage(op);
+    if use == "" { f"error: UnknownBatchOp (@@${op})\n${Core.Batch.hint("")}" } else if Core.Batch.header_ok(head) { "" } else { f"error: BatchSyntax (cannot use header: @@${head})\nhint: use ${use}" }
+}
+
+fn Core.Batch.header_ok(+head: String) -> bool {
+    let +ws = head.split(" ");
+    let +op = ws.get_str(0);
+    let +n = ws.len();
+    let +last = ws.get_str(n -| 1);
+    head.contains("  ") == false
+        && (if op == "tee" { n == 1 } else if op == "rm" { n == 2 } else if op == "patch" { n == 2 || (n == 3 && last == "--all") } else { n == 3 || (n > 3 && last.ends_with(".")) })
+}
+
+fn Core.Batch.hint(+line: String) -> String {
+    let +ops = "ops: @@patch <def>, @@tee, @@rm <def>, @@mv <old> <new>";
+    if Core.Batch.is_decl(line) { "hint: use dirt tee for raw definitions, or put @@tee above them | ".concat(ops) } else { "hint: ".concat(ops) }
+}
+
+fn Core.Batch.is_decl(+s: String) -> bool {
+    s.starts_with("fn ") || s.starts_with("law ") || s.starts_with("host_test ") || s.starts_with("struct ") || s.starts_with("enum ") || s.starts_with("effect ") || s.starts_with("layer ") || s.starts_with("const ") || s.starts_with("type ") || s.starts_with("pub ")
+}
+
+fn Core.Batch.issue(+stray: String, +secs: Vec<String>) -> String {
+    if stray != "" { f"error: BatchSyntax (unrecognised line: ${stray})\n${Core.Batch.hint(stray)}" } else if secs.len() == 0 { f"error: EmptyBatch (no operations)\n${Core.Batch.hint("")}" } else { Core.Batch.sections(secs.len(), secs, 0) }
+}
+
+fn Core.Batch.leftover(+op: String, +body: String) -> String {
+    let +tail = if op == "patch" {
+        if Core.Patch.looks_unified(body) { "" } else { body.split("\n>>>END").get_str(1) }
+    } else if op == "rm" || op == "mv" { body } else { "" };
+    tail.trim()
+}
+
+fn Core.Batch.preamble(rem: u64, +ls: Vec<String>, i: u64) -> String {
+    let +ln = ls.get_str(i);
+    if rem == 0 || i >= ls.len() || Core.Patch.is_batch_op_line(ln) { "" } else if ln.trim() != "" { ln.trim() } else { Core.Batch.preamble(rem -| 1, ls, i +% 1) }
+}
+
+fn Core.Batch.section(+sec: String) -> String {
+    let +first = sec.split("\n").get_str(0);
+    let +head = first.trim();
+    let +bad = Core.Batch.header_issue(head);
+    if bad != "" { bad } else { Core.Batch.section_issue(head.split(" ").get_str(0), sec.slice(first.len() +% 1, sec.len())) }
+}
+
+fn Core.Batch.section_issue(+op: String, +body: String) -> String {
+    if op == "tee" && body.trim() == "" { "error: EmptyBatchOp (@@tee has no definitions)" } else {
+        let +bad = Core.Batch.leftover(op, body);
+        if bad == "" { "" } else { f"error: BatchSyntax (unexpected text after @@${op}: ${bad})" }
+    }
+}
+
+fn Core.Batch.sections(rem: u64, +secs: Vec<String>, i: u64) -> String {
+    if rem == 0 || i >= secs.len() { "" } else {
+        let +err = Core.Batch.section(secs.get_str(i));
+        if err != "" { err } else { Core.Batch.sections(rem -| 1, secs, i +% 1) }
+    }
+}
+
+fn Core.Batch.summary(n: u64, dry: bool) -> String {
+    let +ops = if n == 1 { "1 operation" } else { f"${n} operations" };
+    if dry { f"batch: dry-run ok, nothing written (${ops})" } else { f"batch: applied (${ops})" }
+}
+
+fn Core.Batch.usage(+op: String) -> String {
+    if op == "tee" { "@@tee, then definitions below" } else if op == "rm" { "@@rm <def>, one line per definition" } else if op == "patch" { "@@patch <def> [--all]" } else if op == "mv" { "@@mv <old> <new> | @@mv <def>... <Ns.>" } else { "" }
+}
+

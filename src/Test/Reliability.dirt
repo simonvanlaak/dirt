@@ -1,0 +1,37 @@
+fn Test.Reliability.rss() -> u64 needs { Fs } {
+    Db.Stats.parse_proc_kb(Core.Fs.read_or("/proc/self/status", ""), "VmRSS:")
+}
+
+host_test Test.Reliability.replay_frees_memory() {
+    provide { RealArena, RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let +tag = "fn tag(n: u64) -> u64 { if n == 7 { 1 } else { 2 } }";
+            let +example = r#"host_test Consumer.t@() { provide { RealIo } { let ok = tag(7) == 1; if ok { 0 } else { let _ = Io.println("failed"); 1 } } }"#;
+            let _a = Db.Store.db_tee_src_core(db, "old", "tag", tag, "original");
+            let _added = for n = 0; i in 0..24 { n.wrap_add(Db.Store.db_tee_src_core(db, "old", f"Consumer.t${i}", example.replace("@", i.to_string()), "example")) };
+            let _c = Db.Store.db_tee_src_core(db, "new", "tag", tag, "candidate");
+            let _d = Db.Store.db_tee_src_core(db, "new", "tags", "law tags(n: u64) -> { tag(n) == (if n == 7 { 1 } else { 2 }) }", "proof");
+            let _warm = Db.ExampleProof.compare(db, "new", "old");
+            let +start = Test.Reliability.rss();
+            let +missing = Db.ExampleProof.compare(db, "new", "old");
+            let +planned = Test.Reliability.rss().sat_sub(start);
+            let (_err, tx) = Db.Obligations.plan(db, "new", "old", Core.Sql.tx(), true);
+            let _save = Core.Sql.run_tx(db, tx);
+            let +rows = Core.Sql.run_ro(db, Core.Sql.from("example_obligations").select("COUNT(*)"));
+            let _again = Db.Obligations.replay(db, "new");
+            let +before = Test.Reliability.rss();
+            let +replayed = Db.Obligations.replay(db, "new");
+            let +kept = Test.Reliability.rss().sat_sub(before);
+            let +size = for n = 0; i in 0..24 { n.wrap_add(Db.Obligations.extract(db, "old", f"Consumer.t${i}").len()) };
+            let +raw = Test.Reliability.rss().sat_sub(before).sat_sub(kept);
+            let _last = Core.Sql.run(db, Core.Sql.insert_into("example_obligations").set("id", "Z.false").set("deps", "tag").set("goal", "(= (fn__tag 7) 9)"));
+            let +refused = Db.Obligations.replay(db, "new");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(missing == "" && rows == "24" && replayed == "" && refused == "Z.false", f"recorded rows replay and a false last row is refused (missing=${missing}, rows=${rows}, replayed=${replayed}, refused=${refused})")
+                .wrap_add(assert(size > 0 && planned.wrap_mul(4) < raw && kept.wrap_mul(4) < raw, f"24 examples kept ${planned} KiB and their replay ${kept} KiB, the extractions alone need ${raw} KiB"))
+        }
+    }
+}
+

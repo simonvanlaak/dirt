@@ -1,0 +1,33 @@
+law Core.PatchLaws.header_line_spec(+s: String) -> {
+    Core.Patch.is_header_line(s) == (s.trim() == "" || s.starts_with("diff ") || s.starts_with("index ") || s.starts_with("--- ") || s.starts_with("+++ ")
+        || s.starts_with("*** Begin Patch") || s.starts_with("*** Update File:") || s.starts_with("*** End of File"))
+}
+
+law Core.PatchLaws.hunk_state_spec(+s: String) -> {
+    Core.Patch.hunk_state(3, s) == (if s.trim() == "" { 3 } else { 4 })
+    && Core.Patch.hunk_state(0, "@@") == 1 && Core.Patch.hunk_state(1, "@@ -1 +1 @@") == 1 && Core.Patch.hunk_state(2, "@@") == 1
+    && Core.Patch.hunk_state(0, "*** End Patch") == 3 && Core.Patch.hunk_state(1, "*** End Patch") == 3
+    && Core.Patch.hunk_state(1, " a") == 1 && Core.Patch.hunk_state(1, "-a") == 1 && Core.Patch.hunk_state(1, "+a") == 1 && Core.Patch.hunk_state(1, "\\ No newline") == 1
+    && Core.Patch.hunk_state(1, "") == 2 && Core.Patch.hunk_state(2, "+a") == 1 && Core.Patch.hunk_state(2, "") == 0
+    && Core.Patch.hunk_state(0, "") == 0 && Core.Patch.hunk_state(0, "index 1") == 0 && Core.Patch.hunk_state(1, "index 1") == 0
+    && Core.Patch.hunk_state(0, "+a") == 4 && Core.Patch.hunk_state(0, " a") == 4 && Core.Patch.hunk_state(0, "lost") == 4 && Core.Patch.hunk_state(1, "lost") == 4 && Core.Patch.hunk_state(2, "lost") == 4
+}
+
+law Core.PatchLaws.stray_from_spec(+d: String) -> {
+    let +none = Core.Str.empty_strs();
+    Core.Patch.stray_from(0, d, none.push("lost"), 0, 0) == ""
+    && Core.Patch.stray_from(1, d, none.push("lost"), 0, 3) == Core.Patch.stray_line(d, "lost")
+    && Core.Patch.stray_from(1, d, none.push(" "), 0, 3) == ""
+    && Core.Patch.stray_from(3, d, none.push("@@").push("+a").push("lost"), 0, 0) == Core.Patch.stray_line(d, "lost")
+    && Core.Patch.stray_from(2, d, none.push("@@").push("+a"), 0, 0) == ""
+}
+
+law Core.PatchLaws.stray_line_spec(+d: String, +s: String) -> {
+    Core.Patch.stray_line(d, s) == f"error: InvalidPatchFormat (${d}: unexpected line outside a hunk: ${s.trim()}) | hint: start context lines with a space, removed lines with -, added lines with +"
+}
+
+law Core.PatchLaws.stray_spec(+d: String) -> {
+    Core.Patch.stray(d, "lost") == Core.Patch.stray_line(d, "lost")
+    && Core.Patch.stray(d, "@@\r\n\r\n+a") == ""
+}
+

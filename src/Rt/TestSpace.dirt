@@ -1,3 +1,50 @@
+fn Rt.TestSpace.fill_scope(+tag: String) -> bool needs { Fs } {
+    // WHY: Eight MiB of strings and forty errors move both the arena and the trace map into new chunks.
+    let +block = for s = "x"; i in 0..10 { s.concat(s) };
+    let +kept = for all = Core.Str.empty_strs(); i in 0..8192 { all.push(block.concat(i.to_string())) };
+    let +missed = for n = 0; i in 0..40 { if Core.Fs.read_or(f"/nonexistent/${tag}${i.to_string()}", "none") == "none" { n.wrap_add(1) } else { n } };
+    kept.len() == 8192 && missed == 40
+}
+
+fn Rt.TestSpace.nested_scopes(depth: u64) -> bool needs { Fs, Arena } {
+    let mark = Arena.mark();
+    let +name = "scope ".concat(depth.to_string());
+    let +filled = Rt.TestSpace.fill_scope(name);
+    let +inner = if depth == 0 { true } else { Rt.TestSpace.nested_scopes(depth.sat_sub(1)) };
+    let +ok = filled && inner && name == "scope ".concat(depth.to_string());
+    let _drop = Arena.reset(mark);
+    ok
+}
+
+host_test Rt.TestSpace.selftest_arena_marks_close_once() {
+    provide { RealFs, RealArena } {
+        // WHY: Resets run outer first and twice. Twenty nested marks must still leave the next free mark unchanged.
+        let +kept = match Fs.read_file("/nonexistent/before") {
+            Ok(_) => false,
+            Err(err) => {
+                let +first = err;
+                let +before = first.trace();
+                let +outer = Arena.mark();
+                let filled = Rt.TestSpace.fill_scope("outer");
+                let inner = Arena.mark();
+                let more = Rt.TestSpace.fill_scope("inner");
+                let _outer = Arena.reset(outer);
+                let +text = "kept ".concat(before);
+                let _late = Arena.reset(inner);
+                let _again = Arena.reset(outer);
+                let same = text == "kept ".concat(before) && first.trace() == before;
+                let +free = Arena.mark();
+                let _free = Arena.reset(free);
+                let deep = Rt.TestSpace.nested_scopes(19) && first.trace() == before;
+                let +next = Arena.mark();
+                let _next = Arena.reset(next);
+                filled && more && same && deep && next == free
+            },
+        };
+        assert(kept, "closed marks reset nothing and every outer mark still closes")
+    }
+}
+
 host_test Rt.TestSpace.selftest_bench_command_options() {
     provide { RealIo } {
         let +limits = Core.Str.empty_strs().push("--iters").push("12").push("--max-rss-kb").push("32768").push("--max-allocs").push("0").push("--min-releases").push("0");
@@ -83,6 +130,26 @@ host_test Rt.TestSpace.selftest_clock_and_file_scratch() {
     } } }
 }
 
+host_test Rt.TestSpace.selftest_error_traces_survive_reset() {
+    provide { RealFs, RealArena } {
+        let +kept = match Fs.read_file("/nonexistent/before") {
+            Ok(_) => false,
+            Err(err) => {
+                let +first = err;
+                let +before = first.trace();
+                let +ok = for good = true; round in 0..3 {
+                    let mark = Arena.mark();
+                    let done = Rt.TestSpace.fill_scope(round.to_string());
+                    let _drop = Arena.reset(mark);
+                    good && done && Core.Fs.read_or("/nonexistent/after", "none") == "none"
+                };
+                ok && before != "" && first.trace() == before
+            },
+        };
+        assert(kept, "errors after a reset keep old traces and do not read freed ones")
+    }
+}
+
 host_test Rt.TestSpace.selftest_expression_temporary_balance() {
     provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealIo } {
         
@@ -128,7 +195,7 @@ host_test Rt.TestSpace.selftest_host_merge_slots() {
     provide { RealProcess } {
         let +probe = r#"set -eu
 root=$(mktemp -d)
-trap 'rm -d "$root/slot.0" "$root/slot.1" "$root"' EXIT
+trap 'rm -rf -- "$root"' EXIT
 p=$root/slot
 mkdir "$p.0" "$p.1"
 exec 7<"$p.0"
@@ -259,5 +326,169 @@ host_test Rt.TestSpace.selftest_scope_bytes() {
             .wrap_add(assert(over.starts_with("0\n") == false && over.contains("InvalidRegion"), f"overflowing literal rejected: ${over}"))
             .wrap_add(assert(bad.starts_with("0\n") == false && bad.contains("InvalidRegion"), f"boolean budget rejected: ${bad}"))
     } } }
+}
+
+host_test Rt.TestSpace.selftest_slot_holder() {
+    provide { RealProcess } {
+        let +probe = r#"set -eu
+root=$(mktemp -d /tmp/apparent-dev-dirt-slots-XXXXXX)
+trap 'kill $held 2>/dev/null || :; rm -rf -- "$root"' EXIT
+held=
+g=$1
+s=$root/s-v1
+mkdir "$s.0" "$s.1"
+wait_line() { DIRT_SLOT_JOB=3 timeout 3 sh -c "$g" "$s" true | sed "s|$root/||"; }
+# Holders that publish late, next to an outdated name of a live process.
+for n in 0 1; do
+    sh -c 'exec 8<"$0"; flock 8; sleep 0.6; echo "$$ job=7$1 db=/x y" >"$0/holder"; exec sleep 60' "$s.$n" "$n" >/dev/null &
+    held="$held $!"
+done
+until ! flock -n "$s.0" true && ! flock -n "$s.1" true; do sleep 0.05; done
+echo "$$ job=1 db=/outdated" >"$s.0/holder"
+echo "late: $(wait_line)"
+# A live process that opened the slot without owning its lock.
+sh -c 'exec 8<"$0"; exec sleep 60' "$s.0" >/dev/null &
+held="$held $!"
+echo "$! job=2 db=/opened" >"$s.0/holder"
+echo "4194999 job=8 db=/gone" >"$s.1/holder"
+echo "false: $(wait_line)"
+kill $held; wait || :; held=
+# A new holder replaces the file. A reader of the old one never sees half a line.
+echo old >"$s.0/holder"
+ln "$s.0/holder" "$root/before"
+DIRT_SLOT_JOB=5 DIRT_SLOT_DB=/z sh -c "$g" "$s" sh -c 'echo "$$ job=5 db=/z" | cmp - "$1/holder"' sh "$s.0" && cat "$root/before" && ls "$s.0""#;
+        let +out = Core.Proc.run_out("sh", "-c", probe, "probe", Db.QueueRun.HOST_GATE, "");
+        let +late = "late: merge_waiting: slots=s-v1 held by job=70 db=/x y and job=71 db=/x y\n";
+        let +none = "false: merge_waiting: slots=s-v1 held by unknown and unknown\n";
+        assert(out == f"0\n${late}${none}old\nholder\n", f"a waiting merge names only processes that hold a slot: ${out}")
+    }
+}
+
+
+host_test Rt.TestSpace.selftest_slot_nesting() {
+    provide { RealProcess } {
+        let +probe = r#"set -eu
+root=$(mktemp -d /tmp/apparent-dev-dirt-slots-XXXXXX)
+trap 'rm -rf -- "$root"' EXIT
+g=$1
+m=$root/s-v1
+s=$root/s-small-v1
+gate() { timeout 10 sh -c "$g" "$@"; }
+export g m s
+mkdir "$m.0" "$m.1" "$s.0" "$s.1"
+exec 4<"$s.0" 5<"$s.1" 6<"$m.0" 7<"$m.1"
+flock -n 6; flock -n 7
+gate "$s" true || { echo "small waits for compiler slots"; exit 1; }
+flock -u 6
+flock -n 4; flock -n 5
+gate "$m" sh -c 'sh -c "$g" "$s" true' || { echo "small inside compiler waits"; exit 1; }
+flock -u 4
+gate "$s" sh -c 'sh -c "$g" "$s" true' || { echo "small inside small waits"; exit 1; }
+gate "$s" sh -c 'sh -c "$g" "$m" sh -c "test /proc/self/fd/8 -ef \"\$m.0\" && sh -c \"\$g\" \"\$s\" true"' || { echo "compiler inside small does not own a compiler slot"; exit 1; }
+DIRT_SLOT_RETRY=1 gate "$s" sh -c 'test /proc/self/fd/8 -ef "$m.0"' || { echo "a retry stays small"; exit 1; }
+echo nested"#;
+        let +out = Core.Proc.run_out("sh", "-c", probe, "probe", Db.QueueRun.HOST_GATE, "");
+        assert(out == "0\nnested\n", f"slot order, inheritance and retry: ${out}")
+    }
+}
+
+host_test Rt.TestSpace.selftest_small_merge() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-lane-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-lane-") == false { 1 } else {
+            let +branch = Env.get("DIRT_BRANCH_BIN");
+            let +dirt = if branch != "" { branch } else { Db.Runner.self_exe_path() };
+            let +run = r#"cd "$1" || exit 1
+# A stand-in for sh moves the fixed slot folders of the queue worker into this fixture. The variable must have no effect.
+mkdir bin
+cat >bin/sh <<'EOF'
+#!/bin/sh
+case "$3" in /tmp/dirt-merge-*)
+    echo "$3" >>"$SLOT_FIXTURE/used"
+    g=$2; n=${3#/tmp/dirt-merge}; shift 3
+    exec /bin/sh -c "$g" "$SLOT_FIXTURE/s$n" "$@" ;;
+esac
+exec /bin/sh "$@"
+EOF
+chmod +x bin/sh
+export SLOT_FIXTURE="$1" DIRT_MERGE_SLOTS="$1/other" PATH="$1/bin:$PATH"
+d() { env -u DIRT_HOST_TESTS -u DIRT_RESOURCE_CHILD -u DIRT_MERGE_ASK -u DIRT_QUEUE_WORKER -u DIRT_MERGE_JOB -u DIRT_TEST_JOBS -u DIRT_MAX_MEM_MB timeout 60 "$0" "$@"; }
+d init p.db >/dev/null
+add() {
+    b=$1
+    d switch p.db $b --create >/dev/null
+    echo "fn Lane.$b(x: u64) -> u64 { x.sat_add(1) }" | d tee p.db $b Lane.$b --msg a >/dev/null
+    echo "law Lane.${b}_law(x: u64) -> { Lane.$b(x) == x.sat_add(1) }" | d tee p.db $b Lane.${b}_law --msg b >/dev/null
+}
+mkdir s-v1.0 s-v1.1 s-small-v1.0 s-small-v1.1
+hold() { DIRT_SLOT_JOB=$2 DIRT_SLOT_DB=/other /bin/sh -c "$gate" "$1/s$3" sleep 120 >/dev/null 2>&1 & held="$held $!"; until [ -f "s$3.$4/holder" ]; do sleep 0.05; done; }
+gate=$2; held=
+trap 'kill $held 2>/dev/null' EXIT
+hold "$1" 61 -v1 0; hold "$1" 62 -v1 1
+add one; d merge p.db one >one.out 2>&1; echo "one=$?"
+rm -f s-small-v1.0/holder s-small-v1.1/holder
+hold "$1" 71 -small-v1 0; hold "$1" 72 -small-v1 1
+add two
+d merge p.db two >two.out 2>&1 & w=$!
+n=0
+until grep -q '^merge_waiting: ' two.out || [ $((n+=1)) -gt 150 ]; do sleep 0.2; done
+d merge p.db --queue | grep -c "verifying.*stage=waiting .*job=71 db=/other"
+kill $held; held=
+wait $w 2>/dev/null; echo "two=$?"
+grep -c '^merge_waiting: ' one.out
+grep '^merge_waiting: ' two.out | sed "s|$1|DIR|"
+sort -u used
+if ls -d other* 2>/dev/null; then exit 1; fi"#;
+            let +out = Core.Proc.run_out("bash", "-c", run, dirt, dir, Db.QueueRun.HOST_GATE);
+            let +logs = Core.Proc.run_out("sh", "-c", r#"cat "$0/one.out" "$0/two.out""#, dir, "", "");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            let +want = "0\none=0\n1\ntwo=0\n0\nmerge_waiting: job=2 slots=DIR/s-small-v1 held by job=71 db=/other and job=72 db=/other\n/tmp/dirt-merge-small-v1\n";
+            assert(out == want, f"a small merge ignores compiler slots and names the holders of its own in the fixed folders: ${out}${logs}")
+        }
+    }
+}
+
+
+host_test Rt.TestSpace.selftest_small_rules() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-small-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-small-") == false { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _t = Db.Queue.ensure_tables(db);
+            let _one = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "one").set("kind", "fn").set("hash", "h").set_int("ord", "1").set("src", "x"));
+            let _job = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "b").set("status", "verifying"));
+            let +fresh = Db.QueueBudget.small(db, "1", "b", "0");
+            let +light = Db.QueueBudget.plan(db, "1", "0", true);
+            let +full = Db.QueueBudget.plan(db, "1", "0", false);
+            let _asks = Core.Sql.run(db, Core.Sql.insert_or_replace("merge_resources").set_int("job", "1").set_int("want", "3000"));
+            let +wants = Db.QueueBudget.small(db, "1", "b", "0");
+            let _ran = Core.Sql.run(db, Core.Sql.insert_or_replace("merge_resources").set_int("job", "1").set_int("tree_mb", "9").set_int("data_mb", "1700"));
+            let +grew = Db.QueueBudget.small(db, "1", "b", "0");
+            let _calm = Core.Sql.run(db, Core.Sql.delete_from("merge_resources").where_int_eq("job", "1"));
+            let +again = Db.QueueBudget.small(db, "1", "b", "0");
+            let _wait = Db.Queue.run_worker(db, "wait 1 held by job=7 db=/x");
+            let +stage = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status || ' ' || output").where_int_eq("id", "1"));
+            let +row = Core.Sql.insert_into("defs").set("kind", "fn").set("hash", "h").set_int("ord", "1").set("src", "x");
+            let +copied = for tx = Core.Sql.tx(); n in 0..600 {
+                tx.push(row.set("branch", "main").set("name", f"P.f${n}")).push(row.set("branch", "b").set("name", f"P.f${n}"))
+            };
+            let _copy = Core.Sql.run_tx(db, copied.push(row.set("branch", "b").set("name", "P.extra")));
+            let +rows = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)"));
+            let +branched = Db.QueueBudget.small(db, "1", "b", "0");
+            let +added = for tx = Core.Sql.tx(); n in 0..400 { tx.push(row.set("branch", "b").set("name", f"P.g${n}")) };
+            let _more = Core.Sql.run_tx(db, added);
+            let +large = Db.QueueBudget.small(db, "1", "b", "0");
+            let _self = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "Emit.Build.compile_dirt_source").set("kind", "fn").set("hash", "h").set_int("ord", "1").set("src", "x"));
+            let +own = Db.QueueBudget.small(db, "1", "b", "0");
+            let +gone = Db.QueueBudget.small(dir.concat("/missing.db"), "1", "b", "0");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(fresh && again && light.mb <= 2048 && light.tests <= 2 && full.mb == 4096, "a small project starts within 2 GB")
+                .wrap_add(assert(wants == false && grew == false, "a large request or an observed large peak uses the compiler slots"))
+                .wrap_add(assert(rows == "1202" && branched && large == false, f"a branch copy of 600 definitions counts once, more than 1000 names are large: ${rows} ${branched} ${large}"))
+                .wrap_add(assert(own == false && gone == false, "the compiler and unreadable databases are never small"))
+                .wrap_add(assert(stage == "verifying waiting held by job=7 db=/x", f"a waiting job keeps its claim: ${stage}"))
+        }
+    }
 }
 

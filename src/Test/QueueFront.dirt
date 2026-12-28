@@ -1,0 +1,82 @@
+host_test Test.QueueFront.selftest_claims_follow_the_order() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo, RealArena } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-claim-XXXXXX", "", "", "");
+        if mk.starts_with("0\n/tmp/apparent-dev-dirt-claim-") == false { 1 } else {
+            let +dir = Core.Text.first_out_line(mk);
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _t = Db.Queue.ensure_tables(db);
+            let _a = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "a"));
+            let _b = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "b"));
+            let _c = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "c"));
+            let +seen = Db.QueueRun.front_mark(db);
+            let +early = Db.QueueRun.to_front(db, "2");
+            let +late = Db.QueueRun.to_front(db, "3");
+            let +order = Db.QueueRun.run_rows(db).replace("\t0\t", " ").replace("\n", ",");
+            let +stale = Db.QueueRun.claim(db, "1", seen, false);
+            let _gone = Core.Sql.run(db, Core.Sql.update("merge_queue").set_str_lit("status", "failed").where_int_eq("id", "1"));
+            let +now = Db.QueueRun.front_mark(db);
+            let +revived = Db.QueueRun.claim(db, "1", now, false);
+            let +dead = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status").where_int_eq("id", "1"));
+            let +first = Db.QueueRun.claim(db, "3", now, false);
+            let +twice = Db.QueueRun.claim(db, "3", now, false);
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(early && late && order == "3 queued\tfront,2 queued\tfront,1 queued", f"a later promotion goes first: ${order}")
+                .wrap_add(assert(stale == false && revived == false && dead == "failed", f"a claim is refused after a promotion and for a failed job: ${dead}"))
+                .wrap_add(assert(first && twice == false, "a job is claimed once"))
+        }
+    }
+}
+
+host_test Test.QueueFront.selftest_front_jobs_run_first() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-front-XXXXXX", "", "", "");
+        if mk.starts_with("0\n/tmp/apparent-dev-dirt-front-") == false { 1 } else {
+            let +dir = Core.Text.first_out_line(mk);
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let +cols = Core.Sql.create_table("merge_queue").col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT").col("branch", "TEXT", "NOT NULL").col("mode", "TEXT", "NOT NULL DEFAULT ''").col("keep", "INTEGER", "NOT NULL DEFAULT 0").col("do_push", "INTEGER", "NOT NULL DEFAULT 1").col("status", "TEXT", "NOT NULL DEFAULT 'queued'").col("is_barrier", "INTEGER", "NOT NULL DEFAULT 0").col("footprint", "TEXT", "NOT NULL DEFAULT ''").col("exit_code", "INTEGER", "NOT NULL DEFAULT 0").col("output", "TEXT", "NOT NULL DEFAULT ''");
+            let _old = Core.Sql.run(db, cols);
+            let _a = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "a").set("status", "verifying").set("footprint", "W:A"));
+            let _b = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "b").set("footprint", "W:fa"));
+            let _c = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "c").set("footprint", "W:C"));
+            let _up = Db.Queue.ensure_tables(db);
+            let +again = Db.QueueRun.ensure_front(db);
+            let +all = Core.Sql.from("merge_queue").select("id || branch || status || front").order_by("id", "ASC");
+            let +kept = Core.Sql.run_ro(db, all);
+            let _b1 = Db.Vcs.db_branch_create(db, "f1");
+            let _t1 = Db.Store.db_tee_src_core(db, "f1", "fa", "fn fa(x: u64) -> u64 { x.sat_add(1) }", "first");
+            let _b2 = Db.Vcs.db_branch_create(db, "f2");
+            let _t2 = Db.Store.db_tee_src_core(db, "f2", "fb", "fn fb(x: u64) -> u64 { x.sat_add(2) }", "second");
+            let +j1 = Db.Queue.submit(db, "f1", "", false, false, Db.QueueBudget.parse_ask(""), true);
+            let +j2 = Db.Queue.submit(db, "f2", "", false, false, Db.QueueBudget.parse_ask(""), true);
+            let +order = Db.QueueRun.run_rows(db).replace("\t0\t", " ").replace("\n", ",");
+            let +behind = Db.QueueRun.warn_overlap(db, "2");
+            let +ahead = Db.QueueRun.warn_overlap(db, "5");
+            let +claimed = Core.Sql.from("merge_queue").select("branch").where_eq("status", "verifying").order_by("id", "ASC");
+            let _r1 = Db.Queue.refill(db, 2, 1048576);
+            let +one = Core.Sql.run_ro(db, claimed);
+            let _r2 = Db.Queue.refill(db, 3, 1048576);
+            let +two = Core.Sql.run_ro(db, claimed);
+            let +busy_move = Db.QueueRun.to_front(db, "1");
+            let +busy_row = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status || front").where_int_eq("id", "1"));
+            let +moved = Db.QueueRun.to_front(db, "3");
+            let +after = Db.QueueRun.run_rows(db).replace("\t0\t", " ").replace("\n", ",");
+            let +listed = Db.QueueRun.print_order(db);
+            let _done = Core.Sql.run(db, Core.Sql.update("merge_queue").set_str_lit("status", "done").where_eq("status", "verifying"));
+            let _drain = Db.Queue.drain_loop(1, "true", db);
+            let +left = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("branch").where_eq("status", "queued"));
+            let +taken = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status").where_int_eq("id", "3"));
+            let +empty = Db.QueueRun.print_order(dir.concat("/none.db"));
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(again == false && kept == "1averifying0\n2bqueued0\n3cqueued0", f"an older table gains the column and keeps its jobs: ${kept}")
+                .wrap_add(assert(j1 == 4 && j2 == 5 && order == "1 verifying,5 queued\tfront,4 queued\tfront,2 queued,3 queued", f"the latest front job runs first: ${order}"))
+                .wrap_add(assert(behind && ahead == false, "overlap warnings follow run order"))
+                .wrap_add(assert(one == "a\nf2" && two == "a\nf1\nf2", f"refill claims front jobs in order: ${one} / ${two}"))
+                .wrap_add(assert(busy_move == false && busy_row == "verifying0", f"a verifying job is left alone: ${busy_row}"))
+                .wrap_add(assert(moved && listed && empty == false && after == "1 verifying,4 verifying,5 verifying,3 queued\tfront,2 queued", f"a queued job moves ahead: ${after}"))
+                .wrap_add(assert(left == "b" && taken == "verifying", f"the drain takes the front job first: ${left} ${taken}"))
+        }
+    }
+}
+

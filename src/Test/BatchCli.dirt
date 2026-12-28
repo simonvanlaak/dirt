@@ -1,0 +1,97 @@
+host_test Test.BatchCli.selftest_batch_checks_every_operation() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-batch-XXXXXX", "", "", ""));
+        let +db = dir.concat("/fixture.db");
+        let _init = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "dev");
+        let _t0 = Db.Store.batch_tee(db, "dev", "fn Demo.a(x: u64) -> u64 { x }\nfn Demo.b(x: u64) -> u64 { x }", "seed");
+        let +left = Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "dev");
+        let +two = Db.Store.db_batch_core(db, "dev", "@@rm Demo.a\n@@rm Demo.a Demo.b\n", "two", false, false);
+        let +bare = Db.Store.db_batch_core(db, "dev", "@@rm Demo.a\n@@rm\n", "bare", false, false);
+        let +op = Db.Store.db_batch_core(db, "dev", "@@rm Demo.a\n@@drop Demo.b\n", "op", false, false);
+        let +gone = Db.Store.db_batch_core(db, "dev", "@@rm Demo.a\n@@rm Demo.gone\n", "gone", false, false);
+        let +n_left = Core.Sql.run(db, left);
+        let +hunk = "@@patch Demo.a\n@@ -1 +1 @@\n-fn Demo.a(x: u64) -> u64 { x }\n+fn Demo.a(x: u64) -> u64 { x +| 1 }\n";
+        let +stray = Db.Store.db_batch_core(db, "dev", hunk.concat("lost\n"), "stray", false, false);
+        let +src0 = Db.Schema.get_def_src(db, "dev", "Demo.a");
+        let +patched = Db.Store.db_batch_core(db, "dev", hunk.concat("\n@@rm Demo.b\n"), "good", false, false);
+        let +src1 = Db.Schema.get_def_src(db, "dev", "Demo.a");
+        let +n_end = Core.Sql.run(db, left);
+        let _t1 = Db.Store.batch_tee(db, "dev", "fn Demo.two(x: u64) -> u64 {\n    let +y = x;\n    y\n}", "seed");
+        let +envelope = Db.Store.db_batch_core(db, "dev", "@@patch Demo.two\n*** Begin Patch\n*** Update File: Demo.two\n@@\n-    let +y = x;\n+    let +y = x +| 1;\n\n@@\n-    y\n+    y +| 2\n*** End Patch\n", "envelope", false, false);
+        let +two1 = Db.Schema.get_def_src(db, "dev", "Demo.two");
+        let +git = Db.Patch.db_patch_multi_core(db, "dev", "diff --git a/Demo.two b/Demo.two\nindex 1..2 100644\n--- a/Demo.two\n+++ b/Demo.two\n@@ -3 +3 @@\n-    y +| 2\n+    y +| 3\n\\ No newline at end of file\n", "git", false, false);
+        let +two2 = Db.Schema.get_def_src(db, "dev", "Demo.two");
+        let +edit = "@@\n-    y +| 3\n+    y +| 4\n";
+        let +tail = Db.Store.db_batch_core(db, "dev", f"@@patch Demo.two\n${edit}*** End Patch\nlost\n", "tail", false, false);
+        let +lead = Db.Store.db_batch_core(db, "dev", f"@@patch Demo.two\nnote\n${edit}", "lead", false, false);
+        let +split = Db.Store.db_batch_core(db, "dev", f"@@patch Demo.two\n${edit}\n\n+    lost\n", "split", false, false);
+        let +multi = Db.Patch.db_patch_multi_core(db, "dev", f"--- a/Demo.two\n+++ b/Demo.two\n${edit}lost\n", "multi", false, false);
+        let +single_rc = Db.Patch.db_patch_unified_single(db, "dev", "Demo.two", edit.concat("lost\n"), "single", false, false);
+        let +two3 = Db.Schema.get_def_src(db, "dev", "Demo.two");
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(two.contains("one line per definition") && bare.contains("cannot use header: @@rm)") && op.contains("UnknownBatchOp"), f"headers: ${two} / ${bare} / ${op}")
+            .wrap_add(assert(two.contains("BatchAborted") == false && gone.contains("DefNotFound (Demo.gone)"), f"missing definition: ${gone}"))
+            .wrap_add(assert_eq(n_left, "2", "rejected operations remove nothing"))
+            .wrap_add(assert(stray.contains("unexpected line outside a hunk: lost") && src0.contains("+|") == false, f"stray line: ${stray} / ${src0}"))
+            .wrap_add(assert(envelope.contains("batch: applied") && two1.contains("x +| 1") && two1.contains("y +| 2"), f"patch envelope: ${envelope} / ${two1}"))
+            .wrap_add(assert(git.contains("patched:") && two2.contains("y +| 3"), f"git headers: ${git} / ${two2}"))
+            .wrap_add(assert(tail.contains("hunk: lost") && lead.contains("hunk: note") && split.contains("hunk: +    lost"), f"text around hunks: ${tail} / ${lead} / ${split}"))
+            .wrap_add(assert(multi.contains("hunk: lost") && two3 == two2, f"dirt patch rejects stray text: ${multi} / ${two3}"))
+            .wrap_add(assert_eq(single_rc, 5, "dirt patch with a name rejects stray text"))
+            .wrap_add(assert(patched.contains("batch: applied (2 operations)") && src1.contains("+| 1") && n_end == "1", f"valid operations: ${patched} / ${src1} / ${n_end}"))
+    }
+}
+
+host_test Test.BatchCli.selftest_batch_owns_its_workspace() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-batch-XXXXXX", "", "", ""));
+        let +db = dir.concat("/fixture.db");
+        let _init = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "dev");
+        let _b1 = Db.Vcs.db_branch_create(db, "_batch_dev");
+        let _t0 = Db.Store.db_tee_src_core(db, "_batch_dev", "Demo.keep", "fn Demo.keep(x: u64) -> u64 { x }", "keep");
+        let +branches = Core.Sql.run(db, Core.Sql.from("branches").select("COUNT(*)"));
+        let +bad = Db.Store.db_batch_core(db, "dev", "", "empty", false, false);
+        let +kept_bad = Db.Schema.get_def_src(db, "_batch_dev", "Demo.keep");
+        let +dry = Db.Store.db_batch_core(db, "dev", "@@tee\nfn Demo.a(x: u64) -> u64 { x }\n", "dry", true, false);
+        let +good = Db.Store.db_batch_core(db, "dev", "@@tee\nfn Demo.a(x: u64) -> u64 { x }\nfn Demo.b(x: u64) -> u64 { x }\n", "good", false, false);
+        let +fail = Db.Store.db_batch_core(db, "dev", "@@rm Demo.a\n@@rm Demo.gone\n", "fail", false, false);
+        let +kept = Db.Schema.get_def_src(db, "_batch_dev", "Demo.keep");
+        let +names = Core.Sql.run(db, Core.Sql.from("defs").select("DISTINCT branch").order_by("branch", ""));
+        let +after = Core.Sql.run(db, Core.Sql.from("branches").select("COUNT(*)"));
+        let +n0 = Db.Batch.batch_tmp_name(db, "dev");
+        let +n1 = Db.Batch.batch_tmp_name(db, "dev");
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(bad.contains("EmptyBatch") && kept_bad.contains("Demo.keep"), f"rejected batch leaves _batch_dev alone: ${bad} / ${kept_bad}")
+            .wrap_add(assert(dry.contains("dry-run ok") && good.contains("batch: applied") && fail.contains("DefNotFound") && kept == kept_bad, f"run batches leave it alone: ${dry} / ${good} / ${fail} / ${kept}"))
+            .wrap_add(assert(names.contains("_batch_dev_") == false && after == branches, f"no workspace remains: ${names} ${branches} ${after}"))
+            .wrap_add(assert(n0.starts_with("_batch_dev_") && n0 != n1, f"names are unique: ${n0} ${n1}"))
+    }
+}
+
+host_test Test.BatchCli.selftest_batch_rejects_unknown_input() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-batch-XXXXXX", "", "", ""));
+        let +db = dir.concat("/fixture.db");
+        let _init = Db.Store.db_init(db);
+        let _branch = Db.Vcs.db_branch_create(db, "dev");
+        let +raw = Db.Store.db_batch_core(db, "dev", "fn Demo.inc(x: u64) -> u64 { x }\n", "raw", false, false);
+        let +stray = Db.Store.db_batch_core(db, "dev", "@@tee\nfn Demo.inc(x: u64) -> u64 { x }\n@@rm Demo.old\nstray\n", "stray", false, false);
+        let +after = Core.Sql.run(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "dev"));
+        let +tail = Db.Store.db_batch_core(db, "dev", "@@patch Demo.inc\n<<<OLD\nx\n===NEW\ny\n>>>END\nlost line\n", "tail", true, false);
+        let +empty_rc = Db.Store.db_batch_src(db, "dev", "\n", "empty", true, false);
+        let +missing_rc = Db.Store.db_batch_cli("dirt batch".split(" ").push(db).push("dev").push(dir.concat("/absent")), 5);
+        let +good = Db.Store.db_batch_core(db, "dev", "@@tee\nfn Demo.inc(x: u64) -> u64 { x }\n", "good", false, false);
+        let +stored = Core.Sql.run(db, Core.Sql.from("defs").select("name").where_eq("branch", "dev").where_eq("name", "Demo.inc"));
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(raw.contains("dirt tee") && raw.ends_with("batch: nothing applied"), f"raw definitions: ${raw}")
+            .wrap_add(assert(stray.contains("stray") && stray.ends_with("batch: nothing applied"), f"stray text: ${stray}"))
+            .wrap_add(assert(tail.contains("BatchSyntax") && tail.contains("lost line"), f"text after patch: ${tail}"))
+            .wrap_add(assert_eq(after, "0", "rejected input stores nothing"))
+            .wrap_add(assert_eq(empty_rc, 5, "empty dry run fails"))
+            .wrap_add(assert_eq(missing_rc, 1, "missing file fails"))
+            .wrap_add(assert(good.starts_with("batch: applied (1 operation)") && stored == "Demo.inc", f"valid batch: ${good} ${stored}"))
+    }
+}
+
