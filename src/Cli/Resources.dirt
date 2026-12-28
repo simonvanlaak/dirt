@@ -13,16 +13,16 @@ fn Cli.Resources.execute(+raw: Vec<String>, +g: Vec<String>, +q: Cli.Contract.Re
     } else {
         let +args = Cli.Parse.scan(raw.len(), raw, 1, "--jobs:positive --memory-mb:positive", true, Core.Str.empty_strs(), Core.Str.empty_strs(), "");
         let +merge = q.spec.path == "merge";
-        let +env = Core.Str.empty_strs().push("/usr/bin/env").push(if merge { "DIRT_RESOURCE_CHILD=1+" } else { "DIRT_RESOURCE_CHILD=1" });
+        let +env = Core.Str.empty_strs().push("/usr/bin/env").push(if merge { "DIRT_RESOURCE_CHILD=1+" } else { "DIRT_RESOURCE_CHILD=1" }).push(f"DIRT_MERGE_ASK=${mem} ${limit} ${pool}");
         let +m = if mem == "" { env } else { env.push(f"DIRT_MAX_MEM_MB=${mem}") };
-        let +j = if jobs == "" && pool != "" { m } else { m.push(f"DIRT_TEST_JOBS=${workers}") };
+        let +j = if merge || jobs == "" && pool != "" { m } else { m.push(f"DIRT_TEST_JOBS=${workers}") };
         let +av = Cli.Args.drop_prefix_loop(args.args.len(), args.args, 0, j.push(exe));
         match Process.exec(av, Core.Str.empty_strs(), false, "", 0, "", "") {
             Ok(code) => {
                 let +rc = if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) };
                 if rc == 137 && Core.Args.has_flag(raw, "--wait-job") == false {
-                    let +hint = if merge { "check dirt merge --queue before retrying. An active worker retains its own limits. Retry when idle with --jobs 1 and a bounded --memory-mb." } else if workers != "1" { "retry with --jobs 1 to reduce parallel test pressure" } else { "check OS limits and the declared memory budget before raising --memory-mb" };
-                    let +msg = f"error: ResourceExit (${q.spec.path} exited 137, requested DIRT_MAX_MEM_MB=${mb} per process, test jobs=${workers})";
+                    let +hint = if merge { "the queue already retried with more memory. See merge_budget above. Submit again with a larger --memory-mb or when the host has more free memory." } else if workers != "1" { "retry with --jobs 1 to reduce parallel test pressure" } else { "check OS limits and the declared memory budget before raising --memory-mb" };
+                    let +msg = if merge { "error: ResourceExit (merge exited 137, the queue chose its limits)" } else { f"error: ResourceExit (${q.spec.path} exited 137, requested DIRT_MAX_MEM_MB=${mb} per process, test jobs=${workers})" };
                     let +detail = f"{\"phase\":\"${q.spec.path.json_escape()}\",\"memory_mb\":\"${mb.json_escape()}\",\"jobs\":\"${workers.json_escape()}\",\"recovery\":\"${hint}\"}";
                     let +result = Cli.Contract.Result { status: rc, code: "ResourceExit", lines: Core.Str.empty_strs().push(msg), records: Core.Str.empty_strs(), details: detail, diagnostics: "" };
                     Cli.Render.whole(Cli.Execution.offline(q), result)

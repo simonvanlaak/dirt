@@ -1,0 +1,113 @@
+fn Test.QueueBudget.race(+dirt: String, +db: String, +first: String, +second: String) -> String needs { Process, Fs, Sqlite, Env, Io, Arena } {
+    let _init = Db.Store.db_init(db);
+    let _seed = Db.Vcs.db_branch_create(db, "seed");
+    let _s1 = Db.Store.db_tee_src_core(db, "seed", "Race.a", "fn Race.a(x: u32) -> u64 { x.to_u64().wrap_add(1) }", "a");
+    let _s2 = Db.Store.db_tee_src_core(db, "seed", "Race.b", "fn Race.b(x: u32) -> u64 { x.to_u64().wrap_add(2) }", "b");
+    let _l1 = Db.Store.db_tee_src_core(db, "seed", "Race.a_law", "law Race.a_law(x: u32) -> { Race.a(x) > x.to_u64() && Race.a(x) <= x.to_u64().wrap_add(50) }", "la");
+    let _l2 = Db.Store.db_tee_src_core(db, "seed", "Race.b_law", "law Race.b_law(x: u32) -> { Race.b(x) > x.to_u64() && Race.b(x) <= x.to_u64().wrap_add(50) }", "lb");
+    let _main = Core.Proc.run_out(dirt, "merge", db, "seed", "", "");
+    let _a = Db.Vcs.db_branch_create(db, "small");
+    let _b = Db.Vcs.db_branch_create(db, "large");
+    let _fa = Db.Store.db_patch(db, "small", "Race.a", "wrap_add(1)", "wrap_add(10)", "a", false);
+    let _fb = Db.Store.db_patch(db, "large", "Race.b", "wrap_add(2)", "wrap_add(20)", "b", false);
+    let +run = r#"clean="env -u DIRT_HOST_TESTS -u DIRT_RESOURCE_CHILD -u DIRT_MERGE_ASK -u DIRT_QUEUE_WORKER -u DIRT_MERGE_JOB -u DIRT_TEST_JOBS -u DIRT_MAX_MEM_MB"
+go() {
+    case "$1" in
+    small) $clean DIRT_MERGE_CONCURRENCY=1 DIRT_MAX_MEM_MB=1024 DIRT_TEST_JOBS=1 "$2" merge "$3" small ;;
+    large) $clean DIRT_MERGE_CONCURRENCY=8 DIRT_MAX_MEM_MB=2048 "$2" --memory-mb 1536 --jobs 3 merge "$3" large ;;
+    esac >"$3.$1.out" 2>&1
+}
+go "$3" "$1" "$2" & a=$!
+sleep 0.5
+go "$4" "$1" "$2" & b=$!
+wait $a; x=$?
+wait $b; echo "$x:$?""#;
+    let +rcs = match Process.exec(Core.Str.empty_strs().push("bash").push("-c").push(run).push("race").push(dirt).push(db).push(first).push(second), Core.Str.empty_strs(), false, "", 0, db.concat(".rc"), db.concat(".err")) {
+        Result::Ok(_c) => Core.Fs.read_or(db.concat(".rc"), "").trim(),
+        Result::Err(_e) => "launch",
+    };
+    let +small = Core.Fs.read_or(db.concat(".small.out"), "");
+    let +large = Core.Fs.read_or(db.concat(".large.out"), "");
+    if rcs == "0:0" && small.contains("memory_mb=1024 test_jobs=1 ceiling_mb=1024") && large.contains("memory_mb=1536 test_jobs=3 ceiling_mb=2048") && small.contains("DIRT_MERGE_CONCURRENCY is ignored") { "" } else { f"${first} first: ${rcs}\n${small}\n${large}" }
+}
+
+host_test Test.QueueBudget.conflicting_clients() {
+    provide { RealFs, RealProcess, RealEnv, RealSqlite, RealIo, RealArena } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-clients-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-clients-") == false { 1 } else {
+            let +branch = Env.get("DIRT_BRANCH_BIN");
+            let +dirt = if branch != "" { branch } else { Db.Runner.self_exe_path() };
+            let +one = Test.QueueBudget.race(dirt, dir.concat("/one.db"), "small", "large");
+            let +two = Test.QueueBudget.race(dirt, dir.concat("/two.db"), "large", "small");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(one == "" && two == "", f"each job keeps its own budget whoever wins the lock: ${one}${two}")
+        }
+    }
+}
+
+host_test Test.QueueBudget.host_capacity() {
+    provide { RealFs, RealProcess } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-cgroup-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-cgroup-") == false { 1 } else {
+            let _mk = Core.Proc.run_out("mkdir", "-p", dir.concat("/a/b"), "", "", "");
+            let _hi = Core.Fs.write_ok(dir.concat("/a/memory.high"), "3145728000\n");
+            let _mx = Core.Fs.write_ok(dir.concat("/a/memory.max"), "4194304000\n");
+            let _use = Core.Fs.write_ok(dir.concat("/a/memory.current"), "2097152000\n");
+            let _st = Core.Fs.write_ok(dir.concat("/a/memory.stat"), "anon 5\ninactive_file 1048576000\n");
+            let _none = Core.Fs.write_ok(dir.concat("/a/b/memory.max"), "max\n");
+            let _cpu = Core.Fs.write_ok(dir.concat("/a/cpu.max"), "250000 100000\n");
+            let _all = Core.Fs.write_ok(dir.concat("/a/b/cpu.max"), "max 100000\n");
+            let +who = dir.concat("/who");
+            let _w = Core.Fs.write_ok(who, "1:name=x:/old\n0::/a/b\n");
+            let +stat = dir.concat("/status");
+            let _s = Core.Fs.write_ok(stat, "Name:\tx\nCpus_allowed_list:\t0-3,8,10-11\n");
+            let +cores = Db.QueueHost.cpu_count(stat);
+            let +dirs = Db.QueueHost.cgroup_dirs(dir, who);
+            let +room = Db.QueueHost.cgroup_room(dirs, 9000);
+            let +less = Db.QueueHost.cgroup_room(dirs, 700);
+            let +cpus = Db.QueueHost.cgroup_cpus(dirs, 16);
+            let +open = Db.QueueHost.cgroup_room(Db.QueueHost.cgroup_dirs(dir, ""), 9000);
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(dirs.len() == 3 && dirs.get_str(2) == dir.concat("/a/b"), "every ancestor cgroup is read")
+                .wrap_add(assert(room == 2000 && less == 700 && open == 9000, f"the tightest memory ceiling wins: ${room} ${less} ${open}"))
+                .wrap_add(assert(cpus == 2 && cores == 7, f"quota and affinity bound the CPUs: ${cpus}"))
+                .wrap_add(assert(Db.QueueHost.free_mb() > 0, "the live host reports free memory"))
+        }
+    }
+}
+
+host_test Test.QueueBudget.selftest_oom_retry() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-oom-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-oom-") == false { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _t = Db.Queue.ensure_tables(db);
+            let _a = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "a").set("status", "verifying").set("output", "check"));
+            let _b = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "b").set("status", "verifying").set("output", "check"));
+            let _c = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "c").set("status", "verifying").set("output", "commit"));
+            let +script = r#"echo run >> "$0"; echo "limits=$DIRT_MAX_MEM_MB/$DIRT_TEST_JOBS"; [ "$(wc -l < "$0")" -ge "$1" ] && exit "$2"; exit 137"#;
+            let +cmd = Core.Str.empty_strs().push("env").push("-u").push("DIRT_X").push("sh").push("-c").push(script);
+            let +plan = Db.QueueBudget.Plan { mb: 8, cap: 0, tests: 3 };
+            let +capped = Db.QueueBudget.Plan { mb: 8, cap: 12, tests: 3 };
+            let _d = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "d").set("status", "verifying").set("output", "check"));
+            let _d2 = Core.Sql.run(db, Core.Sql.insert_into("merge_resources").set_int("job", "4").set_int("cap", "12"));
+            let +bound = Db.QueueBudget.run_job(2, db, "4", cmd.push(dir.concat("/d")).push("9").push("0"), capped, "");
+            let +out_d = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("exit_code || ' ' || output").where_int_eq("id", "4"));
+            let +tries = Core.Sql.run_ro(db, Core.Sql.from("merge_resources").select("attempt || ' ' || grant_mb").where_int_eq("job", "4"));
+            let +real = Db.QueueBudget.run_job(2, db, "1", cmd.push(dir.concat("/a")).push("2").push("6"), plan, "");
+            let +spent = Db.QueueBudget.run_job(2, db, "2", cmd.push(dir.concat("/b")).push("9").push("0"), plan, "");
+            let +late = Db.QueueBudget.run_job(2, db, "3", cmd.push(dir.concat("/c")).push("9").push("0"), plan, "");
+            let +runs = Core.Proc.run_out("sh", "-c", r#"cd "$0" && cat a | wc -l && cat b | wc -l && cat c | wc -l"#, dir, "", "");
+            let +out_a = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status || ' ' || exit_code || ' ' || output").where_int_eq("id", "1"));
+            let +out_b = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status || ' ' || exit_code || ' ' || output").where_int_eq("id", "2"));
+            let +out_c = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status || ' ' || exit_code || ' ' || output").where_int_eq("id", "3"));
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(bound == 137 && tries == "2 12" && out_d.contains("with 12 MB and 1 test job") && out_d.contains("tried 12 MB") && out_d.contains("ceiling_mb=12"), f"a job ceiling binds every retry: ${tries} ${out_d}").wrap_add(assert(runs == "0\n2\n3\n1\n", f"bounded runs per job: ${runs}"))
+                .wrap_add(assert(real == 6 && out_a.starts_with("failed 6 merge_retry: job=1 out of memory at stage check with 8 MB") && out_a.contains("limits=16/1") && out_a.contains("MergeInconclusive") == false, f"a real failure on the retry is final: ${out_a}"))
+                .wrap_add(assert(spent == 137 && out_b.contains("limits=32/1") && out_b.contains("error: MergeInconclusive (out of memory at stage startup, tried 32 MB)"), f"spent retries are inconclusive: ${out_b}"))
+                .wrap_add(assert(late == 137 && out_c.contains("merge_retry") == false && out_c.contains("main may already contain"), f"no retry once the commit started: ${out_c}"))
+        }
+    }
+}
+

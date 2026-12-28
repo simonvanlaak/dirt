@@ -1,0 +1,270 @@
+struct Db.QueueBudget.Ask { want: u64, cap: u64, tests: u64 }
+
+struct Db.QueueBudget.Plan { mb: u64, cap: u64, tests: u64 }
+
+const Db.QueueBudget.WATCH: String = r#"f=$0
+"$@" &
+p=$!
+(
+    t=0
+    d=0
+    while kill -0 "$p" 2>/dev/null; do
+        set -- $(cat /proc/[0-9]*/status 2>/dev/null | awk -v r="$p" '
+            /^Pid:/ { p = $2 } /^PPid:/ { up[p] = $2 } /^VmRSS:/ { rss[p] = $2 } /^VmData:/ { data[p] = $2 }
+            END {
+                for (p in up) {
+                    q = p; n = 0
+                    while (q && q != r && n++ < 64) q = up[q]
+                    if (q == r) { sum += rss[p]; if (data[p] > top) top = data[p] }
+                }
+                printf "%d %d", sum / 1024, top / 1024
+            }')
+        [ "${1:-0}" -gt "$t" ] && t=$1
+        [ "${2:-0}" -gt "$d" ] && d=$2
+        echo "${1:-0} $t $d" >"$f.new" && mv "$f.new" "$f"
+        sleep 1
+    done
+) >/dev/null 2>&1 &
+s=$!
+wait "$p"
+rc=$?
+kill "$s" 2>/dev/null
+exit "$rc""#;
+
+fn Db.QueueBudget.admit(+db: String, +id: String, room: u64) -> bool needs { Fs, Sqlite } {
+    // WHY: A sibling recovering from memory exhaustion must not compete with newly started work.
+    let +retry = Core.Sql.from("merge_resources").select("COUNT(*)").where_col("attempt", ">", "0").where_in_sub("job", Core.Sql.from("merge_queue").select("id").where_eq("status", "verifying"));
+    let +peak = Db.QueueBudget.peak(db, "tree_mb", "0");
+    let +need = Db.QueueBudget.tree_mb(Db.QueueBudget.job_ask(db, id).want, peak);
+    Core.Str.str_to_u64(Core.Sql.run_ro(db, retry)) == 0 && Db.QueueBudget.fits(room, Db.QueueBudget.growth(db, peak), need)
+}
+
+fn Db.QueueBudget.base_mb(barrier: bool) -> u64 { if barrier { 12288 } else { 4096 } }
+
+fn Db.QueueBudget.clip(mb: u64, cap: u64) -> u64 {
+    if cap == 0 || mb <= cap { mb } else { cap }
+}
+
+fn Db.QueueBudget.ensure(+db: String) -> String needs { Sqlite } {
+    let +base = Core.Sql.create_table("merge_resources").col("job", "INTEGER", "PRIMARY KEY");
+    let +cols = "barrier want cap tests grant_mb attempt data_mb tree_mb".split(" ");
+    Core.Sql.run(db, for q = base; c in cols { q.col(c, "INTEGER", "NOT NULL DEFAULT 0") })
+}
+
+fn Db.QueueBudget.fits(room: u64, growth: u64, need: u64) -> bool {
+    room >= need.sat_add(growth).sat_add(2048)
+}
+
+fn Db.QueueBudget.grant_mb(want: u64, cap: u64, seen: u64, base: u64) -> u64 {
+    let start = if want > 0 { want } else if seen > base { seen } else { base };
+    Db.QueueBudget.clip(start, cap)
+}
+
+fn Db.QueueBudget.growth(+db: String, peak: u64) -> u64 needs { Fs, Sqlite } {
+    let +raw = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("id").where_eq("status", "verifying"));
+    let +ids = if raw.starts_with("ERROR") || raw == "OK" { Core.Str.empty_strs() } else { raw.split("\n") };
+    for sum = 0; id in ids {
+        if id.is_empty() { sum } else {
+            let +need = Db.QueueBudget.tree_mb(Db.QueueBudget.job_ask(db, id).want, peak);
+            sum.sat_add(need.sat_sub(Core.Str.str_to_u64(Db.QueueBudget.sample(db, id).get_str(0))))
+        }
+    }
+}
+
+fn Db.QueueBudget.job_ask(+db: String, +id: String) -> Db.QueueBudget.Ask needs { Sqlite } {
+    Db.QueueBudget.parse_ask(Core.Sql.run_ro(db, Core.Sql.from("merge_resources").select("want || ' ' || cap || ' ' || tests").where_int_eq("job", id)))
+}
+
+fn Db.QueueBudget.lanes(idle: u64) -> u64 { if idle >= 2 { 2 } else { 1 } }
+
+fn Db.QueueBudget.padded(peak: u64) -> u64 { peak.sat_add(peak.wrap_div(4)) }
+
+fn Db.QueueBudget.parse_ask(+text: String) -> Db.QueueBudget.Ask {
+    let +ps = text.split(" ");
+    Db.QueueBudget.Ask { want: Core.Str.str_to_u64(ps.get_str(0)), cap: Core.Str.str_to_u64(ps.get_str(1)), tests: Core.Str.str_to_u64(ps.get_str(2)) }
+}
+
+fn Db.QueueBudget.peak(+db: String, +col: String, +barrier: String) -> u64 needs { Sqlite } {
+    // WHY: Compiler and ordinary merges have different peaks. Eight recent runs let an outlier age out.
+    let +recent = Core.Sql.from("merge_resources").select(col.concat(" AS mb")).where_int_eq("barrier", barrier).where_col("tree_mb", ">", "0").order_by("job", "DESC").limit(8);
+    Core.Str.str_to_u64(Core.Sql.run_ro(db, Core.Sql.from_sub(recent).select("COALESCE(MAX(mb), 0)")))
+}
+
+fn Db.QueueBudget.plan(+db: String, +id: String, +barrier: String) -> Db.QueueBudget.Plan needs { Fs, Sqlite } {
+    let +ask = Db.QueueBudget.job_ask(db, id);
+    let +cap = Db.QueueBudget.tighter(Db.QueueHost.hard_mb(), ask.cap);
+    let +room = Db.QueueHost.free_mb();
+    let +guess = Db.QueueBudget.grant_mb(ask.want, cap, Db.QueueBudget.padded(Db.QueueBudget.peak(db, "data_mb", barrier)), Db.QueueBudget.base_mb(barrier == "1"));
+    let +mb = Db.QueueBudget.start_mb(ask.want, guess, room);
+    let +tests = Db.QueueBudget.tests(ask.tests, Db.QueueBudget.clip(mb, room), Db.QueueHost.idle_cpus());
+    let +row = Core.Sql.insert_or_ignore("merge_resources").set_int("job", id).set_int("barrier", barrier);
+    let +save = Core.Sql.update("merge_resources").set_int("grant_mb", mb.to_string()).set_int("attempt", "0").where_int_eq("job", id);
+    let _saved = Core.Sql.run_tx(db, Core.Sql.tx().push(row).push(save));
+    Db.QueueBudget.Plan { mb: mb, cap: cap, tests: tests }
+}
+
+fn Db.QueueBudget.read_ask() -> Db.QueueBudget.Ask needs { Env } {
+    let +sent = Env.get("DIRT_MERGE_ASK");
+    let +cap = Env.get("DIRT_MAX_MEM_MB");
+    Db.QueueBudget.parse_ask(if sent != "" { sent } else { f" ${cap} ${Env.get("DIRT_TEST_JOBS")}" })
+}
+
+fn Db.QueueBudget.record(+db: String, +id: String, rc: u64) -> String needs { Fs, Sqlite } {
+    let +got = Db.QueueBudget.sample(db, id);
+    let _rm = Core.Fs.rm_quiet(Db.QueueHost.work_file(db, id).concat(".mem"));
+    let +tree = Core.Str.str_to_u64(got.get_str(1)).to_string();
+    let +data = Core.Str.str_to_u64(got.get_str(2)).to_string();
+    // WHY: A runaway mutant fills any limit, so only successful merges may shape later budgets.
+    if rc == 0 {
+        let _s = Core.Sql.run(db, Core.Sql.update("merge_resources").set_int("tree_mb", tree).set_int("data_mb", data).where_int_eq("job", id));
+        f"peak_process_mb=${data} peak_tree_mb=${tree}"
+    } else { f"peak_process_mb=${data} peak_tree_mb=${tree}" }
+}
+
+fn Db.QueueBudget.recover(left: u64, +db: String, +id: String, +stage: String, +plan: Db.QueueBudget.Plan) -> u64 needs { Fs, Process, Sqlite } {
+    let _mark = Core.Sql.run(db, Core.Sql.update("merge_resources").set_int("attempt", (3).sat_sub(left).to_string()).where_int_eq("job", id));
+    let +cap = Db.QueueBudget.tighter(Db.QueueHost.hard_mb(), plan.cap);
+    // WHY: Give a sibling up to 30 seconds to release memory before the budget is chosen.
+    let _wait = if Db.QueueRun.retry_mb(left, 137, stage, plan.mb, 1048576) == 0 { 0 } else { Db.QueueBudget.settle(15, Db.QueueBudget.clip(plan.mb.sat_add(plan.mb), cap)) };
+    let +next = Db.QueueRun.retry_mb(left, 137, stage, plan.mb, Db.QueueRun.memory_room(plan.cap));
+    let _grant = if next == 0 { "" } else { Core.Sql.run(db, Core.Sql.update("merge_resources").set_int("grant_mb", next.to_string()).where_int_eq("job", id)) };
+    next
+}
+
+fn Db.QueueBudget.retry_room(free: u64, quiet: bool) -> u64 {
+    if quiet && free >= 4096 { free.sat_sub(2048) } else { free.wrap_div(2) }
+}
+
+fn Db.QueueBudget.run_job(left: u64, +db: String, +id: String, +cmd: Vec<String>, +plan: Db.QueueBudget.Plan, +notes: String) -> u64 needs { Fs, Process, Sqlite } {
+    let +mb = plan.mb;
+    let +work = Db.QueueHost.work_file(db, id);
+    let +out_f = work.concat(".out");
+    let +watch = Core.Str.empty_strs().push("sh").push("-c").push(Db.QueueBudget.WATCH).push(work.concat(".mem"));
+    let +limits = watch.push("env").push("DIRT_RESOURCE_CHILD=1+").push(f"DIRT_MAX_MEM_MB=${mb.to_string()}").push(f"DIRT_TEST_JOBS=${plan.tests.to_string()}");
+    let _rm0 = Core.Fs.rm_quiet(out_f);
+    let +rc = match Process.exec(Db.Runner.copy_tail_args(cmd.len().wrap_add(1), cmd, 0, limits), Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
+        Result::Ok(code) => if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) },
+        Result::Err(_e) => 127,
+    };
+    let +log = Core.Fs.read_or(out_f, "").strip_suffix("\n");
+    let _rm1 = Core.Fs.rm_quiet(out_f);
+    let +live = if rc == 137 { Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("output").where_int_eq("id", id).limit(1)) } else { "" };
+    let +word = live.split(" ").get_str(0);
+    let +stage = if word.is_empty() || word == "retry" { "startup" } else { word };
+    let +peaks = Db.QueueBudget.record(db, id, rc);
+    let +budget = f"merge_budget: job=${id} memory_mb=${mb.to_string()} test_jobs=${plan.tests.to_string()} ceiling_mb=${plan.cap.to_string()} ${peaks}";
+    let +next = if rc == 137 { Db.QueueBudget.recover(left, db, id, stage, plan) } else { 0 };
+    if left > 0 && next > 0 {
+        let +note = f"out of memory at stage ${stage} with ${mb.to_string()} MB, running again with ${next.to_string()} MB and 1 test job";
+        let _show = Db.QueueRun.publish(db, id, "retry ".concat(note));
+        Db.QueueBudget.run_job(left.sat_sub(1), db, id, cmd, Db.QueueBudget.Plan { mb: next, cap: plan.cap, tests: 1 }, f"${notes}merge_retry: job=${id} ${note}\n")
+    } else if rc == 137 {
+        let +hint = if Core.Args.has_flag("commit mirror".split(" "), stage) { "all gates passed and main may already contain the change. Check dirt log before submitting again" } else { "the code was not rejected. Submit again with a larger --memory-mb or when the host has more free memory" };
+        Db.QueueRun.finish_worker(db, id, rc, f"${notes}${log}\nerror: MergeInconclusive (out of memory at stage ${stage}, tried ${mb.to_string()} MB) | hint: ${hint}\n${budget}")
+    } else {
+        Db.QueueRun.finish_worker(db, id, rc, f"${notes}${log}\n${budget}")
+    }
+}
+
+fn Db.QueueBudget.sample(+db: String, +id: String) -> Vec<String> needs { Fs } {
+    Core.Fs.read_or(Db.QueueHost.work_file(db, id).concat(".mem"), "0 0 0").trim().split(" ")
+}
+
+fn Db.QueueBudget.settle(rem: u64, target: u64) -> u64 needs { Fs, Process } {
+    if rem == 0 || Db.QueueRun.memory_room(0) >= target { rem } else {
+        let _nap = Core.Proc.run_out("sleep", "2", "", "", "", "");
+        Db.QueueBudget.settle(rem.sat_sub(1), target)
+    }
+}
+
+fn Db.QueueBudget.start_mb(want: u64, guess: u64, free: u64) -> u64 {
+    let spare = free.sat_sub(2048);
+    if want > 0 || guess <= spare { guess } else if spare > 4096 { spare } else { Db.QueueBudget.clip(guess, 4096) }
+}
+
+fn Db.QueueBudget.tests(asked: u64, mb: u64, idle: u64) -> u64 {
+    let by_mb = if mb >= 4096 { 4 } else if mb >= 2048 { 2 } else { 1 };
+    let free = if idle < 1 { 1 } else if idle < by_mb { idle } else { by_mb };
+    if asked == 0 { free } else if asked > 16 { 16 } else { asked }
+}
+
+fn Db.QueueBudget.tighter(a: u64, b: u64) -> u64 { if a == 0 { b } else { Db.QueueBudget.clip(a, b) } }
+
+fn Db.QueueBudget.tree_mb(want: u64, peak: u64) -> u64 {
+    let seen = if peak == 0 { 6144 } else { Db.QueueBudget.padded(peak) };
+    if want > seen { want } else { seen }
+}
+
+law Db.QueueBudget.base_spec(barrier: bool) -> {
+    let got = Db.QueueBudget.base_mb(barrier);
+    (barrier == false || got == 12288) && (barrier || got == 4096)
+}
+
+law Db.QueueBudget.clip_spec(mb: u64, cap: u64) -> {
+    let got = Db.QueueBudget.clip(mb, cap);
+    (cap != 0 || got == mb) && (cap == 0 || got <= cap) && got <= mb && (got == mb || got == cap)
+}
+
+law Db.QueueBudget.fits_spec(room: u64, growth: u64, need: u64) -> {
+    Db.QueueBudget.fits(room, growth, need) == (need.sat_add(growth).sat_add(2048) <= room)
+}
+
+law Db.QueueBudget.grant_spec(want: u64, cap: u64, seen: u64, base: u64) -> {
+    let got = Db.QueueBudget.grant_mb(want, cap, seen, base);
+    (want == 0 || got == Db.QueueBudget.clip(want, cap))
+        && (want != 0 || seen <= base || got == Db.QueueBudget.clip(seen, cap))
+        && (want != 0 || seen > base || got == Db.QueueBudget.clip(base, cap))
+}
+
+law Db.QueueBudget.lanes_spec(idle: u64) -> {
+    let got = Db.QueueBudget.lanes(idle);
+    got >= 1 && got <= 2 && (got == 2) == (idle > 1)
+}
+
+law Db.QueueBudget.padded_spec(peak: u64) -> {
+    Db.QueueBudget.padded(peak) == peak.sat_add(peak.wrap_div(4)) && Db.QueueBudget.padded(peak) >= peak
+}
+
+law Db.QueueBudget.parse_ask_spec(text: String) -> {
+    let ps = text.split(" ");
+    let ask = Db.QueueBudget.parse_ask(text);
+    ask.want == Core.Str.str_to_u64(ps.get_str(0)) && ask.cap == Core.Str.str_to_u64(ps.get_str(1)) && ask.tests == Core.Str.str_to_u64(ps.get_str(2))
+}
+
+law Db.QueueBudget.retry_room_spec(free: u64, quiet: bool) -> {
+    let got = Db.QueueBudget.retry_room(free, quiet);
+    (quiet && free >= 4096 || got == free.wrap_div(2)) && (quiet == false || free < 4096 || got == free.sat_sub(2048))
+}
+
+law Db.QueueBudget.start_spec(want: u64, guess: u64, free: u64) -> {
+    let spare = free.sat_sub(2048);
+    let got = Db.QueueBudget.start_mb(want, guess, free);
+    got <= guess
+        && (want == 0 || got == guess)
+        && (guess > spare || got == guess)
+        && (want != 0 || guess <= spare || spare <= 4096 || got == spare)
+        && (want != 0 || guess <= spare || spare > 4096 || got == Db.QueueBudget.clip(guess, 4096))
+}
+
+law Db.QueueBudget.tests_spec(asked: u64, mb: u64, idle: u64) -> {
+    let got = Db.QueueBudget.tests(asked, mb, idle);
+    let by_mb = if mb >= 4096 { 4 } else if mb >= 2048 { 2 } else { 1 };
+    got >= 1 && got <= 16
+        && (asked == 0 || asked > 16 || got == asked)
+        && (asked <= 16 || got == 16)
+        && (asked != 0 || idle >= 1 || got == 1)
+        && (asked != 0 || idle < 1 || idle >= by_mb || got == idle)
+        && (asked != 0 || idle < by_mb || got == by_mb)
+}
+
+law Db.QueueBudget.tighter_spec(a: u64, b: u64) -> {
+    let got = Db.QueueBudget.tighter(a, b);
+    (a != 0 || got == b) && (b != 0 || got == a) && (a == 0 || got <= a) && (b == 0 || got <= b) && (got == a || got == b)
+}
+
+law Db.QueueBudget.tree_spec(want: u64, peak: u64) -> {
+    let seen = if peak == 0 { 6144 } else { Db.QueueBudget.padded(peak) };
+    let got = Db.QueueBudget.tree_mb(want, peak);
+    got >= want && got >= seen && (got == want || got == seen)
+}
+

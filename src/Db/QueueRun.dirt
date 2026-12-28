@@ -125,16 +125,12 @@ fn Db.QueueRun.matches_source(+db: String, +job: String, +branch: String, +hash:
     else { fp.ends_with(f"\n@branch:${branch}\n@source:${hash}") }
 }
 
-fn Db.QueueRun.memory_room() -> u64 needs { Fs } {
-    // WHY: Another verification tree may be running, so a retry may claim only half of the free memory.
-    let +free = Db.Stats.parse_proc_kb(Core.Fs.read_or("/proc/meminfo", ""), "MemAvailable:").wrap_div(2048);
-    let +limits = Core.Fs.read_or("/proc/self/limits", "").split("\n");
-    let +hard = for acc = ""; ln in limits { if ln.starts_with("Max data size") { ln.trim().strip_suffix("bytes").trim().strip_prefix("Max data size").trim() } else { acc } };
-    let +words = hard.split(" ");
-    let +cap = Core.Str.str_to_u64(words.get_str(words.len().sat_sub(1))).wrap_div(1048576);
+fn Db.QueueRun.memory_room(limit: u64) -> u64 needs { Fs, Process } {
+    // WHY: A retry may claim only half of the free memory while another verification tree holds a host slot.
+    let +free = Db.QueueBudget.retry_room(Db.QueueHost.free_mb(), Db.QueueHost.quiet());
+    let +cap = Db.QueueBudget.tighter(Db.QueueHost.hard_mb(), limit);
     if cap == 0 || free < cap { free } else { cap }
 }
-
 
 fn Db.QueueRun.mut_progress(+db: String, +job: String, done: u64, total: u64, cached: u64, ran: u64, weak: u64) -> String needs { Fs, Sqlite } {
     if job == "" { "OK" } else {
