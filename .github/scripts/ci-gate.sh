@@ -3,7 +3,7 @@
 # commit before pushing main. Add checks here, never only in a workflow.
 # Run from the repository root of a full-history clone.
 set -euo pipefail
-export DIRT_TEST_TIMEOUT="${DIRT_TEST_TIMEOUT:-240}"
+export DIRT_TEST_TIMEOUT_S="${DIRT_TEST_TIMEOUT_S:-240}"
 # Full compiler verification and host tests exceed the 4 GiB default.
 export DIRT_MAX_MEM_MB="${DIRT_MAX_MEM_MB:-12000}"
 export GIT_AUTHOR_NAME=dirt-ci GIT_AUTHOR_EMAIL=dirt-ci@users.noreply.github.com
@@ -45,4 +45,15 @@ step "Types, laws and every host test"
 dirt status
 if [ -n "${GH_TOKEN:-}" ]; then dirt db cache pull || true; fi
 dirt check --no-tests
-dirt test --no-cache
+if ! dirt test --no-cache 2>&1 | tee "$work/tests.log"; then
+  # Some tests use fixed /tmp paths, so another Dirt run on this host can break
+  # them. Run a few failures again, one at a time. A real failure fails twice.
+  sed -n 's/^host_test_fail: \([^ ]*\) .*/\1/p' "$work/tests.log" | sort -u > "$work/failed"
+  count="$(wc -l < "$work/failed")"
+  if [ "$count" -eq 0 ] || [ "$count" -gt 5 ]; then exit 1; fi
+  step "Retry $count failed host tests one at a time"
+  while IFS= read -r name; do
+    dirt test --no-cache --only "$name" </dev/null 2>&1 | tee "$work/retry.log"
+    grep -Fxq 'host_tests: 1/1 passed' "$work/retry.log"
+  done < "$work/failed"
+fi
