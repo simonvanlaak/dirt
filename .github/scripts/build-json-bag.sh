@@ -23,14 +23,26 @@ workspace() {
   export DIRT_BRANCH=verify
 }
 
-workspace source
+workspace mirror
 dirt tee --msg 'Load first-party bag mirror' < "$source_file"
+dirt find Json --names --full | grep '^Json' > "$work/names"
+xargs dirt cat --full < "$work/names" > "$work/json.dirt"
+mirror_db=$DIRT_DB
+
+# Verify the package alone. Other bags in the mirror have their own gates.
+workspace source
+dirt tee --msg 'Load @dirt/json source' < "$work/json.dirt"
 dirt check
+source_db=$DIRT_DB
+
+export DIRT_DB=$mirror_db
 for name in traversal closed; do
   test_name="Test.Bags.selftest_json_$name"
   dirt test --only "$test_name" | tee "$work/$name.log"
   grep -Fxq "host_test_pass: $test_name" "$work/$name.log"
 done
+
+export DIRT_DB=$source_db
 
 # Seed the version history without adding the old definitions to the build branch.
 if [[ -f "$previous" ]]; then

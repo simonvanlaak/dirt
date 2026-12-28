@@ -1,7 +1,7 @@
 DIRT_BAG_V1
 PKG:@dirt/infra
-VER:0.1.11
-ROOT:85b31c83b7ffdab07277b208e1d837acc9e234064bc6bdc1e11c75485bb07afe
+VER:0.1.12
+ROOT:9f0ba181d4d604cefc424ccf9559f0879b45b521ee3162924c9dca0a3abe162d
 NEEDS:Fs,Io
 FFI:
 ---BODY---
@@ -235,16 +235,16 @@ fn Infra.plan(stack: Infra.Model.Stack) -> Result<Infra.Model.Plan, Infra.Model.
 
 fn Infra.rename(src: String, dst: String) -> Result<bool, Infra.Model.Error> needs { Fs } {
     match Fs.rename(src, dst) {
-        Ok(true) => Ok(true),
-        _ => Err(Infra.fail("RenameFailed", dst)),
+        Ok(done) => if done { Ok(true) } else { Err(Infra.fail("RenameFailed", dst)) },
+        Err(_e) => Err(Infra.fail("RenameFailed", dst)),
     }
 }
 
 fn Infra.write(path: String, text: String) -> Result<bool, Infra.Model.Error> needs { Fs } {
     let tmp = f".write-${path}";
     match Fs.write_file(tmp, text) {
-        Ok(true) => Infra.rename(tmp, path),
-        _ => Err(Infra.fail("WriteFailed", path)),
+        Ok(done) => if done { Infra.rename(tmp, path) } else { Err(Infra.fail("WriteFailed", path)) },
+        Err(_e) => Err(Infra.fail("WriteFailed", path)),
     }
 }
 
@@ -254,7 +254,7 @@ fn Infra.execute(stage: String, f: Infra.Model.File, step: Infra.Model.Step) -> 
     if live == step.desired { Ok(true) }
     else if live != step.before { Err(Infra.fail("ConcurrentChange", f.key)) }
     else if f.retire {
-        match Fs.remove_file(path) { Ok(true) => Ok(true), _ => Err(Infra.fail("DeleteFailed", f.key)) }
+        match Fs.remove_file(path) { Ok(done) => if done { Ok(true) } else { Err(Infra.fail("DeleteFailed", f.key)) }, Err(_e) => Err(Infra.fail("DeleteFailed", f.key)) }
     } else { Infra.write(path, f.content) }
 }
 
