@@ -57,8 +57,12 @@ fn Ir.Transition.record_source(+name:String,+fields:Ir.Transition.Fields) -> Str
     f"struct ${name} { before:${fields.before}, input:${fields.input}, after:${fields.before}, output:${fields.output} }"
 }
 
+fn Ir.Transition.recovery(+name:String,+fields:Ir.Transition.Fields) -> String {
+    f"\nfn ${name}.recovered(t:${name},acknowledged:bool,restarted:${fields.before}) -> bool { restarted == t.after || (!acknowledged && restarted == t.before) }\n"
+}
+
 fn Ir.Transition.render(+name:String,+fields:Ir.Transition.Fields) -> String {
-    Ir.Transition.record_source(name,fields).concat(Ir.Transition.observe(name,fields)).concat(Ir.Transition.conditions(name,fields)).concat(Ir.Transition.sequence(name)).concat(Ir.Transition.failure(name,fields)).concat(Ir.Transition.atomic(name,fields))
+    Ir.Transition.record_source(name,fields).concat(Ir.Transition.observe(name,fields)).concat(Ir.Transition.conditions(name,fields)).concat(Ir.Transition.sequence(name)).concat(Ir.Transition.failure(name,fields)).concat(Ir.Transition.atomic(name,fields)).concat(Ir.Transition.recovery(name,fields))
 }
 
 fn Ir.Transition.scan(rem:u64,+src:String,+ts:TokStream,i:u64,start:u64,+acc:String) -> String {
@@ -133,6 +137,11 @@ law Ir.Transition.preserve(s:String) -> {
 law Ir.Transition.record(name:String,s:String,i:String,o:String) -> {
     let +fields = Ir.Transition.Fields { before:s,input:i,output:o,stop:0 };
     Ir.Transition.record_source(name,fields) == f"struct ${name} { before:${s}, input:${i}, after:${s}, output:${o} }"
+}
+
+law Ir.Transition.recovery_spec(s:String) -> {
+    let +f = Ir.Transition.Fields { before:s,input:"u64",output:"bool",stop:0 };
+    Ir.Transition.recovery("Step",f) == f"\nfn Step.recovered(t:Step,acknowledged:bool,restarted:${s}) -> bool { restarted == t.after || (!acknowledged && restarted == t.before) }\n"
 }
 
 law Ir.Transition.sequence_spec(s:String) -> {
