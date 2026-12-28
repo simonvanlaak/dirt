@@ -102,6 +102,22 @@ fn Db.QueueRun.finish_worker(+db: String, +id: String, rc: u64, +body: String) -
     if result.starts_with("ERROR") { 3 } else { rc }
 }
 
+fn Db.QueueRun.leave_queue(+db: String, +job: String) -> bool needs { Sqlite, Io } {
+    let +row = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("branch || '\t' || mode").where_int_eq("id", job).where_eq("status", "queued").limit(1));
+    let +parts = row.split("\t");
+    let +br = Db.Queue.resolve_branch_name(db, parts.get_str(0));
+    let +source = if parts.len() == 2 && Db.Store.branch_exists(db, br) { Db.Identity.source(db, br) } else { "" };
+    let +why = if source.is_empty() { "" }
+        else if Db.QueueRun.matches_source(db, job, br, source) == false { "MergeSourceChanged (branch changed after submission)" }
+        else if parts.get_str(1) == "" && Db.Merge.preflight_conflicts(db, br) == 9 { "MergeConflict (main changed while this job was queued)" }
+        else { "" };
+    if why == "" { false } else {
+        // WHY: A lane may claim the job meanwhile. Its own verdict then takes precedence.
+        let +save = Core.Sql.update("merge_queue").set("status", "failed").set_int("exit_code", "9").set("output", f"error: ${why}").where_int_eq("id", job).where_eq("status", "queued");
+        Core.Sql.run(db, save).starts_with("ERROR") == false
+    }
+}
+
 fn Db.QueueRun.matches_source(+db: String, +job: String, +branch: String, +hash: String) -> bool needs { Sqlite } {
     let +fp = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("footprint").where_int_eq("id", job).limit(1));
     if fp.starts_with("ERROR") || hash.is_empty() { false }
@@ -240,6 +256,28 @@ fn Db.QueueRun.timed_step(+prev: String, +next: String, +saved: String) -> Strin
     let +counts = if phase == "mut" { f" [${prev}]" } else { "" };
     let +report = if start == 0 || start > now { "" } else { f"${parts.get_str(1)} ${phase}=${now.sat_sub(start).to_string()}${counts}" };
     if next == "" { report } else { f"${now.to_string()}\t${report}" }
+}
+
+fn Db.QueueRun.warn_overlap(+db: String, +job: String) -> bool needs { Sqlite, Io } {
+    let +mine = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("footprint").where_int_eq("id", job).limit(1));
+    let +active = Core.Str.empty_strs().push("queued").push("verifying");
+    let +ahead = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("id").where_in("status", active).where_col("id", "<", job).order_by("id", "ASC"));
+    for shown = false; id in ahead.split("\n") {
+        let +theirs = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("footprint").where_int_eq("id", id).limit(1));
+        let +other = f"\n${theirs}\n";
+        let +both = for found = Core.Str.empty_strs(); ln in mine.split("\n") {
+            if ln.starts_with("W:") && other.contains(f"\n${ln}\n") { found.push(ln.strip_prefix("W:")) } else { found }
+        };
+        if both.is_empty() { shown } else {
+            Io.println(f"merge_overlap: job=${job} and job=${id} ahead of it both change ${Core.Text.summarize_csv(both, 8)} | hint: expect MergeConflict if job ${id} lands. Rebase after it finishes")
+        }
+    }
+}
+
+fn Db.QueueRun.watch_queued(+db: String, +job: String, rem: u64) -> bool needs { Sqlite, Io } {
+    // WHY: A queued job that can no longer merge must not wait for a lane to report it.
+    let _warn = if rem == 6000 { Db.QueueRun.warn_overlap(db, job) } else { false };
+    if rem.wrap_rem(40) == 0 { Db.QueueRun.leave_queue(db, job) } else { false }
 }
 
 fn Db.QueueRun.worker_job(+db: String) -> String needs { Env } {

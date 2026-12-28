@@ -1,0 +1,56 @@
+host_test Test.QueueExit.selftest_doomed_jobs_leave_early() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-doomed-XXXXXX", "", "", "");
+        if mk.starts_with("0\n/tmp/apparent-dev-dirt-doomed-") == false { 1 } else {
+            let +dir = Core.Text.first_out_line(mk);
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _b1 = Db.Vcs.db_branch_create(db, "edited");
+            let _t1 = Db.Store.db_tee_src_core(db, "edited", "one", "fn one(x: u64) -> u64 { x.sat_add(1) }", "first");
+            let _b2 = Db.Vcs.db_branch_create(db, "behind");
+            let _t2 = Db.Store.db_tee_src_core(db, "behind", "one", "fn one(x: u64) -> u64 { x.sat_add(2) }", "second");
+            let +a = Db.Queue.enqueue(db, "edited", "", false, false).to_string();
+            let +b = Db.Queue.enqueue(db, "behind", "", false, false).to_string();
+            let +first = Db.QueueRun.warn_overlap(db, a);
+            let +warned = Db.QueueRun.warn_overlap(db, b);
+            let +kept = Db.QueueRun.leave_queue(db, a) == false && Db.QueueRun.leave_queue(db, b) == false;
+            let _late = Db.Store.db_tee_src_core(db, "edited", "one", "fn one(x: u64) -> u64 { x.sat_add(3) }", "late");
+            let +stale = Db.QueueRun.leave_queue(db, a);
+            let _land = Core.Sql.run(db, Core.Sql.insert_or_replace("defs").set("branch", "main").set("name", "one").set("kind", "fn").set("hash", "landed").set_int("ord", "1").set("src", "fn one(x: u64) -> u64 { x.sat_add(4) }"));
+            let +clash = Db.QueueRun.leave_queue(db, b);
+            let +again = Db.QueueRun.leave_queue(db, b);
+            let +out = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status || exit_code || output").order_by("id", "ASC"));
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(first == false && warned && kept, "overlap is reported without rejecting a viable job")
+                .wrap_add(assert(stale && clash && again == false, "only queued jobs that cannot merge leave early"))
+                .wrap_add(assert(out.contains("failed9error: MergeSourceChanged") && out.contains("failed9error: MergeConflict"), f"early receipts: ${out}"))
+        }
+    }
+}
+
+host_test Test.QueueExit.selftest_weak_law_stops_mutation() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-weakstop-XXXXXX", "", "", "");
+        if mk.starts_with("0\n/tmp/apparent-dev-dirt-weakstop-") == false { 1 } else {
+            let +dir = Core.Text.first_out_line(mk);
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _t = Db.Queue.ensure_tables(db);
+            let _meta = Db.Schema.ensure_meta(db);
+            let _br = Db.Vcs.db_branch_create(db, "weak");
+            let _a = Db.Store.db_tee_src_core(db, "weak", "weak_a", "fn weak_a(x: u64) -> u64 { x.wrap_add(1) }", "a");
+            let _b = Db.Store.db_tee_src_core(db, "weak", "weak_b", "fn weak_b(x: u64) -> u64 { x.wrap_add(2) }", "b");
+            let _l = Db.Store.db_tee_src_core(db, "weak", "law_ab", "law law_ab(x: u64) -> { weak_a(x) == weak_a(x) && weak_b(x) == weak_b(x) }", "law");
+            let _job = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "weak").set("status", "verifying"));
+            let +q = Core.Sql.from("merge_queue").select("output").where_int_eq("id", "1");
+            let +cut = Db.Mut.check_merge_mutants_sliced(9, db, "weak", "weak_a\nweak_b", 0, "", "", Core.Str.empty_strs(), "1", 2, 0, 0, 0, 0, 1);
+            let +short = Core.Sql.run_ro(db, q);
+            let +all = Db.Mut.check_merge_mutants_sliced(9, db, "weak", "weak_a\nweak_b", 0, "", "", Core.Str.empty_strs(), "1", 2, 0, 0, 0, 0, 0);
+            let +full = Core.Sql.run_ro(db, q);
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(cut == 6 && short.starts_with("mut 1/2 ") && short.contains(" weak=1 "), f"an expired grace stops after a weak law: rc=${cut.to_string()} ${short}")
+                .wrap_add(assert(all == 6 && full.starts_with("mut 2/2 ") && full.contains(" weak=2 "), f"cheap failures share one report: rc=${all.to_string()} ${full}"))
+        }
+    }
+}
+
