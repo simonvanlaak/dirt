@@ -73,22 +73,7 @@ fn Ir.WasmExt.emit_builtin(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, 
     } else if ns == "StrBuf" {
         Ir.WasmExt.call_by_name(ctx, "rt__strbuf_new")
     } else if syms.struct_fields.contains("$fields:".concat(opn)) {
-        let +c0 = Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, ctx, depth);
-        if c0.err != "" { c0 } else {
-            let (c1, js) = Ir.Bin.alloc_slot(c0);
-            let +flds = syms.struct_fields.get_str("$fields:".concat(opn)).split(",");
-            let +c2 = Ir.WasmExt.alloc_words(Ir.Bin.with_buf(c1, Ir.Bin.uleb(10, Ir.Bin.p1(c1.buf, 33), js)), flds.len());
-            let (c3, os) = Ir.Bin.alloc_slot(c2);
-            let (c4, oks) = Ir.Bin.alloc_slot(c3);
-            let +b0 = Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.p2(Ir.Bin.uleb(10, Ir.Bin.p1(c4.buf, 33), os), 66, 1), 33), oks);
-            let +c5 = Ir.WasmExt.emit_from_json_fields(flds.len().wrap_add(1), flds, 0, js, os, oks, Ir.Bin.with_buf(c4, b0));
-            let +c6 = Ir.WasmExt.alloc_words(c5, 3);
-            let (c7, ps) = Ir.Bin.alloc_slot(c6);
-            let +b1 = Ir.Bin.uleb(10, Ir.Bin.p1(c7.buf, 33), ps);
-            let +b2 = Ir.WasmExt.emit_st64_off(b1, ps, 0, oks);
-            let +b3 = Ir.WasmExt.emit_st64_off(b2, ps, 8, os);
-            Ir.Bin.with_buf(c7, Ir.Bin.uleb(10, Ir.Bin.p1(b3, 32), ps))
-        }
+        Ir.WasmExt.json_codec(Ir.Wasm.expr(fuel.sat_sub(1), ar, a, syms, ctx, depth),opn,syms,"rt__json_decode")
     } else {
         Ir.Bin.set_err(ctx, f"DirectWasmUnsupported: builtin '${ns}::${opn}'")
     }
@@ -111,25 +96,6 @@ fn Ir.WasmExt.emit_fields(fuel: u64, +ar: IrArena, lhead: u64, +owner: String, p
             let +b1 = Ir.WasmExt.emit_st64_off(b0, ptr_slot, fidx.wrap_mul(8).wrap_add(if owner.contains("::") { 8 } else { 0 }), vs);
             Ir.WasmExt.emit_fields(fuel.sat_sub(1), ar, nxt, owner, ptr_slot, syms, Ir.Bin.with_buf(c2, b1), depth)
         }
-    }
-}
-
-fn Ir.WasmExt.emit_from_json_fields(rem: u64, +flds: Vec<String>, start: u64, j_slot: u64, obj_slot: u64, ok_slot: u64, initial: DirectCtx) -> DirectCtx {
-    let end = Ir.Json.field_end(start,rem,flds.len(),initial.err.len());
-    for ctx = initial; idx in start..end {
-        let +parts = flds.get_str(idx).split(":");
-        let +fnm = parts.get_str(0);
-        let +fty = parts.get_str(1);
-        let +gfn = Ir.Json.web_codec(fty,true);
-        let +c1 = Ir.WasmExt.call_by_name(Ir.WasmExt.emit_ro_str(Ir.Bin.with_buf(ctx, Ir.Bin.uleb(10, Ir.Bin.p1(ctx.buf, 32), j_slot)), fnm), gfn);
-        let (c2, os) = Ir.Bin.alloc_slot(c1);
-        let +b0 = Ir.Bin.uleb(10, Ir.Bin.p1(c2.buf, 33), os);
-        let +b1 = Ir.Bin.p1(Ir.Bin.p1(Ir.WasmExt.emit_ld64_off(Ir.Bin.uleb(10, Ir.Bin.p1(b0, 32), ok_slot), os, 0), 131), 33);
-        let +b2 = Ir.Bin.uleb(10, b1, ok_slot);
-        let (c3, vs) = Ir.Bin.alloc_slot(Ir.Bin.with_buf(c2, b2));
-        let +b3 = Ir.Bin.uleb(10, Ir.Bin.p1(Ir.WasmExt.emit_ld64_off(c3.buf, os, 8), 33), vs);
-        let +b4 = Ir.WasmExt.emit_st64_off(b3, obj_slot, idx.wrap_mul(8), vs);
-        Ir.Bin.with_buf(c3, b4)
     }
 }
 
@@ -182,18 +148,9 @@ fn Ir.WasmExt.emit_method(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, c
     if c0.err != "" { c0 } else if "|Vec|Map|".contains(f"|${lhs_ty}|") || lhs_ty.starts_with("Vec<") || lhs_ty.starts_with("Map<") {
         Ir.WasmExt.collection(fuel.sat_sub(1),ar,nid,syms,c0,depth)
     } else if "|is_some|is_none|".contains(f"|${mname}|") {
-        let +tag = c0.buf.push(167).push(41).push(3).push(0);
-        Ir.Bin.with_buf(c0,if mname.ends_with("_none") {Ir.Bin.p2(tag,80,173)}else{tag})
+        Ir.Bin.with_buf(c0,Ir.WasmExt.option_tag(c0.buf,mname))
     } else if mname == "blake3" { Ir.WasmExt.call_by_name(c0,"rt__blake3_hex") } else if mname == "to_json" {
-        let (c1, os) = Ir.Bin.alloc_slot(c0);
-        let +c2 = Ir.WasmExt.call_by_name(Ir.Bin.with_buf(c1, Ir.Bin.uleb(10, Ir.Bin.p1(c1.buf, 33), os)), "rt__strbuf_new");
-        let (c3, sbs) = Ir.Bin.alloc_slot(c2);
-        let +c4 = Ir.WasmExt.call_by_name(Ir.WasmExt.emit_ro_str(Ir.Bin.with_buf(c3, Ir.Bin.uleb(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(c3.buf, 33), sbs), 32), sbs)), "{"), "rt__strbuf_push");
-        let +c5 = Ir.Bin.with_buf(c4, Ir.Bin.p1(c4.buf, 26));
-        let +flds = syms.struct_fields.get_str("$fields:".concat(lhs_ty)).split(",");
-        let +c6 = Ir.WasmExt.emit_to_json_fields(flds.len().wrap_add(1), flds, 0, os, sbs, c5);
-        let +c7 = Ir.WasmExt.call_by_name(Ir.WasmExt.emit_ro_str(Ir.Bin.with_buf(c6, Ir.Bin.uleb(10, Ir.Bin.p1(c6.buf, 32), sbs)), "}"), "rt__strbuf_push");
-        Ir.WasmExt.call_by_name(c7, "rt__strbuf_finish")
+        Ir.WasmExt.json_codec(c0,lhs_ty,syms,"rt__json_encode")
     } else if mname == "concat" || mname == "push" || mname == "contains" {
         let +c1 = Ir.Wasm.expr(fuel.sat_sub(1), ar, b, syms, c0, depth);
         if c1.err != "" { c1 } else { Ir.WasmExt.call_by_name(c1, if mname == "concat" { "rt__str_concat" } else if mname == "contains" { "rt__str_contains" } else { "rt__strbuf_push" }) }
@@ -231,22 +188,6 @@ fn Ir.WasmExt.emit_st64_off(buf: Vec<u64>, ptr_slot: u64, off: u64, val_slot: u6
     let +b2 = Ir.Bin.p2(Ir.Bin.sleb64(10, Ir.Bin.p1(b1, 66), off), 124, 167);
     let +b3 = Ir.Bin.uleb(10, Ir.Bin.p1(b2, 32), val_slot);
     Ir.Bin.p3(b3, 55, 3, 0)
-}
-
-fn Ir.WasmExt.emit_to_json_fields(rem: u64, +flds: Vec<String>, start: u64, obj_slot: u64, sb_slot: u64, initial: DirectCtx) -> DirectCtx {
-    let end = Ir.Json.field_end(start,rem,flds.len(),initial.err.len());
-    for ctx = initial; idx in start..end {
-        let +parts = flds.get_str(idx).split(":");
-        let +fnm = parts.get_str(0);
-        let +fty = parts.get_str(1);
-        let +pre = Ir.Json.web_key(idx,fnm);
-        let +c1 = Ir.WasmExt.call_by_name(Ir.WasmExt.emit_ro_str(Ir.Bin.with_buf(ctx, Ir.Bin.uleb(10, Ir.Bin.p1(ctx.buf, 32), sb_slot)), pre), "rt__strbuf_push");
-        let +c2 = Ir.Bin.with_buf(c1, Ir.Bin.p1(c1.buf, 26));
-        let +ld = Ir.WasmExt.emit_ld64_off(Ir.Bin.uleb(10, Ir.Bin.p1(c2.buf, 32), sb_slot), obj_slot, idx.wrap_mul(8));
-        let +ts = Ir.WasmExt.call_by_name(Ir.Bin.with_buf(c2, ld), Ir.Json.web_codec(fty,false));
-        let +ps = Ir.WasmExt.call_by_name(ts, "rt__strbuf_push");
-        Ir.Bin.with_buf(ps, Ir.Bin.p1(ps.buf, 26))
-    }
 }
 
 fn Ir.WasmExt.expr_ext(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: DirectCtx, depth: u64) -> DirectCtx {
@@ -306,6 +247,19 @@ fn Ir.WasmExt.expr_ext(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx:
     }
 }
 
+fn Ir.WasmExt.json_call(ctx:DirectCtx,+schema:String,+err:String,+codec:String) -> DirectCtx {
+    if err != "" { Ir.Bin.set_err(ctx,err) } else { Ir.WasmExt.call_by_name(Ir.WasmExt.emit_ro_str(ctx,schema),codec) }
+}
+
+fn Ir.WasmExt.json_codec(ctx:DirectCtx,+ty:String,+syms:SymTables,+codec:String) -> DirectCtx {
+    if ctx.err != "" { ctx } else if syms.struct_fields.get_str("$fields:".concat(ty)) == "" {
+        Ir.Bin.set_err(ctx,f"DirectWasmUnsupported: JSON codec for '${ty}'. Only structs with fields have one")
+    } else {
+        let (schema,err) = Ir.Json.web_schema(ty,syms);
+        Ir.WasmExt.json_call(ctx,schema,err,codec)
+    }
+}
+
 fn Ir.WasmExt.key_mode(+ty:String,+key:String)->u64 {
     if ty.starts_with("Map<String") || (ty == "Map" && key == "String") { 1 } else { 0 }
 }
@@ -315,6 +269,29 @@ fn Ir.WasmExt.lookup(ctx:DirectCtx,+m:String,+ty:String)->DirectCtx {
     else if m == "get" { Ir.WasmExt.call_by_name(ctx,"rt__coll_option") }
     else if m == "contains" && ty.starts_with("Map") { Ir.WasmExt.call_by_name(ctx,"rt__coll_contains") }
     else { Ir.Bin.set_err(ctx,f"DirectWasmUnsupported: ${ty}.${m}") }
+}
+
+fn Ir.WasmExt.option_tag(+buf:Vec<u64>,+mname:String) -> Vec<u64> {
+    let +tag = buf.push(167).push(41).push(3).push(0);
+    if mname.ends_with("_none") { Ir.Bin.p2(tag,80,173) } else { tag }
+}
+
+fn Ir.WasmExt.probe_arena(+s1:String,+s2:String) -> IrArena {
+    let ar = Ir.Arena.new();
+    IrArena {
+        op: ar.op.push(55), ty: ar.ty.push(""),
+        s1: ar.s1.push(s1), s2: ar.s2.push(s2), s3: ar.s3.push(""),
+        a: ar.a.push(0), b: ar.b.push(0), c: ar.c.push(0), d: ar.d.push(0),
+        list_val: ar.list_val, list_nxt: ar.list_nxt,
+    }
+}
+
+fn Ir.WasmExt.probe_builtin(+ns:String,+name:String,fuel:u64,depth:u64) -> DirectCtx {
+    Ir.WasmExt.emit_builtin(fuel,Ir.WasmExt.probe_arena(ns,name),1,Ir.Json.web_syms("Note","Kind"),Ir.Bin.ctx_new(),depth)
+}
+
+fn Ir.WasmExt.probe_method(+name:String,+ty:String,fuel:u64,depth:u64) -> DirectCtx {
+    Ir.WasmExt.emit_method(fuel,Ir.WasmExt.probe_arena(name,ty),1,Ir.Json.web_syms("Note","Kind"),Ir.Bin.ctx_new(),depth)
 }
 
 fn Ir.WasmExt.tuple_values(fuel: u64, +ar: IrArena, lhead: u64, index: u64, ptr_slot: u64, +syms: SymTables, ctx: DirectCtx, depth: u64) -> DirectCtx {
@@ -334,5 +311,41 @@ fn Ir.WasmExt.tuple_values(fuel: u64, +ar: IrArena, lhead: u64, index: u64, ptr_
             Ir.WasmExt.tuple_values(fuel.sat_sub(1), ar, nxt, index.wrap_add(1), ptr_slot, syms, Ir.Bin.with_buf(c2, b1), depth)
         }
     }
+}
+
+law Ir.WasmExt.builtin_arg(depth:u64) -> { Ir.WasmExt.probe_builtin("Bytes","from_str",1,depth).err == "FuelExhausted" }
+
+law Ir.WasmExt.builtin_json(depth:u64) -> { Ir.WasmExt.probe_builtin("Json","Note",1,depth).err == "FuelExhausted" }
+
+law Ir.WasmExt.builtin_names(depth:u64) -> { Ir.WasmExt.probe_builtin("StrBuf","new",8,depth).err.contains("'rt__strbuf_new'") && Ir.WasmExt.probe_builtin("Core","gone",8,depth).err.contains("builtin 'Core::gone'") }
+
+law Ir.WasmExt.builtin_new(depth:u64) -> { Ir.WasmExt.probe_builtin("Vec","new",1,depth).err == "" }
+
+law Ir.WasmExt.json_calls(s:String) -> {
+    if s == "boom" { Ir.WasmExt.json_call(Ir.Bin.ctx_new(),"T{}",s,"c").err == s } else { true }
+}
+
+law Ir.WasmExt.json_codecs(s:String) -> {
+    let +syms = Ir.Json.web_syms("Note","Kind");
+    if s == "Gone" { Ir.WasmExt.json_codec(Ir.Bin.ctx_new(),s,syms,"c").err.contains("'Gone'") && Ir.WasmExt.json_codec(Ir.Bin.set_err(Ir.Bin.ctx_new(),"boom"),s,syms,"c").err == "boom" } else { true }
+}
+
+law Ir.WasmExt.method_arg(depth:u64) -> { Ir.WasmExt.probe_method("len","String",1,depth).err == "FuelExhausted" }
+
+law Ir.WasmExt.method_concat(depth:u64) -> { Ir.WasmExt.probe_method("concat","String",8,depth).err.contains("'rt__str_concat'") }
+
+law Ir.WasmExt.method_contains(depth:u64) -> { Ir.WasmExt.probe_method("contains","String",8,depth).err.contains("'rt__str_contains'") }
+
+law Ir.WasmExt.method_json(depth:u64) -> { Ir.WasmExt.probe_method("to_json","Gone",8,depth).err.contains("codec for 'Gone'") && Ir.WasmExt.probe_method("blake3","String",8,depth).err.contains("'rt__blake3_hex'") }
+
+law Ir.WasmExt.method_len(depth:u64) -> { Ir.WasmExt.probe_method("len","String",8,depth).err.contains("'rt__str_len'") }
+
+law Ir.WasmExt.method_push(depth:u64) -> { Ir.WasmExt.probe_method("push","StrBuf",8,depth).err.contains("'rt__strbuf_push'") }
+
+law Ir.WasmExt.method_some(depth:u64) -> { Ir.WasmExt.probe_method("is_some","Option<u64>",8,depth).err == "" }
+
+law Ir.WasmExt.option_tags(x:u64) -> {
+    let +buf = Core.Util.empty_u64s().push(x);
+    Ir.WasmExt.option_tag(buf,"is_some").len() == 5 && Ir.WasmExt.option_tag(buf,"is_none").len() == 7
 }
 

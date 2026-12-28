@@ -1,0 +1,208 @@
+@runtime(wasm) fn Rt.WasmJson.block(rem:u64,s:u64,name:u64,at:u64) -> u64 {
+    let +n = Rt.Wasm.rt__str_len(s);
+    if rem == 0 || at >= n || Rt.WasmJson.same(n,s,name,at) { Rt.WasmJson.until(n,s,at,123) +% 1 }
+    else { Rt.WasmJson.block(rem.sat_sub(1),s,name,Rt.WasmJson.until(n,s,at,125) +% 1) }
+}
+
+@runtime(wasm) fn Rt.WasmJson.cell(tag:u64,value:u64) -> u64 {
+    let +p = Rt.Wasm.dirt_wasm_alloc(24);
+    let _a = __dirt_st64(p,0,tag);
+    let _b = __dirt_st64(p,8,value);
+    p
+}
+
+@runtime(wasm) fn Rt.WasmJson.count(rem:u64,s:u64,f:u64,n:u64) -> u64 {
+    if rem == 0 || __dirt_ld8(s,f) == 125 { n }
+    else { Rt.WasmJson.count(rem.sat_sub(1),s,Rt.WasmJson.until(Rt.Wasm.rt__str_len(s),s,f,44) +% 1,n +% 1) }
+}
+
+@runtime(wasm) fn Rt.WasmJson.error(field:u64,reason:u64) -> u64 {
+    let +e = Rt.Wasm.dirt_wasm_alloc(16);
+    let _a = __dirt_st64(e,0,field);
+    let _b = __dirt_st64(e,8,reason);
+    Rt.WasmJson.cell(0,e)
+}
+
+@runtime(wasm) fn Rt.WasmJson.fields(d:u64,o:u64,s:u64,f:u64,i:u64,out:u64) -> u64 {
+    if d == 0 { Rt.WasmJson.cell(0,0) } else {
+        if __dirt_ld8(s,f) == 125 { Rt.WasmJson.cell(1,out) } else {
+            let +n = Rt.Wasm.rt__str_len(s);
+            let +m = Rt.Wasm.rt__str_len(o);
+            let +colon = Rt.WasmJson.until(n,s,f,58);
+            let +r = Rt.WasmJson.value(d.sat_sub(1),o,Rt.Shared.find(o,m,s +% f,colon -| f),s,colon +% 1);
+            if __dirt_ld64(r,0) == 1 {
+                let _v = __dirt_st64(out,i,__dirt_ld64(r,8));
+                Rt.WasmJson.fields(d.sat_sub(1),o,s,Rt.WasmJson.until(n,s,colon,44) +% 1,i +% 8,out)
+            } else if __dirt_ld64(r,8) != 0 { r } else {
+                let +ty = Rt.WasmColl.rt__str_slice(s,Rt.WasmJson.until(n,s,colon,124) +% 1,Rt.WasmJson.until(n,s,colon,44));
+                Rt.WasmJson.error(Rt.WasmColl.rt__str_slice(s,f,colon),Rt.Wasm.rt__str_concat(__dirt_str_ptr("expected "),ty))
+            }
+        }
+    }
+}
+
+@runtime(wasm) fn Rt.WasmJson.items(d:u64,o:u64,i:u64,s:u64,t:u64,acc:u64) -> u64 {
+    if d == 0 { Rt.WasmJson.cell(0,0) } else {
+        let +n = Rt.Wasm.rt__str_len(o);
+        let +p = Rt.Shared.ws(n,o,i,n);
+        if p >= n { Rt.WasmJson.cell(0,0) }
+        else if __dirt_ld8(o,p) == 93 { Rt.WasmJson.cell(1,acc) }
+        else {
+            let +r = Rt.WasmJson.value(d.sat_sub(1),o,p,s,t);
+            if __dirt_ld64(r,0) == 0 { r } else {
+                let +e = Rt.Shared.value_end(n,o,p,n,0);
+                let +next = if e < n && __dirt_ld8(o,e) == 44 { e +% 1 } else { e };
+                Rt.WasmJson.items(d.sat_sub(1),o,next,s,t,Rt.WasmColl.rt__coll_put(acc,0,__dirt_ld64(r,8),2))
+            }
+        }
+    }
+}
+
+@runtime(wasm) fn Rt.WasmJson.number(o:u64,p:u64,c:u64) -> u64 {
+    let +n = Rt.Wasm.rt__str_len(o);
+    let +out = Rt.Wasm.dirt_wasm_alloc(if c == 102 { 2016 } else { 24 });
+    let +r = if c == 117 { Rt.Shared.uint(21,o,p,n,0,out) }
+        else if c == 105 { Rt.Shared.signed(o,p,n,out) }
+        else if c == 98 { Rt.Shared.truth(o,p,n,out) }
+        else if c == 102 { Rt.Shared.Decimal.read(o,p,n,out) }
+        else { out };
+    // WHY: A rejected number can leave its digits in the payload, which must not read as a nested error.
+    if __dirt_ld64(r,0) == 1 { r } else { Rt.WasmJson.cell(0,0) }
+}
+
+@runtime(wasm) fn Rt.WasmJson.object(d:u64,o:u64,s:u64,f:u64) -> u64 {
+    if d == 0 { Rt.WasmJson.cell(0,0) } else {
+        let +n = Rt.Wasm.rt__str_len(s);
+        Rt.WasmJson.fields(d.sat_sub(1),o,s,f,0,Rt.Wasm.dirt_wasm_alloc(Rt.WasmJson.count(n,s,f,0) *% 8 +% 8))
+    }
+}
+
+@runtime(wasm) fn Rt.WasmJson.objects(rem:u64,o:u64,i:u64) -> bool {
+    // WHY: Native checks the shape of every element before decoding the first, so errors name the same field.
+    let +n = Rt.Wasm.rt__str_len(o);
+    let +p = Rt.Shared.ws(n,o,i,n);
+    if rem == 0 || p >= n { false }
+    else if __dirt_ld8(o,p) == 93 { true }
+    else if __dirt_ld8(o,p) != 123 { false }
+    else {
+        let +e = Rt.Shared.value_end(n,o,p,n,0);
+        Rt.WasmJson.objects(rem -| 1,o,if e < n && __dirt_ld8(o,e) == 44 { e +% 1 } else { e })
+    }
+}
+
+@runtime(wasm) fn Rt.WasmJson.put(rem:u64,sb:u64,v:u64,s:u64,t:u64) -> u64 {
+    if rem == 0 { sb } else {
+        let +c = __dirt_ld8(s,t);
+        if c == 63 {
+            if __dirt_ld64(v,0) == 0 { Rt.Wasm.rt__strbuf_push(sb,__dirt_str_ptr("null")) }
+            else { Rt.WasmJson.put(rem.sat_sub(1),sb,__dirt_ld64(v,8),s,t +% 1) }
+        } else if c == 91 {
+            let +n = Rt.WasmColl.rt__coll_len(v);
+            let +all = Rt.WasmJson.snapshot(18446744073709551615,v,Rt.Wasm.dirt_wasm_alloc(n *% 16 +% 16));
+            let _open = Rt.Wasm.rt__strbuf_push(sb,__dirt_str_ptr("["));
+            let _items = Rt.WasmJson.put_items(rem.sat_sub(1),sb,all,s,t +% 1,0,n);
+            let _free = Rt.Wasm.dirt_wasm_free_ptr(all);
+            Rt.Wasm.rt__strbuf_push(sb,__dirt_str_ptr("]"))
+        } else if c == 64 { Rt.WasmJson.put_fields(rem.sat_sub(1),sb,v,s,Rt.WasmJson.block(Rt.Wasm.rt__str_len(s),s,t +% 1,0),0) }
+        else { Rt.Wasm.rt__strbuf_push(sb,Rt.WasmJson.scalar(v,c)) }
+    }
+}
+
+@runtime(wasm) fn Rt.WasmJson.put_fields(rem:u64,sb:u64,v:u64,s:u64,f:u64,i:u64) -> u64 {
+    if rem == 0 { sb } else if __dirt_ld8(s,f) == 125 { Rt.Wasm.rt__strbuf_push(sb,__dirt_str_ptr(if i == 0 { "{}" } else { "}" })) } else {
+        let +n = Rt.Wasm.rt__str_len(s);
+        let +colon = Rt.WasmJson.until(n,s,f,58);
+        let _open = Rt.Wasm.rt__strbuf_push(sb,__dirt_str_ptr(if i == 0 { "{\"" } else { ",\"" }));
+        let _key = Rt.Wasm.rt__strbuf_push(sb,Rt.WasmColl.rt__str_slice(s,f,colon));
+        let _colon = Rt.Wasm.rt__strbuf_push(sb,__dirt_str_ptr("\":"));
+        let _value = Rt.WasmJson.put(rem.sat_sub(1),sb,__dirt_ld64(v,i),s,colon +% 1);
+        Rt.WasmJson.put_fields(rem.sat_sub(1),sb,v,s,Rt.WasmJson.until(n,s,colon,44) +% 1,i +% 8)
+    }
+}
+
+@runtime(wasm) fn Rt.WasmJson.put_items(rem:u64,sb:u64,all:u64,s:u64,t:u64,i:u64,n:u64) -> u64 {
+    if rem == 0 { sb } else if i >= n { sb } else {
+        let _comma = if i == 0 { sb } else { Rt.Wasm.rt__strbuf_push(sb,__dirt_str_ptr(",")) };
+        let _item = Rt.WasmJson.put(rem.sat_sub(1),sb,__dirt_ld64(all,i *% 16 +% 8),s,t);
+        Rt.WasmJson.put_items(rem.sat_sub(1),sb,all,s,t,i +% 1,n)
+    }
+}
+
+@runtime(wasm) fn Rt.WasmJson.rt__json_decode(j:u64,s:u64) -> u64 {
+    let +n = Rt.Wasm.rt__str_len(j);
+    let +a = Rt.Shared.ws(n,j,0,n);
+    let +valid = if a < n && __dirt_ld8(j,a) == 123 { Rt.Shared.document(n,j,0,1,1) } else { 0 };
+    // WHY: The grammar bounds nesting to 63, so recursion depth is bounded. The measure only has to outlast every sibling.
+    if valid == 1 { Rt.WasmJson.object(18446744073709551615,j,s,Rt.WasmJson.until(Rt.Wasm.rt__str_len(s),s,0,123) +% 1) }
+    else { Rt.WasmJson.error(__dirt_str_ptr(""),__dirt_str_ptr("invalid json object")) }
+}
+
+@runtime(wasm) fn Rt.WasmJson.rt__json_encode(v:u64,s:u64) -> u64 {
+    let +n = Rt.Wasm.rt__str_len(s);
+    Rt.Wasm.rt__strbuf_finish(Rt.WasmJson.put_fields(18446744073709551615,Rt.Wasm.rt__strbuf_new(),v,s,Rt.WasmJson.until(n,s,0,123) +% 1,0))
+}
+
+@runtime(wasm) fn Rt.WasmJson.same(rem:u64,s:u64,a:u64,b:u64) -> bool {
+    // WHY: Compares a reference ending in a bar with a struct name ending in an opening brace.
+    let +x = __dirt_ld8(s,a);
+    let +y = __dirt_ld8(s,b);
+    if x == 124 { y == 123 } else if rem == 0 || x != y { false } else { Rt.WasmJson.same(rem.sat_sub(1),s,a +% 1,b +% 1) }
+}
+
+@runtime(wasm) fn Rt.WasmJson.scalar(v:u64,c:u64) -> u64 {
+    if c == 115 { Rt.Wasm.rt__json_quote(v) }
+    else if c == 105 { Rt.Wasm.rt__i64_to_str(v) }
+    else if c == 98 { Rt.Wasm.rt__bool_to_str(v) }
+    else if c == 102 { Rt.Wasm.rt__json_f64(v) }
+    else { Rt.Wasm.rt__u64_to_str(v) }
+}
+
+@runtime(wasm) fn Rt.WasmJson.snapshot(rem:u64,p:u64,out:u64) -> u64 {
+    // WHY: Newer nodes shadow older ones, so the first node seen for an index wins.
+    if rem == 0 || p == 0 { out } else {
+        let +k = __dirt_ld64(p,16) *% 16;
+        let _v = if __dirt_ld64(out,k) == 1 { 0 } else { __dirt_st64(out,k +% 8,__dirt_ld64(p,24)) };
+        let _t = __dirt_st64(out,k,1);
+        Rt.WasmJson.snapshot(rem.sat_sub(1),__dirt_ld64(p,8),out)
+    }
+}
+
+@runtime(wasm) fn Rt.WasmJson.text(o:u64,p:u64) -> u64 {
+    let +n = Rt.Wasm.rt__str_len(o);
+    let +end = Rt.Shared.quote_end(n,o,p +% 1,n);
+    let +out = Rt.Wasm.dirt_wasm_alloc(end -| p +% 1);
+    let +size = if p < n && __dirt_ld8(o,p) == 34 { Rt.Shared.decode(end,o,p +% 1,end,out,0) } else { 0 };
+    if size == 0 { Rt.WasmJson.cell(0,0) } else {
+        let _z = __dirt_st8(out,size -| 1,0);
+        let _len = __dirt_st64(out -| 8,0,(size -| 1).bit_or(15084615963271757824));
+        Rt.WasmJson.cell(1,out)
+    }
+}
+
+@runtime(wasm) fn Rt.WasmJson.until(rem:u64,s:u64,i:u64,c:u64) -> u64 {
+    if rem == 0 || __dirt_ld8(s,i) == c { i } else { Rt.WasmJson.until(rem.sat_sub(1),s,i +% 1,c) }
+}
+
+@runtime(wasm) fn Rt.WasmJson.value(d:u64,o:u64,p:u64,s:u64,t:u64) -> u64 {
+    if d == 0 { Rt.WasmJson.cell(0,0) } else {
+        // WHY: A zero tag with a zero payload means this value mismatched. A nonzero payload is a finished nested error.
+        let +c = __dirt_ld8(s,t);
+        let +n = Rt.Wasm.rt__str_len(o);
+        let +b = if p < n { __dirt_ld8(o,p) } else { 0 };
+        if c == 63 {
+            if p >= n || b == 110 { Rt.WasmJson.cell(1,Rt.WasmJson.cell(0,0)) } else {
+                let +r = Rt.WasmJson.value(d.sat_sub(1),o,p,s,t +% 1);
+                if __dirt_ld64(r,0) == 1 { Rt.WasmJson.cell(1,r) } else { r }
+            }
+        } else if c == 91 {
+            if b == 91 && (__dirt_ld8(s,t +% 1) != 64 || Rt.WasmJson.objects(n,o,p +% 1)) { Rt.WasmJson.items(d.sat_sub(1),o,p +% 1,s,t +% 1,0) } else { Rt.WasmJson.cell(0,0) }
+        } else if c == 64 {
+            if b == 123 {
+                let +body = Rt.WasmJson.block(Rt.Wasm.rt__str_len(s),s,t +% 1,0);
+                Rt.WasmJson.object(d.sat_sub(1),Rt.WasmColl.rt__str_slice(o,p,Rt.Shared.value_end(n,o,p,n,0)),s,body)
+            } else { Rt.WasmJson.cell(0,0) }
+        } else if c == 115 { Rt.WasmJson.text(o,p) }
+        else { Rt.WasmJson.number(o,p,c) }
+    }
+}
+

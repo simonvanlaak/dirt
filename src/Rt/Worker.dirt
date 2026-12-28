@@ -106,6 +106,92 @@ fn main()->String {provide {RealFs}{if Fs.exists("unreachable-marker") {"yes"}el
     }
 }
 
+host_test Rt.Worker.selftest_json_parity() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +bin = Env.get("DIRT_BRANCH_BIN");
+        let +probe = r#"import os,subprocess as sp,sys,tempfile
+with tempfile.TemporaryDirectory(prefix="apparent-dev-workerjson-",dir="/tmp") as tmp:
+ os.chdir(tmp)
+ def cli(*args,src=None,fail=False):
+  p=sp.run([sys.argv[1],*args],input=src,text=True,stdout=sp.PIPE,stderr=sp.STDOUT)
+  assert (p.returncode!=0)==fail,p.stdout
+  return p.stdout
+ docs=['o{}','o{"a":null,"n":null}','o{"a":1}','o{"n":"x"}','o{"a":"x","a":"y"}','o{"i":9223372036854775808}',
+  'o{"a":"\\u00e9\\"","n":3,"b":true,"i":-4,"f":1.5}','o[]','o{} x','o','o{"rows":[1,]}',
+  'l{"names":["a","b\\n"],"ns":[1, 2 ,18446744073709551615],"rows":[{"id":7}, {"id":8}],"child":{"id":9}}',
+  'l{"names":[],"ns":[],"rows":[],"child":{"id":9}}','l{"names":[1],"ns":[],"rows":[],"child":{"id":9}}',
+  'l{"names":[],"ns":[1.5],"rows":[],"child":{"id":9}}','l{"names":[],"ns":[-1],"rows":[],"child":{"id":9}}',
+  'l{"names":[],"ns":[18446744073709551616],"rows":[],"child":{"id":9}}',
+  'l{"names":[],"ns":[],"rows":[{"id":"x"},1],"child":{"id":9}}','l{"names":[],"ns":[],"rows":[{"id":"x"}],"child":{"id":9}}',
+  'l{"names":[],"ns":[],"rows":[],"child":null}','l{"names":[],"ns":[],"rows":[],"child":{}}',
+  't{"v":1,"kids":[{"v":2,"kids":[{"v":3,"kids":[]}]},{"v":4,"kids":[]}]}','t{"v":1,"kids":[{"v":2}]}','e']
+ src='''struct Shop.Kid { id:u64 }
+struct Opt { a:Option<String>,n:Option<u64>,b:Option<bool>,i:Option<i64>,f:Option<f64> }
+struct Shop.Lists { names:Vec<String>,ns:Vec<u64>,rows:Vec<Shop.Kid>,child:Shop.Kid }
+struct Shop.Tree { v:u64,kids:Vec<Shop.Tree> }
+struct Wide { a:Option<Shop.Kid>,b:Option<Shop.Kid>,c:Vec<bool>,d:Vec<Vec<u64>>,e:Vec<Shop.Kid>,g:u8 }
+fn failed(e:JsonErr)->String { "ERR ".concat(e.field).concat("/").concat(e.reason) }
+fn opt(j:String)->String { match Opt::from_json(j) {Ok(x)=>x.to_json(),Err(e)=>failed(e)} }
+fn lists(j:String)->String { match Shop.Lists::from_json(j) {Ok(x)=>x.to_json(),Err(e)=>failed(e)} }
+fn tree(j:String)->String { match Shop.Tree::from_json(j) {Ok(x)=>x.to_json(),Err(e)=>failed(e)} }
+fn none()->Option<Shop.Kid> { None }
+fn wide()->String {
+ let kids=Vec::new().push(Shop.Kid { id:1 }).push(Shop.Kid { id:2 }).set(0,Shop.Kid { id:3 }).set(0,Shop.Kid { id:4 });
+ Wide { a:Some(Shop.Kid { id:7 }),b:none(),c:Vec::new().push(true).push(false),d:Vec::new().push(Vec::new().push(1).push(2)).push(Vec::new().push(3)),e:kids,g:3 }.to_json()
+}
+fn more(k:String,j:String)->String { if k=="t" {tree(j)} else {wide()} }
+fn pick(l:String)->String {
+ let k=l.slice(0,1);
+ let j=l.slice(1,l.len());
+ if k=="o" {opt(j)} else if k=="l" {lists(j)} else {more(k,j)}
+}
+@export fn edge_fetch(input:String)->String { pick(input) }
+@export fn edge_scheduled(input:String)->String { input }
+fn main()->u64 {
+ provide {RealIo,RealFs} {
+  let src=match Fs.read_file("docs.txt") {Ok(x)=>x,Err(_)=>""};
+  for n=0; l in src.split("\\n") {
+   let _p=Io.println(pick(l));
+   n
+  }
+ }
+}'''
+ open('docs.txt','w').write('\n'.join(docs))
+ cli('init')
+ cli('branch','create','consumer')
+ cli('-b','consumer','tee','--msg','json',src=src)
+ cli('-b','consumer','build','native','--direct','--no-laws')
+ cli('-b','consumer','build','edge','--target','cf-worker')
+ native=sp.run(['./native'],text=True,stdout=sp.PIPE,check=True).stdout.splitlines()
+ edge=sp.run(['node','-e','''const fs=require("fs");
+ const ex=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync("edge/app.wasm")),{env:{call:()=>{throw Error()}}}).exports;
+ for(const l of fs.readFileSync("docs.txt","utf8").split("\\n")){
+  const b=Buffer.from(l+"\\0"),p=ex.dirt_wasm_alloc(BigInt(b.length));
+  new Uint8Array(ex.memory.buffer,Number(p),b.length).set(b);
+  const q=ex.edge_fetch(p);
+  console.log(Buffer.from(ex.memory.buffer,Number(q),Number(ex.dirt_wasm_str_len(q))).toString());
+ }'''],text=True,stdout=sp.PIPE,check=True).stdout.splitlines()
+ assert len(native)==len(docs),native
+ for d,n,e in zip(docs,native,edge): assert n==e,(d,n,e)
+ got=dict(zip(docs,edge))
+ none='{"a":null,"n":null,"b":null,"i":null,"f":null}'
+ assert got[docs[0]]==none and got[docs[1]]==none,got
+ assert got[docs[2]]=='ERR a/expected Option<String>',got
+ assert got[docs[6]]=='{"a":"é\\"","n":3,"b":true,"i":-4,"f":1.5}',got
+ assert got[docs[8]]=='ERR /invalid json object',got
+ assert got[docs[11]]=='{"names":["a","b\\n"],"ns":[1,2,18446744073709551615],"rows":[{"id":7},{"id":8}],"child":{"id":9}}',got
+ assert all(got[d]=='ERR ns/expected Vec<u64>' for d in docs[14:17]),got
+ assert got['e']=='{"a":{"id":7},"b":null,"c":[true,false],"d":[[1,2],[3]],"e":[{"id":4},{"id":2}],"g":3}',got
+ cli('branch','create','bad')
+ cli('-b','bad','tee','--no-check','--msg','unsupported',src='enum Hue { Red, Blue }\nstruct Paint { hue:Hue }\n@export fn edge_fetch(input:String)->String {Paint { hue:Hue::Red }.to_json()}\n@export fn edge_scheduled(input:String)->String { input }')
+ err=cli('-b','bad','build','bad','--target','cf-worker',fail=True)
+ assert "JSON field 'Paint.hue' has no WASM codec" in err,err
+"#;
+        let +out = Core.Proc.run_out("python3","-c",probe,bin,"","");
+        assert(out.starts_with("0\n"),out)
+    }
+}
+
 host_test Rt.Worker.selftest_missing_strings() {
     provide { RealProcess, RealEnv, RealIo } {
         let +bin = Env.get("DIRT_BRANCH_BIN");

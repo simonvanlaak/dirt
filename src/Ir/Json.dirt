@@ -1,9 +1,5 @@
 fn Ir.Json.child_depth(n:u64) -> u64 { n -| 1 }
 
-fn Ir.Json.field_end(start:u64,rem:u64,size:u64,error_size:u64) -> u64 {
-    if error_size != 0 || start >= size { start } else if rem < size -| start { start +% rem } else { size }
-}
-
 fn Ir.Json.kind(rem:u64,+ty:String) -> String {
     if rem == 0 { "stop" }
     else if ty.starts_with("Option<") { "optional" }
@@ -22,23 +18,85 @@ fn Ir.Json.symbol(+ty:String) -> String {
     else { "to_json__".concat(ty) }
 }
 
-fn Ir.Json.web_codec(ty:String,read:bool) -> String {
-    if ty == "String" { if read { "rt__json_get_str" } else { "rt__json_quote" } }
-    else if read { Ir.Json.web_reader(ty) } else { Ir.Json.web_scalar(ty) }
+fn Ir.Json.web_expand(+name:String,+syms:SymTables,+text:String,+todo:String) -> (String,String,String) {
+    let (block,refs,bad) = Ir.Json.web_struct(name,syms);
+    let next = for out = todo; dep in refs.split(",") { Ir.Json.web_queue(out,dep) };
+    (text.concat(block),next,bad)
 }
 
-fn Ir.Json.web_key(i:u64,name:String) -> String {
-    (if i == 0 { "\"" } else { ",\"" }).concat(name).concat("\":")
+fn Ir.Json.web_field(+owner:String,+field:String,+syms:SymTables,+text:String,+refs:String,+err:String) -> (String,String,String) {
+    let +parts = field.split(":");
+    let +ty = parts.get_str(1);
+    let +code = Ir.Json.web_type(16,ty);
+    Ir.Json.web_step(owner,parts.get_str(0),ty,code,Ir.Json.web_known(code,syms),text,refs,err)
 }
 
-fn Ir.Json.web_reader(ty:String) -> String {
-    if ty == "i64" || ty == "bool" || ty == "f64" { "rt__json_get_".concat(ty) } else { "rt__json_get_u64" }
+fn Ir.Json.web_known(+code:String,+syms:SymTables) -> bool {
+    let +dep = code.split("@").get_str(1);
+    !code.contains("@") || (!syms.enum_set.contains(dep) && syms.struct_fields.get_str("$fields:".concat(dep)) != "")
 }
 
-fn Ir.Json.web_scalar(ty:String) -> String {
-    if ty=="i64" { "rt__i64_to_str" }
-    else if ty=="f64" || ty=="bool" { Ir.Json.symbol(ty) }
-    else { "rt__u64_to_str" }
+fn Ir.Json.web_leaf(+ty:String) -> String {
+    let +code = Ir.Json.web_scalar(ty);
+    if code == "" { "@".concat(ty) } else { code }
+}
+
+fn Ir.Json.web_mark(+ty:String) -> String {
+    if ty.starts_with("Option<") { "?" } else if ty.starts_with("Vec<") { "[" } else { "" }
+}
+
+fn Ir.Json.web_queue(+todo:String,+dep:String) -> String {
+    if dep == "" || ",".concat(todo).contains(f",${dep},") { todo } else { f"${todo}${dep}," }
+}
+
+fn Ir.Json.web_rest(+ty:String,+mark:String) -> String { ty.slice(if mark == "?" { 7 } else { 4 },ty.len().sat_sub(1)) }
+
+fn Ir.Json.web_scalar(+ty:String) -> String {
+    if ty == "String" { "s" }
+    else if ty == "u64" || ty == "u32" || ty == "u8" { "u" }
+    else if ty == "i64" { "i" }
+    else if ty == "bool" { "b" }
+    else if ty == "f64" { "f" }
+    else { "" }
+}
+
+fn Ir.Json.web_schema(+root:String,+syms:SymTables) -> (String,String) {
+    let (text,_todo,err) = for (acc,todo,msg) = ("",root.concat(","),""); i in 0..syms.struct_fields.len() {
+        Ir.Json.web_visit(todo.split(",").get_str(i),syms,acc,todo,msg)
+    };
+    (text,err)
+}
+
+fn Ir.Json.web_step(+owner:String,+key:String,+ty:String,+code:String,known:bool,+text:String,+refs:String,+err:String) -> (String,String,String) {
+    if err != "" { (text,refs,err) } else if known {
+        (f"${text}${key}:${code}|${ty},",f"${refs}${code.split("@").get_str(1)},",err)
+    } else {
+        (text,refs,f"DirectWasmUnsupported: JSON field '${owner}.${key}' has no WASM codec for its type. Use scalars, String, Option, Vec or nested structs")
+    }
+}
+
+fn Ir.Json.web_struct(+name:String,+syms:SymTables) -> (String,String,String) {
+    // WHY: Returns the schema block, the comma-separated structs it refers to, and an error for any type without a codec.
+    let (body,refs,err) = for (acc,deps,msg) = (name.concat("{"),"",""); field in syms.struct_fields.get_str("$fields:".concat(name)).split(",") {
+        Ir.Json.web_field(name,field,syms,acc,deps,msg)
+    };
+    (body.concat("}"),refs,err)
+}
+
+fn Ir.Json.web_syms(+name:String,+enm:String) -> SymTables {
+    SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new().insert("$fields:".concat(name),"n:u64"), enum_set: Map::new().insert(enm,1), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" }
+}
+
+fn Ir.Json.web_type(d:u64,+ty:String) -> String {
+    // WHY: Wrappers past the limit stay in the name, which matches no struct and becomes a compile error.
+    if d == 0 { Ir.Json.web_leaf(ty) } else {
+        let +mark = Ir.Json.web_mark(ty);
+        if mark == "" { Ir.Json.web_leaf(ty) } else { mark.concat(Ir.Json.web_type(d.sat_sub(1),Ir.Json.web_rest(ty,mark))) }
+    }
+}
+
+fn Ir.Json.web_visit(+name:String,+syms:SymTables,+text:String,+todo:String,+err:String) -> (String,String,String) {
+    if name == "" || err != "" { (text,todo,err) } else { Ir.Json.web_expand(name,syms,text,todo) }
 }
 
 law Ir.Json.depth(ty:String) -> { Ir.Json.kind(0,ty) == "stop" }
@@ -57,12 +115,6 @@ law Ir.Json.encoder_selection(ty:String) -> {
     && (if ty == "Note" { Ir.Json.symbol(ty) == "to_json__Note" } else { true })
 }
 
-law Ir.Json.field_range(start:u64,rem:u64,size:u64) -> {
-    let n = Ir.Json.field_end(start,rem,size,0);
-    Ir.Json.field_end(start,rem,size,1) == start && n >= start && n -| start <= rem &&
-    (if size <= start { n == start } else { n <= size && (n == size || n -| start == rem) })
-}
-
 law Ir.Json.float_symbol(ty:String) -> {
     if ty == "f64" { Ir.Json.symbol(ty) == "rt__json_f64" } else { true }
 }
@@ -75,25 +127,52 @@ law Ir.Json.types(n:u64) -> {
     } else { true }
 }
 
-law Ir.Json.web_codecs(read:bool) -> {
-    Ir.Json.web_codec("String",read) == (if read { "rt__json_get_str" } else { "rt__json_quote" }) &&
-    Ir.Json.web_codec("bool",read) == (if read { "rt__json_get_bool" } else { "rt__bool_to_str" })
+law Ir.Json.web_field_stop(s:String) -> {
+    let (a,b,c) = Ir.Json.web_field("T","k:u64",Ir.Json.web_syms("Note","Kind"),s,"","boom");
+    a == s && b == "" && c == "boom"
 }
 
-law Ir.Json.web_keys(name:String) -> {
-    Ir.Json.web_key(0,name) == "\"".concat(name).concat("\":") &&
-    Ir.Json.web_key(1,name) == ",\"".concat(name).concat("\":")
+law Ir.Json.web_knowns(s:String) -> {
+    let +syms = Ir.Json.web_syms("Note","Kind");
+    if s == "Note" { Ir.Json.web_known("[@".concat(s),syms) && !Ir.Json.web_known("@Kind",syms) && !Ir.Json.web_known("@Gone",syms) && Ir.Json.web_known("?u",syms) } else { true }
 }
 
-law Ir.Json.web_readers(ty:String) -> {
-    Ir.Json.web_reader("i64") == "rt__json_get_i64" && Ir.Json.web_reader("bool") == "rt__json_get_bool" &&
-    Ir.Json.web_reader("f64") == "rt__json_get_f64" &&
-    (if ty == "u64" { Ir.Json.web_reader(ty) == "rt__json_get_u64" } else { true })
+law Ir.Json.web_leaves(ty:String) -> {
+    if ty == "u64" { Ir.Json.web_leaf(ty) == "u" } else if ty == "Note" { Ir.Json.web_leaf(ty) == "@Note" } else { true }
 }
 
-law Ir.Json.web_selection(ty:String) -> {
-    Ir.Json.web_scalar("f64")=="rt__json_f64" && Ir.Json.web_scalar("bool")=="rt__bool_to_str" &&
-    Ir.Json.web_scalar("i64")=="rt__i64_to_str" &&
-    (if ty=="u64" { Ir.Json.web_scalar(ty)=="rt__u64_to_str" } else { true })
+law Ir.Json.web_limit(ty:String) -> { Ir.Json.web_type(0,ty) == Ir.Json.web_leaf(ty) }
+
+law Ir.Json.web_marks(ty:String) -> {
+    Ir.Json.web_mark("Option<Note>") == "?" && Ir.Json.web_mark("Vec<Option<u64>>") == "["
+    && (if ty == "Note" { Ir.Json.web_mark(ty) == "" } else { true })
+}
+
+law Ir.Json.web_queues(s:String) -> {
+    if s == "A," { Ir.Json.web_queue(s,"B") == "A,B," && Ir.Json.web_queue(s,"A") == s && Ir.Json.web_queue(s,"") == s } else { true }
+}
+
+law Ir.Json.web_scalars(ty:String) -> {
+    Ir.Json.web_scalar("String") == "s" && Ir.Json.web_scalar("u8") == "u" && Ir.Json.web_scalar("u32") == "u"
+    && Ir.Json.web_scalar("u64") == "u" && Ir.Json.web_scalar("i64") == "i"
+    && Ir.Json.web_scalar("bool") == "b" && Ir.Json.web_scalar("f64") == "f"
+    && (if ty == "Bytes" { Ir.Json.web_scalar(ty) == "" } else { true })
+}
+
+law Ir.Json.web_steps(s:String) -> {
+    if s == "A.T" {
+        let (a,b,c) = Ir.Json.web_step(s,"k","Vec<A.N>","[@A.N",true,"A.T{","","");
+        let (d,e,f) = Ir.Json.web_step(s,"k","A.K","@A.K",false,"A.T{","","");
+        a == "A.T{k:[@A.N|Vec<A.N>," && b == "A.N," && c == "" && d == "A.T{" && e == "" && f.contains("'A.T.k'")
+    } else { true }
+}
+
+law Ir.Json.web_types(ty:String) -> { if ty == "Option<Vec<u64>>" { Ir.Json.web_type(16,ty) == "?[u" } else { true } }
+
+law Ir.Json.web_visit_stop(s:String) -> {
+    let +syms = Ir.Json.web_syms("Note","Kind");
+    let (a,b,c) = Ir.Json.web_visit("",syms,s,"q","");
+    let (d,e,f) = Ir.Json.web_visit("Note",syms,s,"q","boom");
+    a == s && b == "q" && c == "" && d == s && e == "q" && f == "boom"
 }
 
