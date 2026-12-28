@@ -45,12 +45,18 @@ step "Types, laws and every host test"
 dirt status
 if [ -n "${GH_TOKEN:-}" ]; then dirt db cache pull || true; fi
 dirt check --no-tests
-if ! dirt test --no-cache 2>&1 | tee "$work/tests.log"; then
+rc=0
+dirt test --no-cache 2>&1 | tee "$work/tests.log" || rc="${PIPESTATUS[0]}"
+if [ "$rc" -ne 0 ]; then
   # Some tests use fixed /tmp paths, so another Dirt run on this host can break
   # them. Run a few failures again, one at a time. A real failure fails twice.
+  # Only a complete run counts: every planned test reported and every failure named.
+  if grep -q '(fork failed)' "$work/tests.log"; then exit 1; fi
   sed -n 's/^host_test_fail: \([^ ]*\) .*/\1/p' "$work/tests.log" | sort -u > "$work/failed"
   count="$(wc -l < "$work/failed")"
-  if [ "$count" -eq 0 ] || [ "$count" -gt 5 ]; then exit 1; fi
+  planned="$(sed -n 's|^host_tests: running \([0-9]*\)/.*|\1|p' "$work/tests.log")"
+  if [ "$count" -eq 0 ] || [ "$count" -gt 5 ] || [ -z "$planned" ]; then exit 1; fi
+  grep -Fxq "host_tests: $((planned - count))/$planned passed" "$work/tests.log" || exit 1
   step "Retry $count failed host tests one at a time"
   while IFS= read -r name; do
     dirt test --no-cache --only "$name" </dev/null 2>&1 | tee "$work/retry.log"
