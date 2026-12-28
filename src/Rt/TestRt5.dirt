@@ -154,8 +154,52 @@ fn main() -> String { probe().to_string() }
     }
 }
 
+host_test Rt.TestRt5.selftest_json_projection() {
+    provide { RealIo } {
+        // WHY: Proof lowering treats runtime functions as opaque, so compare extracted pure bodies.
+        let +bundle = Ir.RtBundle.tier_src(16);
+        let +api = Emit.Json.recognizer(bundle);
+        let +native = Ir.RtBundle.tier_src(2);
+        let +raw = Rt.TestJSON.transition_source(native);
+        let +web = Rt.TestJSON.transition_source(bundle);
+        let +driver = "fn Rt.Shared.document(";
+        let +bytes = native.extract_between(driver,"\n}");
+        let +same = bytes != "" && bundle.extract_between(driver,"\n}") == bytes;
+        let +lift = bytes.replace("Rt.Shared.","Json.Syntax.").replace("j:u64","j:String").replace("__dirt_ld8(j,i)","j.byte_at(i)");
+        let +bridge = same && lift == api.extract_between("fn Json.Syntax.document(","\n}");
+        let +laws = r#"
+law Json.Parity.space(c:u64) -> { Rt.Shared.space(c) == Json.Syntax.space(c) }
+law Json.Parity.after(c:u64,top:u64) -> { Rt.Shared.after(c,top) == Json.Syntax.after(c,top) }
+law Json.Parity.number(q:u64,c:u64,top:u64) -> { Rt.Shared.number(q,c,top) == Json.Syntax.number(q,c,top) }
+law Json.Parity.literal(q:u64,c:u64) -> { Rt.Shared.literal(q,c) == Json.Syntax.literal(q,c) }
+law Json.Parity.hex(c:u64) -> { Rt.Shared.hex(c) == Json.Syntax.hex(c) }
+law Json.Parity.utf_start(c:u64,base:u64) -> { Rt.Shared.utf_start(c,base) == Json.Syntax.utf_start(c,base) }
+law Json.Parity.quoted(q:u64,c:u64,base:u64) -> { Rt.Shared.quoted(q,c,base) == Json.Syntax.quoted(q,c,base) }
+law Json.Parity.start(c:u64) -> { Rt.Shared.start(c) == Json.Syntax.start(c) }
+law Json.Parity.step(q:u64,c:u64,top:u64) -> { Rt.Shared.step(q,c,top) == Json.Syntax.step(q,c,top) }
+law Json.Parity.final_state(q:u64) -> { Rt.Shared.final_state(q) == Json.Syntax.final_state(q) }
+law Json.Parity.next_state(a:u64) -> { Rt.Shared.next_state(a) == Json.Syntax.next_state(a) }
+law Json.Parity.context(stack:u64) -> { Rt.Shared.context(stack) == Json.Syntax.context(stack) }
+law Json.Parity.reject(stack:u64,a:u64) -> { Rt.Shared.reject(stack,a) == Json.Syntax.reject(stack,a) }
+law Json.Parity.move(stack:u64,a:u64) -> { Rt.Shared.move(stack,a) == Json.Syntax.move(stack,a) }
+fn main() -> u64 { 0 }
+"#;
+        let +cr = Emit.Build.compile_dirt_source(raw.concat(api).concat(laws));
+        let +ready = cr.err == "" && cr.law_names.len() == 14 && raw == web && bridge;
+        let +failures = for n = 0.to_u64(); i in 0..cr.law_names.len() {
+            let +name = cr.law_names.get_str(i);
+            let +goal = cr.law_smts.get_str(i);
+            let +code = Smt.Derive.issue(goal);
+            let +file = Smt.Cert.pack(name,goal,code);
+            let +ok = Smt.Cert.portable(Smt.Cert.subject(name,goal),file);
+            n +% assert(ok,f"JSON transition proof failed: ${name}")
+        };
+        failures +% assert(ready,f"JSON projection: ${cr.err}")
+    }
+}
+
 host_test Rt.TestRt5.selftest_rfc8259_equivalence() {
-    provide { RealProcess } {
+    provide { RealProcess, RealFs } {
         // WHY: The product of the compiled byte machine and an independent RFC grammar is finite.
         // WHY: Compare stack actions before merging histories. Every pop explores all possible enclosing contexts.
         let +src = r#"@export fn transition(q:u64,c:u64,top:u64) -> u64 { Rt.Shared.step(q,c,top) }
@@ -167,10 +211,57 @@ fn api_example() -> String { "fn Json.valid(" }
 @export fn public_next(a:u64) -> u64 { Json.Syntax.next_state(a) }
 @export fn public_end(q:u64) -> u64 { Json.Syntax.final_state(q) }
 "#;
-        let (im,syms) = Emit.Remote.lower_web(Ir.RtBundle.tier_src(16).concat("\n").concat(src));
+        let +program = Ir.RtBundle.tier_src(16).concat("\n").concat(src);
+        let +runner = r#"
+fn encode(a:u64,b:u64) -> String {
+    if a != b || a > 66 { "!" } else {
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+/-_.".slice(a,a +% 1)
+    }
+}
+fn main() -> String {
+    let ends = for s = StrBuf::new(); q in 0..64 {
+        s.push(encode(finish(q),public_end(q)))
+    };
+    let actions = for s = ends; a in 0..67 {
+        s.push(encode(destination(a),public_next(a)))
+    };
+    let table = for s = actions; q in 0..64 {
+        for t = s; top in 0..3 {
+            for out = t; c in 0..256 {
+                out.push(encode(transition(q,c,top),public_step(q,c,top)))
+            }
+        }
+    };
+    table.finish()
+}
+"#;
+        let +mk = Core.Proc.run_out("mktemp","-d","/tmp/apparent-dev-json-machine-XXXXXX","","","");
+        let +dir = Core.Text.first_out_line(mk);
+        let +native = if mk.starts_with("0\n") && dir.starts_with("/tmp/apparent-dev-json-machine-") {
+            let +bin = dir.concat("/states");
+            let (image, symbols) = Emit.Build.lower_dirt_ir_with_syms(Rt.TestJSON.transition_source(Ir.RtBundle.tier_src(2)).concat(src).concat(runner));
+            let (bytes, problem) = Ir.Amd64Mod.compile(image,symbols);
+            let +table = if image.err == "" && problem == "" && Emit.Build.write_hex_bin(bytes,bin,true) { Core.Proc.run_out(bin,"","","","","") } else { f"native compile failed ${image.err} ${problem}" };
+            let _clean = Core.Fs.rm_quiet(bin);
+            let _dir = Core.Proc.run_out("rmdir",dir,"","","","");
+            table
+        } else { mk };
+        let (im,syms) = Emit.Remote.lower_web(program);
         let (hex,err) = Ir.WasmMod.compile_target(im,syms,true);
         let +js = r#"const e=new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(process.argv[1],"hex"))).exports;
 const check=(x,msg)=>{if(!x)throw Error(msg)};
+const table=process.argv[2];
+const alphabet="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+/-_.";
+let pos=0;
+function compare(a,b,where){
+  const n=alphabet.indexOf(table[pos++]);
+  check(n>=0 && a===BigInt(n) && a===b,"native/web "+where+" "+n+" "+a+" "+b);
+}
+for(let q=0n;q<64n;q++)compare(e.finish(q),e.public_end(q),"eof "+q);
+for(let a=0n;a<=66n;a++)compare(e.destination(a),e.public_next(a),"destination "+a);
+for(let q=0n;q<64n;q++)for(let t=0n;t<3n;t++)for(let c=0n;c<256n;c++)
+  compare(e.transition(q,c,t),e.public_step(q,c,t),[q,t,c]);
+check(pos===table.length,"target table length");
 const graph=[];
 const node=()=>graph.push([])-1;
 const edge=(a,b,bytes,op=0)=>graph[a].push({b,bytes,op});
@@ -237,7 +328,7 @@ while(pending.length){
 }
 console.log("equivalent",seen.size,checked);
 "#;
-        let +out = if im.err == "" && err == "" { Core.Proc.run_out("node","-e",js,hex,"","") } else { im.err.concat(err) };
+        let +out = if !native.starts_with("0\n") { native } else if im.err == "" && err == "" { Core.Proc.run_out("node","-e",js,hex,Core.Text.first_out_line(native),"") } else { im.err.concat(err) };
         assert(out.starts_with("0\nequivalent "),f"RFC grammar equivalence: ${out}")
     }
 }

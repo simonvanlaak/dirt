@@ -1,0 +1,72 @@
+fn Ir.Compare.at(+w:Vec<String>,i:u64,+owner:String) -> bool {
+    Ir.Compare.is_model(w.get_str(i.sat_sub(1)),w.get_str(i),w.get_str(i.wrap_add(1)),w.get_str(i.wrap_add(2)),w.get_str(i.wrap_add(3)),w.get_str(i.wrap_add(4)),owner)
+}
+
+fn Ir.Compare.choose(+layer:String,+model:String,+operation:String,+ptys:String,+a:Ir.Conform.Args) -> String {
+    if Ir.Compare.valid(layer,model,operation,ptys,a.n) {
+        Ir.Compare.render(layer,model,operation,a)
+    } else {
+        Ir.Conform.reject(layer.concat("Vs").concat(model),operation)
+    }
+}
+
+fn Ir.Compare.extra(+ts:TokStream,i:u64,+layer:String,+c:Ir.Obligation.Contract) -> String {
+    Ir.Compare.pair(c.owner,c.member,layer,c.types,Ir.Conform.structure(ts,i) && Ir.Conform.safe_tokens(ts.kinds.len(),ts.texts,0) && Ir.Compare.present(ts.kinds.len(),ts.texts,0,c.owner))
+}
+
+fn Ir.Compare.is_model(+previous:String,+kw:String,+name:String,+colon:String,+effect:String,+open:String,+owner:String) -> bool {
+    previous != "extern" && kw == "layer" && name == owner.concat("Model") && colon == ":" && effect == owner && open == "{"
+}
+
+fn Ir.Compare.observe(+layer:String,+model:String,+operation:String,+ptys:String) -> String {
+    let +types = ptys.split(";");
+    let +a = Ir.Conform.args(types.len(),types,0,Ir.Conform.empty());
+    Ir.Compare.choose(layer,model,operation,ptys,a)
+}
+
+fn Ir.Compare.pair(+owner:String,+member:String,+layer:String,+types:String,selected:bool) -> String {
+    if selected { Ir.Compare.observe(layer,owner.concat("Model"),f"${owner}Observation.${member}",types) } else { "" }
+}
+
+fn Ir.Compare.present(rem:u64,+w:Vec<String>,i:u64,+owner:String) -> bool {
+    if rem == 0 { false } else { Ir.Compare.at(w,i,owner) || Ir.Compare.present(rem.sat_sub(1),w,i.wrap_add(1),owner) }
+}
+
+fn Ir.Compare.render(+layer:String,+model:String,+operation:String,+a:Ir.Conform.Args) -> String {
+    let +head = f"\nhost_test Conformance.${layer}Vs${model}.${operation}() {\nprovide { RealIo } {\nlet +tape = Tape::new(42);\nfor rc = 0; i in 0..128 {\n${a.setup}";
+    let +call = f"${operation}(${a.call})";
+    let +body = f"let +expected = provide { ${model} } { ${call} };\nlet +observed = provide { ${layer} } { ${call} };\n";
+    let +verdict = f"if observed == expected { rc } else { let _w = Io.println(\"ConformanceMismatch layer=${layer} model=${model} operation=${operation} seed=42 iteration=\".concat(i.to_string())${a.witness}); break 1 }\n}\n}\n}\n";
+    head.concat(body).concat(verdict)
+}
+
+fn Ir.Compare.valid(+layer:String,+model:String,+operation:String,+types:String,n:u64) -> bool {
+    Ir.Conform.local(layer,operation.replace("Observation.",".")) && model != "" && layer != model && (types == "" || n > 0)
+}
+
+law Ir.Compare.at_spec(owner:String) -> {
+    let +w = Vec::new().push("}").push("layer").push(owner.concat("Model")).push(":").push(owner).push("{");
+    Ir.Compare.at(w,1,owner)
+}
+
+law Ir.Compare.model_spec(before:String,kw:String,n:String,col:String,e:String,b:String,o:String) -> {
+    Ir.Compare.is_model(before,kw,n,col,e,b,o) == (before != "extern" && kw == "layer" && n == o.concat("Model") && col == ":" && e == o && b == "{")
+}
+
+law Ir.Compare.pair_spec(owner:String) -> {
+    Ir.Compare.pair(owner,"check","RealHttp","u64",false) == ""
+}
+
+law Ir.Compare.present_spec(owner:String) -> {
+    let +w = Vec::new().push("}").push("layer").push(owner.concat("Model")).push(":").push(owner).push("{");
+    Ir.Compare.present(2,w,0,owner) && !Ir.Compare.present(1,w,0,owner)
+}
+
+law Ir.Compare.reject_spec(op:String) -> {
+    Ir.Compare.choose("RealHttp","Fake",op,"",Ir.Conform.empty()) == Ir.Conform.reject("RealHttpVsFake",op)
+}
+
+law Ir.Compare.valid_spec(l:String,m:String,op:String,t:String,n:u64) -> {
+    Ir.Compare.valid(l,m,op,t,n) == (Ir.Conform.local(l,op.replace("Observation.",".")) && m != "" && l != m && (t == "" || n > 0))
+}
+

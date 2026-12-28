@@ -17,9 +17,14 @@ fn Ir.Conform.args(rem:u64,+types:Vec<String>,i:u64,+a:Ir.Conform.Args) -> Ir.Co
     }
 }
 
+fn Ir.Conform.belongs(+name:String,+predicate:String) -> bool {
+    let +layer = name.split(".").get_str(1);
+    name == f"Conformance.${layer}.${predicate}"
+}
+
 fn Ir.Conform.bind(+ts:TokStream,i:u64,+layer:String,+previous:String,+actual:String,+c:Ir.Obligation.Contract) -> String {
     if Ir.Conform.match_external(previous,actual,c.owner) {
-        Ir.Conform.isolated(ts,i,layer,c.owner.concat(".").concat(c.member),c.types)
+        Ir.Conform.isolated(ts,i,layer,c.owner.concat(".").concat(c.member),c.types).concat(Ir.Compare.extra(ts,i,layer,c))
     } else { "" }
 }
 
@@ -60,6 +65,11 @@ fn Ir.Conform.fixture(+layer:String,+predicate:String,+ptys:String) -> String {
     }
 }
 
+@public fn Ir.Conform.inventory(+names:Vec<String>,+predicate:String) -> String {
+    let +s = for rows = StrBuf::new(); n in names { rows.push(Ir.Conform.member_line(n,predicate)) };
+    s.finish()
+}
+
 fn Ir.Conform.isolated(+ts:TokStream,i:u64,+layer:String,+predicate:String,+ptys:String) -> String {
     if Ir.Conform.structure(ts,i) && Ir.Conform.safe_tokens(ts.kinds.len(),ts.texts,0) {
         Ir.Conform.fixture(layer,predicate,ptys)
@@ -72,6 +82,10 @@ fn Ir.Conform.local(+layer:String,+predicate:String) -> bool {
 
 fn Ir.Conform.match_external(+previous:String,+actual:String,+owner:String) -> bool {
     previous == "extern" && actual == owner
+}
+
+fn Ir.Conform.member_line(+name:String,+predicate:String) -> String {
+    if Ir.Conform.belongs(name,predicate) { f"host_test=${name}\n" } else { "" }
 }
 
 fn Ir.Conform.prepare(+layer:String,+predicate:String,+types:Vec<String>) -> Result<String,Ir.Conform.Invalid> {
@@ -125,6 +139,11 @@ law Ir.Conform.args_spec(t:String) -> {
     v.n == 2 && v.call == "v0,v1" && Ir.Conform.args(1,types,2,a).setup == t && Ir.Conform.args(1,Vec::new().push("String"),0,a).n == 0
 }
 
+law Ir.Conform.belongs_spec(n:String,p:String) -> {
+    let +layer = n.split(".").get_str(1);
+    Ir.Conform.belongs(n,p) == (n == f"Conformance.${layer}.${p}")
+}
+
 law Ir.Conform.bind_spec(p:String) -> {
     let +ts = TokStream { kinds:Vec::new(),texts:Vec::new(),lines:Vec::new(),cols:Vec::new(),offsets:Vec::new(),err:"" };
     let +c = Ir.Obligation.Contract { owner:"Clock",member:p,params:"x:u64",args:"x",types:"u64" };
@@ -169,6 +188,10 @@ law Ir.Conform.layer_spec(name:String) -> {
 
 law Ir.Conform.local_spec(l:String,p:String) -> {
     Ir.Conform.local(l,p) == ((l == "RealClock" && p.starts_with("Clock.")) || (l == "MemFs" && p.starts_with("Fs.")) || (l == "MemHttp" && p.starts_with("HttpClient.")) || (l == "MemKv" && p.starts_with("Kv.")) || (l == "MemTestCtl" && p.starts_with("TestCtl.")))
+}
+
+law Ir.Conform.member_line_spec(n:String,p:String) -> {
+    Ir.Conform.member_line(n,p) == (if Ir.Conform.belongs(n,p) { f"host_test=${n}\n" } else { "" })
 }
 
 law Ir.Conform.render_spec(layer:String,predicate:String,n:u64,iters:u64) -> {

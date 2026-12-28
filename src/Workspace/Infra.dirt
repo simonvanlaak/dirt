@@ -1,53 +1,53 @@
-struct Db.Infra.Snapshot { stage:String, identity:String, artifact:String, desired:String, previous:String, token:String }
+@public struct Workspace.Infra.Snapshot { stage:String, identity:String, artifact:String, desired:String, previous:String, token:String }
 
-fn Db.Infra.begin(+db:String,+s:Db.Infra.Snapshot,+revision:String)->bool needs {Sqlite}{
+@public fn Workspace.Infra.begin(+db:String,+s:Workspace.Infra.Snapshot,+revision:String)->bool needs {Sqlite}{
     let q=Core.Sql.insert_into("infra_pending").set("stage",s.stage).set("ticket",s.token.blake3());
-    !Core.Sql.run(db,Core.Sql.tx().push(q).push(Db.Infra.event(s,"applying",revision))).starts_with("ERROR")
+    !Core.Sql.run(db,Core.Sql.tx().push(q).push(Workspace.Infra.event(s,"applying",revision))).starts_with("ERROR")
 }
 
-fn Db.Infra.event(+s:Db.Infra.Snapshot,+event:String,+revision:String)->DbQuery needs { Sqlite }{
+fn Workspace.Infra.event(+s:Workspace.Infra.Snapshot,+event:String,+revision:String)->DbQuery needs { Sqlite }{
     let now=Db.Version.gh_now_secs();
     let data=fr#"{"event":"${event}","time":${now.to_string()},"source":"${revision.json_escape()}","stage":"${s.stage.json_escape()}","identity":"${if s.identity=="" {""} else {s.identity.blake3()}}","artifact":"${s.artifact.json_escape()}","desired":"${s.desired.json_escape()}","previous":"${s.previous.json_escape()}"}"#;
     Core.Sql.insert_into("infra_events").set("stage",s.stage).set("event",event).set("receipt",data)
 }
 
-fn Db.Infra.field(+body:String,+key:String)->String {
+fn Workspace.Infra.field(+body:String,+key:String)->String {
     match Json::get_str(body,key){Some(v)=>v,None=>""}
 }
 
-fn Db.Infra.finish(+db:String,+s:Db.Infra.Snapshot,+ticket:String,+event:String,+revision:String)->bool needs {Sqlite}{
-    let key=if event=="abandoned" && ticket.len()==64 && ticket==Db.Infra.pending(db,s.stage) {ticket}else{ticket.blake3()};
+@public fn Workspace.Infra.finish(+db:String,+s:Workspace.Infra.Snapshot,+ticket:String,+event:String,+revision:String)->bool needs {Sqlite}{
+    let key=if event=="abandoned" && ticket.len()==64 && ticket==Workspace.Infra.pending(db,s.stage) {ticket}else{ticket.blake3()};
     let q=Core.Sql.delete_from("infra_pending").where_eq("stage",s.stage).where_eq("ticket",key);
-    Db.Infra.pending(db,s.stage)==key && !Core.Sql.run(db,Core.Sql.tx().push(q).push(Db.Infra.event(s,event,revision))).starts_with("ERROR")
+    Workspace.Infra.pending(db,s.stage)==key && !Core.Sql.run(db,Core.Sql.tx().push(q).push(Workspace.Infra.event(s,event,revision))).starts_with("ERROR")
 }
 
-fn Db.Infra.history(+db:String,+stage:String)->String needs {Sqlite}{
+@public fn Workspace.Infra.history(+db:String,+stage:String)->String needs {Sqlite}{
     Core.Sql.run_ro(db,Core.Sql.from("infra_events").select("receipt").where_eq("stage",stage).order_by("id","DESC").limit(100))
 }
 
-fn Db.Infra.latest(+db:String,+stage:String)->String needs {Sqlite}{
+@public fn Workspace.Infra.latest(+db:String,+stage:String)->String needs {Sqlite}{
     Core.Sql.run_ro(db,Core.Sql.from("infra_events").select("receipt").where_eq("stage",stage).where_eq("event","applied").order_by("id","DESC").limit(1))
 }
 
-fn Db.Infra.matches(+s:Db.Infra.Snapshot,+stage:String)->bool {
+@public fn Workspace.Infra.matches(+s:Workspace.Infra.Snapshot,+stage:String)->bool {
     s.stage==stage && !s.identity.is_empty() && s.token.len()==64 && s.artifact.len()==64 && s.desired.len()==64
 }
 
-fn Db.Infra.parse(+body:String)->Db.Infra.Snapshot {
-    Db.Infra.Snapshot{stage:Db.Infra.field(body,"stage"),identity:Db.Infra.field(body,"identity"),artifact:Db.Infra.field(body,"artifact"),desired:Db.Infra.field(body,"desired"),previous:Db.Infra.field(body,"previous"),token:Db.Infra.field(body,"token")}
+@public fn Workspace.Infra.parse(+body:String)->Workspace.Infra.Snapshot {
+    Workspace.Infra.Snapshot{stage:Workspace.Infra.field(body,"stage"),identity:Workspace.Infra.field(body,"identity"),artifact:Workspace.Infra.field(body,"artifact"),desired:Workspace.Infra.field(body,"desired"),previous:Workspace.Infra.field(body,"previous"),token:Workspace.Infra.field(body,"token")}
 }
 
-fn Db.Infra.pending(+db:String,+stage:String)->String needs {Sqlite}{
+@public fn Workspace.Infra.pending(+db:String,+stage:String)->String needs {Sqlite}{
     Core.Sql.run_ro(db,Core.Sql.from("infra_pending").select("ticket").where_eq("stage",stage))
 }
 
-fn Db.Infra.prepare(+db:String)->bool needs {Sqlite}{
+@public fn Workspace.Infra.prepare(+db:String)->bool needs {Sqlite}{
     let events=Core.Sql.create_table("infra_events").col("id","INTEGER","PRIMARY KEY").col("stage","TEXT","NOT NULL").col("event","TEXT","NOT NULL").col("receipt","TEXT","NOT NULL");
     let locks=Core.Sql.create_table("infra_pending").col("stage","TEXT","PRIMARY KEY").col("ticket","TEXT","NOT NULL");
     !Core.Sql.run(db,Core.Sql.tx().push(events).push(locks)).starts_with("ERROR")
 }
 
-fn Db.Infra.publish(+dir:String)->bool needs {Sqlite,Process}{
+@public fn Workspace.Infra.publish(+dir:String)->bool needs {Sqlite,Process}{
     if dir=="" {true} else {
         let _flush=Core.Sql.close_all();
         let unique=Core.Proc.run_out("cat","/proc/sys/kernel/random/uuid","","","","");
@@ -59,7 +59,7 @@ fn Db.Infra.publish(+dir:String)->bool needs {Sqlite,Process}{
     }
 }
 
-fn Db.Infra.ready(+dir:String)->bool needs {Process}{
+@public fn Workspace.Infra.ready(+dir:String)->bool needs {Process}{
     let branch=Core.Proc.run_out("git","-C",dir,"branch","--show-current","");
     let local=Core.Proc.run_out("git","-C",dir,"rev-parse","HEAD","");
     let remote=Core.Proc.run_out("git","-C",dir,"ls-remote","origin","refs/heads/dirt-infra-state");
@@ -70,8 +70,8 @@ fn Db.Infra.ready(+dir:String)->bool needs {Process}{
         Core.Text.first_out_line(remote).starts_with(head.concat("\t")) && file.starts_with("0\n") && status.trim()=="0"
 }
 
-fn Db.Infra.state(+last:String,+s:Db.Infra.Snapshot)->String {
-    let saved=Db.Infra.parse(last);
+@public fn Workspace.Infra.state(+last:String,+s:Workspace.Infra.Snapshot)->String {
+    let saved=Workspace.Infra.parse(last);
     if saved.identity=="" { "untracked" }
     else if saved.identity!=s.identity && saved.identity!=s.identity.blake3() { "different-target" }
     else if saved.previous!=s.previous { "drift" }
@@ -79,9 +79,9 @@ fn Db.Infra.state(+last:String,+s:Db.Infra.Snapshot)->String {
     else { "current" }
 }
 
-law Db.Infra.stage_bound(stage:String, other:String) -> {
+law Workspace.Infra.stage_bound(stage:String, other:String) -> {
     let h="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    let p=Db.Infra.Snapshot{stage:stage,identity:"worker",artifact:h,desired:h,previous:"",token:h};
-    Db.Infra.matches(p,other)==(stage==other)
+    let p=Workspace.Infra.Snapshot{stage:stage,identity:"worker",artifact:h,desired:h,previous:"",token:h};
+    Workspace.Infra.matches(p,other)==(stage==other)
 }
 
