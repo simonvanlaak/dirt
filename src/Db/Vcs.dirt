@@ -430,7 +430,7 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> u64 needs { Fs, Pr
                 };
                 let +rc = Db.Mirror.git_mirror_ephemeral(repo_dir, stage, mirror_rel, is_dir, commit_msg, grem, gbr);
                 if rc == 0 {
-                    let _dm = Core.Sql.run(db, Core.Sql.delete_from("meta").where_eq("key", "mirror_hash"));
+                    let _dm = Core.Sql.run(db, Core.Sql.delete_from("meta").where_in("key", Core.Str.empty_strs().push("mirror_hash").push("mirror_gate_error")));
                     let +gh = Db.Repo.git_head_sha(repo_dir);
                     let _mgh = if gh != "" { Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "git_head").set("value", gh)) } else { "OK" };
                     let _s = Core.Sql.run(db, Core.Sql.insert_into("snapshots").set("branch", "main").set("action", "git-push").set("detail", f"${grem}/${gbr}"));
@@ -439,7 +439,10 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> u64 needs { Fs, Pr
                 } else {
                     let +perr = Core.Fs.read_or(f"${stage}.err", "").trim();
                     let _rm_err = Core.Fs.rm_quiet(f"${stage}.err");
-                    let _e = if perr != "" {
+                    let _g = if rc == 5 { Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "mirror_gate_error").set("value", perr)) } else { "OK" };
+                    let _e = if rc == 5 {
+                        Io.println(f"error: CiGateFailed: ${perr} | hint: fix main with another dirt merge. The next merge retries the push")
+                    } else if perr != "" {
                         Io.println(f"error: GitPushFailed: ${perr} | hint: run 'git fetch origin && git rebase origin/main' if non-fast-forward")
                     } else {
                         Io.println("error: GitPushFailed | hint: run 'git fetch origin && git rebase origin/main' if non-fast-forward")

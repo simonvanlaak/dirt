@@ -108,3 +108,20 @@ fn main()->String { provide { RealHttpClient, LiveDb, FixedClock(42) } { render(
     }
 }
 
+host_test Rt.ConsumerSql.selftest_library_needs() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +probe = r#"set -eu
+work=$(mktemp -d /tmp/dt_libneeds_XXXXXX)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+unset DIRT_DB DIRT_BRANCH
+"$1" init
+"$1" branch create lib
+printf '%s\n' 'fn Lib.has(+p: String) -> bool needs { Fs, HttpClient } {' '    match HttpClient.get(p) { Ok(_r) => Fs.exists(p), Err(_e) => false }' '}' > lib.dirt
+"$1" -b lib tee --msg lib < lib.dirt
+"$1" -b lib check"#;
+        let +out = Core.Proc.run_out("sh", "-c", probe, "_", Env.get("DIRT_BRANCH_BIN"), "");
+        assert(out.starts_with("0\n") && out.contains("check: ok"), f"library effects resolve without a provider: ${out}")
+    }
+}
+

@@ -1,3 +1,16 @@
+law Emit.Laws3.declares_need_scope(alternate: bool) -> {
+    Emit.Core.declares_need(if alternate { "fn f() needs { Fs } {} fn main() {}" } else { "fn f() { Fs }" }, "Fs") == false
+        && Emit.Core.declares_need("fn f() needs { Arena, Fs } {}", if alternate { "Arena" } else { "Fs" }) == (alternate == false)
+}
+
+law Emit.Laws3.declares_need_spec(alternate: bool) -> {
+    let +name = if alternate { "Fs" } else { "HttpClient" };
+    Emit.Core.declares_need("fn f() needs { HttpClient, Fs } {}", name)
+        && Emit.Core.declares_need("fn f() needs{Fs,HttpClient}{}", name)
+        && Emit.Core.declares_need("fn f() needs { FsRead } {}", name) == false
+        && Emit.Core.declares_need("Fs.exists HttpClient.get", name) == false
+}
+
 law Emit.Laws3.implicit_effect_spec(acc: String) -> {
     Emit.Core.implicit_effect("", acc, "Dom", "effect Dom {}") == acc
         && Emit.Core.implicit_effect("Dom.create", "", "Dom", "effect Dom {}") == "\neffect Dom {}"
@@ -11,5 +24,24 @@ law Emit.Laws3.lower_lex_error_spec(opt: bool) -> {
     let +ts = TokStream { kinds: empty, texts: Core.Str.empty_strs(), lines: empty, cols: empty, offsets: empty, err: "invalid input" };
     let +r = Emit.Build.lower_tokens("", ts, opt, false);
     r.im.err == "invalid input" && r.im.decls.names.len() == 0
+}
+
+law Emit.Laws3.prelude_entry_absent(alternate: bool) -> {
+    Emit.Core.prelude_entry_p(if alternate { "needs { Fs } Fs.x" } else { "needs { X } Fs.x" }, "", Core.Util.empty_u64_map(), "RealFs", "Fs", "effect Fs {}", "L") == (if alternate { "\neffect Fs {}" } else { "" })
+        && Emit.Core.prelude_entry_p(if alternate { "layer A needs { X } Fs.x" } else { "layer A { Fs } Fs.x" }, "", Core.Util.empty_u64_map(), "RealFs", "Fs", "effect Fs {}", "L") == (if alternate { "\neffect Fs {}" } else { "" })
+        && Emit.Core.prelude_entry_p(if alternate { "needs { Fs }" } else { "layer A needs { Fs }" }, "", Core.Util.empty_u64_map(), "RealFs", "Fs", "effect Fs {}", "L") == (if alternate { "" } else { "" })
+}
+
+law Emit.Laws3.prelude_entry_declared(alternate: bool) -> {
+    Emit.Core.prelude_entry_p(if alternate { "layer RealFs " } else { "x\nlayer RealFs " }, "", Core.Util.empty_u64_map().insert("RealFs", 1), "RealFs", "Fs", "effect Fs {}", "L") == (if alternate { "" } else { "" })
+        && Emit.Core.prelude_entry_p(if alternate { "layer RealFs(" } else { "x\nlayer RealFs(" }, "", Core.Util.empty_u64_map().insert("RealFs", 1), "RealFs", "Fs", "effect Fs {}", "L") == (if alternate { "" } else { "" })
+        && Emit.Core.prelude_entry_p(if alternate { "extern layer RealFs " } else { "x\nextern layer RealFs " }, "", Core.Util.empty_u64_map().insert("RealFs", 1), "RealFs", "Fs", "effect Fs {}", "L") == (if alternate { "" } else { "" })
+        && Emit.Core.prelude_entry_p(if alternate { "extern layer RealFs(" } else { "x\nextern layer RealFs(" }, "", Core.Util.empty_u64_map().insert("RealFs", 1), "RealFs", "Fs", "effect Fs {}", "L") == (if alternate { "" } else { "" })
+}
+
+law Emit.Laws3.prelude_entry_provided(alternate: bool) -> {
+    Emit.Core.prelude_entry_p(if alternate { "x" } else { "effect Fs {}" }, "", Core.Util.empty_u64_map().insert("RealFs", 1), "RealFs", "Fs", "effect Fs {}", "L") == (if alternate { "\neffect Fs {}\nL" } else { "\nL" })
+        && Emit.Core.prelude_entry_p(if alternate { "x\neffect Fs {}" } else { "x effect Fs {}" }, "", Core.Util.empty_u64_map().insert("RealFs", 1), "RealFs", "Fs", "effect Fs {}", "L") == (if alternate { "\nL" } else { "\neffect Fs {}\nL" })
+        && Emit.Core.prelude_entry_p(if alternate { "x" } else { "effect Fs {}" }, "effect Fs {}", Core.Util.empty_u64_map().insert("RealFs", 1), "RealFs", "Fs", "effect Fs {}", "L") == "effect Fs {}\nL"
 }
 

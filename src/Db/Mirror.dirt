@@ -1,3 +1,26 @@
+const Db.Mirror.GATE: String = r#"set -u
+GATE_REL=.github/scripts/ci-gate.sh
+# Run the repository's GitHub CI gate on the exact commit before it is pushed.
+gate() {
+  git -C "$REPO" cat-file -e "$1:$GATE_REL" 2>/dev/null || return 0
+  GATE_TREE="$(git -C "$REPO" rev-parse "$1^{tree}")" || return 1
+  [ "$(cat "$COMMON/dirt-gate.ok" 2>/dev/null)" != "$GATE_TREE" ] || return 0
+  GATE_LOG="$COMMON/dirt-gate.log"
+  rm -rf "$STAGE/gate"
+  if git clone -q --shared --no-checkout "$COMMON" "$STAGE/gate" >"$GATE_LOG" 2>&1 \
+    && git -C "$STAGE/gate" checkout -q --detach "$1" >>"$GATE_LOG" 2>&1 \
+    && git -C "$STAGE/gate" remote remove origin >>"$GATE_LOG" 2>&1 \
+    && (cd "$STAGE/gate" && sh -c "$HOST_GATE" /tmp/dirt-merge-v1 env -i HOME="$HOME" PATH="$PATH" bash "$GATE_REL") </dev/null >>"$GATE_LOG" 2>&1; then
+    rm -rf "$STAGE/gate"
+    printf '%s\n' "$GATE_TREE" > "$COMMON/dirt-gate.ok"
+    return 0
+  fi
+  printf 'CI gate failed, nothing was pushed. Log: %s\n' "$GATE_LOG"
+  grep -aE 'error|FAIL' "$GATE_LOG" | tail -n 2 | cut -c1-100
+  return 1
+}
+"#;
+
 fn Db.Mirror.added_needs_shift(+db: String, +base_br: String, +nm: String, +s1: String) -> bool needs { Sqlite } {
     let +cand = Db.Mirror.extract_needs_csv(s1);
     if cand == "" { false } else {
@@ -458,8 +481,8 @@ fn Db.Mirror.git_mirror_ephemeral(+repo_dir: String, +stage_dir: String, +mirror
             let _rm = Core.Proc.run_out("rm", "-rf", stage_dir, "", "", "");
             2
         } else {
-            let +script = r#"set -u
-STAGE="$1"
+            let +script = Db.Mirror.GATE.concat(r#"STAGE="$1"
+HOST_GATE="$2"
 TREE_DIR="$STAGE/tree"
 MSG_FILE="$STAGE/msg.txt"
 REPO="$(sed -n '1p' "$STAGE/meta.txt")"
@@ -520,6 +543,10 @@ run_locked() {
     else
       NEW_COMMIT="$(git -C "$REPO" commit-tree "$NEW_TREE" -F "$MSG_FILE")" || return 3
     fi
+  fi
+  gate "$NEW_COMMIT" || return 5
+
+  if [ -z "$PARENT" ] || [ "$NEW_TREE" != "$OLD_TREE" ]; then
     if [ "$HAS_BR" = "1" ]; then
       git -C "$REPO" update-ref "refs/heads/$BRANCH" "$NEW_COMMIT" "$PARENT" || return 3
     else
@@ -554,6 +581,7 @@ run_locked() {
     if printf '%s' "$PUSH_ERR" | grep -Eqi "non-fast-forward|fetch first|rejected"; then
       git -C "$REPO" fetch "$REMOTE" "$BRANCH" >/dev/null 2>&1 || true
       git -C "$REPO" rebase "$REMOTE/$BRANCH" >/dev/null 2>&1 || git -C "$REPO" rebase --abort >/dev/null 2>&1 || true
+      gate "$(git -C "$REPO" rev-parse "refs/heads/$BRANCH")" || return 5
       PUSH_ERR="$(git -C "$REPO" push "$REMOTE" "refs/heads/$BRANCH:refs/heads/$BRANCH" 2>&1)" || { printf '%s\n' "$PUSH_ERR"; return 4; }
     else
       printf '%s\n' "$PUSH_ERR"
@@ -573,8 +601,8 @@ if command -v flock >/dev/null 2>&1; then
 else
   run_locked
   exit $?
-fi"#;
-            let +out = Core.Proc.run_out("sh", "-c", script, "_", stage_dir, "");
+fi"#);
+            let +out = Core.Proc.run_out("sh", "-c", script, "_", stage_dir, Db.QueueRun.HOST_GATE);
             if out.starts_with("0\n") {
                 0
             } else {
@@ -582,7 +610,7 @@ fi"#;
                 let +detail = if nl.wrap_add(1) < out.len() { out.slice(nl.wrap_add(1), out.len()).trim() } else { "" };
                 let +snip = if detail.len() > 300 { detail.slice(0, 300) } else { detail };
                 let _we = if snip != "" { Core.Fs.write_ok(f"${stage_dir}.err", snip) } else { true };
-                if out.starts_with("2\n") { 2 } else if out.starts_with("3\n") { 3 } else { 4 }
+                if out.starts_with("2\n") { 2 } else if out.starts_with("3\n") { 3 } else if out.starts_with("5\n") { 5 } else { 4 }
             }
         }
     }

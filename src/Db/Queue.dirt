@@ -337,6 +337,10 @@ fn Db.Queue.mirror_flush_loop(rem: u64, +db: String) -> u64 needs { Fs, Process,
     }
 }
 
+fn Db.Queue.mirror_line(+state: String, +gate: String) -> String {
+    if gate == "" { f"mirror_sync: ${state}" } else { f"mirror_sync: ${state} blocked: ${gate}" }
+}
+
 fn Db.Queue.overlaps_any_prior_loop(rem: u64, +fps: Vec<String>, end_idx: u64, cur: u64, +fp: String) -> bool {
     if rem == 0 || cur >= end_idx {
         false
@@ -499,7 +503,8 @@ fn Db.Queue.status_cli(+db: String) -> u64 needs { Fs, Sqlite, Io } {
     let +dirty = Db.Schema.get_meta(db, "mirror_dirty_hash");
     let +synced = Db.Schema.get_meta(db, "mirror_synced_hash");
     let +ms = if dirty == "" || dirty == synced { "synced" } else { f"pending (${dirty.slice(0, 8)} != ${synced.slice(0, 8)})" };
-    let _p2 = Io.println(f"mirror_sync: ${ms}");
+    let +gate = Db.Schema.get_meta(db, "mirror_gate_error");
+    let _p2 = Io.println(Db.Queue.mirror_line(ms, gate));
     0
 }
 
@@ -577,6 +582,11 @@ law Db.Queue.is_compiler_def_spec(dummy: bool) -> {
         && Db.Queue.is_compiler_def("Db.Queue.enqueue") == false
         && Db.Queue.is_compiler_def("Cli.Main.run") == false
         && Db.Queue.is_compiler_def("") == false
+}
+
+law Db.Queue.mirror_line_spec(blocked: bool) -> {
+    Db.Queue.mirror_line("pending", if blocked { "CI gate failed" } else { "" })
+        == (if blocked { "mirror_sync: pending blocked: CI gate failed" } else { "mirror_sync: pending" })
 }
 
 law Db.Queue.wave_order(prefix: String) -> {

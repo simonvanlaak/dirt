@@ -304,6 +304,48 @@ host_test Test.Vcs.selftest_fast_eval_probe() {
     } } } }
 }
 
+host_test Test.Vcs.selftest_mirror_ci_gate() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dt_gate_XXXXXX", "", "", "")).trim();
+        let +work = f"${base}/work";
+        let +db = f"${work}/dirt.db";
+        let +setup = r#"set -eu
+git init -q --bare "$1/bare.git"
+git init -q -b main "$1/work"
+cd "$1/work"
+git config user.email t@t
+git config user.name T
+mkdir -p .github/scripts src
+echo 'dirt.db*' > .gitignore
+echo 'fn Old.x() -> u64 { 1 }' > src/Old.dirt
+printf 'test -f src/Foo.dirt && test -f "%s/open" || { echo "error: closed gate"; exit 1; }\n' "$1" > .github/scripts/ci-gate.sh
+git add .
+git commit -qm init
+git push -q "$1/bare.git" main"#;
+        let +made = Core.Proc.run_out("sh", "-c", setup, "_", base, "");
+        let _i = Db.Store.db_init(db);
+        let _d = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "Foo.bar").set("kind", "fn").set("hash", "h1").set_int("ord", "0").set("src", "fn Foo.bar() -> u64 { 42 }"));
+        let _r = Db.Vcs.db_remote_set(db, "src/", f"${base}/bare.git", "main");
+        let +closed = Db.Vcs.db_push_mirror(db, "blocked");
+        let +before = Core.Proc.run_out("git", f"--git-dir=${base}/bare.git", "log", "--format=%s", "main", "");
+        let +local = Core.Proc.run_out("git", "-C", work, "log", "--format=%s", "main");
+        let +reason = Db.Schema.get_meta(db, "mirror_gate_error");
+        let _o = Core.Fs.write_ok(f"${base}/open", "");
+        let +opened = Db.Vcs.db_push_mirror(db, "allowed");
+        let +after = Core.Proc.run_out("git", f"--git-dir=${base}/bare.git", "log", "-1", "--format=%s", "main");
+        let +cleared = Db.Schema.get_meta(db, "mirror_gate_error");
+        let _rm = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        assert(made.starts_with("0\n"), f"gate repo setup: ${made}")
+            .wrap_add(assert_eq(closed, 8, "failing gate blocks the push"))
+            .wrap_add(assert_eq(before.trim(), "0\ninit", "remote main unchanged"))
+            .wrap_add(assert_eq(local.trim(), "0\ninit", "local main unchanged"))
+            .wrap_add(assert(reason.contains("closed gate"), f"gate reason recorded: ${reason}"))
+            .wrap_add(assert_eq(opened, 0, "passing gate allows the push"))
+            .wrap_add(assert_eq(after.trim(), "0\nallowed", "remote main updated"))
+            .wrap_add(assert_eq(cleared, "", "gate reason cleared"))
+    }
+}
+
 host_test Test.Vcs.selftest_promote_stage2_reuse() {
     provide { RealFs, RealEnv, RealArena } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +pdir = "/tmp/dt_prom_reuse_s2";
