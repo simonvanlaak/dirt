@@ -1,3 +1,30 @@
+host_test Rt.TestLawReq.retained_process_expectations() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv } {
+        let +parent = Env.get("TMPDIR");
+        let +root = if parent == "" { "/tmp" } else { parent };
+        let +tmp = Core.Proc.run_out("mktemp", "-d", root.concat("/retained-XXXXXXXX"), "", "", "");
+        let +dir = tmp.split("\n").get_str(1);
+        if tmp.starts_with("0\n") == false || dir == "" { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let +defs = Core.Sql.create_table("defs").col("name", "TEXT", "").col("kind", "TEXT", "").col("branch", "TEXT", "").col("src", "TEXT", "");
+            let +start = "host_test mixed() { let +a = assert(x == 1, \"pure\"); ";
+            let +call = "let +b = Check.Types.check_out(\"cli\", Core.Proc.run_out(bin, \"merge\", db, br, \"\", \"\"), ";
+            let +tail = "\"6\\n\", \"LawRequired\"); a.wrap_add(b) }";
+            let +seed = Core.Sql.run_tx(db, Core.Sql.tx().push(defs)
+                .push(Core.Sql.insert_into("defs").set("name", "Emit.Build.compile_dirt_source").set("branch", "main"))
+                .push(Core.Sql.insert_into("defs").set("kind", "host_test").set("name", "mixed").set("branch", "main").set("src", start.concat(call).concat("\"0\\n\", \"merged\"); a.wrap_add(b) }")))
+                .push(Core.Sql.insert_into("defs").set("kind", "host_test").set("name", "mixed").set("branch", "output").set("src", start.concat(call).concat(tail)))
+                .push(Core.Sql.insert_into("defs").set("kind", "host_test").set("name", "mixed").set("branch", "lost").set("src", "host_test mixed() { let +a = 0; ".concat(call).concat(tail)))
+                .push(Core.Sql.insert_into("defs").set("kind", "host_test").set("name", "mixed").set("branch", "changed").set("src", "host_test mixed() { let +a = assert(x == 2, \"pure\"); ".concat(call).concat(tail))));
+            let +ok = Db.Obligations.retained(db, "output", "main", "mixed");
+            let +lost = Db.Obligations.retained(db, "lost", "main", "mixed");
+            let +changed = Db.Obligations.retained(db, "changed", "main", "mixed");
+            let _clean = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+            if seed == "" && ok && lost == false && changed == false { 0 } else { 1 }
+        }
+    }
+}
+
 host_test Rt.TestLawReq.selftest_law_required_unprovable_pure() {
     provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } {
         let +b0 = Env.get("DIRT_BRANCH_BIN");

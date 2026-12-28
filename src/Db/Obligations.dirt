@@ -69,7 +69,7 @@ fn Db.Obligations.plan(+db: String, +st: String, +base: String, +tx: DbQuery) ->
         let +ddl = Core.Sql.create_table("example_obligations").col("id", "TEXT", "PRIMARY KEY").col("deps", "TEXT", "NOT NULL").col("goal", "TEXT", "NOT NULL");
         for (err, batch) = ("", tx); nm in names.split("\n") {
             let +goal = Db.Obligations.extract(db, base, nm);
-            if goal == "$host" { (err, batch) } else {
+            if goal == "$host" || Db.Obligations.retained(db, st, base, nm) { (err, batch) } else {
                 let +deps = Core.Sql.run_ro(db, Core.Sql.from("def_deps").select("dep_name").where_eq("branch", base).where_eq("def_name", nm).order_by("dep_name", ""));
                 if Db.Obligations.prove(db, st, deps, goal) {
                     let +key = nm.concat("@").concat(Core.Hash.content_hash(goal));
@@ -113,6 +113,34 @@ fn Db.Obligations.replay(+db: String, +st: String) -> String needs { Sqlite } {
                 let +goal = Core.Sql.run_ro(db, row.select("goal"));
                 if Db.Obligations.prove(db, st, deps, goal) { err } else { break key }
             }
+        }
+    }
+}
+
+fn Db.Obligations.retained(+db: String, +st: String, +base: String, +nm: String) -> bool needs { Sqlite } {
+    // WHY: Updating the expected process result does not retire any pure assertion.
+    let +old = Core.Sql.run_ro(db, Core.Sql.from("defs").select("src").where_eq("kind", "host_test").where_eq("name", nm).where_eq("branch", base));
+    let +new = Core.Sql.run_ro(db, Core.Sql.from("defs").select("src").where_eq("kind", "host_test").where_eq("name", nm).where_eq("branch", st));
+    if Db.Policy.is_self_hosting(db) == false || old.contains("Check.Types.check_out") == false || new.contains("Check.Types.check_out") == false { false } else {
+        let +a = Syntax.Lex.lex_source_unexpanded(old);
+        let +b = Syntax.Lex.lex_source_unexpanded(new);
+        let +t = a.texts;
+        let +n = t.len();
+        if a.err != "" || b.err != "" || n != b.texts.len() { false } else {
+            // WHY: Only two plain literal slots after a direct six-argument run_out may differ.
+            let (ok, changed, slot) = for (same, diff, next) = (true, false, n); i in 0..n {
+                let +x = t.get_str(i);
+                let +call = i > 0 && t.get_str(i.sat_sub(1)) == "=" && x == "Check.Types.check_out" && i.wrap_add(23) < n
+                    && t.get_str(i.wrap_add(1)) == "(" && a.kinds.get_u64(i.wrap_add(2)) == 3 && t.get_str(i.wrap_add(3)) == ","
+                    && t.get_str(i.wrap_add(4)) == "Core.Proc.run_out" && t.get_str(i.wrap_add(5)) == "("
+                    && t.get_str(i.wrap_add(17)) == ")" && t.get_str(i.wrap_add(18)) == "," && t.get_str(i.wrap_add(20)) == ","
+                    && t.get_str(i.wrap_add(22)) == ")" && t.get_str(i.wrap_add(23)) == ";";
+                let +allowed = (i == next || i == next.wrap_add(2)) && a.kinds.get_u64(i) == 3;
+                let +delta = x != b.texts.get_str(i);
+                if a.kinds.get_u64(i) != b.kinds.get_u64(i) || (delta && allowed == false) { break (false, diff, next) }
+                else { (same, diff || delta, if call { i.wrap_add(19) } else { next }) }
+            };
+            ok && changed
         }
     }
 }
