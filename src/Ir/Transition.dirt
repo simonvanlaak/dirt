@@ -29,6 +29,10 @@ fn Ir.Transition.failure(+name:String,+fields:Ir.Transition.Fields) -> String {
     f"\nfn ${name}.failed_as(t:${name},failed:bool,expected:${fields.before}) -> bool { !failed || t.after == expected }\nfn ${name}.rolled_back(t:${name},failed:bool) -> bool { ${name}.failed_as(t,failed,t.before) }\n"
 }
 
+fn Ir.Transition.interleaving(+name:String,+fields:Ir.Transition.Fields) -> String {
+    f"\nfn ${name}.serial(a:${name},b:${name},initial:${fields.before},final_state:${fields.before}) -> bool { a.before == initial && a.after == b.before && b.after == final_state }\nfn ${name}.interleaved(a:${name},b:${name},initial:${fields.before},final_state:${fields.before},a_first:bool,b_first:bool) -> bool { (!b_first && ${name}.serial(a,b,initial,final_state)) || (!a_first && ${name}.serial(b,a,initial,final_state)) }\n"
+}
+
 fn Ir.Transition.next(i:u64) -> u64 { i.wrap_add(1) }
 
 fn Ir.Transition.observe(+name:String,+f:Ir.Transition.Fields) -> String {
@@ -62,7 +66,7 @@ fn Ir.Transition.recovery(+name:String,+fields:Ir.Transition.Fields) -> String {
 }
 
 fn Ir.Transition.render(+name:String,+fields:Ir.Transition.Fields) -> String {
-    Ir.Transition.record_source(name,fields).concat(Ir.Transition.observe(name,fields)).concat(Ir.Transition.conditions(name,fields)).concat(Ir.Transition.sequence(name)).concat(Ir.Transition.failure(name,fields)).concat(Ir.Transition.atomic(name,fields)).concat(Ir.Transition.recovery(name,fields))
+    Ir.Transition.record_source(name,fields).concat(Ir.Transition.observe(name,fields)).concat(Ir.Transition.conditions(name,fields)).concat(Ir.Transition.sequence(name)).concat(Ir.Transition.failure(name,fields)).concat(Ir.Transition.atomic(name,fields)).concat(Ir.Transition.recovery(name,fields)).concat(Ir.Transition.interleaving(name,fields))
 }
 
 fn Ir.Transition.scan(rem:u64,+src:String,+ts:TokStream,i:u64,start:u64,+acc:String) -> String {
@@ -112,6 +116,11 @@ law Ir.Transition.failure_spec(s:String) -> {
 law Ir.Transition.incomplete(s:String) -> {
     let +ts = TokStream { kinds:Vec::new().push(1),texts:Vec::new().push("type").push("T").push("=").push("Transition").push("<"),offsets:Vec::new(),lines:Vec::new(),cols:Vec::new(),err:"" };
     Ir.Transition.scan(1,s,ts,0,0,"") == "InvalidTransitionExpectedThreeTypes"
+}
+
+law Ir.Transition.interleaving_spec(s:String) -> {
+    let +f = Ir.Transition.Fields { before:s,input:"u64",output:"bool",stop:0 };
+    Ir.Transition.interleaving("Step",f) == f"\nfn Step.serial(a:Step,b:Step,initial:${s},final_state:${s}) -> bool { a.before == initial && a.after == b.before && b.after == final_state }\nfn Step.interleaved(a:Step,b:Step,initial:${s},final_state:${s},a_first:bool,b_first:bool) -> bool { (!b_first && Step.serial(a,b,initial,final_state)) || (!a_first && Step.serial(b,a,initial,final_state)) }\n"
 }
 
 law Ir.Transition.match_alias(s:String) -> {
