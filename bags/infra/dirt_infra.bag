@@ -1,7 +1,7 @@
 DIRT_BAG_V1
 PKG:@dirt/infra
-VER:0.1.12
-ROOT:9f0ba181d4d604cefc424ccf9559f0879b45b521ee3162924c9dca0a3abe162d
+VER:0.1.13
+ROOT:aac54ba7e9155e542426fe5c77e4685d958d9b2c0dc9e51682a8d20f2e5243fe
 NEEDS:Fs,Io
 FFI:
 ---BODY---
@@ -253,9 +253,8 @@ fn Infra.execute(stage: String, f: Infra.Model.File, step: Infra.Model.Step) -> 
     let live = Infra.observe(path)?;
     if live == step.desired { Ok(true) }
     else if live != step.before { Err(Infra.fail("ConcurrentChange", f.key)) }
-    else if f.retire {
-        match Fs.remove_file(path) { Ok(done) => if done { Ok(true) } else { Err(Infra.fail("DeleteFailed", f.key)) }, Err(_e) => Err(Infra.fail("DeleteFailed", f.key)) }
-    } else { Infra.write(path, f.content) }
+    else if f.retire { Infra.remove(path, f.key) }
+    else { Infra.write(path, f.content) }
 }
 
 fn Infra.commit(stack: Infra.Model.Stack, plan: Infra.Model.Plan) -> Result<bool, Infra.Model.Error> needs { Fs } {
@@ -366,4 +365,40 @@ fn Infra.Release.ready(node:Infra.Release.Resource,done:Map<String,bool>)->bool 
     if identity.is_empty() || artifact.is_empty() || desired.is_empty() || provider_token.is_empty() {Err(Infra.fail("IncompletePlan",stage))}
     else {Ok(Infra.Release.Plan{stage:stage,identity:identity,artifact:artifact,desired:desired,previous:previous,
         action:next.action,resources:sorted,token:digest})}
+}
+
+fn Infra.remove(path: String, key: String) -> Result<bool, Infra.Model.Error> needs { Fs } {
+    match Fs.remove_file(path) {
+        Ok(done) => if done { Ok(true) } else { Err(Infra.fail("DeleteFailed", key)) },
+        Err(_e) => Err(Infra.fail("DeleteFailed", key)),
+    }
+}
+
+layer Infra.Law.Files(wrote: bool, moved: bool, removed: bool) : Fs {
+    fn exists(path: String) -> bool { false }
+    fn read_file(path: String) -> Result<String, FsErr> { Ok(path) }
+    fn write_file(path: String, data: String) -> Result<bool, FsErr> { Ok(wrote) }
+    fn rename(src: String, dst: String) -> Result<bool, FsErr> { Ok(moved) }
+    fn remove_file(path: String) -> Result<bool, FsErr> { Ok(removed) }
+}
+
+law Infra.Law.rename_reports_refusal(src: String, dst: String, wrote: bool, moved: bool, removed: bool) -> {
+    provide { Infra.Law.Files(wrote, moved, removed) } {
+        match Infra.rename(src, dst) { Ok(done) => moved && done, Err(e) => moved == false && e.code == "RenameFailed" && e.key == dst }
+    }
+}
+
+law Infra.Law.write_reports_refusal(path: String, text: String, wrote: bool, moved: bool, removed: bool) -> {
+    provide { Infra.Law.Files(wrote, moved, removed) } {
+        match Infra.write(path, text) {
+            Ok(done) => wrote && moved && done,
+            Err(e) => e.key == path && (if wrote { moved == false && e.code == "RenameFailed" } else { e.code == "WriteFailed" }),
+        }
+    }
+}
+
+law Infra.Law.remove_reports_refusal(path: String, key: String, wrote: bool, moved: bool, removed: bool) -> {
+    provide { Infra.Law.Files(wrote, moved, removed) } {
+        match Infra.remove(path, key) { Ok(done) => removed && done, Err(e) => removed == false && e.code == "DeleteFailed" && e.key == key }
+    }
 }
