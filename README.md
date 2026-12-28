@@ -4,20 +4,6 @@
 
 100% self-hosted in Dirt — zero Rust, zero Makefile, zero tracked bootstrap C in git. Prebuilt Linux x86_64 binaries and auditable C99 bootstrap seeds ship via [GitHub Releases](https://github.com/simonvanlaak/dirt/releases).
 
-## Axioms
-
-From [AGENTS.md](AGENTS.md):
-
-1. **Syntax, tooling, and diagnostics optimize for agent priors and established conventions, not human ergonomics.**
-2. **Code is canonical, queryable structure, not text files.**
-3. **Trust comes from compact, exhaustive proofs, not example tests.**
-4. **All effects and capabilities are explicit in contracts; ambient authority is forbidden.**
-5. **Structural and dependency budgets are compile errors, not conventions.**
-6. **Contract-preserving changes land autonomously; boundary and capability shifts require human approval.**
-7. **Builds and verdicts are pure functions of declared inputs and toolchains, never host state.**
-8. **The toolchain is self-hosted and minimal, emitting standalone artifacts without a heavy runtime.**
-9. **Unchanged work is reusable by construction. Recomputation follows dependency boundaries.**
-
 ## Quick Start
 
 ### Install Prebuilt Binary (Linux x86_64)
@@ -48,7 +34,7 @@ law Math.clamp_bounded(x: u64, hi: u64) -> { Math.clamp(x, hi) <= hi }
 EOF
 dirt patch Math.clamp - --msg "tweak"  # Surgical hunk patch (+50ms pre-check)
 dirt check --strict                    # Native formal proofs + toolchain & mirror guard
-dirt check src/ --budgets              # Hardcoded Axiom 5 structural & dependency budgets
+dirt check src/ --budgets              # Hardcoded structural & dependency budgets
 dirt test --only selftest_my_fn        # Targeted host_test (def_deps slice)
 dirt merge                             # 3-way merge + proof/test/budget gate + auto-SemVer bump + git push
 dirt release derive                    # Deterministically regenerate M.x.y from dirt.db snapshots

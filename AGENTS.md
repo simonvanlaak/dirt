@@ -27,7 +27,7 @@ Every change, including docs and config, gets exactly one review by a different 
 3. Trust comes from compact, exhaustive proofs, not example tests.
 4. All effects and capabilities are explicit in contracts; ambient authority is forbidden.
 5. Structural and dependency budgets are compile errors, not conventions.
-6. Contract-preserving changes land autonomously; boundary and capability shifts require human approval.
+6. The control level decides which changes need PR approval: every change (`all`), boundary and capability shifts (`contract`, the default), or none (`yolo`).
 7. Builds and verdicts are pure functions of declared inputs and toolchains, never host state.
 8. The toolchain is self-hosted and minimal, emitting standalone artifacts without a heavy runtime.
 9. Unchanged work is reusable by construction. Recomputation follows dependency boundaries.
