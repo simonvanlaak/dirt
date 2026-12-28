@@ -263,6 +263,46 @@ law number(x: String) -> { match parse(x,false) { Some(i) => i == 9, None => fal
     }
 }
 
+host_test Test.Proof.selftest_verdict_plan2_fallback() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo, RealArena } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-plan2-XXXXXX", "", "", "");
+        if mk.starts_with("0\n/tmp/apparent-dev-dirt-plan2-") == false { 1 } else {
+            let +dir = Core.Text.first_out_line(mk);
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _prep = Smt.Cert.prepare(db);
+            let +src = r#"fn r1(n: u64, +acc: String) -> String { if n == 0 { acc } else { r1(n -| 1, acc.concat("a")) } }
+fn r2(n: u64, +acc: String) -> String { if n == 0 { r1(0, acc) } else { r2(n -| 1, r1(0, acc)) } }
+fn r3(n: u64, +acc: String) -> String { if n == 0 { r2(0, acc) } else { r3(n -| 1, r2(0, acc)) } }
+law ok_zero(acc: String) -> { r3(0, acc) == acc }
+law bad_zero(acc: String) -> { r3(0, acc) == acc.concat("x") }
+fn main() -> u64 { 0 }
+"#;
+            let +compiled = Emit.Build.compile_dirt_source(src);
+            let +pad = for b = StrBuf::new(); _i in 0..80 {
+                b.push("; padding-line-for-plan2-threshold-012345678901234567890123456789\n")
+            };
+            let +pstr = pad.finish();
+            let +t_ok = compiled.law_smts.get_str(0).replace("(declare-const", pstr.concat("(declare-const"));
+            let +t_bad = compiled.law_smts.get_str(1).replace("(declare-const", pstr.concat("(declare-const"));
+            let +fold_ok = Smt.Replay.check(t_ok, "FOLD64");
+            let +plan = Db.Verdict.strategy(t_ok.len(), 3, true, false);
+            let +k_ok = Core.Hash.z3_verdict_key(t_ok, "native", "500000", "test");
+            let +g_ok = Core.Hash.z3_verdict_key(Smt.Cert.hint_key(t_ok), "native", "500000", "test");
+            let (rc_ok, rsn_ok) = Db.Verdict.verify(db, "main", "Plan2.ok", t_ok, k_ok, g_ok, "", false, Core.Util.empty_u64_map(), false);
+            let +saved_v = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("branch", "main").where_eq("law_name", "Plan2.ok").limit(1));
+            let +saved_c = Smt.Cert.lookup(db, "main", "Plan2.ok", t_ok);
+            let +k_bad = Core.Hash.z3_verdict_key(t_bad, "native", "500000", "test");
+            let +g_bad = Core.Hash.z3_verdict_key(Smt.Cert.hint_key(t_bad), "native", "500000", "test");
+            let (rc_bad, _rsn_bad) = Db.Verdict.verify(db, "main", "Plan2.bad", t_bad, k_bad, g_bad, "", false, Core.Util.empty_u64_map(), false);
+            let +bad_v = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("branch", "main").where_eq("law_name", "Plan2.bad").limit(1));
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(compiled.err == "" && t_ok.len() >= 4096 && plan == 2 && fold_ok == false && rc_ok == 2 && rsn_ok == 0 && saved_v == "pass" && saved_c != "", f"plan2 fallback proves and persists: err=${compiled.err} len=${t_ok.len()} plan=${plan} fold=${fold_ok} rc=${rc_ok} rsn=${rsn_ok} v=${saved_v} cert=${saved_c}")
+                .wrap_add(assert(rc_bad == 0 && (bad_v == "" || bad_v == "OK"), f"plan2 still rejects false law: rc_bad=${rc_bad} bad_v=${bad_v}"))
+        }
+    }
+}
+
 host_test Test.Proof.suite_proof_kernel_and_collections() {
     provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
     let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-law-proof-XXXXXX", "", "", ""));
