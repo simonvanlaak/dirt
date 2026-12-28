@@ -58,6 +58,32 @@ host_test Rt.TestLawReq.selftest_law_required_unprovable_pure() {
     } } } }
 }
 
+host_test Rt.TestLawReq.suite_boundary_verdicts() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { provide { RealSqlite } {
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +dirt = if b1 != "" { b1 } else { "dirt" };
+        let +db = "/tmp/dt_lr_boundary.dirt.db";
+        let _cl = Core.Proc.run_out("rm", "-rf", db, "", "", "");
+        let _in = Core.Proc.run_out(dirt, "init", db, "", "", "");
+        let +src = "fn Demo.inc(x: u64) -> u64 { x.wrap_add(1) }\nfn Demo.fmt(x: u64) -> String { f\"v=${x}\" }\nfn Demo.via(x: u64) -> u64 { Demo.fmt(x).len().wrap_add(Demo.inc(x)) }\nhost_test Demo.t_provable() { if Demo.inc(1) == 2 { 0 } else { 1 } }\nhost_test Demo.t_direct() { if Demo.fmt(2) == \"v=2\" { 0 } else { 1 } }\nhost_test Demo.t_transitive() { if Demo.via(1) == 5 { 0 } else { 1 } }\nhost_test Demo.t_none() { 0 }\nhost_test Ext.t_extern() { 0 }\nhost_test Rt.Demo.t_runtime() { 0 }\nhost_test t_top() { 0 }\n";
+        let _w = Core.Fs.write_ok("/tmp/dt_lr_boundary.dirt", src);
+        let _t = Core.Proc.run_out(dirt, "tee", db, "bnd", "/tmp/dt_lr_boundary.dirt", "");
+        let _e = Core.Proc.run_out("sqlite3", db, "INSERT INTO defs(branch, name, kind, hash, ord, src) VALUES ('bnd', 'Ext.raw', 'extern', 'exthash', 999, '');", "", "", "");
+        let +loaded = Db.Store.db_load_branch_src(db, "bnd");
+        let (m, syms) = Emit.Build.lower_dirt_ir_opts(loaded, false, false);
+        let +names = "Demo.t_provable,Demo.t_direct,Demo.t_transitive,Demo.t_none,Ext.t_extern,Rt.Demo.t_runtime,t_top".split(",");
+        let +got = Db.LawReq.ht_boundary_loop(names.len().wrap_add(1), db, "bnd", m, syms, names, 0, "");
+        if m.err == "" && got == "Demo.t_provable, Demo.t_none" {
+            0
+        } else {
+            let _p = Io.println(f"boundary verdicts: ${m.err}|${got}");
+            1
+        }
+    } } } } }
+}
+
+
 host_test Rt.TestLawReq.suite_merge_gate_law_required() {
     provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
     let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
