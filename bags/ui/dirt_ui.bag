@@ -1,7 +1,7 @@
 DIRT_BAG_V1
 PKG:@dirt/ui
-VER:0.1.1
-ROOT:a4e398a4f43829efc8a6a4e2180ca480309a3b3b0589e8cc0aa32180e63524d8
+VER:0.1.2
+ROOT:fa004c78f2362268f8ebf82b37dab7807b4a2a77f3e80d9717983c0340b2f1df
 NEEDS:
 FFI:
 ---BODY---
@@ -95,6 +95,20 @@ struct UiAccordionState {
 
 struct UiPopoverState {
     open: bool,
+}
+
+effect UiDom {
+    fn mount_json(tree_json: String) -> bool;
+    fn read_input(id: String) -> String;
+}
+
+layer UiMemDom : UiDom {
+    fn mount_json(+tree_json: String) -> bool {
+        tree_json.starts_with("{") && tree_json.contains("\"tag\"")
+    }
+    fn read_input(+id: String) -> String {
+        f"mem:${id}"
+    }
 }
 
 fn Ui.empty_attrs() -> Vec<UiAttr> {
@@ -495,7 +509,10 @@ law Ui.Widget.next_index_in_bounds(idx: u64, count: u64) -> {
 }
 
 law Ui.Widget.prev_index_in_bounds(idx: u64, count: u64) -> {
-    count == 0 || Ui.Widget.prev_index(idx, count) < count
+    // WHY: Supply an intermediate upper bound so the verifier can check the two inequalities separately.
+    let upper = if idx == 0 || idx >= count { count.sat_sub(1) } else { idx };
+    let prev = Ui.Widget.prev_index(idx, count);
+    count == 0 || prev < count || (prev <= upper && upper < count)
 }
 
 law Ui.progress_never_exceeds_100(pct: u64) -> {
@@ -1192,6 +1209,198 @@ body { margin: 0; font-family: var(--dui-font); background: var(--dui-bg); color
 .dui-popover-panel { position: absolute; top: calc(100% + 6px); left: 0; min-width: 240px; background: var(--dui-bg); border: 1px solid var(--dui-border); border-radius: var(--dui-radius); padding: 14px; box-shadow: 0 10px 28px rgba(0,0,0,.14); z-index: 45; }"#
 }
 
+struct UiDevPagerState {
+    page: u64,
+    per_page: u64,
+    total: u64,
+}
+
+fn UiDev.page_count(total: u64, per_page: u64) -> u64 {
+    let +pp = if per_page == 0 { 1 } else { per_page };
+    if total == 0 {
+        1
+    } else {
+        let +n = total.sat_sub(1).wrap_div(pp).sat_add(1);
+        if n < 1 { 1 } else { n }
+    }
+}
+
+fn UiDev.page_clamp(page: u64, pc: u64) -> u64 {
+    if pc == 0 {
+        0
+    } else if page >= pc {
+        pc.sat_sub(1)
+    } else {
+        page
+    }
+}
+
+fn UiDev.page_next(page: u64, pc: u64) -> u64 {
+    if pc == 0 {
+        0
+    } else if page.sat_add(1) >= pc {
+        pc.sat_sub(1)
+    } else {
+        page.sat_add(1)
+    }
+}
+
+fn UiDev.page_prev(page: u64, pc: u64) -> u64 {
+    let +c = UiDev.page_clamp(page, pc);
+    c.sat_sub(1)
+}
+
+fn UiDev.page_offset(page: u64, total: u64, per_page: u64) -> u64 {
+    let +pp = if per_page == 0 { 1 } else { per_page };
+    let +off = page.wrap_mul(pp);
+    if off > total { total } else { off }
+}
+
+law UiDev.page_count_at_least_one(total: u64, per_page: u64) -> {
+    UiDev.page_count(total, per_page) >= 1
+}
+
+law UiDev.page_clamp_in_bounds(page: u64, pc: u64) -> {
+    pc == 0 || UiDev.page_clamp(page, pc) < pc
+}
+
+law UiDev.page_next_in_bounds(page: u64, pc: u64) -> {
+    pc == 0 || UiDev.page_next(page, pc) < pc
+}
+
+law UiDev.page_prev_in_bounds(page: u64, pc: u64) -> {
+    // WHY: The clamped page witnesses the bound even when the decrement saturates.
+    let upper = UiDev.page_clamp(page, pc);
+    let prev = UiDev.page_prev(page, pc);
+    pc == 0 || prev < pc || (prev <= upper && upper < pc)
+}
+
+law UiDev.page_offset_bounded(page: u64, total: u64, per_page: u64) -> {
+    UiDev.page_offset(page, total, per_page) <= total
+}
+
+fn UiDev.pager_new(total: u64, per_page: u64) -> UiDevPagerState {
+    UiDevPagerState { page: 0, per_page: if per_page == 0 { 10 } else { per_page }, total: total }
+}
+
+fn UiDev.pager_next(st: UiDevPagerState) -> UiDevPagerState {
+    let +pc = UiDev.page_count(st.total, st.per_page);
+    UiDevPagerState { page: UiDev.page_next(st.page, pc), per_page: st.per_page, total: st.total }
+}
+
+fn UiDev.pager_prev(st: UiDevPagerState) -> UiDevPagerState {
+    let +pc = UiDev.page_count(st.total, st.per_page);
+    UiDevPagerState { page: UiDev.page_prev(st.page, pc), per_page: st.per_page, total: st.total }
+}
+
+fn UiDev.log_line_class(+line: String) -> String {
+    if line.contains("ERROR") || line.contains("error:") || line.contains("FAIL") {
+        "dui-log-line dui-log-err"
+    } else if line.contains("WARN") || line.contains("warn:") {
+        "dui-log-line dui-log-warn"
+    } else if line.contains("PASS") || line.contains("ok") {
+        "dui-log-line dui-log-ok"
+    } else {
+        "dui-log-line"
+    }
+}
+
+fn UiDev.log_lines_loop(rem: u64, +lines: Vec<String>, idx: u64, +acc: Vec<UiNode>) -> Vec<UiNode> {
+    if rem == 0 || idx >= lines.len() {
+        acc
+    } else {
+        let +ln = lines.get_str(idx);
+        let +cls = UiDev.log_line_class(ln);
+        let +num = Ui.el_text("span", "dui-log-num", idx.wrap_add(1).to_string());
+        let +txt = Ui.el_text("span", "dui-log-txt", ln);
+        let +row = Ui.el("div", f"log-${idx.to_string()}", Ui.empty_attrs().push(Ui.attr("class", cls)), Ui.empty_attrs(), Ui.empty_nodes().push(num).push(txt));
+        UiDev.log_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), acc.push(row))
+    }
+}
+
+fn UiDev.log_stream(+lines: Vec<String>) -> UiNode {
+    let +items = UiDev.log_lines_loop(lines.len().wrap_add(1), lines, 0, Ui.empty_nodes());
+    let +a = Ui.empty_attrs()
+        .push(Ui.attr("class", "dui-log-stream"))
+        .push(Ui.attr("role", "log"));
+    Ui.el("div", "dui-log", a, Ui.empty_attrs(), items)
+}
+
+fn UiDev.diff_line_class(+line: String) -> String {
+    if line.starts_with("@@") {
+        "dui-diff-line dui-diff-hunk"
+    } else if line.starts_with("+") && line.starts_with("+++") == false {
+        "dui-diff-line dui-diff-add"
+    } else if line.starts_with("-") && line.starts_with("---") == false {
+        "dui-diff-line dui-diff-del"
+    } else {
+        "dui-diff-line"
+    }
+}
+
+fn UiDev.diff_lines_loop(rem: u64, +lines: Vec<String>, idx: u64, +acc: Vec<UiNode>) -> Vec<UiNode> {
+    if rem == 0 || idx >= lines.len() {
+        acc
+    } else {
+        let +ln = lines.get_str(idx);
+        let +cls = UiDev.diff_line_class(ln);
+        let +row = Ui.el("div", f"diff-${idx.to_string()}", Ui.empty_attrs().push(Ui.attr("class", cls)), Ui.empty_attrs(), Ui.empty_nodes().push(Ui.text(ln)));
+        UiDev.diff_lines_loop(rem.sat_sub(1), lines, idx.wrap_add(1), acc.push(row))
+    }
+}
+
+fn UiDev.diff_view(+lines: Vec<String>) -> UiNode {
+    let +items = UiDev.diff_lines_loop(lines.len().wrap_add(1), lines, 0, Ui.empty_nodes());
+    Ui.el_class("pre", "dui-diff-view", items)
+}
+
+fn UiDev.filter_rows_loop(rem: u64, +rows: Vec<String>, +q: String, idx: u64, +acc: Vec<String>) -> Vec<String> {
+    if rem == 0 || idx >= rows.len() {
+        acc
+    } else {
+        let +r = rows.get_str(idx);
+        let +next = if q == "" || r.contains(q) { acc.push(r) } else { acc };
+        UiDev.filter_rows_loop(rem.sat_sub(1), rows, q, idx.wrap_add(1), next)
+    }
+}
+
+fn UiDev.filter_rows(+rows: Vec<String>, +query: String) -> Vec<String> {
+    UiDev.filter_rows_loop(rows.len().wrap_add(1), rows, query.trim(), 0, Ui.empty_strs())
+}
+
+fn UiDev.filter_bar(+id: String, +query: String, +placeholder: String, +on_input: String) -> UiNode {
+    Ui.Form.input(id, query, placeholder, false, on_input)
+}
+
+fn UiDev.pager(st: UiDevPagerState, +prev_ev: String, +next_ev: String) -> UiNode {
+    let +pc = UiDev.page_count(st.total, st.per_page);
+    let +cur = UiDev.page_clamp(st.page, pc);
+    let +lbl = f"Page ${cur.wrap_add(1).to_string()} of ${pc.to_string()} (${st.total.to_string()} items)";
+    let +ch = Ui.empty_nodes()
+        .push(Ui.el_text("span", "dui-prose", lbl))
+        .push(Ui.row(
+            UiSpace::Xs,
+            UiAlign::Center,
+            Ui.empty_nodes()
+                .push(Ui.button("Prev", UiTone::Outline, UiSize::Sm, cur == 0, prev_ev))
+                .push(Ui.button("Next", UiTone::Outline, UiSize::Sm, cur.wrap_add(1) >= pc, next_ev)),
+        ));
+    Ui.row(UiSpace::Sm, UiAlign::Between, ch)
+}
+
+fn UiDev.stylesheet() -> String {
+    r#".dui-log-stream, .dui-diff-view { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; line-height: 1.5; border: 1px solid var(--dui-border); border-radius: var(--dui-radius); background: var(--dui-surface); max-height: 360px; overflow: auto; }
+.dui-log-line { display: flex; gap: 10px; padding: 2px 10px; border-bottom: 1px solid rgba(128,128,128,.08); white-space: pre-wrap; }
+.dui-log-num { color: var(--dui-muted); min-width: 28px; text-align: right; user-select: none; }
+.dui-log-err { color: var(--dui-destructive); background: rgba(220,38,38,.08); }
+.dui-log-warn { color: var(--dui-warning); background: rgba(217,119,6,.08); }
+.dui-log-ok { color: var(--dui-success); }
+.dui-diff-line { padding: 1px 10px; white-space: pre; }
+.dui-diff-add { color: var(--dui-success); background: rgba(22,163,74,.10); }
+.dui-diff-del { color: var(--dui-destructive); background: rgba(220,38,38,.10); }
+.dui-diff-hunk { color: var(--dui-ring); background: rgba(59,130,246,.08); font-weight: 600; }"#
+}
+
 law Ui.Dom.void_tags(tag: String) -> {
     Ui.Dom.is_void_tag(tag) == (tag == "input" || tag == "hr" || tag == "br" || tag == "img")
 }
@@ -1203,36 +1412,45 @@ law Ui.Form.err_preserved(e: UiValidationErr) -> {
     }
 }
 
-law Ui.align_classes(_case: u64) -> {
-    Ui.align_class(UiAlign::Start) == "dui-align-start"
-        && Ui.align_class(UiAlign::Center) == "dui-align-center"
+law Ui.align_classes(alternate: bool) -> {
+    Ui.align_class(if alternate { UiAlign::Center } else { UiAlign::Start }) == (if alternate { "dui-align-center" } else { "dui-align-start" })
         && Ui.align_class(UiAlign::End) == "dui-align-end"
         && Ui.align_class(UiAlign::Stretch) == "dui-align-stretch"
         && Ui.align_class(UiAlign::Between) == "dui-align-between"
 }
 
-law Ui.size_classes(_case: u64) -> {
-    Ui.size_class(UiSize::Sm) == "dui-size-sm"
-        && Ui.size_class(UiSize::Md) == "dui-size-md"
+law Ui.size_classes(alternate: bool) -> {
+    Ui.size_class(if alternate { UiSize::Md } else { UiSize::Sm }) == (if alternate { "dui-size-md" } else { "dui-size-sm" })
         && Ui.size_class(UiSize::Lg) == "dui-size-lg"
 }
 
-law Ui.space_classes(_case: u64) -> {
-    Ui.space_class(UiSpace::None) == "dui-gap-0"
-        && Ui.space_class(UiSpace::Xs) == "dui-gap-xs"
+law Ui.space_classes(alternate: bool) -> {
+    Ui.space_class(if alternate { UiSpace::Xs } else { UiSpace::None }) == (if alternate { "dui-gap-xs" } else { "dui-gap-0" })
         && Ui.space_class(UiSpace::Sm) == "dui-gap-sm"
         && Ui.space_class(UiSpace::Md) == "dui-gap-md"
         && Ui.space_class(UiSpace::Lg) == "dui-gap-lg"
         && Ui.space_class(UiSpace::Xl) == "dui-gap-xl"
 }
 
-law Ui.tone_classes(_case: u64) -> {
-    Ui.tone_class(UiTone::Primary) == "dui-tone-primary"
-        && Ui.tone_class(UiTone::Secondary) == "dui-tone-secondary"
+law Ui.tone_classes(alternate: bool) -> {
+    Ui.tone_class(if alternate { UiTone::Secondary } else { UiTone::Primary }) == (if alternate { "dui-tone-secondary" } else { "dui-tone-primary" })
         && Ui.tone_class(UiTone::Destructive) == "dui-tone-destructive"
         && Ui.tone_class(UiTone::Outline) == "dui-tone-outline"
         && Ui.tone_class(UiTone::Ghost) == "dui-tone-ghost"
         && Ui.tone_class(UiTone::Muted) == "dui-tone-muted"
         && Ui.tone_class(UiTone::Success) == "dui-tone-success"
         && Ui.tone_class(UiTone::Warning) == "dui-tone-warning"
+}
+
+law UiDev.diff_classes(alternate: bool) -> {
+    UiDev.diff_line_class(if alternate { "+test" } else { "@@" }) == (if alternate { "dui-diff-line dui-diff-add" } else { "dui-diff-line dui-diff-hunk" })
+        && UiDev.diff_line_class("-test") == "dui-diff-line dui-diff-del"
+        && UiDev.diff_line_class("+++") == "dui-diff-line"
+        && UiDev.diff_line_class("---") == "dui-diff-line"
+}
+
+law UiDev.log_classes(alternate: bool) -> {
+    UiDev.log_line_class(if alternate { "WARN ok" } else { "ERROR WARN" }) == (if alternate { "dui-log-line dui-log-warn" } else { "dui-log-line dui-log-err" })
+        && UiDev.log_line_class("PASS") == "dui-log-line dui-log-ok"
+        && UiDev.log_line_class("") == "dui-log-line"
 }
