@@ -1,0 +1,76 @@
+fn Db.Strict.functions(+db: String, +st: String, +im: IrMod, +syms: SymTables, +names: Vec<String>) -> String needs { Sqlite } {
+    let +same = Db.Strict.unchanged(db, st, "fn");
+    let +prior = if same == "" { "" } else { "\n".concat(Db.Strict.uncovered(db, "main")).concat("\n") };
+    for bad = ""; nm in names {
+        let +key = f"\n${nm}\n";
+        let +legacy = same.contains(key) && prior.contains(key);
+        let +pure = syms.fn_needs.get_str(nm) == "";
+        let +excluded = nm.starts_with("Test.") || nm.starts_with("Rt.") || nm.starts_with("_");
+        if (pure && legacy == false && Db.Strict.model_call(db, st, im, syms, nm) == false) || (excluded == false && Db.LawReq.fn_is_provable(im, syms, nm)) {
+            if bad == "" { nm } else { f"${bad}, ${nm}" }
+        } else { bad }
+    }
+}
+
+fn Db.Strict.hosts(+db: String, +st: String, +im: IrMod, +syms: SymTables, +names: Vec<String>) -> String needs { Sqlite } {
+    let +same = Db.Strict.unchanged(db, st, "host_test");
+    let +prior = Db.LawReq.host_baseline(db, st);
+    let +fuel = Db.HostCheck.traversal_fuel(im.arena.op.len());
+    let +strict = Core.Util.empty_u64_map().insert("$boundary", 1);
+    for bad = ""; nm in names {
+        let +i = Ir.Arena.find_decl_idx(im.decls.names.len().wrap_add(1), im.decls, 0, "host_test", nm);
+        let +legacy = same.contains(f"\n${nm}\n") || (same != "" && Db.Obligations.retained(db, st, "main", nm));
+        let +reject = if i >= im.decls.names.len() { true } else if legacy {
+            Db.LawReq.ht_filter_loop(2, im, syms, Core.Str.empty_strs().push(nm), 0, "", prior) != ""
+        } else {
+            let +root = im.decls.roots.get_u64(i);
+            Db.LawReq.node_has_extern(fuel, im, root, syms, strict, false) == false
+                || Db.LawReq.node_has_extern(fuel, im, root, syms, strict, true)
+        };
+        if reject { if bad == "" { nm } else { f"${bad}, ${nm}" } } else { bad }
+    }
+}
+
+fn Db.Strict.model_call(+db: String, +st: String, +im: IrMod, +syms: SymTables, +nm: String) -> bool needs { Sqlite } {
+    let i = Ir.Arena.find_decl_idx(im.decls.names.len().wrap_add(1), im.decls, 0, "fn", nm);
+    let ar = im.arena;
+    let layer = im.decls.roots.get_u64(i);
+    let call = ar.a.get_u64(layer);
+    let callee = ar.s1.get_str(call);
+    let args = ar.a.get_u64(call);
+    let effect = ar.s1.get_str(layer);
+    // WHY: A closed provider forwarding only literals specializes the law on its effectful callee.
+    if i >= im.decls.names.len() || syms.struct_fields.get_str("$fn_ptys:".concat(nm)) != ""
+        || ar.op.get_u64(layer) != 32 || ar.d.get_u64(layer) != 0 || ar.b.get_u64(layer) != 0
+        || ar.op.get_u64(call) != 30 || effect == "" || syms.fn_needs.get_str(callee) != effect
+        || (args != 0 && (ar.list_nxt.get_u64(args) != 0 || ar.op.get_u64(ar.list_val.get_u64(args)) != 1)) { false } else {
+        let +covered = for roots = Core.Str.empty_strs(); j in 0..im.decls.names.len() {
+            let eq = im.decls.roots.get_u64(j);
+            let lhs = ar.a.get_u64(eq);
+            let target = ar.a.get_u64(lhs);
+            let xs = ar.a.get_u64(target);
+            if im.decls.kinds.get_str(j) == "law" && ar.op.get_u64(eq) == 21 && ar.c.get_u64(eq) == 18
+                && ar.op.get_u64(lhs) == 32 && ar.b.get_u64(lhs) == 0 && ar.s2.get_str(lhs) == ar.s2.get_str(layer)
+                && ar.op.get_u64(target) == 30 && (xs == 0 || (ar.list_nxt.get_u64(xs) == 0 && ar.op.get_u64(ar.list_val.get_u64(xs)) == 6)) {
+                roots.push(ar.s1.get_str(target))
+            } else { roots }
+        };
+        let +laws = Core.Sql.from("defs").select("name").where_eq("branch", st).where_in("name", covered);
+        covered.len() > 0 && Core.Sql.run_ro(db, Core.Sql.from("cov").with_recursive("cov", "name", laws, Db.Schema.cov_rec(st, "cov")).select("1").where_eq("name", callee).limit(1)) == "1"
+    }
+}
+
+fn Db.Strict.unchanged(+db: String, +st: String, +kind: String) -> String needs { Sqlite } {
+    if Db.Policy.is_self_hosting(db) == false { "" } else {
+        let +same = Core.Sql.from_as("defs", "s").select("s.name").join("defs", "m", "m.branch = 'main' AND m.name = s.name AND m.kind = s.kind AND m.hash = s.hash").where_eq("s.branch", st).where_eq("s.kind", kind);
+        let +rows = Core.Sql.run_ro(db, same);
+        "\n".concat(rows).concat("\n")
+    }
+}
+
+fn Db.Strict.uncovered(+db: String, +st: String) -> String needs { Sqlite } {
+    let +runtime = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", st).where_col("a.def_name", "=", "s.name").where_eq("a.attr", "runtime");
+    let +q = Core.Sql.from_as("defs", "s").with_recursive("lcov", "name", Db.Schema.lcov_base(st, false), Db.Schema.cov_rec(st, "lcov")).select("s.name").left_join("lcov", "c", "c.name = s.name").where_eq("s.branch", st).where_eq("s.kind", "fn").where_ne("s.name", "main").where_not_exists(runtime).where_null("c.name");
+    Core.Sql.run_ro(db, q.order_by("s.name", ""))
+}
+
