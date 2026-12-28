@@ -50,23 +50,24 @@ fn Smt.Word.predicate(s:Smt.Bdd.State,+op:String,+a:Vec<u64>,+b:Vec<u64>) -> (Sm
   }
 }
 
-fn Smt.Word.scale(s:Smt.Bdd.State,+op:String,+a:Vec<u64>,+b:Vec<u64>) -> (Smt.Bdd.State,Vec<u64>) {
+fn Smt.Word.scale(s:Smt.Bdd.State,+op:String,+a:Vec<u64>,+b:Vec<u64>) -> (Smt.Bdd.State,Vec<u64>){
   let mul=op=="*";
-  let six=mul&&b.get_u64(2)==1;
-  let valid=for ok=true; i in 0..64 { ok&&b.get_u64(i)==(if i==1||(six&&i==2) { 1 } else { 0 }) };
+  let six=mul&&b.get_u64(1)==1&&b.get_u64(2)==1;
+  let h=for k=0; j in 1..25 {if b.get_u64(j)==1 {break j} else {k}};
+  let valid=for ok=true; i in 0..64 {ok&&b.get_u64(i)==(if i==h||(six&&i==2) {1} else {0})};
   let e=Core.Util.empty_u64s();
-  if valid==false { (s,e) } else {
-    let bits=for out=e; i in 0..64 {
-      let v=if mul&&i > 0 { a.get_u64(i -% 1) }
-        else if op=="div"&&i < 63 { a.get_u64(i +% 1) }
-        else if op=="mod"&&i==0 { a.get_u64(0) } else { 0 };
-      out.push(v)
-    };
-    if six {
-      let four=for v=e; i in 0..64 { v.push(if i < 2 { 0 } else { a.get_u64(i -% 2) }) };
-      Smt.Word.add(s,bits,four,false)
-    } else { (s,bits) }
-  }
+  if !valid||h==0||(h > 6&&h!=24) {(s,e)} else{
+ let bits=for out=e; i in 0..64{
+   let v=if mul&&i >= h {a.get_u64(i -% h)}
+  else if op=="div"&&i < 64 -% h {a.get_u64(i +% h)}
+  else if op=="mod"&&i < h {a.get_u64(i)} else {0};
+   out.push(v)
+};
+ if six{
+   let four=for v=e; i in 0..64 {v.push(if i < 2 {0} else {a.get_u64(i -% 2)})};
+   Smt.Word.add(s,bits,four,false)
+} else {(s,bits)}
+ }
 }
 
 host_test Smt.Word.selftest_edges() {

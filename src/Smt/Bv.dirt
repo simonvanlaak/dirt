@@ -1,9 +1,9 @@
-fn Smt.Bv.allowed(+op:String,+rhs:String,n:u64,m:u64,wrapped:bool) -> bool {
-    if n != m || (n != 1 && n != 64) { false }
-    else if wrapped { n == 64 && (op == "+" || op == "-" || (op == "*" && (rhs == "2" || rhs == "6"))) }
-    else if op == "=" || op == "distinct" { true }
-    else if n == 1 { op == "and" || op == "or" || op == "=>" }
-    else { op == "<" || op == ">" || op == "<=" || op == ">=" || ((op == "div" || op == "mod") && rhs == "2") }
+fn Smt.Bv.allowed(+op:String,+rhs:String,n:u64,m:u64,wrapped:bool) -> bool{
+ if n!=m||(n!=1&&n!=64) {false}
+ else if wrapped {n==64&&(op=="+"||op=="-"||(op=="*"&&((rhs=="2"||rhs=="4"||rhs=="8"||rhs=="16"||rhs=="32"||rhs=="64"||rhs=="16777216")||rhs=="6")))}
+ else if op=="="||op=="distinct" {true}
+ else if n==1 {op=="and"||op=="or"||op=="=>"}
+ else {op=="<"||op==">"||op=="<="||op==">="||((op=="div"||op=="mod")&&(rhs=="2"||rhs=="4"||rhs=="8"||rhs=="16"||rhs=="32"||rhs=="64"||rhs=="16777216"))}
 }
 
 fn Smt.Bv.atom(s:Smt.Bdd.State,+t:String,+vars:Map<String,u64>) -> (Smt.Bdd.State,Vec<u64>) {
@@ -24,24 +24,25 @@ fn Smt.Bv.atom(s:Smt.Bdd.State,+t:String,+vars:Map<String,u64>) -> (Smt.Bdd.Stat
     }
 }
 
-fn Smt.Bv.decode(+t:String,+defs:Map<String,String>) -> (Vec<String>,bool,String) {
-    let p = Core.Util.sexp_args(t);
-    let op = p.get_str(0);
-    if op == "mod" && p.len() == 3 && p.get_str(2) == "18446744073709551616" {
-        let q = Core.Util.sexp_args(p.get_str(1));
-        let offset = q.len() == 3 && q.get_str(0) == "+" && q.get_str(2) == "18446744073709551616";
-        (if offset { Core.Util.sexp_args(q.get_str(1)) } else { q },true,"")
-    } else if op.starts_with("fn__") && defs.contains(op) {
-        let df = Core.Util.sexp_args(defs.get_str(op));
-        let args = Core.Util.sexp_args(df.get_str(2));
-        let valid = df.len() == 5 && df.get_str(0) == "define-fun" && args.len() +% 1 == p.len();
-        (p,false,if valid { Smt.fast_subst_params(args.len(),df.get_str(4),args,p,0) } else { "" })
-    } else {
-        let raw = if op == "ite" { Smt.Replay.unclamp(t) } else { "" };
-        let q = Core.Util.sexp_args(raw);
-        let sub = q.len() == 3 && q.get_str(0) == "-";
-        (p,false,if sub { f"(ite (< ${q.get_str(1)} ${q.get_str(2)}) 0 (mod ${raw} 18446744073709551616))" } else { "" })
-    }
+fn Smt.Bv.decode(+t:String,+defs:Map<String,String>) -> (Vec<String>,bool,String){
+ let p=Core.Util.sexp_args(t);
+ let op=p.get_str(0);
+ if op=="mod"&&p.len()==3&&p.get_str(2)=="18446744073709551616"{
+  let q=Core.Util.sexp_args(p.get_str(1));
+  let off=q.len()==3&&q.get_str(0)=="+"&&q.get_str(2)=="18446744073709551616";
+  (if off {Core.Util.sexp_args(q.get_str(1))} else {q},true,"")
+} else if op.starts_with("fn__")&&defs.contains(op){
+  let df=Core.Util.sexp_args(defs.get_str(op));
+  let args=Core.Util.sexp_args(df.get_str(2));
+  let valid=df.len()==5&&df.get_str(0)=="define-fun"&&args.len() +% 1==p.len();
+  (p,false,if valid {Smt.fast_subst_params(args.len(),df.get_str(4),args,p,0)} else {""})
+} else{
+  let raw=if op=="ite" {Smt.Replay.unclamp(t)} else {""};
+  let q=Core.Util.sexp_args(raw);
+  let sub=q.len()==3&&q.get_str(0)=="-";
+  let sum=f"(mod ${raw} 18446744073709551616)";
+  (p,false,if q.len()==3&&q.get_str(0)=="+" {f"(ite (< ${sum} ${q.get_str(1)}) 18446744073709551615 ${sum})"} else if sub {f"(ite (< ${q.get_str(1)} ${q.get_str(2)}) 0 (mod ${raw} 18446744073709551616))"} else {""})
+}
 }
 
 fn Smt.Bv.eval(fuel:u64,s:Smt.Bdd.State,+t:String,+vars:Map<String,u64>,+defs:Map<String,String>) -> (Smt.Bdd.State,Vec<u64>) {
@@ -97,14 +98,29 @@ fn Smt.Bv.prove(+script:String) -> bool {
     }
 }
 
-law Smt.Bv.sorts(op:String,rhs:String,n:u64,m:u64,wrapped:bool) -> {
-    Smt.Bv.allowed(op,rhs,n,m,wrapped) ==
-    if n != m || (n != 1 && n != 64) { false }
-    else if wrapped { n == 64 && (op == "+" || op == "-" || (op == "*" && (rhs == "2" || rhs == "6"))) }
-    else if op == "=" || op == "distinct" { true }
-    else if n == 1 { op == "and" || op == "or" || op == "=>" }
-    else { op == "<" || op == ">" || op == "<=" || op == ">=" || ((op == "div" || op == "mod") && rhs == "2") }
-} proof { {==} }
+law Smt.Bv.sorts(op:String,rhs:String,n:u64,m:u64,wrapped:bool) ->{
+ Smt.Bv.allowed(op,rhs,n,m,wrapped) ==
+ if n!=m||(n!=1&&n!=64) {false}
+ else if wrapped {n==64&&(op=="+"||op=="-"||(op=="*"&&((rhs=="2"||rhs=="4"||rhs=="8"||rhs=="16"||rhs=="32"||rhs=="64"||rhs=="16777216")||rhs=="6")))}
+ else if op=="="||op=="distinct" {true}
+ else if n==1 {op=="and"||op=="or"||op=="=>"}
+ else {op=="<"||op==">"||op=="<="||op==">="||((op=="div"||op=="mod")&&(rhs=="2"||rhs=="4"||rhs=="8"||rhs=="16"||rhs=="32"||rhs=="64"||rhs=="16777216"))}
+} proof {{==}}
+
+host_test Smt.Bv.selftest_layout() {
+    let q = "(ite (= 4 0) 0 (div v__x 4))";
+    let r = "(ite (= 4 0) 0 (mod v__x 4))";
+    let base = f"(mod (* ${q} 4) 18446744073709551616)";
+    let sat = "(ite (> (+ v__x 1) 18446744073709551615) 18446744073709551615 (ite (< (+ v__x 1) 0) 0 (+ v__x 1)))";
+    assert(Smt.Replay.check(Smt.Bv.fixture(f"(= (mod (+ ${base} ${r}) 18446744073709551616) v__x)"),"BV64"),"quarter reconstruction")
+      .wrap_add(assert(!Smt.Replay.check(Smt.Bv.fixture(f"(= ${base} v__x)"),"BV64"),"lost low bits"))
+      .wrap_add(assert(Smt.Replay.check(Smt.Bv.fixture(f"(= ${sat} (ite (= v__x 18446744073709551615) v__x (mod (+ v__x 1) 18446744073709551616)))"),"BV64"),"saturating successor"))
+      .wrap_add(assert(!Smt.Replay.check(Smt.Bv.fixture(f"(> ${sat} v__x)"),"BV64"),"maximum stays fixed"))
+      .wrap_add(assert(for ok=true; k in "2 4 8 16 32 64 16777216".split(" ") {
+          let prod = f"(mod (* (div v__x ${k}) ${k}) 18446744073709551616)";
+          ok && Smt.Replay.check(Smt.Bv.fixture(f"(= ${prod} (mod (- v__x (mod v__x ${k})) 18446744073709551616))"),"BV64")
+      },"power of two layout"))
+}
 
 host_test Smt.Bv.selftest_replay() {
     let half = Smt.Bv.fixture("(= (mod (* (div v__x 2) 2) 18446744073709551616) (mod (- v__x (mod v__x 2)) 18446744073709551616))");
