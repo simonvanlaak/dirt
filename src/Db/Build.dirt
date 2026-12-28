@@ -415,6 +415,53 @@ fn Db.Build.run_check_body(+db: String, +branch: String, +manifest: String, +too
     }
 }
 
+fn Db.Build.target_scoped(+db: String, +branch: String, +out_path: String, +target: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let +mode = Core.Fmt.resolve_build_target(target);
+    if mode == "unsupported" {
+        let _e = Io.println(f"error: UnsupportedTarget (${target}) | hint: supported targets are x86_64-linux-gnu, aarch64-linux-gnu, wasm32-wasi");
+        2
+    } else if mode == "wasm" {
+        Db.Query.db_build_wasm(db, branch, out_path)
+    } else {
+        let +src = Db.Identity.compiler_source(db, branch);
+        if src.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            3
+        } else {
+            let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+            if im.err != "" {
+                let _e = Io.println(Db.Query.db_explain_err(db, branch, im.err));
+                5
+            } else {
+                let +sr = Ir.EmitSmt.mod(im, syms);
+                if sr.err != "" {
+                    let _e = Io.println(Db.Query.db_explain_err(db, branch, sr.err));
+                    5
+                } else {
+                    // WHY: Reset temporary reduction data between obligations, as in native builds.
+                let +vrc = Db.Build.verify_laws_arena(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, db, branch);
+                    if vrc != 0 {
+                        vrc
+                    } else {
+                        let +is_arm = target.starts_with("aarch64") || target == "arm64";
+                        let (hex, err) = if is_arm { Ir.Arm64Mod.compile(im, syms) } else { Ir.Amd64Mod.compile(im, syms) };
+                        if err != "" {
+                            let _e = Io.println(f"error: CrossCompileFailed (${target}) => ${err}");
+                            4
+                        } else if Emit.Build.write_hex_bin(hex, out_path, true) {
+                            let _ok = Io.println(f"compiled_target: ${target} -> ${out_path}");
+                            0
+                        } else {
+                            let _e = Io.println("error: IoFailed");
+                            3
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn Db.Build.validate_input(+src: String) -> u64 needs { Io, Arena } {
     // WHY: only a scalar crosses reset. Render diagnostics afterwards so the output buffer stays live.
     let +mark = Arena.mark();
