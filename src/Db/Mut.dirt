@@ -333,15 +333,15 @@ fn Db.Mut.run_mutations_any_loop(rem: u64, idx: u64, +muts: Vec<String>, +db: St
         let +ms = muts.get_str(idx);
         let +exe = Db.Runner.self_exe_path();
         let +is_killed = if exe != "" && Db.Runner.is_test_bin(exe) == false {
-            let +mh = Core.Hash.content_hash(ms).slice(0, 16);
-            let +tmp_in = f"/tmp/dt_mut_${mh}.dirt";
-            let +tmp_out = f"/tmp/dt_mut_${mh}.bin";
+            let +made = Core.Proc.run_out("mktemp", "/tmp/dt_mut_XXXXXX.dirt", "", "", "", "");
+            let +tmp_in = if made.starts_with("0\n/tmp/dt_mut_") { Core.Text.first_out_line(made) } else { "" };
+            let +tmp_out = tmp_in.concat(".bin");
             let +src_m = if ms.contains("fn main(") { ms } else { ms.concat("\nfn main() -> u64 { 0 }\n") };
-            let _w = Core.Fs.write_ok(tmp_in, src_m);
-            let +out = Core.Proc.run_out(exe, tmp_in, tmp_out, "", "", "");
-            let _r1 = Core.Fs.rm_quiet(tmp_in);
-            let _r2 = Core.Fs.rm_quiet(tmp_out);
-            if out.starts_with("0\n") {
+            let +ready = tmp_in != "" && Core.Fs.write_ok(tmp_in, src_m);
+            let +out = if ready { Core.Proc.run_out(exe, tmp_in, tmp_out, "", "", "") } else { "" };
+            let _r1 = tmp_in != "" && Core.Fs.rm_quiet(tmp_in);
+            let _r2 = ready && Core.Fs.rm_quiet(tmp_out);
+            if !ready || out.starts_with("0\n") {
                 0
             } else if out.starts_with("6\n") || out.contains("LawFalsified") || out.contains("ProofRequired") || out.contains("ProofUnverified") {
                 1

@@ -156,10 +156,11 @@ fn Db.Runner.finish_test_bin(+out_bin: String, crc: u64, +ek: String, +ev: Strin
     } else {
         let +self_exe = Db.Runner.self_exe_path();
         let +ekv = if ek != "" { f"${ek}=${ev}" } else { "" };
-        let +res = if ek != "" && self_exe != "" && Db.Runner.is_test_bin(self_exe) == false {
-            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", ekv, f"DIRT_SELF_BIN=${self_exe}", out_bin)
+        let +link = if self_exe != "" && Db.Runner.is_test_bin(self_exe) == false { f"DIRT_SELF_BIN=${self_exe}" } else { "" };
+        let +res = if ek == "DIRT_HOST_TESTS" {
+            Db.TestDir.run(out_bin, ekv, link, false)
         } else if ek != "" {
-            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", ekv, out_bin, "")
+            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", ekv, link, out_bin)
         } else {
             Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", out_bin, "", "")
         };
@@ -454,7 +455,7 @@ fn Db.Runner.run_test_full_direct(+full: String, +spec: String) -> u64 needs { F
     if build_rc != 0 {
         build_rc
     } else {
-        let +res = Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", f"DIRT_HOST_TESTS=${spec}", f"DIRT_BRANCH_BIN=${s2}", s2);
+        let +res = Db.TestDir.run(s2, f"DIRT_HOST_TESTS=${spec}", f"DIRT_BRANCH_BIN=${s2}", true);
         let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
         let +code = Core.Str.str_to_u64(res.slice(0, nl));
         let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
@@ -506,7 +507,7 @@ fn Db.Runner.run_test_selfhost(+full: String, +spec: String) -> u64 needs { Fs, 
     if build_rc != 0 {
         build_rc
     } else {
-        let +res = Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", f"DIRT_HOST_TESTS=${spec}", f"DIRT_BRANCH_BIN=${s2}", s2);
+        let +res = Db.TestDir.run(s2, f"DIRT_HOST_TESTS=${spec}", f"DIRT_BRANCH_BIN=${s2}", true);
         let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
         let +code = Core.Str.str_to_u64(res.slice(0, nl));
         let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
@@ -516,7 +517,7 @@ fn Db.Runner.run_test_selfhost(+full: String, +spec: String) -> u64 needs { Fs, 
     }
 }
 
-fn Db.Runner.run_test_slice(+slice: String, +only: String) -> u64 needs { Fs, Process, Io } {
+fn Db.Runner.run_test_slice(+slice: String, +only: String, selfhost: bool) -> u64 needs { Fs, Process, Io } {
     let +out_bin = "/tmp/dirt_test_slice_".concat(Core.Hash.content_hash(Db.Runner.compiler_id().concat("\n").concat(slice)));
     let +ready = if Db.Identity.cached(out_bin) {
         true
@@ -528,9 +529,9 @@ fn Db.Runner.run_test_slice(+slice: String, +only: String) -> u64 needs { Fs, Pr
     } else {
         let +self_exe = Db.Runner.self_exe_path();
         let +res = if self_exe != "" && Db.Runner.is_test_bin(self_exe) == false {
-            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", f"DIRT_HOST_TESTS=|${only}", f"DIRT_SELF_BIN=${self_exe}", out_bin)
+            Db.TestDir.run(out_bin, f"DIRT_HOST_TESTS=|${only}", f"DIRT_SELF_BIN=${self_exe}", selfhost)
         } else {
-            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", f"DIRT_HOST_TESTS=|${only}", out_bin, "")
+            Db.TestDir.run(out_bin, f"DIRT_HOST_TESTS=|${only}", "", selfhost)
         };
         let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
         let +code = Core.Str.str_to_u64(res.slice(0, nl));
@@ -560,11 +561,11 @@ fn Db.Runner.run_test_slice_cov(+slice: String, +spec: String, use_self_bin: boo
         let +self_exe = Db.Runner.self_exe_path();
         let +has_exe = self_exe != "" && Db.Runner.is_test_bin(self_exe) == false;
         let +res = if use_self_bin && has_exe {
-            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", f"DIRT_HOST_TESTS=${spec}", f"DIRT_BRANCH_BIN=${self_exe}", out_bin)
+            Db.TestDir.run(out_bin, f"DIRT_HOST_TESTS=${spec}", f"DIRT_BRANCH_BIN=${self_exe}", true)
         } else if has_exe {
-            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", f"DIRT_HOST_TESTS=${spec}", f"DIRT_SELF_BIN=${self_exe}", out_bin)
+            Db.TestDir.run(out_bin, f"DIRT_HOST_TESTS=${spec}", f"DIRT_SELF_BIN=${self_exe}", true)
         } else {
-            Core.Proc.run_out("env", "-uDIRT_DB", "-uDIRT_BRANCH", f"DIRT_HOST_TESTS=${spec}", out_bin, "")
+            Db.TestDir.run(out_bin, f"DIRT_HOST_TESTS=${spec}", "", true)
         };
         let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
         let +code = Core.Str.str_to_u64(res.slice(0, nl));

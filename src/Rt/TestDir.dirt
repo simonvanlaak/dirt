@@ -1,0 +1,178 @@
+host_test Rt.TestDir.parallel_runs() {
+    provide { RealProcess, RealIo } {
+        let +drive = r#"import os, sys, time, subprocess, pathlib, signal
+wrapper = sys.argv[1]
+api = {'__name__':'fixture'}
+exec(wrapper, api)
+outer, slot = api['start']()
+try:
+    t = pathlib.Path(api['base']) / slot
+    script = wrapper.replace("base = '/tmp'", 'base = '+repr(str(t)))
+    script = "patch_suite = True\n" + script
+    bin = t/'suite'
+    bin.write_text(r"""\
+#!PYTHON -IS
+import os, pathlib, time, sys, signal, subprocess
+t = pathlib.Path(__file__).parents[2]
+f = pathlib.Path('FIXTURE/dt_twin')
+assert '"branch":"FIXTURE/dt_mut_1.dirt"'.endswith('dt_mut_1.dirt"')
+assert f.parent == pathlib.Path(os.environ['DIRT_FS_ROOT'])
+assert os.environ['DIRT_BRANCH_BIN'] == str(t/'suite') and 'DIRT_DB' not in os.environ
+assert 'dt_sc_dir/dt_scoped.txt' == 'dt_'+'sc_dir/dt_'+'scoped.txt'
+log, name = os.environ['DIRT_HOST_TESTS'].split('|')
+f.write_text(name)
+(f.parent/'link').symlink_to(t/'keep')
+(t/name).write_text(str(f.parent))
+if name in ('one','two'):
+    while not ((t/'one').exists() and (t/'two').exists()): time.sleep(.01)
+    time.sleep(.1)
+if name == 'readonly':
+    d = f.parent/'private'
+    d.mkdir()
+    (d/'file').touch()
+    d.chmod(0o500)
+if name == 'mounted':
+    d = f.parent/'mounted'
+    d.mkdir()
+    (d/'safe').touch()
+if name == 'stream':
+    for i in range(32): os.write(1,b'x'*4096)
+    os.write(1,b'OUT1\n')
+    os.write(2,b'ERR1\n')
+    os.write(1,b'OUT2\n')
+if name == 'term':
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit((t/'forwarded').touch()))
+    (t/'waiting').touch()
+    time.sleep(8)
+if name == 'nested':
+    subprocess.run([sys.executable,'-ISc',os.environ['SCRIPT'],str(t/'suite'),'DIRT_HOST_TESTS=|inner','DIRT_BRANCH_BIN='+str(t/'suite')],check=True,env=dict(os.environ,DIRT_FS_ROOT='/tmp'),close_fds=False)
+    assert (t/'inner').read_text() != str(f.parent)
+if name == 'slow':
+    if os.fork() == 0:
+        os.dup2(os.open(os.devnull,os.O_WRONLY),1)
+        os.dup2(1,2)
+        for i in range(500):
+            if (t/'release').exists(): break
+            time.sleep(.01)
+        os._exit(0)
+    (t/'ready').touch()
+    time.sleep(.5)
+if name == 'signal': os.kill(os.getpid(),signal.SIGTERM)
+if name == 'fail':
+    pathlib.Path(log).write_text('partial\n')
+    sys.exit(23)
+if name == 'stale':
+    print('host_tests: 1/1 passed')
+    sys.exit(0)
+if name == 'silent': sys.exit(0)
+assert f.read_text() == name
+pathlib.Path(log).write_text(name.split(',')[0]+'\n')
+print('host_tests: 1/1 passed')
+""".lstrip("\\\n").replace('FIXTURE', str(t)).replace('PYTHON',sys.executable))
+    (t/'keep').write_text('safe')
+    (t/'d0').mkdir(0o700)
+    (t/'d1').symlink_to(t/'d0')
+    fake = t/'d2'
+    fake.mkdir(0o700)
+    (fake/api['marker']).write_text(f'dirt-test-dir {os.geteuid()} 0:0 '+ 'a'*32)
+    os.link(fake/api['marker'], fake/(api['marker'] + '.' + 'a'*32))
+    (t/'startup').write_text('exit 0')
+    shared = t/'passes'
+    def go(name, source=script):
+
+        return subprocess.Popen([sys.executable,'-ISc',source,str(bin),'DIRT_HOST_TESTS='+str(shared)+'|'+name,'DIRT_BRANCH_BIN='+str(bin)],
+            env=dict(os.environ, DIRT_FS_ROOT='/tmp', BASH_ENV=str(t/'startup'), DIRT_DB='x', SCRIPT=script),
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, close_fds=False)
+    def check(p, code=0):
+        out = p.communicate(timeout=10)[0]
+        assert p.returncode == code, (p.returncode, out)
+        return out
+    a,b = go('one'),go('two')
+    check(a)
+    check(b)
+    assert (t/'one').read_text() != (t/'two').read_text()
+    assert sorted(shared.read_text().splitlines()) == ['one','two']
+    check(go('nested'))
+    check(go('readonly'))
+    assert not pathlib.Path((t/'readonly').read_text()).exists()
+    # Simulate another device on the directory descriptor without mounting anything.
+    mock = """import os
+original = os.fstat
+def different(fd):
+    s = original(fd)
+    if os.readlink('/proc/self/fd/'+str(fd)).endswith('/mounted'):
+        fields = list(s)
+        fields[2] += 1
+        return os.stat_result(fields)
+    return s
+os.fstat = different
+"""
+    assert b'retained' in check(go('mounted',mock+script))
+    assert b'retained' in check(go('later',mock+script))
+    assert list(t.glob('.dirt-test-stage-*/*/mounted/safe'))
+    assert b'OUT1\nERR1\nOUT2\n' in check(go('stream'))
+    shared.write_text('stale\n')
+    check(go('stale'),3)
+    check(go('Test.foo_extra,Test.foo'),3)
+    p = go('term')
+    for i in range(500):
+        if (t/'waiting').exists(): break
+        time.sleep(.01)
+    p.terminate()
+    check(p,127)
+    assert (t/'forwarded').exists()
+    user = t/'user'
+    user.write_text('#!'+sys.executable+' -IS\n'+r"""import os, pathlib
+assert 'FIXTURE/dt_literal'.endswith('dt_literal')
+assert os.getenv('DIRT_FS_ROOT') == os.getenv('EXPECTED')
+assert os.getenv('TMPDIR') == 'custom'
+pathlib.Path(os.environ['DIRT_HOST_TESTS'].split('|')[0]).write_text('user\n')
+print('host_tests: 1/1 passed')
+""".replace('FIXTURE',str(t)))
+    user.chmod(0o700)
+    for value in (None,'chosen'):
+        env = dict(os.environ,TMPDIR='custom')
+        env.pop('DIRT_FS_ROOT',None)
+        env.pop('EXPECTED',None)
+        if value: env.update(DIRT_FS_ROOT=value,EXPECTED=value)
+        check(subprocess.Popen([sys.executable,'-ISc',script.replace('patch_suite = True','patch_suite = False'),str(user),'DIRT_HOST_TESTS=|user'],env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,close_fds=False))
+
+    check(go('signal'),127)
+    check(go('fail'),23)
+    assert 'partial' in shared.read_text().splitlines()
+    check(go('silent'),3)
+    check(go('one,missing'),3)
+    p = go('slow')
+    for i in range(500):
+        if (t/'ready').exists(): break
+        time.sleep(.01)
+    assert (t/'ready').exists()
+    p.kill()
+    check(p,-9)
+    slow = pathlib.Path((t/'slow').read_text())
+    check(go('live'))
+    assert (slow/'twin').read_text() == 'slow'
+    (t/'release').touch()
+    for i in range(100):
+        try:
+            fd = os.open(slow, os.O_DIRECTORY)
+            try: api['fcntl'].flock(fd, 6)
+            finally: os.close(fd)
+            break
+        except BlockingIOError: time.sleep(.01)
+    check(go('after'))
+    assert not slow.exists()
+    assert (t/'d0').is_dir() and (t/'d1').is_symlink() and (fake/api['marker']).exists()
+    assert (t/'keep').read_text() == 'safe'
+    for s in api['slots'][3:]: (t/s).mkdir()
+    assert b'NoTestDirectory' in check(go('full'),3)
+finally:
+    api['finish'](outer,slot)
+assert not t.exists()
+print('ok')
+"#;
+        let +out = Core.Proc.run_out("/usr/bin/env", "python3", "-ISc", drive, Db.TestDir.RUN, "");
+        assert_eq(out.trim(), "0\nok", "private test folders")
+    }
+}
+

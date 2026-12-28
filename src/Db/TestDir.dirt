@@ -1,0 +1,264 @@
+const Db.TestDir.RUN: String = r#"import os, sys, stat, fcntl, ctypes, re, subprocess, signal
+base = '/tmp'
+slots = ['d'+c for c in '0123456789abcdefghijklmnopqrstuvwxyz']
+uid = os.geteuid()
+marker = '.dirt-test-dir'
+directory = os.O_DIRECTORY | os.O_NOFOLLOW
+rename = ctypes.CDLL(None, use_errno=True).renameat2
+
+def move(src, name, dst, target):
+    # RENAME_NOREPLACE, including when a competitor planted an empty directory.
+    if rename(src, os.fsencode(name), dst, os.fsencode(target), 1):
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), target)
+
+def identity(fd):
+    s = os.fstat(fd)
+    if s.st_uid != uid or stat.S_IMODE(s.st_mode) != 0o700:
+        raise PermissionError('expected a private test directory')
+    return f'dirt-test-dir {uid} {s.st_dev}:{s.st_ino} '.encode()
+
+def owned(fd):
+    expected = identity(fd)
+    m = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    try:
+        s = os.fstat(m)
+        if not stat.S_ISREG(s.st_mode) or s.st_uid != uid or s.st_nlink != 2:
+            return
+        data = os.read(m, 256)
+        token = data[len(expected):]
+        if data.startswith(expected) and re.fullmatch(b'[0-9a-f]{32}', token):
+            witness = os.stat(marker + '.' + token.decode(), dir_fd=fd, follow_symlinks=False)
+            if os.path.samestat(s, witness):
+                return token.decode()
+    finally:
+        os.close(m)
+
+def mount(fd):
+    with open(f'/proc/self/fdinfo/{fd}') as info:
+        return next(line for line in info if line.startswith('mnt_id:'))
+
+def clear(fd, dev, mid, keep=()):
+    for item in os.listdir(fd):
+        if item in keep:
+            continue
+        entry = os.open(item, os.O_PATH | os.O_NOFOLLOW, dir_fd=fd)
+        try:
+            s = os.fstat(entry)
+            if s.st_dev != dev or mount(entry) != mid:
+                raise OSError('refusing to cross a mount at ' + item)
+            if not stat.S_ISDIR(s.st_mode):
+                os.unlink(item, dir_fd=fd)
+                continue
+            child = os.open(item, directory, dir_fd=fd)
+            try:
+                if not os.path.samestat(s, os.fstat(child)) or mount(child) != mid:
+                    raise OSError('directory changed during cleanup')
+                if s.st_uid == uid and s.st_mode & 0o700 != 0o700:
+                    os.fchmod(child, 0o700)
+                clear(child, dev, mid)
+            finally:
+                os.close(child)
+            os.rmdir(item, dir_fd=fd)
+        finally:
+            os.close(entry)
+
+def reap(parent, name):
+    try:
+        reclaim(parent, name)
+    except (OSError, RecursionError, StopIteration) as error:
+        print('warning: test directory retained:', name, error, file=sys.stderr)
+
+def reclaim(parent, name):
+    try:
+        fd = os.open(name, directory, dir_fd=parent)
+    except OSError:
+        return
+    try:
+        try:
+            identity(fd)
+            os.stat(marker, dir_fd=fd, follow_symlinks=False)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            token = owned(fd)
+        except OSError:
+            return
+        if not token:
+            return
+        # Quarantine under the locked private parent before touching any entries.
+        if parent == root:
+            move(root, name, stage, token)
+            if not os.path.samestat(os.fstat(fd), os.stat(token, dir_fd=stage, follow_symlinks=False)):
+                move(stage, token, root, name)
+                return
+        elif token != name:
+            return
+        if owned(fd) != token:
+            return
+        witness = marker + '.' + token
+        clear(fd, os.fstat(fd).st_dev, mount(fd), (marker, witness))
+        os.unlink(witness, dir_fd=fd)
+        os.unlink(marker, dir_fd=fd)
+        os.rmdir(token, dir_fd=stage)
+    finally:
+        os.close(fd)
+
+def claim():
+    token = os.urandom(16).hex()
+    os.mkdir(token, 0o700, dir_fd=stage)
+    low = os.open(token, directory, dir_fd=stage)
+    # Queue children use 3..9. Allocate above them without replacing inherited locks.
+    fd = fcntl.fcntl(low, fcntl.F_DUPFD, 10)
+    os.close(low)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    with open(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd), 'wb') as m:
+        m.write(identity(fd) + token.encode())
+    os.link(marker, marker + '.' + token, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+    for slot in slots:
+        try:
+            move(stage, token, root, slot)
+        except FileExistsError:
+            continue
+        return fd, slot
+    os.close(fd)
+    reap(stage, token)
+    print('error: NoTestDirectory (no free slot from d0 to dz)', file=sys.stderr)
+    sys.exit(3)
+
+def execute(binary, env):
+    child = None
+    stopped = False
+    def terminate(*args):
+        nonlocal stopped
+        stopped = True
+        if child is not None:
+            child.terminate()
+    prior = signal.signal(signal.SIGTERM, terminate)
+    try:
+        child = subprocess.Popen([binary], env=env, close_fds=False,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if stopped:
+            child.terminate()
+        tail = b''
+        with child:
+            while chunk := child.stdout.read1(65536):
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+                tail = (tail + chunk)[-256:]
+        return (127 if stopped or child.returncode < 0 else child.returncode), tail
+    finally:
+        signal.signal(signal.SIGTERM, prior)
+
+def suite(fd, slot, binary, spec, link=''):
+    run = base + '/' + slot
+    os.mkdir('.bin', 0o700, dir_fd=fd)
+    if globals().get('patch_suite', False):
+        copy = run + '/.bin/' + os.path.basename(binary)
+        with open(binary, 'rb') as src, open(copy, 'xb') as dst:
+            # A telemetry branch is recorded data. Its basename identifies mutation checks.
+            prefix = rb'(?<!"branch":")' + re.escape(os.fsencode(base + '/dt_'))
+            dst.write(re.sub(prefix, os.fsencode(run + '/'), src.read()))
+            os.fchmod(dst.fileno(), 0o700)
+        binary = copy
+    env = os.environ.copy()
+    for key in ('DIRT_DB','DIRT_BRANCH','BASH_ENV','ENV'):
+        env.pop(key, None)
+    if link:
+        key, value = link.split('=', 1)
+        env[key] = value
+    selection = spec.split('=', 1)[1]
+    path, sep, only = selection.partition('|')
+    if not sep:
+        path, only = '', '' if selection == '1' else selection
+    log = run + '/.bin/passes'
+    if env.get('DIRT_FS_ROOT') == '/tmp':
+        env['DIRT_FS_ROOT'] = run
+    if env.get('TMPDIR') in (None, '/tmp'):
+        env['TMPDIR'] = run
+    env['DIRT_HOST_TESTS'] = log + '|' + only
+    os.set_inheritable(fd, True)
+    code, tail = execute(binary, env)
+    try:
+        flags = os.O_NOFOLLOW | os.O_NONBLOCK
+        with open(os.open(log, os.O_RDONLY | flags), 'rb') as records:
+            lines = records.readlines()
+        passed = {line[:-1] for line in lines if line.endswith(b'\n') and line.strip()}
+        if path and passed:
+            with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | flags, 0o600), 'ab') as out:
+                fcntl.flock(out, fcntl.LOCK_EX)
+                out.writelines(name + b'\n' for name in sorted(passed))
+    except OSError as error:
+        if not code:
+            print('error: HostTestsMissing', error, file=sys.stderr)
+        return code or 3
+    if code:
+        return code
+    n = len(passed)
+    wanted = {q.strip() for q in os.fsencode(only).split(b',')} if only else set()
+    if (not n or n != len(lines) or not wanted <= passed or
+        tail.splitlines()[-1:] != [f'host_tests: {n}/{n} passed'.encode()]):
+        print('error: HostTestsMissing (incomplete test results)', file=sys.stderr)
+        return 3
+    return 0
+
+def start():
+    global root, stage
+    root = os.open(base, directory)
+    staging = '.dirt-test-stage-' + str(uid)
+    try:
+        os.mkdir(staging, 0o700, dir_fd=root)
+    except FileExistsError:
+        pass
+    stage = os.open(staging, directory, dir_fd=root)
+    identity(stage)
+    fcntl.flock(stage, fcntl.LOCK_EX)
+    for name in os.listdir(stage):
+        if re.fullmatch('[0-9a-f]{32}', name):
+            reap(stage, name)
+    for slot in slots:
+        reap(root, slot)
+    fd, slot = claim()
+    fcntl.flock(stage, fcntl.LOCK_UN)
+    return fd, slot
+
+def finish(fd, slot):
+    os.close(fd)
+    fcntl.flock(stage, fcntl.LOCK_EX)
+    reap(root, slot)
+    os.close(stage)
+    os.close(root)
+
+if __name__ == '__main__':
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    try:
+        fd, slot = start()
+        try:
+            code = suite(fd, slot, *sys.argv[1:])
+        finally:
+            finish(fd, slot)
+    except OSError as e:
+        print('error: TestDirectoryFailed', e, file=sys.stderr)
+        code = 3
+    sys.exit(code)
+"#;
+
+fn Db.TestDir.run(+bin: String, +spec: String, +link: String, selfhost: bool) -> String needs { Process, Io } {
+    // WHY: Only the probe may choose the fallback. A suite can itself exit 127 or die from a signal.
+    let +probe = r#"import os, sys, errno, ctypes, fcntl, subprocess
+if sys.version_info < (3, 11):
+    sys.exit(1)
+# A rename of dot cannot move an entry. Linux rejects it after checking the flags.
+fd = os.open('/tmp', os.O_DIRECTORY | os.O_NOFOLLOW)
+rename = ctypes.CDLL(None, use_errno=True).renameat2
+if rename(fd, b'.', fd, b'.', 1) == -1 and ctypes.get_errno() in (errno.EBUSY, errno.EEXIST):
+    print(sys.executable)
+"#;
+    let +result = Core.Proc.run_out("/usr/bin/env", "python3", "-ISc", probe, "", "");
+    if result.starts_with("0\n/") {
+        let +script = if selfhost { "patch_suite = True\n".concat(Db.TestDir.RUN) } else { Db.TestDir.RUN };
+        Core.Proc.run_out(Core.Text.first_out_line(result), "-ISc", script, bin, spec, link)
+    } else {
+        let _note = Io.println("note: test runs are not isolated (Python 3.11+ or renameat2 unavailable)");
+        Core.Proc.run_out("/usr/bin/env", "-S-uDIRT_DB -uDIRT_BRANCH -uBASH_ENV -uENV", "", spec, link, bin)
+    }
+}
+
