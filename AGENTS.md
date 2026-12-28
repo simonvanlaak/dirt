@@ -4,7 +4,22 @@ Dirt is a programming language optimized for agentic coding that stores code as 
 
 For all Dirt inspection, queries, and edits, load the [`dirt` skill](.agents/skills/dirt/SKILL.md) (or run `dirt guide skill`) and use `dirt` CLI commands instead of `rg`, `git`, or reading/editing `src/*.dirt` mirror files (which are hidden locally via git sparse-checkout and created ephemerally in `/tmp` only on `dirt merge`).
 
-Once work on a Dirt branch is done, run `dirt merge` into `main` immediately without asking for approval (`dirt merge` enforces all verification gates).
+Once work on a Dirt branch is done, get one review from a different model (see below), then run `dirt merge` into `main` immediately without asking for approval (`dirt merge` enforces all verification gates, but not the review). For changes that touch only Git-tracked files and not `dirt.db`, such as this file, commit and push to `main` with Git after the review instead.
+
+## Model review before merge
+
+Every change, including docs and config, gets exactly one review by a different model before it merges:
+
+| Author | Reviewer | `delegate_task` target |
+| --- | --- | --- |
+| Opus (any Claude model) | Astra | `codex` / `gpt-6.3-astra` |
+| Astra (any GPT model) | Neon | `antigravity` / `gemini-4-neon` |
+| Neon (any Gemini model) | Opus | `claudeAgent` / `claude-opus-5-6` |
+
+- The author is the model that wrote most of the change. If the reviewer is unavailable, use the remaining model in the table and say so. Never review your own change or merge unreviewed.
+- For Dirt changes, run `dirt check` first. Give the reviewer the branch, the intent, and the diff, without your own verdict. Ask for what the gates cannot prove: wrong or weak contracts, laws that miss the intent, unneeded capabilities, and scope creep.
+- The reviewer is read-only: it reports findings and does not edit, merge, or start another review. If `dirt merge` opens a PR that needs a model verdict, the same reviewer records it with `dirt pr approve` or `dirt pr reject`; that is part of the same review.
+- The author fixes valid findings, or states why a finding is rejected, reruns `dirt check` for Dirt changes, and merges. Do not start a second review round.
 
 ## Axioms
 1. Syntax, tooling, and diagnostics optimize for agent priors and established conventions, not human ergonomics.
