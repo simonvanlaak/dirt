@@ -100,6 +100,29 @@ fn Core.Fmt.dirt_unescape_loop(rem: u64, +s: String, i: u64, +buf: StrBuf) -> St
     }
 }
 
+fn Core.Fmt.effect_layer(+effect: String) -> String {
+    let +key = f"|${effect}|";
+    if "|Clock|Env|Crypto|Http|HttpClient|Fs|FsRead|FsWrite|Pg|Async|DbPool|Queue|Archive|Process|Arena|Io|Net|Coro|Durable|Task|Args|Sqlite|Sys|".contains(key) { "Real".concat(effect) }
+    else if "|Kv|TestCtl|".contains(key) { "Mem".concat(effect) }
+    else if "|Dom|Web|".contains(key) { "Browser".concat(effect) }
+    else if effect == "Rng" { "SeededRng(seed)" }
+    else if effect == "Ops" || effect == "Trace" { f"Real${effect}(traceparent)" }
+    else if effect == "GpuUi" { "RealUi" }
+    else if effect == "SqlTest" { "MemSqlite" }
+    else if effect == "History" { "AppHistory" }
+    else if effect == "UiTasks" { "AppTasks" }
+    else { "" }
+}
+
+
+fn Core.Fmt.effect_layers(+effects: Vec<String>, count: u64) -> String {
+    for acc = ""; i in 0..count {
+        let +item = Core.Fmt.layer_choice(effects.get_str(i));
+        if i == 0 { item } else { f"${acc}, ${item}" }
+    }
+}
+
+
 fn Core.Fmt.emit_binop_smt(k: u64, +l: String, +r: String) -> String {
     if k == 23 {
         f"(or ${l} ${r})"
@@ -221,6 +244,12 @@ fn Core.Fmt.hallucination_hint(+name: String) -> String {
     }
 }
 
+fn Core.Fmt.layer_choice(+effect: String) -> String {
+    let +known = Core.Fmt.effect_layer(effect);
+    if known == "" { f"<layer of ${effect}>" } else { known }
+}
+
+
 fn Core.Fmt.method_hallucination_hint(+mname: String, +lhs_ty: String) -> String {
     if mname == "unwrap" || mname == "expect" {
         "Dirt forbids .unwrap()/.expect(); handle Result/Option with match or propagate with '?'"
@@ -243,14 +272,25 @@ fn Core.Fmt.method_hallucination_hint(+mname: String, +lhs_ty: String) -> String
     }
 }
 
+fn Core.Fmt.missing_effect(+ts: TokStream, pos: u64, +vtypes: Map<String, String>) -> String {
+    let +effect = ts.texts.get_str(pos);
+    if vtypes.contains("$eff:".concat(effect)) {
+        // WHY: Precheck retries UnknownVar with host test providers. Keep that code here.
+        Core.Fmt.fmt_diag("UnknownVar", ts, pos, f"effect '${effect}' is declared in needs but no layer provides it", f"wrap the call in main, host_test or @export in 'provide { ${Core.Fmt.layer_choice(effect)} } { ... }' and drop needs there")
+    } else {
+        Core.Fmt.fmt_diag("MissingCapability", ts, pos, f"effect '${effect}' not in scope", Core.Fmt.missing_effect_hint(effect, vtypes.get_str("$in_law") == "1"))
+    }
+}
+
+
 fn Core.Fmt.missing_effect_hint(+effects: String, in_law: bool) -> String {
     if in_law {
         "wrap in provide { ... } or call a pure fn; use a deterministic layer, e.g. provide { FixedClock } { read_time() } for a declared FixedClock : Clock"
     } else {
-        let +scope = if effects == "Io" { "provide { RealIo } { Io.println(msg) } at an authorized entrypoint" } else { "provide { Layer } { call() } with a matching authorized layer" };
-        f"add 'needs { ${effects} }' after the caller's return type if intended, or use ${scope}; review before running 'dirt check --fix' for internal callers"
+        f"add 'needs { ${effects} }' after this function's return type, or in main / host_test / @export wrap the call in 'provide { ${Core.Fmt.effect_layers(effects.split(","), effects.split(",").len())} } { ... }' (form: provide { Layer } { call() }). 'dirt check --fix' adds needs to internal callers"
     }
 }
+
 
 fn Core.Fmt.pg_rbac_schema_sql() -> String {
     r#"CREATE ROLE dirt_agent NOLOGIN;
@@ -294,6 +334,11 @@ fn Core.Fmt.resolve_build_target(+target: String) -> String {
         "unsupported"
     }
 }
+
+fn Core.Fmt.sample_tokens(+first: String, +second: String, kind: u64) -> TokStream {
+    TokStream { kinds: Vec::new().push(1).push(kind), texts: Vec::new().push(first).push(second), lines: Vec::new().push(1).push(1), cols: Vec::new().push(1).push(3), offsets: Vec::new(), err: "" }
+}
+
 
 fn Core.Fmt.strip_comments(+src: String) -> CommentStripRes {
     if src.len() > 65536 || (src.contains("//") == false && src.contains("/*") == false) {
@@ -350,11 +395,36 @@ fn Core.Fmt.ts_tok(+acc: TokStream, k: u64, +t: String, line: u64, col: u64, off
     TokStream { kinds: acc.kinds.push(k), texts: acc.texts.push(t), lines: acc.lines.push(line), cols: acc.cols.push(col), offsets: acc.offsets.push(off), err: acc.err }
 }
 
+fn Core.Fmt.undefined_name(+ts: TokStream, pos: u64, +vtypes: Map<String, String>) -> String {
+    let +name = ts.texts.get_str(pos);
+    if ts.kinds.get_u64(pos.wrap_add(1)) == 14 && Core.Fmt.effect_layer(name) != "" {
+        Core.Fmt.missing_effect(ts, pos, vtypes)
+    } else {
+        Core.Fmt.fmt_diag("UnknownVar", ts, pos, f"undefined variable '${name}'", Core.Fmt.hallucination_hint(name))
+    }
+}
+
+
 law Core.Fmt.effect_choices(+effect: String) -> {
     Core.Fmt.missing_effect_hint(effect, true) == "wrap in provide { ... } or call a pure fn; use a deterministic layer, e.g. provide { FixedClock } { read_time() } for a declared FixedClock : Clock"
-    && Core.Fmt.missing_effect_hint("Io", false) == "add 'needs { Io }' after the caller's return type if intended, or use provide { RealIo } { Io.println(msg) } at an authorized entrypoint; review before running 'dirt check --fix' for internal callers"
-    && Core.Fmt.missing_effect_hint("Clock", false) == "add 'needs { Clock }' after the caller's return type if intended, or use provide { Layer } { call() } with a matching authorized layer; review before running 'dirt check --fix' for internal callers"
+    && Core.Fmt.missing_effect_hint(effect, false) == f"add 'needs { ${effect} }' after this function's return type, or in main / host_test / @export wrap the call in 'provide { ${Core.Fmt.effect_layers(effect.split(","), effect.split(",").len())} } { ... }' (form: provide { Layer } { call() }). 'dirt check --fix' adds needs to internal callers"
 }
+
+
+law Core.Fmt.effect_layer_spec(+effect: String) -> {
+    let +layer = Core.Fmt.effect_layer(effect);
+    if effect == "Io" || effect == "Http" || effect == "Sqlite" { layer == "Real".concat(effect) }
+    else if effect == "Kv" { layer == "MemKv" }
+    else if effect == "Rng" { layer == "SeededRng(seed)" }
+    else { effect != "Htt" || layer == "" }
+}
+
+
+law Core.Fmt.effect_layers_spec(+effects: Vec<String>) -> {
+    Core.Fmt.effect_layers(effects, 0) == ""
+    && Core.Fmt.effect_layers(effects, 1) == Core.Fmt.layer_choice(effects.get_str(0))
+}
+
 
 law Core.Fmt.foreign_parse_hint_pub(prev: u64) -> {
     Core.Fmt.foreign_parse_hint_tok("-", 25, prev) == "bare '-' is not a binary int operator; use x -% y (wrap, x.wrap_sub(y)), x -| y (saturate, x.sat_sub(y)), or x.checked_sub(y) (Option<T>)"
@@ -370,6 +440,12 @@ law Core.Fmt.foreign_parse_hint_pub(prev: u64) -> {
     && Core.Fmt.foreign_parse_hint_tok("!", 29, 0) == ""
 }
 
+law Core.Fmt.layer_choice_spec(+effect: String) -> {
+    if Core.Fmt.effect_layer(effect) == "" { Core.Fmt.layer_choice(effect) == f"<layer of ${effect}>" }
+    else { Core.Fmt.layer_choice(effect) == Core.Fmt.effect_layer(effect) }
+}
+
+
 law Core.Fmt.method_hallucination_hint_sound(ty: String) -> {
     Core.Fmt.method_hallucination_hint("unwrap", ty) == "Dirt forbids .unwrap()/.expect(); handle Result/Option with match or propagate with '?'"
     && Core.Fmt.method_hallucination_hint("clone", ty) == "Dirt uses Perceus value semantics; bindings and params are reusable by default (+x also accepted; no .clone()/.as_str() needed)"
@@ -383,4 +459,31 @@ law Core.Fmt.method_hallucination_hint_sound(ty: String) -> {
     && Core.Fmt.method_hallucination_hint("iter", ty) == "on Vec use xs.filter(|x| ...) or xs.map(|x| ...) directly. Both return a Vec"
     && Core.Fmt.method_hallucination_hint("cloned", ty) == "reuse the value directly. Dirt bindings need no explicit copy"
 }
+
+law Core.Fmt.missing_effect_spec(+mark: String) -> {
+    let +ts = Core.Fmt.sample_tokens("Io", ".", 14);
+    let +bare = Core.Str.empty_str_map();
+    Core.Fmt.missing_effect(ts, 0, bare.insert("$eff:Io", mark)).starts_with("UnknownVar at 1:1 (token 'Io'): effect 'Io' is declared in needs but no layer provides it")
+    && Core.Fmt.missing_effect(ts, 0, bare.insert("$cur_fn", mark)) == "MissingCapability at 1:1 (token 'Io'): effect 'Io' not in scope | hint: ".concat(Core.Fmt.missing_effect_hint("Io", false))
+    && Core.Fmt.missing_effect(ts, 0, bare.insert("$cur_fn", mark).insert("$in_law", "1")) == "MissingCapability at 1:1 (token 'Io'): effect 'Io' not in scope | hint: ".concat(Core.Fmt.missing_effect_hint("Io", true))
+}
+
+
+law Core.Fmt.sample_tokens_spec(+first: String, +second: String, kind: u64) -> {
+    let +ts = Core.Fmt.sample_tokens(first, second, kind);
+    ts.texts.get_str(0) == first && ts.texts.get_str(1) == second && ts.kinds.get_u64(0) == 1 && ts.kinds.get_u64(1) == kind
+}
+
+
+law Core.Fmt.undefined_effect(+vtypes: Map<String, String>) -> {
+    let +ts = Core.Fmt.sample_tokens("Io", ".", 14);
+    Core.Fmt.undefined_name(ts, 0, vtypes) == Core.Fmt.missing_effect(ts, 0, vtypes)
+}
+
+
+law Core.Fmt.undefined_other(+vtypes: Map<String, String>) -> {
+    Core.Fmt.undefined_name(Core.Fmt.sample_tokens("Zz", ".", 14), 0, vtypes) == "UnknownVar at 1:1 (token 'Zz'): undefined variable 'Zz'"
+    && Core.Fmt.undefined_name(Core.Fmt.sample_tokens("Io", ")", 5), 0, vtypes) == "UnknownVar at 1:1 (token 'Io'): undefined variable 'Io'"
+}
+
 
