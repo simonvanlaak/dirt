@@ -1,0 +1,170 @@
+fn Ir.LowPat.arms_err(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, +scr_ty: String, +ar: IrArena, lhead: u64) -> String {
+    if rem == 0 || lhead == 0 {
+        ""
+    } else {
+        let +aid = ar.list_val.get_u64(lhead);
+        let +nxt = ar.list_nxt.get_u64(lhead);
+        let +kind = ar.s1.get_str(aid);
+        let +name = Ir.LowPat.binder_of(kind, ar.s2.get_str(aid));
+        if Ir.LowPat.is_binder(name) == false {
+            let +vs = if kind == "var" { syms.struct_fields.get_str("$enum_variants:".concat(scr_ty)) } else { "" };
+            Core.Fmt.fmt_diag("UnknownPattern", ts, Ir.LowPat.name_pos(ts.kinds.len(), ts, pos, name, pos), f"'${name}' is not a binding name", Ir.LowPat.pat_hint(vs, scr_ty, name))
+        } else if nxt > 0 && Ir.LowPat.is_catch_all(ar.a.get_u64(aid), kind) {
+            Core.Fmt.fmt_diag("UnreachableArm", ts, pos, "match has arms after its catch-all arm", "move the catch-all arm last or remove the arms after it")
+        } else {
+            Ir.LowPat.arms_err(rem.sat_sub(1), ts, pos, syms, scr_ty, ar, nxt)
+        }
+    }
+}
+
+fn Ir.LowPat.binder_of(+kind: String, +name: String) -> String {
+    if kind == "var" || kind == "opt_some" || kind == "res_ok" || kind == "res_err" || kind == "res_ok_some" || kind == "res_err_some" { name } else { "" }
+}
+
+fn Ir.LowPat.is_binder(+name: String) -> bool {
+    (Syntax.Ascii.is_upper(name.byte_at(0)) || name == "true" || name == "false") == false
+}
+
+fn Ir.LowPat.is_catch_all(guard: u64, +kind: String) -> bool {
+    guard == 0 && (kind == "_" || kind == "var")
+}
+
+fn Ir.LowPat.name_pos(rem: u64, +ts: TokStream, pos: u64, +name: String, fallback: u64) -> u64 {
+    if rem == 0 {
+        fallback
+    } else if ts.texts.get_str(pos) == name && ts.kinds.get_u64(pos.sat_sub(1)) != 12 {
+        pos
+    } else {
+        Ir.LowPat.name_pos(rem.sat_sub(1), ts, pos.wrap_add(1), name, fallback)
+    }
+}
+
+fn Ir.LowPat.pat_hint(+variants: String, +scr_ty: String, +name: String) -> String {
+    if f",${variants},".contains(f",${name},") {
+        f"use ${scr_ty}::${name}"
+    } else if name == "Some" || name == "Ok" || name == "Err" {
+        f"use ${name}(x)"
+    } else if name == "true" || name == "false" {
+        "use if/else on bool"
+    } else {
+        "use Enum::Variant, a lowercase binding or '_'"
+    }
+}
+
+law Ir.LowPat.arms_after_catch_all(g: u64) -> {
+    let +sy = SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new().insert("$enum_variants:Co", "Re,Bl"), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(14).push(2), texts: Vec::new().push("match").push("c").push("{").push("Re").push("=>").push("1"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let arz = Ir.Arena.new();
+    let (ap1, id1) = Ir.Arena.push(arz, 16, "u64", "enum_tag", "Co::Re", "", 0, 0, 0, 0);
+    let (ac1, hd1) = Ir.Arena.cons(ap1, id1, 0);
+    let (ap0, id0) = Ir.Arena.push(ac1, 16, "u64", "var", "other", "", g, 0, 0, 0);
+    let (ac0, hd0) = Ir.Arena.cons(ap0, id0, hd1);
+    let +r = Ir.LowPat.arms_err(4, ts, 0, sy, "Co", ac0, hd0);
+    r.starts_with("UnreachableArm") == (g == 0)
+}
+
+law Ir.LowPat.arms_after_guarded(g: u64) -> {
+    let +sy = SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new().insert("$enum_variants:Co", "Re,Bl"), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(14).push(2), texts: Vec::new().push("match").push("c").push("{").push("Re").push("=>").push("1"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let arz = Ir.Arena.new();
+    let (ap1, id1) = Ir.Arena.push(arz, 16, "u64", "enum_tag", "Co::Re", "", 0, 0, 0, 0);
+    let (ac1, hd1) = Ir.Arena.cons(ap1, id1, 0);
+    let (ap0, id0) = Ir.Arena.push(ac1, 16, "u64", "var", "other", "", g.sat_add(1), 0, 0, 0);
+    let (ac0, hd0) = Ir.Arena.cons(ap0, id0, hd1);
+    let +r = Ir.LowPat.arms_err(4, ts, 0, sy, "Co", ac0, hd0);
+    r == ""
+}
+
+law Ir.LowPat.arms_catch_all_last(g: u64) -> {
+    let +sy = SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new().insert("$enum_variants:Co", "Re,Bl"), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(14).push(2), texts: Vec::new().push("match").push("c").push("{").push("Re").push("=>").push("1"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let arz = Ir.Arena.new();
+    let (ap1, id1) = Ir.Arena.push(arz, 16, "u64", "var", "other", "", g, 0, 0, 0);
+    let (ac1, hd1) = Ir.Arena.cons(ap1, id1, 0);
+    let (ap0, id0) = Ir.Arena.push(ac1, 16, "u64", "enum_tag", "Co::Re", "", 0, 0, 0, 0);
+    let (ac0, hd0) = Ir.Arena.cons(ap0, id0, hd1);
+    let +r = Ir.LowPat.arms_err(4, ts, 0, sy, "Co", ac0, hd0);
+    r == ""
+}
+
+law Ir.LowPat.arms_later_variant(g: u64) -> {
+    let +sy = SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new().insert("$enum_variants:Co", "Re,Bl"), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(14).push(2), texts: Vec::new().push("match").push("c").push("{").push("Re").push("=>").push("1"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let arz = Ir.Arena.new();
+    let (ap1, id1) = Ir.Arena.push(arz, 16, "u64", "var", "Bl", "", g, 0, 0, 0);
+    let (ac1, hd1) = Ir.Arena.cons(ap1, id1, 0);
+    let (ap0, id0) = Ir.Arena.push(ac1, 16, "u64", "enum_tag", "Co::Re", "", 0, 0, 0, 0);
+    let (ac0, hd0) = Ir.Arena.cons(ap0, id0, hd1);
+    let +r = Ir.LowPat.arms_err(4, ts, 0, sy, "Co", ac0, hd0);
+    r.starts_with("UnknownPattern")
+}
+
+law Ir.LowPat.arms_name_variant(g: u64) -> {
+    let +sy = SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new().insert("$enum_variants:Co", "Re,Bl"), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(14).push(2), texts: Vec::new().push("match").push("c").push("{").push("Re").push("=>").push("1"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let arz = Ir.Arena.new();
+    let (ap0, id0) = Ir.Arena.push(arz, 16, "u64", "var", "Re", "", g, 0, 0, 0);
+    let (ac0, hd0) = Ir.Arena.cons(ap0, id0, 0);
+    let +r = Ir.LowPat.arms_err(4, ts, 0, sy, "Co", ac0, hd0);
+    r.starts_with("UnknownPattern") && r.ends_with("use Co::Re")
+}
+
+law Ir.LowPat.arms_nested_variant(g: u64) -> {
+    let +sy = SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new().insert("$enum_variants:Co", "Re,Bl"), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(14).push(2), texts: Vec::new().push("match").push("c").push("{").push("Re").push("=>").push("1"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let arz = Ir.Arena.new();
+    let (ap0, id0) = Ir.Arena.push(arz, 16, "u64", "opt_some", "Re", "", g, 0, 0, 0);
+    let (ac0, hd0) = Ir.Arena.cons(ap0, id0, 0);
+    let +r = Ir.LowPat.arms_err(4, ts, 0, sy, "Co", ac0, hd0);
+    r.starts_with("UnknownPattern") && r.ends_with("use Co::Re") == false
+}
+
+law Ir.LowPat.binder_accepts_other_names(+name: String) -> {
+    (Syntax.Ascii.is_upper(name.byte_at(0)) || name == "true" || name == "false" || Ir.LowPat.is_binder(name))
+        && Ir.LowPat.is_binder("true") == false
+        && Ir.LowPat.is_binder("false") == false
+}
+
+law Ir.LowPat.binder_never_upper(+name: String) -> {
+    Syntax.Ascii.is_upper(name.byte_at(0)) == false || Ir.LowPat.is_binder(name) == false
+}
+
+law Ir.LowPat.binder_of_kinds(+name: String) -> {
+    Ir.LowPat.binder_of("var", name) == name
+        && Ir.LowPat.binder_of("opt_some", name) == name
+        && Ir.LowPat.binder_of("res_ok", name) == name
+        && Ir.LowPat.binder_of("res_err", name) == name
+        && Ir.LowPat.binder_of("res_ok_some", name) == name
+        && Ir.LowPat.binder_of("res_err_some", name) == name
+        && Ir.LowPat.binder_of("enum_tag", name) == ""
+}
+
+law Ir.LowPat.catch_all_unguarded(guard: u64) -> {
+    Ir.LowPat.is_catch_all(guard, "_") == (guard == 0)
+        && Ir.LowPat.is_catch_all(guard, "var") == (guard == 0)
+        && Ir.LowPat.is_catch_all(guard, "enum_tag") == false
+}
+
+law Ir.LowPat.name_pos_fallback(fallback: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(12).push(1).push(6).push(1).push(14), texts: Vec::new().push("match").push("Co").push("::").push("Re").push("{").push("Re").push("=>"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.LowPat.name_pos(5, ts, 0, "Re", fallback) == fallback
+}
+
+law Ir.LowPat.name_pos_skips_qualified(fallback: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(12).push(1).push(6).push(1).push(14), texts: Vec::new().push("match").push("Co").push("::").push("Re").push("{").push("Re").push("=>"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.LowPat.name_pos(7, ts, 0, "Re", fallback) == 5
+}
+
+law Ir.LowPat.pat_hint_cases(+ty: String) -> {
+    Ir.LowPat.pat_hint("", ty, "Some") == "use Some(x)"
+        && Ir.LowPat.pat_hint("", ty, "Ok") == "use Ok(x)"
+        && Ir.LowPat.pat_hint("", ty, "Err") == "use Err(x)"
+        && Ir.LowPat.pat_hint("", ty, "true") == "use if/else on bool"
+        && Ir.LowPat.pat_hint("", ty, "false") == "use if/else on bool"
+        && Ir.LowPat.pat_hint("Red", ty, "Blue") == "use Enum::Variant, a lowercase binding or '_'"
+}
+
+law Ir.LowPat.pat_hint_qualifies(+ty: String, +name: String) -> {
+    Ir.LowPat.pat_hint(name, ty, name) == f"use ${ty}::${name}"
+}
+

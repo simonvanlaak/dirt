@@ -344,9 +344,12 @@ fn Ir.LowMatch.bind_closure_args(
 }
 
 fn Ir.LowMatch.check_exhaustive(+ts: TokStream, pos: u64, +syms: SymTables, +scr_ty: String, +ar: IrArena, arms_head: u64, in_law: bool) -> String {
-    let +cov = ",".concat(Ir.LowMatch.collect_cov(ar.list_val.len().wrap_add(1), ar, arms_head, ""));
+    let +cov = ",".concat(Ir.LowMatch.collect_cov(ar.list_val.len(), ar, arms_head, ""));
     let +has_wild = cov.contains(",$WILD,");
-    if has_wild {
+    let +perr = Ir.LowPat.arms_err(ar.list_val.len(), ts, pos, syms, scr_ty, ar, arms_head);
+    if perr != "" {
+        perr
+    } else if has_wild {
         ""
     } else if Syntax.Types.is_int_type(scr_ty) || scr_ty == "String" {
         let +suf = if in_law { " in law" } else { "" };
@@ -364,18 +367,11 @@ fn Ir.LowMatch.check_exhaustive(+ts: TokStream, pos: u64, +syms: SymTables, +scr
         } else {
             Core.Fmt.fmt_diag("NonExhaustiveMatch", ts, pos, "match on Result must cover Ok and Err", "add Result::Ok(...) and Result::Err(...)")
         }
-    } else if syms.struct_fields.contains("$enum_variants:".concat(scr_ty)) {
+    } else {
         let +vlist = syms.struct_fields.get_str("$enum_variants:".concat(scr_ty));
         let +cty = Check.Types.c_type_of(scr_ty);
-        let +miss = Check.Types.check_enum_variants_covered(vlist.len().wrap_add(2), vlist, 0, cov, f",${cty}::", ",");
-        if miss != "" {
-            let +suf = if in_law { " in law" } else { "" };
-            Core.Fmt.fmt_diag("NonExhaustiveMatch", ts, pos, f"match on enum '${scr_ty}'${suf} is missing variant '${scr_ty}::${miss}'", f"add '${scr_ty}::${miss} => ...' or '_ => ...'")
-        } else {
-            ""
-        }
-    } else {
-        ""
+        let +miss = Check.Types.check_enum_variants_covered(vlist.len(), vlist, 0, cov, f",${cty}::", ",");
+        Ir.LowCover.missing_variant(ts, pos, scr_ty, miss, in_law)
     }
 }
 

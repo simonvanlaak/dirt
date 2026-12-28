@@ -1,0 +1,196 @@
+fn Ir.LowDrop.check(+ts: TokStream, +im: IrMod) -> IrMod {
+    let +derr = if im.err == "" { Ir.LowDrop.diag(ts, im.arena, im.decls.names, im.decls.roots) } else { im.err };
+    IrMod { arena: im.arena, decls: im.decls, used_rt: im.used_rt, err: derr }
+}
+
+fn Ir.LowDrop.diag(+ts: TokStream, +ar: IrArena, +names: Vec<String>, +roots: Vec<u64>) -> String {
+    let +hit = Ir.LowDrop.find(ar.op.len(), ar);
+    if hit == 0 {
+        ""
+    } else {
+        let +name = Ir.LowDrop.owner(roots.len(), names, roots, 0, hit);
+        let +start = Ir.LowDrop.fn_pos(ts.kinds.len(), ts, 0, name);
+        let +at = Ir.LowDrop.stmt_pos(ts.kinds.len(), ts, start, ar.s1.get_str(ar.a.get_u64(hit)), start);
+        Core.Fmt.fmt_diag("DroppedResult", ts, at, f"statement in '${name}' discards Result '${ar.s3.get_str(hit)}'", "handle with match or propagate with '?'")
+    }
+}
+
+fn Ir.LowDrop.find(top: u64, +ar: IrArena) -> u64 {
+    if top == 0 {
+        0
+    } else {
+        let +idx = top.sat_sub(1);
+        if Ir.LowDrop.is_drop(ar.op.get_u64(idx), ar.s1.get_str(idx), ar.s3.get_str(idx)) { idx } else { Ir.LowDrop.find(top.sat_sub(1), ar) }
+    }
+}
+
+fn Ir.LowDrop.fn_pos(rem: u64, +ts: TokStream, pos: u64, +name: String) -> u64 {
+    if rem == 0 {
+        0
+    } else if ts.texts.get_str(pos.wrap_add(1)) == name && Ir.LowDrop.is_fn_kw(ts.texts.get_str(pos)) {
+        pos.wrap_add(1)
+    } else {
+        Ir.LowDrop.fn_pos(rem.sat_sub(1), ts, pos.wrap_add(1), name)
+    }
+}
+
+fn Ir.LowDrop.is_drop(op: u64, +bind: String, +ty: String) -> bool {
+    op == 10 && bind == "_" && ty.starts_with("Result<")
+}
+
+fn Ir.LowDrop.is_fn_kw(+txt: String) -> bool {
+    txt == "fn" || txt == "host_test"
+}
+
+fn Ir.LowDrop.owner(rem: u64, +names: Vec<String>, +roots: Vec<u64>, idx: u64, node: u64) -> String {
+    if rem == 0 {
+        ""
+    } else if roots.get_u64(idx) >= node {
+        names.get_str(idx)
+    } else {
+        Ir.LowDrop.owner(rem.sat_sub(1), names, roots, idx.wrap_add(1), node)
+    }
+}
+
+fn Ir.LowDrop.stmt_pos(rem: u64, +ts: TokStream, pos: u64, +callee: String, fallback: u64) -> u64 {
+    let +prev = ts.kinds.get_u64(pos);
+    let +txt = ts.texts.get_str(pos.wrap_add(1));
+    if rem == 0 || callee == "" || Ir.LowDrop.is_fn_kw(txt) {
+        fallback
+    } else if (prev == 6 || prev == 7 || prev == 13) && ts.texts.get_str(pos.sat_sub(1)) != "needs" && txt != "" && callee.starts_with(txt) {
+        pos.wrap_add(1)
+    } else {
+        Ir.LowDrop.stmt_pos(rem.sat_sub(1), ts, pos.wrap_add(1), callee, fallback)
+    }
+}
+
+law Ir.LowDrop.check_keeps_error(+ts: TokStream, +err: String) -> {
+    err == "" || Ir.LowDrop.check(ts, IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Map::new(), err: err }).err == err
+}
+
+law Ir.LowDrop.check_reports_drop(call_op: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(7).push(1).push(1).push(1).push(6).push(1).push(7).push(6).push(1).push(13).push(7), texts: Vec::new().push("fn").push("Ab.q").push("{").push("Ab.r").push("}").push("fn").push("Ab.w").push("needs").push("{").push("Ab").push("}").push("{").push("Ab.r").push(";").push("}"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), call_op, "Result<u64,Er>", "Ab.r", "", "", 0, 0, 0, 0);
+    let (a2, x2) = Ir.Arena.push(a1, 10, "u64", "_", "_", "Result<u64,Er>", x1, 0, 0, 0);
+    
+    Ir.LowDrop.check(ts, IrMod { arena: a2, decls: Ir.Arena.decls_new(), used_rt: Map::new(), err: "" }).err.starts_with("DroppedResult")
+}
+
+law Ir.LowDrop.diag_accepts_plain(call_op: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(7).push(1).push(1).push(1).push(6).push(1).push(7).push(6).push(1).push(13).push(7), texts: Vec::new().push("fn").push("Ab.q").push("{").push("Ab.r").push("}").push("fn").push("Ab.w").push("needs").push("{").push("Ab").push("}").push("{").push("Ab.r").push(";").push("}"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let +names = Vec::new().push("Ab.q").push("Ab.w");
+    let +roots = Vec::new().push(0).push(2);
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), call_op, "Result<u64,Er>", "Ab.r", "", "", 0, 0, 0, 0);
+    let (a2, x2) = Ir.Arena.push(a1, 10, "u64", "_", "_", "u64", x1, 0, 0, 0);
+    
+    Ir.LowDrop.diag(ts, a2, names, roots) == ""
+}
+
+law Ir.LowDrop.diag_names_fn(call_op: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(7).push(1).push(1).push(1).push(6).push(1).push(7).push(6).push(1).push(13).push(7), texts: Vec::new().push("fn").push("Ab.q").push("{").push("Ab.r").push("}").push("fn").push("Ab.w").push("needs").push("{").push("Ab").push("}").push("{").push("Ab.r").push(";").push("}"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let +names = Vec::new().push("Ab.q").push("Ab.w");
+    let +roots = Vec::new().push(0).push(2);
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), call_op, "Result<u64,Er>", "Ab.r", "", "", 0, 0, 0, 0);
+    let (a2, x2) = Ir.Arena.push(a1, 10, "u64", "_", "_", "Result<u64,Er>", x1, 0, 0, 0);
+    
+    Ir.LowDrop.diag(ts, a2, names, roots).contains("statement in 'Ab.w'")
+}
+
+law Ir.LowDrop.diag_points_at_call(call_op: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(13).push(7), texts: Vec::new().push("fn").push("Ab.w").push("{").push("Ab.r").push(";").push("}"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let +names = Vec::new().push("Ab.w");
+    let +roots = Vec::new().push(2);
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), call_op, "Result<u64,Er>", "Ab.r", "", "", 0, 0, 0, 0);
+    let (a2, x2) = Ir.Arena.push(a1, 10, "u64", "_", "_", "Result<u64,Er>", x1, 0, 0, 0);
+    
+    Ir.LowDrop.diag(ts, a2, names, roots).contains("(token 'Ab.r')")
+}
+
+law Ir.LowDrop.find_drop(call_op: u64) -> {
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), call_op, "Result<u64,Er>", "Ab.r", "", "", 0, 0, 0, 0);
+    let (a2, x2) = Ir.Arena.push(a1, 10, "u64", "_", "_", "Result<u64,Er>", x1, 0, 0, 0);
+    
+    Ir.LowDrop.find(3, a2) == x2
+}
+
+law Ir.LowDrop.find_stops(call_op: u64) -> {
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), call_op, "Result<u64,Er>", "Ab.r", "", "", 0, 0, 0, 0);
+    let (a2, x2) = Ir.Arena.push(a1, 10, "u64", "_", "_", "Result<u64,Er>", x1, 0, 0, 0);
+    
+    Ir.LowDrop.find(2, a2) == 0
+}
+
+law Ir.LowDrop.fn_keywords(+txt: String) -> {
+    Ir.LowDrop.is_fn_kw(txt) == (txt == "fn" || txt == "host_test")
+}
+
+law Ir.LowDrop.fn_pos_found(+body: String) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(7).push(1).push(1).push(1).push(6).push(1).push(7).push(6).push(1).push(13).push(7), texts: Vec::new().push("fn").push("Ab.q").push("{").push(body).push("}").push("fn").push("Ab.w").push("needs").push("{").push("Ab").push("}").push("{").push("Ab.r").push(";").push("}"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.LowDrop.fn_pos(6, ts, 0, "Ab.w") == 6
+}
+
+law Ir.LowDrop.fn_pos_missing(+body: String) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(7).push(1).push(1).push(1).push(6).push(1).push(7).push(6).push(1).push(13).push(7), texts: Vec::new().push("fn").push("Ab.q").push("{").push(body).push("}").push("fn").push("Ab.w").push("needs").push("{").push("Ab").push("}").push("{").push("Ab.r").push(";").push("}"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.LowDrop.fn_pos(6, ts, 0, "Ab.z") == 0
+}
+
+law Ir.LowDrop.fn_pos_needs_keyword(+body: String) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(7).push(1).push(1).push(1).push(6).push(1).push(7).push(6).push(1).push(13).push(7), texts: Vec::new().push("fn").push("Ab.q").push("{").push(body).push("}").push("fn").push("Ab.w").push("needs").push("{").push("Ab").push("}").push("{").push("Ab.r").push(";").push("}"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.LowDrop.fn_pos(2, ts, 0, "{") == 0
+}
+
+law Ir.LowDrop.mod_lowers_declarations(+sy: SymTables) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(0), texts: Vec::new().push("junk").push(""), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.LowMod.mod(ts, sy).err == "SyntaxError"
+}
+
+law Ir.LowDrop.mod_multi_lowers_declarations(+sy: SymTables) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(0), texts: Vec::new().push("junk").push(""), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.LowMulti.mod_multi(ts, sy, "", 0, 8).err != ""
+}
+
+law Ir.LowDrop.only_bare_results(op: u64, +bind: String, +ty: String) -> {
+    Ir.LowDrop.is_drop(op, bind, "Result<".concat(ty)) == (op == 10 && bind == "_") && Ir.LowDrop.is_drop(10, "_", "u64") == false
+}
+
+law Ir.LowDrop.owner_is_first_root_at_or_after(node: u64) -> {
+    let +names = Vec::new().push("Ab.q").push("Ab.w");
+    let +roots = Vec::new().push(4).push(9);
+    Ir.LowDrop.owner(2, names, roots, 0, node) == (if node <= 4 { "Ab.q" } else if node <= 9 { "Ab.w" } else { "" })
+}
+
+law Ir.LowDrop.stmt_pos_after_block(fallback: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(7).push(1).push(13).push(1), texts: Vec::new().push("x").push("}").push("Ab.r").push(";").push("Ab.q"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.LowDrop.stmt_pos(4, ts, 0, "Ab.r", fallback) == 2
+}
+
+law Ir.LowDrop.stmt_pos_after_semi(fallback: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(7).push(1).push(13).push(1), texts: Vec::new().push("x").push("}").push("Ab.r").push(";").push("Ab.q"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.LowDrop.stmt_pos(4, ts, 0, "Ab.q", fallback) == 4
+}
+
+law Ir.LowDrop.stmt_pos_first_stmt(fallback: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(7).push(1).push(1).push(1).push(6).push(1).push(7).push(6).push(1).push(13).push(7), texts: Vec::new().push("fn").push("Ab.q").push("{").push("Ab.r").push("}").push("fn").push("Ab.w").push("needs").push("{").push("Ab").push("}").push("{").push("Ab.r").push(";").push("}"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.LowDrop.stmt_pos(15, ts, 1, "Ab.r", fallback) == 3
+}
+
+law Ir.LowDrop.stmt_pos_fuel(fallback: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(7).push(1).push(1).push(1).push(6).push(1).push(7).push(6).push(1).push(13).push(7), texts: Vec::new().push("fn").push("Ab.q").push("{").push("Ab.r").push("}").push("fn").push("Ab.w").push("needs").push("{").push("Ab").push("}").push("{").push("Ab.r").push(";").push("}"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.LowDrop.stmt_pos(5, ts, 6, "Ab.r", fallback) == fallback
+}
+
+law Ir.LowDrop.stmt_pos_in_body(fallback: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(7).push(1).push(1).push(1).push(6).push(1).push(7).push(6).push(1).push(13).push(7), texts: Vec::new().push("fn").push("Ab.q").push("{").push("Ab.r").push("}").push("fn").push("Ab.w").push("needs").push("{").push("Ab").push("}").push("{").push("Ab.r").push(";").push("}"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.LowDrop.stmt_pos(15, ts, 6, "Ab.r", fallback) == 12
+}
+
+law Ir.LowDrop.stmt_pos_no_callee(fallback: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(7).push(1).push(1).push(1).push(6).push(1).push(7).push(6).push(1).push(13).push(7), texts: Vec::new().push("fn").push("Ab.q").push("{").push("Ab.r").push("}").push("fn").push("Ab.w").push("needs").push("{").push("Ab").push("}").push("{").push("Ab.r").push(";").push("}"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.LowDrop.stmt_pos(15, ts, 6, "", fallback) == fallback
+}
+
+law Ir.LowDrop.stmt_pos_stops_at_next_fn(fallback: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(7).push(1).push(1).push(1).push(6).push(1).push(7).push(6).push(1).push(13).push(7), texts: Vec::new().push("fn").push("Ab.q").push("{").push("Ab.r").push("}").push("fn").push("Ab.w").push("needs").push("{").push("Ab").push("}").push("{").push("Ab.r").push(";").push("}"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.LowDrop.stmt_pos(15, ts, 3, "Ab.r", fallback) == fallback
+}
+
