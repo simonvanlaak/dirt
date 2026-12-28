@@ -29,6 +29,19 @@ host_test Test.Transition.consumer() {
     }
 }
 
+host_test Test.Transition.failure() {
+    provide { RealIo,RealFs,RealProcess,RealSqlite } {
+        let +prefix = "type Step = Transition<u64,u64,bool>; fn main() -> u64 { 0 } law check_step(x:u64) -> { ";
+        let +good = Emit.Build.check_dirt_source(prefix.concat("Step.rolled_back(Step.observe(x,1,x,false),true) }"));
+        let +bad = Emit.Build.check_dirt_source(prefix.concat("Step.rolled_back(Step.observe(x,1,7,false),true) }"));
+        if good.err == "" && bad.err == "" && good.law_names.len() == 1 && bad.law_names.len() == 1
+            && Smt.verify_laws_quiet_loop(3,0,good.law_names,good.law_smts,"","","","") == 0
+            && Smt.verify_laws_quiet_loop(3,0,bad.law_names,bad.law_smts,"","","","") == 6 { 0 } else {
+            let _msg = Io.println(good.err.concat(bad.err)); 1
+        }
+    }
+}
+
 host_test Test.Transition.sequence() {
     provide { RealIo,RealFs,RealProcess,RealSqlite } {
         let +src = "type Step = Transition<bool,u64,bool>; law seq(s:bool,k:u64) -> { let +a = Step.observe(s,k,!s,s); let +b = Step.observe(!s,k,s,!s); let +c = Step.observe(s,k,s,s); Step.follows(b,a) && Step.sequence(a,b,c) && !Step.follows(c,a) && !Step.sequence(a,c,b) && !Step.sequence(a,b,b) } fn main() -> u64 { 0 }";
