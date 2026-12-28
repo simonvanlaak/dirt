@@ -1,0 +1,17 @@
+host_test Test.Transition.consumer() {
+    provide { RealIo,RealFs,RealProcess,RealSqlite } {
+        let +src = "type Step = Transition<bool,u64,bool>; effect Switch { fn flip(s:bool,k:u64) -> Step; law next(s:bool,k:u64) -> { provide { Local } { run(s,k) } } } layer Local : Switch { fn flip(s:bool,k:u64) -> Step { Step.observe(s,k,!s,s) } } fn run(s:bool,k:u64) -> bool needs { Switch } { let +t = Switch.flip(s,k); t.before == s && t.input == k && t.after == !s && t.output == s } fn main() -> u64 { if provide { Local } { run(true,7) } { 0 } else { 1 } }";
+        let +good = Emit.Build.check_dirt_source(src);
+        let +bad = Emit.Build.check_dirt_source(src.replace("s,k,!s,s","s,k,s,s"));
+        let +broken = Emit.Build.check_dirt_source(src.replace("Transition<bool,u64,bool>","Transition<bool,u64>"));
+        let +wrong_type = Emit.Build.check_dirt_source(src.replace("s,k,!s,s","s,k,!s,k"));
+        let +text = "fn label() -> String { \"type Example = Transition<u64,bool,u64>;\" }";
+        let +pair = Ir.Transition.expand("type X = Transition<bool,u64,Option<String>>; type Y = Transition<u64,bool,u64>;");
+        let +ok = good.err == "" && good.law_names.len() == 1 && bad.err == "" && bad.law_names.len() == 1 && broken.err != "" && wrong_type.err != ""
+            && Ir.Transition.expand(text) == text && pair.contains("output:Option<String>") && pair.contains("struct Y")
+            && Smt.verify_laws_quiet_loop(3,0,good.law_names,good.law_smts,"","","","") == 0
+            && Smt.verify_laws_quiet_loop(3,0,bad.law_names,bad.law_smts,"","","","") == 6;
+        if ok { 0 } else { let _m = Io.println(f"transition test failed ${good.err} ${bad.err} ${broken.err} ${wrong_type.err} ${pair}"); 1 }
+    }
+}
+

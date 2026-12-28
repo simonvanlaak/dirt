@@ -1,0 +1,125 @@
+struct Ir.Transition.Fields {
+    before:String,
+    input:String,
+    output:String,
+    stop:u64,
+}
+
+fn Ir.Transition.alias(+ts:TokStream,i:u64) -> bool {
+    let +t = ts.texts;
+    ts.kinds.get_u64(i) == 1 && t.get_str(i) == "type" && t.get_str(i.wrap_add(2)) == "=" && t.get_str(i.wrap_add(3)) == "Transition" && t.get_str(i.wrap_add(4)) == "<"
+}
+
+fn Ir.Transition.expand(+src:String) -> String {
+    if !src.contains("Transition") || src.contains("struct Transition<") { src } else {
+        let +ts = Syntax.Lex.lex_source(src);
+        Ir.Transition.scan(ts.kinds.len(),src,ts,0,0,"")
+    }
+}
+
+fn Ir.Transition.next(i:u64) -> u64 { i.wrap_add(1) }
+
+fn Ir.Transition.observe(+name:String,+f:Ir.Transition.Fields) -> String {
+    f"\nfn ${name}.observe(before:${f.before},input:${f.input},after:${f.before},output:${f.output}) -> ${name} { ${name} { before:before,input:input,after:after,output:output } }\n"
+}
+
+fn Ir.Transition.parts(+src:String,+ts:TokStream,start:u64,one:u64,two:u64,three:u64) -> Ir.Transition.Fields {
+    let +o = ts.offsets;
+    Ir.Transition.Fields {
+        before:src.slice(o.get_u64(start),o.get_u64(one)),
+        input:src.slice(o.get_u64(one.wrap_add(1)),o.get_u64(two)),
+        output:src.slice(o.get_u64(two.wrap_add(1)),o.get_u64(three)),
+        stop:three.wrap_add(1),
+    }
+}
+
+fn Ir.Transition.read(+src:String,+ts:TokStream,i:u64) -> Ir.Transition.Fields {
+    let +first = Ir.Transition.start(i);
+    let +a = Check.TypeRef.parse_type_ref(ts,first).pos;
+    let +b = Check.TypeRef.parse_type_ref(ts,Ir.Transition.next(a)).pos;
+    let +c = Check.TypeRef.parse_type_ref(ts,Ir.Transition.next(b)).pos;
+    Ir.Transition.validate(ts.texts,a,b,c,Ir.Transition.parts(src,ts,first,a,b,c))
+}
+
+fn Ir.Transition.record_source(+name:String,+fields:Ir.Transition.Fields) -> String {
+    f"struct ${name} { before:${fields.before}, input:${fields.input}, after:${fields.before}, output:${fields.output} }"
+}
+
+fn Ir.Transition.render(+name:String,+fields:Ir.Transition.Fields) -> String {
+    Ir.Transition.record_source(name,fields).concat(Ir.Transition.observe(name,fields))
+}
+
+fn Ir.Transition.scan(rem:u64,+src:String,+ts:TokStream,i:u64,start:u64,+acc:String) -> String {
+    if rem == 0 { acc.concat(src.slice(start,src.len())) } else if Ir.Transition.alias(ts,i) {
+        let +f = Ir.Transition.read(src,ts,i);
+        if f.stop == 0 { "InvalidTransitionExpectedThreeTypes" } else {
+            let +before = acc.concat(src.slice(start,ts.offsets.get_u64(i)));
+            let +piece = Ir.Transition.render(ts.texts.get_str(Ir.Transition.next(i)),f);
+            Ir.Transition.scan(rem.sat_sub(1),src,ts,Ir.Transition.next(f.stop),Ir.Transition.next(ts.offsets.get_u64(f.stop)),before.concat(piece))
+        }
+    } else {
+        Ir.Transition.scan(rem.sat_sub(1),src,ts,Ir.Transition.next(i),start,acc)
+    }
+}
+
+fn Ir.Transition.start(i:u64) -> u64 { i.wrap_add(5) }
+
+fn Ir.Transition.valid(+a:String,+b:String,+c:String,+d:String) -> bool {
+    a == "," && b == "," && c == ">" && d == ";"
+}
+
+fn Ir.Transition.validate(+t:Vec<String>,a:u64,b:u64,c:u64,+parsed:Ir.Transition.Fields) -> Ir.Transition.Fields {
+    if Ir.Transition.valid(t.get_str(a),t.get_str(b),t.get_str(c),t.get_str(parsed.stop)) {
+        parsed
+    } else { Ir.Transition.Fields { before:"",input:"",output:"",stop:0 } }
+}
+
+law Ir.Transition.incomplete(s:String) -> {
+    let +ts = TokStream { kinds:Vec::new().push(1),texts:Vec::new().push("type").push("T").push("=").push("Transition").push("<"),offsets:Vec::new(),lines:Vec::new(),cols:Vec::new(),err:"" };
+    Ir.Transition.scan(1,s,ts,0,0,"") == "InvalidTransitionExpectedThreeTypes"
+}
+
+law Ir.Transition.match_alias(s:String) -> {
+    let +ts = TokStream { kinds:Vec::new().push(1),texts:Vec::new().push("type").push("Step").push("=").push(s).push("<"),offsets:Vec::new(),lines:Vec::new(),cols:Vec::new(),err:"" };
+    Ir.Transition.alias(ts,0) == (s == "Transition")
+}
+
+law Ir.Transition.parts_spec(s:String) -> {
+    let +ts = TokStream { kinds:Vec::new(),texts:Vec::new(),offsets:Vec::new().push(0).push(1).push(2).push(3).push(4).push(5),lines:Vec::new(),cols:Vec::new(),err:"" };
+    let +p = Ir.Transition.parts(s,ts,0,1,3,5);
+    p.before == s.slice(0,1) && p.input == s.slice(2,3) && p.output == s.slice(4,5) && p.stop == 6
+}
+
+law Ir.Transition.positions(i:u64) -> {
+    Ir.Transition.next(i) == i.wrap_add(1) && Ir.Transition.start(i) == i.wrap_add(5)
+}
+
+law Ir.Transition.preserve(s:String) -> {
+    let +ts = TokStream { kinds:Vec::new(),texts:Vec::new(),offsets:Vec::new(),lines:Vec::new(),cols:Vec::new(),err:"" };
+    Ir.Transition.scan(1,s,ts,0,1,"p") == "p".concat(s.slice(1,s.len()))
+}
+
+law Ir.Transition.record(name:String,s:String,i:String,o:String) -> {
+    let +fields = Ir.Transition.Fields { before:s,input:i,output:o,stop:0 };
+    Ir.Transition.record_source(name,fields) == f"struct ${name} { before:${s}, input:${i}, after:${s}, output:${o} }"
+}
+
+law Ir.Transition.typed_constructor(s:String,i:String,o:String) -> {
+    let +fields = Ir.Transition.Fields { before:s,input:i,output:o,stop:0 };
+    Ir.Transition.observe("Step",fields) == f"\nfn Step.observe(before:${s},input:${i},after:${s},output:${o}) -> Step { Step { before:before,input:input,after:after,output:output } }\n"
+}
+
+law Ir.Transition.unrelated(s:String) -> {
+    if !s.contains("Transition") || s.contains("struct Transition<") { Ir.Transition.expand(s) == s } else { true }
+}
+
+law Ir.Transition.valid_spec(a:String,b:String,c:String,d:String) -> {
+    Ir.Transition.valid(a,b,c,d) == (a == "," && b == "," && c == ">" && d == ";")
+}
+
+law Ir.Transition.validate_spec(s:String) -> {
+    let +f = Ir.Transition.Fields { before:"B",input:"I",output:"O",stop:3 };
+    let +t = Vec::new().push(",").push(",").push(">").push(s);
+    Ir.Transition.validate(t,0,1,2,f).stop == (if s == ";" { 3 } else { 0 })
+}
+
