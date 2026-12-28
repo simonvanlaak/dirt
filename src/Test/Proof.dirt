@@ -52,6 +52,42 @@ host_test Test.Proof.selftest_enum_field_scope() {
     }
 }
 
+host_test Test.Proof.selftest_fold_refinement() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let src = r#"fn l(n:u64,s:String,i:u64,q:u64) -> u64 {
+    if n == 0 { q } else {
+        let +c = s.byte_at(i);
+        if c == 0 { 0 } else { l(n -| 1,s,i +% 1,q +% c) }
+    }
+}
+fn r(n:u64,s:String,i:u64,q:u64) -> u64 {
+    if n == 0 { q +% 0 } else {
+        let +c = s.byte_at(i);
+        if c < 1 { 0 } else { r(n -| 1,s,i +% 1,c +% q) }
+    }
+}
+fn left(s:String) -> bool { if s == "" { false } else { l(s.len(),s,0,0) == 1 } }
+fn right(s:String) -> bool { if s == "" { false } else { r(s.len(),s,0,0) == 1 } }
+law equal(s:String) -> { left(s) == right(s) }
+fn main() -> u64 { 0 }
+"#;
+        let compiled = Emit.Build.compile_dirt_source(src);
+        let t = compiled.law_smts.get_str(0);
+        let code = Smt.Derive.issue(t);
+        let start = t.replace("fn__r (str.len v__s) v__s 0 0","fn__r (str.len v__s) v__s 0 1");
+        let delta = t.replace("(+ v__c v__q)","(+ v__c 1)");
+        let stop = t.replace("(< v__c 1)","(< v__c 2)");
+        let base = t.replace("(+ v__q 0)","(+ v__q 1)");
+        let fuel = t.replace("(- v__n 1)","(- v__n 0)");
+        let byte = t.replace("(str.at_byte v__s v__i)","(str.at_byte v__s 0)");
+        let cases = Core.Str.empty_strs().push(start).push(delta).push(stop).push(fuel).push(byte).push(base);
+        let errors = assert(compiled.err=="" && code=="FOLD64" && Smt.Replay.check(t,code),"byte fold replay");
+        for bad = errors; x in cases {
+            bad +% assert(x!=t && !Smt.Replay.check(x,"FOLD64"),f"invalid fold ${x}")
+        }
+    }
+}
+
 host_test Test.Proof.selftest_guarded_bounds() {
     provide { RealFs, RealProcess, RealSqlite, RealIo } {
         let good = Emit.Build.compile_dirt_source("fn pick(x: u64) -> String { if x == 0 { \"\" } else { \"x\" } }\nfn outer(x: u64) -> String { pick(x) }\nfn inner(x: u64, y: u64) -> u64 { x.sat_sub(y) }\nfn wrapper(x: u64) -> u64 { inner(x, 1) }\nlaw minimum(x: u64) -> { x == 0 || x.sat_add(1).wrap_div(2) >= 1 }\nlaw rounded(x: u64) -> { x.sat_add(1).wrap_div(2) <= x }\nlaw offset(x: u64) -> { (if x <= 1 { 12 } else if x <= 3 { 14 } else { 16 }) <= x.sat_add(12) }\nlaw positive(x: u64) -> { x.sat_add(1) != 0 }\nlaw guarded(x: u64) -> { x >= 4 || (if 4 > x { 9 } else { 8 }) == 9 }\nlaw strict(x: u64) -> { x >= 128 || (if x < 128 { x } else { 0 }) == x }\nlaw wrapped(x: u64) -> { wrapper(x) == inner(x, 1) }\nlaw length(x: u64) -> { outer(x).len() == pick(x).len() }\nfn main() -> u64 { 0 }\n");
