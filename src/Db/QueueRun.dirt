@@ -1,3 +1,22 @@
+const Db.QueueRun.HOST_GATE: String = r#"set -eu
+a=$0.0
+b=$0.1
+for d in "$a" "$b"; do
+    if ! [ -d "$d" ]; then mkdir -m 755 "$d" 2>/dev/null || [ -d "$d" ] || exit 3; fi
+    [ ! -L "$d" ] || exit 3
+done
+if [ /proc/self/fd/8 -ef "$a" ] || [ /proc/self/fd/8 -ef "$b" ]; then
+    flock -n 8 || exit 3
+    exec "$@"
+fi
+while :; do
+    for d in "$a" "$b"; do
+        exec 8<"$d"
+        if flock -n -E 75 8; then exec "$@"; else [ "$?" = 75 ] || exit 3; fi
+    done
+    sleep 0.2
+done"#;
+
 fn Db.QueueRun.check_compose_invariants(+db: String) -> bool needs { Fs, Process, Sqlite, Io } {
     let +brc = Db.Policy.db_check_budgets(db, "main", false);
     let +vrc = if brc == 0 { Db.Policy.db_check_visibility(db, "main") } else { brc };

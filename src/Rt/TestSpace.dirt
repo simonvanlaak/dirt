@@ -124,6 +124,28 @@ fn main() -> u64 { test() }"#;
     } } }
 }
 
+host_test Rt.TestSpace.selftest_host_merge_slots() {
+    provide { RealProcess } {
+        let +probe = r#"set -eu
+root=$(mktemp -d)
+trap 'rm -d "$root/slot.0" "$root/slot.1" "$root"' EXIT
+p=$root/slot
+mkdir "$p.0" "$p.1"
+exec 7<"$p.0"
+flock -n 7
+sh -c "$1" "$p" sh -c 'test /proc/self/fd/8 -ef "$0.1" && ! flock -n "$0.1" true && sh -c "$1" "$0" true' "$p" "$1"
+flock -n "$p.1" true
+exec 6<"$p.1"
+flock -n 6
+if timeout 1 sh -c "$1" "$p" true; then exit 1; else test "$?" = 124; fi
+flock -u 7
+sh -c "$1" "$p" sh -c 'exit 137' || exit $?
+"#;
+        let +result = Core.Proc.run_out("sh", "-c", probe, "probe", Db.QueueRun.HOST_GATE, "");
+        assert(result.starts_with("137\n"), f"two shared merge slots, inheritance, release and exit propagation: ${result}")
+    }
+}
+
 host_test Rt.TestSpace.selftest_invalid_release_obligations() {
     provide { RealArena } {
         let +mark = Arena.mark();
