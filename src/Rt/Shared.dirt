@@ -17,6 +17,52 @@
     }
 }
 
+@runtime(core2) fn Rt.Shared.dec_mul(rem:u64,p:u64,n:u64,i:u64,f:u64,carry:u64) -> u64 {
+    if rem == 0 || (i >= n && carry == 0) { i } else {
+        let +x = if i < n { __dirt_ld8(p,i) *% f +% carry } else { carry };
+        let _d = __dirt_st8(p,i,x.wrap_rem(10));
+        Rt.Shared.dec_mul(rem -| 1,p,n,i +% 1,f,x.wrap_div(10))
+    }
+}
+
+@runtime(core2) fn Rt.Shared.dec_scale(rem:u64,p:u64,n:u64,power:u64,base:u64) -> u64 {
+    if power == 0 || rem == 0 { n } else {
+        let +f = if power < 12 { base } else if base == 2 { 4096 } else { 244140625 };
+        let +size = Rt.Shared.dec_mul(800,p,n,0,f,0);
+        Rt.Shared.dec_scale(rem -| 1,p,size,power -| (if power < 12 { 1 } else { 12 }),base)
+    }
+}
+
+@runtime(core2) fn Rt.Shared.dec_trim(rem:u64,p:u64,i:u64) -> u64 {
+    if rem == 0 || __dirt_ld8(p,i) != 0 { i } else { Rt.Shared.dec_trim(rem -| 1,p,i +% 1) }
+}
+
+@runtime(core2) fn Rt.Shared.dec_write(rem:u64,out:u64,j:u64,p:u64,n:u64,scale:u64,k:u64) -> u64 {
+    if rem == 0 { let _end = __dirt_st8(out,j,0); j } else {
+        let +pos = if k == scale { let _dot = __dirt_st8(out,j,46); j +% 1 } else { j };
+        let +digit = if k > n { 0 } else { __dirt_ld8(p,k -| 1) };
+        let _d = __dirt_st8(out,pos,48 +% digit);
+        Rt.Shared.dec_write(rem -| 1,out,pos +% 1,p,n,scale,k -| 1)
+    }
+}
+
+@runtime(core2) fn Rt.Shared.decimal(bits:u64,out:u64) -> u64 {
+    // WHY: Binary64 has at most 53 significand bits. Scaling by 5^1074 needs at most 768 decimal digits.
+    let +exp = bits.shr(52).bit_and(2047);
+    let +sig = bits.bit_and(4503599627370495) +% (if exp == 0 { 0 } else { 4503599627370496 });
+    let +start = if bits.shr(63) == 1 { let _sign = __dirt_st8(out,0,45); 1 } else { 0 };
+    if sig == 0 { let _zero = __dirt_st8(out,start,48); let _z = __dirt_st8(out,start +% 1,0); start +% 1 }
+    else {
+        let +p = out +% 1100;
+        let +n = Rt.Shared.dec_mul(20,p,0,0,1,sig);
+        let +scale = if exp == 0 { 1074 } else { 1075 -| exp };
+        let +digits = Rt.Shared.dec_scale(102,p,n,if scale == 0 { exp -| 1075 } else { scale },if scale == 0 { 2 } else { 5 });
+        let +skip = Rt.Shared.dec_trim(if scale < digits { scale } else { digits },p,0);
+        let +k = if digits <= scale { scale +% 1 } else { digits };
+        Rt.Shared.dec_write(k -| skip,out,start,p,digits,scale,k)
+    }
+}
+
 @runtime(core2) fn Rt.Shared.decode(rem:u64,j:u64,p:u64,end:u64,out:u64,i:u64) -> u64 {
     if p == end { i +% 1 }
     else if rem == 0 || p > end { 0 }
@@ -244,6 +290,16 @@
     }
 }
 
+@runtime(core2) fn Rt.Shared.signed(j:u64,i:u64,n:u64,o:u64) -> u64 {
+    if i >= n { o } else {
+        let +neg = __dirt_ld8(j,i) == 45;
+        let +r = Rt.Shared.uint(21,j,if neg { i +% 1 } else { i },n,0,o);
+        let +v = __dirt_ld64(r,8);
+        let _ok = if v > 9223372036854775807 && !(neg && v == 9223372036854775808) { __dirt_st64(r,0,0) } else { __dirt_st64(r,8,if neg { 0 -% v } else { v }) };
+        r
+    }
+}
+
 @runtime(core2) fn Rt.Shared.space(c:u64) -> bool {
     c == 32 || c == 9 || c == 10 || c == 13
 }
@@ -266,6 +322,15 @@
     else if (q == 2 && c == 93) || (q == 3 && c == 125) { 66 }
     else if q == 3 || q == 4 { if c == 34 { 48 } else { 0 } }
     else { Rt.Shared.start(c) }
+}
+
+@runtime(core2) fn Rt.Shared.truth(j:u64,i:u64,n:u64,o:u64) -> u64 {
+    if i >= n { o } else {
+        let +c = __dirt_ld8(j,i);
+        let _a = __dirt_st64(o,0,if c == 116 || c == 102 { 1 } else { 0 });
+        let _b = __dirt_st64(o,8,if c == 116 { 1 } else { 0 });
+        o
+    }
 }
 
 @runtime(core2) fn Rt.Shared.uint(rem:u64,j:u64,i:u64,n:u64,acc:u64,opt:u64) -> u64 {

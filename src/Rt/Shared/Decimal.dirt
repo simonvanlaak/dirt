@@ -1,0 +1,65 @@
+@runtime(core2) fn Rt.Shared.Decimal.bits(rem:u64,p:u64,k:u64,acc:u64,sticky:u64) -> u64 {
+    let +bit = __dirt_ld8(p,k);
+    let _clear = __dirt_st8(p,k,0);
+    if rem == 0 {
+        if bit == 1 && (sticky == 1 || acc.bit_and(1) == 1 || Rt.Shared.dec_trim(k,p,0) < k) { acc +% 1 } else { acc }
+    } else {
+        let _mul = Rt.Shared.dec_mul(k +% 1,p,k,0,2,0);
+        Rt.Shared.Decimal.bits(rem -| 1,p,k,acc *% 2 +% bit,sticky)
+    }
+}
+
+@runtime(core2) fn Rt.Shared.Decimal.exponent(rem:u64,j:u64,i:u64,n:u64,v:u64) -> u64 {
+    if rem == 0 || i >= n || v > n +% 400 { v } else {
+        let +c = __dirt_ld8(j,i);
+        if c < 48 || c > 57 { v } else { Rt.Shared.Decimal.exponent(rem -| 1,j,i +% 1,n,v *% 10 +% (c -| 48)) }
+    }
+}
+
+@runtime(core2) fn Rt.Shared.Decimal.norm(rem:u64,p:u64,k:u64,size:u64,e:u64,sticky:u64) -> u64 {
+    if rem == 0 || e >= 2047 { 9218868437227405312 }
+    else if size > k +% 1 || __dirt_ld8(p,k) >= 2 {
+        let +m = Rt.Shared.dec_mul(2000,p,size,0,5,0);
+        Rt.Shared.Decimal.norm(rem -| 1,p,k +% 1,m,e +% 1,sticky)
+    } else if e > 1 && __dirt_ld8(p,k) == 0 {
+        let +m = Rt.Shared.dec_mul(2000,p,size,0,2,0);
+        Rt.Shared.Decimal.norm(rem -| 1,p,k,m,e -| 1,sticky)
+    } else { (e -| 1).shl(52) +% Rt.Shared.Decimal.bits(53,p,k,0,sticky) }
+}
+
+@runtime(core2) fn Rt.Shared.Decimal.read(j:u64,i:u64,n:u64,o:u64) -> u64 {
+    if i >= n { o } else {
+        let +c = __dirt_ld8(j,i);
+        if c != 45 && (c < 48 || c > 57) { o } else {
+            let +v = Rt.Shared.Decimal.scan(n,j,if c == 45 { i +% 1 } else { i },n,o +% 16,0,n +% 400,0,0);
+            let _a = __dirt_st64(o,0,if v >= 9218868437227405312 { 0 } else { 1 });
+            let _b = __dirt_st64(o,8,if c == 45 { v.bit_or(9223372036854775808) } else { v });
+            o
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Shared.Decimal.scan(rem:u64,j:u64,i:u64,n:u64,p:u64,count:u64,before:u64,frac:u64,sticky:u64) -> u64 {
+    // WHY: Every binary64 rounding midpoint terminates within 769 significant decimal digits.
+    if rem == 0 || i >= n { 9218868437227405312 } else {
+        let +c = __dirt_ld8(j,i);
+        if c == 46 { Rt.Shared.Decimal.scan(rem -| 1,j,i +% 1,n,p,count,before,1,sticky) }
+        else if c >= 48 && c <= 57 {
+            let +leading = count == 0 && c == 48;
+            let +next = if leading { count } else { count +% 1 };
+            let _digit = if next > 0 && next <= 800 { __dirt_st8(p,800 -| next,c -| 48) } else { 0 };
+            let +dot = if leading { before -| frac } else { before +% (1 -| frac) };
+            Rt.Shared.Decimal.scan(rem -| 1,j,i +% 1,n,p,next,dot,frac,if next > 800 && c != 48 { 1 } else { sticky })
+        } else if count == 0 { 0 }
+        else {
+            let +a = if (c == 101 || c == 69) && i +% 1 < n { i +% 1 } else { n };
+            let +sgn = if a < n { __dirt_ld8(j,a) } else { 0 };
+            let +exp = Rt.Shared.Decimal.exponent(n,j,if sgn == 45 || sgn == 43 { a +% 1 } else { a },n,0);
+            let +order = if sgn == 45 { before -| exp } else { before +% exp };
+            if order > n +% 709 { 9218868437227405312 }
+            else if order < n +% 77 { 0 }
+            else { Rt.Shared.Decimal.norm(1030,p,n +% 1200 -| order,800,1023,sticky) }
+        }
+    }
+}
+

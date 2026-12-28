@@ -1,5 +1,9 @@
 fn Ir.Json.child_depth(n:u64) -> u64 { n -| 1 }
 
+fn Ir.Json.field_end(start:u64,rem:u64,size:u64,error_size:u64) -> u64 {
+    if error_size != 0 || start >= size { start } else if rem < size -| start { start +% rem } else { size }
+}
+
 fn Ir.Json.kind(rem:u64,+ty:String) -> String {
     if rem == 0 { "stop" }
     else if ty.starts_with("Option<") { "optional" }
@@ -18,6 +22,25 @@ fn Ir.Json.symbol(+ty:String) -> String {
     else { "to_json__".concat(ty) }
 }
 
+fn Ir.Json.web_codec(ty:String,read:bool) -> String {
+    if ty == "String" { if read { "rt__json_get_str" } else { "rt__json_quote" } }
+    else if read { Ir.Json.web_reader(ty) } else { Ir.Json.web_scalar(ty) }
+}
+
+fn Ir.Json.web_key(i:u64,name:String) -> String {
+    (if i == 0 { "\"" } else { ",\"" }).concat(name).concat("\":")
+}
+
+fn Ir.Json.web_reader(ty:String) -> String {
+    if ty == "i64" || ty == "bool" || ty == "f64" { "rt__json_get_".concat(ty) } else { "rt__json_get_u64" }
+}
+
+fn Ir.Json.web_scalar(ty:String) -> String {
+    if ty=="i64" { "rt__i64_to_str" }
+    else if ty=="f64" || ty=="bool" { Ir.Json.symbol(ty) }
+    else { "rt__u64_to_str" }
+}
+
 law Ir.Json.depth(ty:String) -> { Ir.Json.kind(0,ty) == "stop" }
 
 law Ir.Json.depth_decreases(n:u64) -> { if n > 0 { Ir.Json.child_depth(n) < n } else { Ir.Json.child_depth(n) == 0 } }
@@ -34,6 +57,12 @@ law Ir.Json.encoder_selection(ty:String) -> {
     && (if ty == "Note" { Ir.Json.symbol(ty) == "to_json__Note" } else { true })
 }
 
+law Ir.Json.field_range(start:u64,rem:u64,size:u64) -> {
+    let n = Ir.Json.field_end(start,rem,size,0);
+    Ir.Json.field_end(start,rem,size,1) == start && n >= start && n -| start <= rem &&
+    (if size <= start { n == start } else { n <= size && (n == size || n -| start == rem) })
+}
+
 law Ir.Json.float_symbol(ty:String) -> {
     if ty == "f64" { Ir.Json.symbol(ty) == "rt__json_f64" } else { true }
 }
@@ -44,5 +73,27 @@ law Ir.Json.types(n:u64) -> {
         && Ir.Json.kind(n,"Vec<Note>") == "array" && Ir.Json.kind(n,"Vec<u64>") == "scalar"
         && Ir.Json.kind(n,"f64") == "scalar"
     } else { true }
+}
+
+law Ir.Json.web_codecs(read:bool) -> {
+    Ir.Json.web_codec("String",read) == (if read { "rt__json_get_str" } else { "rt__json_quote" }) &&
+    Ir.Json.web_codec("bool",read) == (if read { "rt__json_get_bool" } else { "rt__bool_to_str" })
+}
+
+law Ir.Json.web_keys(name:String) -> {
+    Ir.Json.web_key(0,name) == "\"".concat(name).concat("\":") &&
+    Ir.Json.web_key(1,name) == ",\"".concat(name).concat("\":")
+}
+
+law Ir.Json.web_readers(ty:String) -> {
+    Ir.Json.web_reader("i64") == "rt__json_get_i64" && Ir.Json.web_reader("bool") == "rt__json_get_bool" &&
+    Ir.Json.web_reader("f64") == "rt__json_get_f64" &&
+    (if ty == "u64" { Ir.Json.web_reader(ty) == "rt__json_get_u64" } else { true })
+}
+
+law Ir.Json.web_selection(ty:String) -> {
+    Ir.Json.web_scalar("f64")=="rt__json_f64" && Ir.Json.web_scalar("bool")=="rt__bool_to_str" &&
+    Ir.Json.web_scalar("i64")=="rt__i64_to_str" &&
+    (if ty=="u64" { Ir.Json.web_scalar(ty)=="rt__u64_to_str" } else { true })
 }
 

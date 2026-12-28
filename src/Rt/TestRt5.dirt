@@ -99,6 +99,24 @@ host_test Rt.TestRt5.selftest_json_member_parity() {
 struct Note { id:u64, body:String, created:String, revision:u64 }
 struct Text { v:String }
 struct Num { v:u64 }
+struct Metric { v:f64 }
+struct Flag { ok:bool }
+struct Signed { v:i64 }
+fn render(v:f64) -> String { Metric { v:v }.to_json() }
+fn reparse(s:String) -> String {
+    match Metric::from_json(s) { Ok(x) => x.to_json(), Err(_) => "err" }
+}
+fn scalars() -> bool {
+    let a = Flag { ok:true };
+    let b = Signed { v:0.to_i64().wrap_sub(7) };
+    let c = match Flag::from_json(a.to_json()) { Ok(x) => x.ok, Err(_) => false };
+    let d = match Signed::from_json(b.to_json()) { Ok(x) => x.to_json() == "{\"v\":-7}", Err(_) => false };
+    let e = match Signed::from_json("{\"v\":9223372036854775808}") { Ok(_) => false, Err(_) => true };
+    let f = match Signed::from_json("{\"v\":-9223372036854775808}") { Ok(x) => x.to_json() == "{\"v\":-9223372036854775808}", Err(_) => false };
+    c && d && e && f && b.to_json() == "{\"v\":-7}" && a.to_json() == "{\"ok\":true}" && Flag { ok:false }.to_json() == "{\"ok\":false}" &&
+    reparse("{\"v\":15e-1}") == "{\"v\":1.5}" && render(0.0.div(0.0)) == "{\"v\":null}" && render(1.0.div(0.0)) == "{\"v\":null}" && reparse("{\"v\":1e400}") == "err"
+}
+
 fn reads(j:String, expected:String) -> bool {
     match Text::from_json(j) { Ok(x) => x.v == expected, Err(_) => false }
 }
@@ -128,7 +146,7 @@ fn bad_number(j:String) -> bool {
     let unicode = Text { v:"雪𝄞" }.to_json();
     let invalid = "雪".slice(0,1);
     let repaired = Text { v:invalid }.to_json();
-    if syntax && reads(unicode,"雪𝄞") && reads(repaired,"�") {
+    if scalars() && syntax && reads(unicode,"雪𝄞") && reads(repaired,"�") {
         (if a { 1 } else { 0 }) +% (if b { 2 } else { 0 }) +% (if c { 4 } else { 0 }) +% (if d { 8 } else { 0 }) +% (if e { 16 } else { 0 }) +% (if f { 32 } else { 0 }) +% (if g { 64 } else { 0 }) +% (if h { 128 } else { 0 })
     } else { 0 }
 }
