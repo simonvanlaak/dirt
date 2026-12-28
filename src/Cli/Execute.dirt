@@ -5,8 +5,10 @@ fn Cli.Execute.builtin(+q: Cli.Contract.Request) -> Cli.Contract.Result needs { 
 }
 
 fn Cli.Execute.capture(+q: Cli.Contract.Request) -> Cli.Contract.Result needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
-    let stream = Cli.Registry.stream(q.spec, q.av);
-    let av = if Cli.Execute.native_json(q) { q.av.push("--json") } else { q.av };
+    // WHY: Plain progress must survive resource exits. Keep JSON capture outside per-law arena resets.
+    let stats = q.spec.path == "check" && Core.Args.has_flag(q.av, "--stats");
+    let stream = (!q.json && stats) || Cli.Registry.stream(q.spec, q.av);
+    let av = if Cli.Execute.native_json(q) || (q.json && stats) { q.av.push("--json") } else { q.av };
     let _start = if stream { false } else { IoCap.clear() };
     let (rc, diags, fields) = Cli.Execute.operation(q, av);
     let raw = if stream { "" } else { IoCap.drain().strip_suffix("\n") };

@@ -1,0 +1,76 @@
+fn Db.Verdict.record_failure(+db_path: String, +branch: String, +lname: String, +version: String, +compiler: String, +smt: String, +native_ce: String, bounded: bool) -> String needs { Sqlite } {
+    let +sh = Core.Hash.z3_verdict_key(smt, version, "500000", compiler);
+    let _u = if db_path != "" {
+        Core.Sql.run(db_path, Core.Sql.insert_or_replace("verdicts").set("branch", branch).set("law_name", lname).set("hash", sh).set_str_lit("status", "fail"))
+    } else {
+        "OK"
+    };
+    if native_ce != "" {
+        f"error: LawFalsified (${lname}) | counterexample: ${native_ce}"
+    } else if bounded {
+        f"error: ProofRequired (${lname}) | nested string folds left opaque during proof search. Supply supporting lemmas and a manual proof."
+    } else if smt.starts_with("Z3H:") {
+        f"error: ProofUnverified (${lname}) | hint: manual proof could not be discharged"
+    } else {
+        f"error: ProofRequired (${lname}) | hint: write a manual proof ${lname} block with the law parameters. Prove supporting lemmas first."
+    }
+}
+
+fn Db.Verdict.save(+db:String,+br:String,+name:String,+s:String,+key:String,+goal:String,+engine:String,+code:String,hit:bool) -> (u64,u64) needs { Sqlite } {
+    let rc = if db=="" { 2.to_u64() } else { Smt.Cert.persist(db,br,name,s,key,goal,code,hit) };
+    if engine=="" || rc!=2 { (rc,0.to_u64()) } else {
+        let fp = Db.Receipt.key(name,s,engine);
+        let saved = Core.Sql.run(db, Core.Sql.insert_or_replace("stage_proofs").set("law_name",name).set("fingerprint",fp).set("steps",code));
+        (rc,1.to_u64())
+    }
+}
+
+fn Db.Verdict.strategy(bytes:u64, folds:u64, producer:bool, words:bool) -> u64 {
+    if bytes < 4096 { 0 }
+    else if folds == 0 && words { 1 }
+    else if folds >= 3 && producer { 2 }
+    else { 0 }
+}
+
+fn Db.Verdict.verify(+db:String,+br:String,+name:String,+s:String,+key:String,+goal:String,+engine:String,reuse:bool,+trusted:Map<String,u64>,profile:bool) -> (u64,u64) needs { Fs,Process,Io,Sqlite,Arena } {
+    let auto = s.len() >= 4096 && s.starts_with("(set-logic ALL)\n") && !s.contains("\n;ENTRY:");
+    let rows = if auto { s.split("\n") } else { Core.Str.empty_strs() };
+    let (n,producer) = for (k,p) = (0.to_u64(),false); line in rows {
+        if line.starts_with("(define-fun-rec ") { (k +| 1,p || Core.Util.sexp_args(line).get_str(3)=="String") } else { (k,p) }
+    };
+    let symbolic = producer && for found = false; row in rows {
+        found || (row.starts_with("(declare-const ") && row.ends_with(" String)"))
+    };
+    let plan = if auto { Db.Verdict.strategy(s.len(),n,symbolic,s.contains(" Int)") && !s.contains(" String)")) } else { 0 };
+    let _phase = if profile && plan != 0 { Db.Stats.proof_sample(name,if plan==1 { "word" } else { "fold" },s.len(),0) } else { true };
+    let mark = if plan == 0 { 0 } else { Arena.mark() };
+    let ok = if plan==1 { Smt.Replay.check(s,"BV64") } else if plan==2 { Smt.Replay.check(s,"FOLD64") } else { false };
+    let _reset = if plan == 0 { true } else { Arena.reset(mark) };
+    if ok {
+        let code = if plan==1 { "BV64" } else { "FOLD64" };
+        Db.Verdict.save(db,br,name,s,key,goal,engine,code,false)
+    } else if plan==2 {
+        // WHY: Search with opaque folds. Replay on the complete original subject before persistence.
+        let prior = if reuse && db!="" { Smt.Cert.lookup(db,br,name,s) } else { "" };
+        let hit = prior!="" && Smt.Replay.check(s,prior);
+        let candidate = if hit { prior } else {
+            let body = for b = StrBuf::new(); line in rows {
+                if line.starts_with("(define-fun-rec ") { b } else { b.push(line).push("\n") }
+            };
+            Smt.Derive.issue(body.finish().strip_suffix("\n"))
+        };
+        if candidate=="" || (!hit && !Smt.Replay.check(s,candidate)) { (0.to_u64(),4.to_u64()) } else {
+            Db.Verdict.save(db,br,name,s,key,goal,engine,candidate,hit)
+        }
+    } else if engine!="" { Db.StageProof.verify(db,br,name,s,key,goal,engine) }
+    else { (Db.Receipt.verify(db,br,name,s,key,goal,reuse,trusted),0.to_u64()) }
+}
+
+law Db.Verdict.strategy_spec(bytes:u64, folds:u64, producer:bool, words:bool) -> {
+    Db.Verdict.strategy(bytes,folds,producer,words) ==
+    if bytes < 4096 { 0 }
+    else if folds == 0 && words { 1 }
+    else if folds >= 3 && producer { 2 }
+    else { 0 }
+} proof { { == } }
+

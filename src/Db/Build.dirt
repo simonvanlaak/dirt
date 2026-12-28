@@ -155,6 +155,7 @@ fn Db.Build.db_check_finish_ir(
     +trusted: Map<String, u64>,
     +headers: String,
     +keys: Map<String, String>,
+    profile: bool,
 ) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let _cl_f = if as_json { Db.QueryCli.clear_fail_verdicts(db, branch) } else { "OK" };
     let +stage_engine = if reuse == false && branch.starts_with("_m_") && db.starts_with("postgres") == false && db != "" {
@@ -164,7 +165,7 @@ fn Db.Build.db_check_finish_ir(
     let +z3 = Core.Hash.probe_z3_version();
     let +compiler = Db.Identity.prover_key(db, branch);
     let +checked = Db.Build.prepare_law_cache(db, branch, cr, stage_engine, z3, compiler, reuse, trusted);
-    let +vrc = Db.Build.verify_laws_arena_inner(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch, z3, compiler, checked, 0, 0, 0, "", Core.Str.empty_strs(), 0, as_json, reuse, stage_engine, started, 0, 0, 0);
+    let +vrc = Db.Build.verify_laws_arena_inner(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch, z3, compiler, checked, 0, 0, 0, "", Core.Str.empty_strs(), 0, as_json, reuse, stage_engine, started, 0, 0, 0, profile);
     if vrc != 0 {
         let _j = if as_json { Io.println(Db.History.fmt_check_law_fail_json(db, branch)) } else { true };
         vrc
@@ -215,6 +216,7 @@ fn Db.Build.db_check_finish_ir(
                 if problem.starts_with("CheckInputsChanged") { 9 } else { 3 }
             } else {
                 let +seal = if headers == "" { "" } else { Db.Lowering.publish(db, branch, headers, keys, im, syms) };
+                let _publish = if profile { Db.Stats.proof_sample("-", "publish", 0, 0) } else { true };
                 let _issued = Db.Receipt.publish(slot, db, branch, ch, cr, checked, seal);
                 let _sn = Db.Inspect.save_verified_snap(db, branch, Core.Hash.content_hash(f"dirt-toolchain-v6\n${tools}"));
                 let _p = if as_json { Io.println(f"{\"ok\":true,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}") } else { Io.println("check: ok") };
@@ -387,7 +389,7 @@ fn Db.Build.rfind_ident_start(rem: u64, +src: String, idx: u64) -> u64 {
     }
 }
 
-fn Db.Build.run_check_body(+db: String, +branch: String, +manifest: String, +tools: String, as_json: bool, reuse: bool, +slot: String, +trusted: Map<String, u64>) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io, Arena } {
+fn Db.Build.run_check_body(+db: String, +branch: String, +manifest: String, +tools: String, as_json: bool, reuse: bool, +slot: String, +trusted: Map<String, u64>, profile: bool) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io, Arena } {
     let +src = Db.Store.db_load_branch_src(db, branch);
     let +ch = Core.Hash.content_hash(manifest);
     if src.starts_with("ERROR") {
@@ -402,11 +404,13 @@ fn Db.Build.run_check_body(+db: String, +branch: String, +manifest: String, +too
         let (headers, keys) = if eligible { Db.Lowering.index(input, ts, src.len()) } else { ("", Core.Str.empty_str_map()) };
         let +prior = Db.Lowering.read(db, branch, headers, keys, trusted);
         let +memo = if prior.len() == 0 { prior } else { prior.insert("$partial_lower", "1") };
+        let _lower = if profile { Db.Stats.proof_sample("-", "lower", 0, 0) } else { true };
         let +out = Emit.Build.lower_selected(input, ts, false, true, memo);
         let (im, syms) = (out.im, out.syms);
         let +cr = if im.err != "" {
             CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im.err }
         } else {
+            let _emit = if profile { Db.Stats.proof_sample("-", "emit", 0, 0) } else { true };
             Ir.EmitSmt.mod(im, syms)
         };
         if cr.err != "" {
@@ -422,7 +426,8 @@ fn Db.Build.run_check_body(+db: String, +branch: String, +manifest: String, +too
                 (5, Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new()), false)
             }
         } else {
-            let +rc = Db.Build.db_check_finish_ir(db, branch, ch, tools, as_json, cr, im, syms, true, false, reuse, slot, trusted, headers, keys);
+            let _stage = if profile { Db.Stats.proof_sample("-", "stage", 0, 0) } else { true };
+            let +rc = Db.Build.db_check_finish_ir(db, branch, ch, tools, as_json, cr, im, syms, true, false, reuse, slot, trusted, headers, keys, profile);
             let _drift = if rc == 9 {
                 let +current = Db.Identity.check_inputs(db, branch);
                 let +changed = for diff = ""; field in "source_blake3 closure_blake3 workspace_version compiler_sha256 compiler_build prover backend host toolchain sqlite_sha256 pq_sha256 declared resolved mode target config policy".split(" ") {
@@ -508,7 +513,7 @@ fn Db.Build.verify_laws_arena(
         let +z3_ver = Core.Hash.probe_z3_version();
         let +comp_h = if db_path != "" { Db.Identity.prover_key(db_path, branch) } else { "" };
         let +cached_v = Db.Build.load_cached_verdicts(db_path, branch, Core.Util.empty_u64_map());
-        Db.Build.verify_laws_arena_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, comp_h, cached_v, 0, 0, 0, "", Core.Str.empty_strs(), 0, false, true, "", 0, 0, 0, 0)
+        Db.Build.verify_laws_arena_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, comp_h, cached_v, 0, 0, 0, "", Core.Str.empty_strs(), 0, false, true, "", 0, 0, 0, 0, false)
     }
 }
 
@@ -536,6 +541,7 @@ fn Db.Build.verify_laws_arena_inner(
     missing: u64,
     changed: u64,
     invalid: u64,
+    profile: bool,
 ) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     if rem == 0 || idx >= law_names.len() {
         let _stage = if stage_engine.len() > 0 && quiet == false {
@@ -551,6 +557,7 @@ fn Db.Build.verify_laws_arena_inner(
     } else {
         let +lname = law_names.get_str(idx);
         let +smt = law_smts.get_str(idx);
+        let _start = if profile { Db.Stats.proof_sample(lname, "verify", smt.len(), 0) } else { true };
         let mk = Arena.mark();
         let +sh = Core.Hash.z3_verdict_key(smt, z3_ver, "500000", compiler_hash);
         let (verdict, reason) = if stage_engine != "" && trusted.contains("stage:".concat(Smt.Cert.subject(lname, smt))) {
@@ -559,15 +566,15 @@ fn Db.Build.verify_laws_arena_inner(
             (1.to_u64(), 0.to_u64())
         } else {
             let +goal = Core.Hash.z3_verdict_key(Smt.Cert.hint_key(smt), z3_ver, "500000", compiler_hash);
-            if stage_engine.len() > 0 {
-                Db.StageProof.verify(db_path, branch, lname, smt, sh, goal, stage_engine)
-            } else { (Db.Receipt.verify(db_path, branch, lname, smt, sh, goal, reuse, trusted), 0.to_u64()) }
+            Db.Verdict.verify(db_path,branch,lname,smt,sh,goal,stage_engine,reuse,trusted,profile)
         };
         let +nm = if reason == 1 { missing +| 1 } else { missing };
         let +ncg = if reason == 2 { changed +| 1 } else { changed };
         let +ni = if reason == 3 { invalid +| 1 } else { invalid };
         let is_cached = stage_engine.len() == 0 && (verdict == 1 || verdict == 4);
+        let _end = if profile { Db.Stats.proof_sample(lname, "verified", smt.len(), verdict) } else { true };
         let _ar = Arena.reset(mk);
+        let _after = if profile { Db.Stats.proof_sample(lname, if verdict == 0 { "counterexample" } else { "reset" }, smt.len(), verdict) } else { true };
         if verdict == 3 { let _e = Io.println(f"error: ProofWriteFailed (${lname})"); 3 } else if verdict != 0 {
             let +albl = law_labels.get_str(idx);
             let +ex = if albl.len() == 0 || albl == "proved(native)" || albl == "proved(z3)" || extra.contains(albl) {
@@ -578,24 +585,14 @@ fn Db.Build.verify_laws_arena_inner(
                 f"${extra}, ${albl}"
             };
             let +nc = if is_cached { cached.wrap_add(1) } else { cached };
-            Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, trusted, if verdict == 4 { hits +| 1 } else { hits }, passed.wrap_add(1), nc, ex, fail_lines, err_rc, quiet, reuse, stage_engine, started, nm, ncg, ni)
+            Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, trusted, if verdict == 4 { hits +| 1 } else { hits }, passed.wrap_add(1), nc, ex, fail_lines, err_rc, quiet, reuse, stage_engine, started, nm, ncg, ni, profile)
         } else {
-            let +native_ce = Smt.Eval.find_counterexample(smt);
-            let _u = if db_path != "" {
-                Core.Sql.run(db_path, Core.Sql.insert_or_replace("verdicts").set("branch", branch).set("law_name", lname).set("hash", sh).set_str_lit("status", "fail"))
-            } else {
-                "OK"
-            };
-            let +msg = if native_ce != "" {
-                f"error: LawFalsified (${lname}) | counterexample: ${native_ce}"
-            } else if smt.starts_with("Z3H:") {
-                f"error: ProofUnverified (${lname}) | hint: manual proof could not be discharged"
-            } else {
-                f"error: ProofRequired (${lname}) | hint: write a manual proof ${lname} block with the law parameters. Prove supporting lemmas first."
-            };
+            let +native_ce = if reason == 4 { Smt.Eval.string_witness(smt) } else { Smt.Eval.find_counterexample(smt) };
+            let _ce = if profile { Db.Stats.proof_sample(lname, "searched", smt.len(), verdict) } else { true };
+            let +msg = Db.Verdict.record_failure(db_path, branch, lname, z3_ver, compiler_hash, smt, native_ce, reason == 4);
             let +rc1 = if native_ce != "" { 6 } else if smt.starts_with("Z3H:") { 5 } else { 6 };
             let +nrc = if err_rc == 6 || rc1 == 6 { 6 } else { rc1 };
-            Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, trusted, hits, passed, cached, extra, fail_lines.push(msg), nrc, quiet, reuse, stage_engine, started, nm, ncg, ni)
+            Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, trusted, hits, passed, cached, extra, fail_lines.push(msg), nrc, quiet, reuse, stage_engine, started, nm, ncg, ni, profile)
         }
     }
 }
