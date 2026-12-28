@@ -106,3 +106,53 @@ fn main()->String {provide {RealFs}{if Fs.exists("unreachable-marker") {"yes"}el
     }
 }
 
+host_test Rt.Worker.selftest_missing_strings() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +bin = Env.get("DIRT_BRANCH_BIN");
+        let +probe = r#"import os,subprocess as sp,sys,tempfile
+with tempfile.TemporaryDirectory(prefix="apparent-dev-workernull-",dir="/tmp") as tmp:
+ os.chdir(tmp)
+ def cli(*args,src=None):
+  p=sp.run([sys.argv[1],*args],input=src,text=True,stdout=sp.PIPE,stderr=sp.STDOUT)
+  assert p.returncode==0,p.stdout
+ src='''fn none(s:String)->Vec<String> { if s=="x" {Vec::new().push("x")} else {Vec::new()} }
+fn bit(b:bool)->String { if b {"T"} else {"F"} }
+fn compare(a:String,b:String)->String { bit(a==b).concat(bit(b==a)).concat(bit(a!=b)) }
+fn equal(g:String,l:String)->String {
+ compare(g,"").concat(compare(l,"")).concat(compare(g,"a")).concat(compare(g,l)).concat(bit(g.is_empty())).concat(compare("a","b")).concat(compare("ab","a".concat("b")))
+}
+fn keys(g:String)->String {
+ let a=Map::new().insert(g,"v");
+ let b=Map::new().insert("","w");
+ a.get_str("").concat(b.get_str(g)).concat(bit(a.contains(""))).concat(bit(b.contains(g))).concat(bit(b.contains("a"))).concat(b.insert(g,"z").len().to_string())
+}
+fn report(s:String)->String {
+ let g=none(s).get_str(0);
+ let l=Map::new().insert("k","v").get_str(s.concat("nope"));
+ equal(g,l).concat(" ").concat(keys(g)).concat(" ").concat(Vec::new().push(g).push("a").filter(|x|x=="").len().to_string())
+}
+@export fn edge_fetch(input:String)->String { report(input) }
+@export fn edge_scheduled(input:String)->String { input }
+fn main()->u64 {
+ provide {RealIo} {
+  let _p=Io.println(report(""));
+  0
+ }
+}'''
+ cli('init')
+ cli('branch','create','consumer')
+ cli('-b','consumer','tee','--msg','missing',src=src)
+ cli('-b','consumer','build','native','--direct','--no-laws')
+ cli('-b','consumer','build','edge','--target','cf-worker')
+ native=sp.run(['./native'],text=True,stdout=sp.PIPE,check=True).stdout.strip()
+ edge=sp.run(['node','-e','''const fs=require("fs");
+ const ex=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync("edge/app.wasm")),{env:{call:()=>{throw Error()}}}).exports;
+ const q=ex.edge_fetch(ex.dirt_wasm_alloc(1n));
+ console.log(Buffer.from(ex.memory.buffer,Number(q),Number(ex.dirt_wasm_str_len(q))).toString());'''],text=True,stdout=sp.PIPE,check=True).stdout.strip()
+ assert native==edge=="TTFTTFFFTTTFTFFTTTF vwTTF1 1",(native,edge)
+"#;
+        let +out = Core.Proc.run_out("python3","-c",probe,bin,"","");
+        assert(out.starts_with("0\n"),out)
+    }
+}
+

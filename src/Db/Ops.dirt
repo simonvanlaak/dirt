@@ -537,15 +537,13 @@ fn Db.Ops.promote_finish(+db_arg: String, from_db: bool, +src: String, +s2: Stri
     } else {
         let +mh_v = if from_db { Db.CovCompact.compiler_closure_manifest(db_arg) } else { "" };
         let +exec_id = if from_db { Db.Runner.executable_manifest(db_arg, "main") } else { "" };
-        let +old_ph = if from_db { Core.Sql.run_ro(db_arg, Core.Sql.from("meta").select("value").where_eq("key", "seed_prover").limit(1)) } else { "" };
-        let +new_ph = if from_db { Db.Identity.prover_hash(db_arg, "main") } else { "" };
-        let +skip_sc = reused && old_ph != "" && old_ph == new_ph;
+        let (engine, search) = if from_db { Db.Identity.engines(db_arg, "main") } else { ("", "") };
         let +cmp_r = Core.Proc.run_out("cmp", "-s", s2, s3, "", "");
         let _mkb = Core.Proc.run_out("mkdir", "-p", Core.Util.resolve_rel_to_db(db_arg, "bin"), "", "", "");
         if cmp_r.starts_with("0\n") == false {
             let _e = Io.println("error: FixpointDiverged");
             4
-        } else if from_db && skip_sc == false && Db.Mut.selfcheck_candidate_bin(s3, db_arg, "main") != 0 {
+        } else if from_db && Db.Mut.selfcheck_candidate_bin(s3, db_arg, "main") != 0 {
             5
         } else if from_db && (Db.Pkg.db_version_get(db_arg) != ver || Db.Identity.source(db_arg, "main") != Core.Hash.content_hash(src) || Core.Fs.read_or(src_path, "") != Db.Identity.stamp(src, ver)) {
             let _e = Io.println("error: BuildInputsChanged");
@@ -557,7 +555,7 @@ fn Db.Ops.promote_finish(+db_arg: String, from_db: bool, +src: String, +s2: Stri
             let +mv_r = if cp_r.starts_with("0\n") { Core.Proc.run_out("mv", "-f", f"${dest}.tmp", dest, "", "") } else { "1\n" };
             if mv_r.starts_with("0\n") {
                 // WHY: Publish the seed identities only after the verified executable was installed.
-                let +saved = if from_db { Core.Sql.run(db_arg, Core.Sql.tx().push(Core.Sql.insert_or_replace("meta").set("key", "seed_hash").set("value", sh_v)).push(Core.Sql.insert_or_replace("meta").set("key", "seed_manifest").set("value", f"${sh_v}:${mh_v}")).push(Core.Sql.insert_or_replace("meta").set("key", "seed_executable").set("value", f"${sh_v}:${exec_id}")).push(Core.Sql.insert_or_replace("meta").set("key", "seed_prover").set("value", new_ph))) } else { "OK" };
+                let +saved = if from_db { Core.Sql.run(db_arg, Core.Sql.tx().push(Core.Sql.insert_or_replace("meta").set("key", "seed_hash").set("value", sh_v)).push(Core.Sql.insert_or_replace("meta").set("key", "seed_manifest").set("value", f"${sh_v}:${mh_v}")).push(Core.Sql.insert_or_replace("meta").set("key", "seed_executable").set("value", f"${sh_v}:${exec_id}")).push(Core.Sql.insert_or_replace("meta").set("key", "seed_engine").set("value", engine)).push(Core.Sql.insert_or_replace("meta").set("key", "seed_search").set("value", search))) } else { "OK" };
                 let +tag = if reused { " (reused merge stage-2)" } else { "" };
                 let +base = if from_db { "SEED PROMOTED FROM DB AND VERIFIED BIT-IDENTICAL" } else { "SEED PROMOTED AND VERIFIED BIT-IDENTICAL" };
                 let +skill_p = if from_db { Core.Util.resolve_rel_to_db(db_arg, ".agents/skills/dirt/SKILL.md") } else { "" };

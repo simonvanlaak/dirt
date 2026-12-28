@@ -75,6 +75,26 @@ fn Db.Receipt.slot(+db: String, +br: String, +tools: String) -> String {
     Core.Hash.content_hash(f"dirt-receipts-v1\n${Core.Hash.content_hash(db)}\n${Core.Hash.content_hash(br)}\n${tools}")
 }
 
+fn Db.Receipt.unreplayed(+db: String, +branch: String, +cr: CompileRes) -> CompileRes needs { Sqlite, Arena } {
+    // WHY: Stored steps are hints. This compiler checks them against the scripts it lowered itself.
+    let +rows = Db.Receipt.certificates(db, "main").concat("\n").concat(Db.Receipt.certificates(db, branch)).split("\n");
+    let +steps = for m = Core.Str.empty_str_map(); row in rows {
+        let +p = row.split("|");
+        if p.len() == 3 { m.insert(p.get_str(0), p.get_str(2)) } else { m }
+    };
+    let +none = Core.Str.empty_strs();
+    let (names, smts, labels) = for (ns, ss, ls) = (none, none, none); i in 0..cr.law_names.len() {
+        let +n = cr.law_names.get_str(i);
+        let +s = cr.law_smts.get_str(i);
+        let +code = steps.get_str(n);
+        let mk = Arena.mark();
+        let valid = code != "" && Smt.Derive.manual_valid(s) && Smt.Replay.check(s, code);
+        let _drop = Arena.reset(mk);
+        if valid { (ns, ss, ls) } else { (ns.push(n), ss.push(s), ls.push(cr.law_labels.get_str(i))) }
+    };
+    CompileRes { c_code: "", wasm_code: "", law_names: names, law_smts: smts, law_labels: labels, err: "" }
+}
+
 fn Db.Receipt.verify(+db: String, +br: String, +name: String, +script: String, +key: String, +goal: String, reuse: bool, +trusted: Map<String, u64>) -> u64 needs { Sqlite } {
     if reuse == false || trusted.len() == 0 { Smt.Cert.verify(db, br, name, script, key, goal, reuse) } else {
         let +current = Smt.Cert.lookup(db, br, name, script);

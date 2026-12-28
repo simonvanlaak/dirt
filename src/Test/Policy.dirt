@@ -1,4 +1,11 @@
 fn Test.Policy.tcb_check_branch(+db: String, +br: String, +nm: String, +src: String, expect_shift: bool, +expect_sub: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, IoCap, Arena } {
+    let _s = if Db.Policy.is_self_hosting(db) {
+        // WHY: The merge gate builds and runs the candidate, so the fixture needs a compiler that copies itself.
+        let +stub = "fn main() -> u64 { provide { RealProcess, RealArgs, RealIo } { if Args.arg(1).starts_with(\"check\") { let _p = Io.println(\"selfcheck: laws=2 replayed=0 derived=2\\nselfcheck: ok\"); 0 } else { match Process.run_bin_out(\"cp\", Args.arg(0), Args.arg(2), \"\", \"\", \"\") { Ok(_s) => 0, Err(_e) => 1 } } } }";
+        let _m = Db.Store.db_tee_src_core(db, "stub", "main", stub, "stub compiler");
+        let _d = Core.Sql.run(db, Core.Sql.delete_from("defs").where_eq("branch", "main").where_eq("name", "main"));
+        Core.Sql.run(db, Core.Sql.update("defs").set("branch", "main").where_eq("branch", "stub"))
+    } else { "" };
     let _b = Db.Vcs.db_branch_create(db, br);
     let _t = Db.Store.db_tee_src_core(db, br, nm, src, "tcb test edit");
     let +sh = Db.Mirror.branch_has_contract_shift(db, br);

@@ -1,0 +1,30 @@
+host_test Test.Selfproof.selftest_candidate_proves_laws() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-selfproof-XXXXXX", "", "", ""));
+        let +db = dir.concat("/t.db");
+        let +bin = dir.concat("/candidate");
+        let _i = Db.Store.db_init(db);
+        let _t = Db.Store.db_tee_src_core(db, "b", "Emit.Build.compile_dirt_source", "fn Emit.Build.compile_dirt_source(x: u32) -> u64 { x.to_u64().wrap_add(1) }", "f");
+        let _l = Db.Store.db_tee_src_core(db, "b", "Sc.law", "law Sc.law(x: u32) -> { Emit.Build.compile_dirt_source(x) == x.to_u64().wrap_add(1) }", "law");
+        let _p = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("b", "b", "_m0_b", Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+        let +good = Db.Mut.check_full_uncached(db, "main", true);
+        let _b = Db.Vcs.db_branch_create(db, "f");
+        let _f = Db.Store.db_tee_src_core(db, "f", "Sc.law", "law Sc.law(x: u32) -> { Emit.Build.compile_dirt_source(x) == x.to_u64() }", "false");
+        let _forged = Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", "f").set("law_name", "Sc.law").set("hash", "forged").set_str_lit("status", "pass"));
+        let +types = Db.Mut.check_full_uncached(db, "f", false);
+        let +bad = Db.Mut.check_full_uncached(db, "f", true);
+        let +verdict = for out = ""; body in "echo selfcheck: ok|echo selfcheck: laws=0 replayed=0 derived=0; echo selfcheck: ok|echo selfcheck: laws=1 replayed=0 derived=1; echo selfcheck: ok; exit 6|exit 137|echo selfcheck: laws=1 replayed=0 derived=1; echo selfcheck: ok".split("|") {
+            let _w = Core.Fs.write_ok(bin, f"#!/bin/sh\n${body}\n");
+            let _x = Core.Proc.run_out("chmod", "+x", bin, "", "", "");
+            f"${out} ${Db.Mut.selfcheck_candidate_bin(bin, db, "main")}"
+        };
+        let +junk = dir.concat("/junk.db");
+        let _g = Core.Fs.write_ok(junk, "this file is not a database\n");
+        let +unread = Db.Mut.stage2_selfcheck(junk, "main") == 3 && Db.Mut.selfcheck_candidate_bin(bin, junk, "main") == 3;
+        let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        assert(good == 0 && types == 0 && bad == 6, f"candidate derives laws and ignores stored passes: good=${good} types=${types} bad=${bad}")
+            .wrap_add(assert_eq(verdict, " 5 5 5 137 0", "gate needs exit 0 and every law verified"))
+            .wrap_add(assert(unread, "an unreadable source blocks the merge"))
+    }
+}
+

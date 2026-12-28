@@ -51,7 +51,7 @@ fn Db.Mut.check_fn_scoped(+db: String, +st: String, +fname: String, +prover: Str
     }
 }
 
-fn Db.Mut.check_full_uncached(+db: String, +branch: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+fn Db.Mut.check_full_uncached(+db: String, +branch: String, prove: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let +src = Db.Store.db_load_branch_src(db, branch);
     if src.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
@@ -64,8 +64,16 @@ fn Db.Mut.check_full_uncached(+db: String, +branch: String) -> u64 needs { Fs, P
             let _pr = Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "error: ", true);
             5
         } else {
-            let _p = Io.println("selfcheck: ok");
-            0
+            let (_engine, search) = if prove && selfhost { Db.Identity.engines(db, branch) } else { ("", "") };
+            let +todo = if search != "" && Db.Schema.get_meta(db, "seed_search") == search { Db.Receipt.unreplayed(db, branch, cr) } else { cr };
+            let +total = cr.law_names.len();
+            let +fresh = todo.law_names.len();
+            let +rc = if prove { Db.Build.verify_laws_arena(fresh.wrap_add(1), 0, todo.law_names, todo.law_smts, todo.law_labels, "", branch) } else { 0 };
+            let _p = if rc != 0 { true } else {
+                let _n = if prove { Io.println(f"selfcheck: laws=${total} replayed=${total -| fresh} derived=${fresh}") } else { true };
+                Io.println("selfcheck: ok")
+            };
+            rc
         }
     }
 }
@@ -406,36 +414,48 @@ fn Db.Mut.run_one_mutant(+pre: String, +mut_fn: String, +post: String, +exe: Str
 }
 
 fn Db.Mut.selfcheck_candidate_bin(+bin_path: String, +db: String, +branch: String) -> u64 needs { Process, Sqlite, Io } {
-    if db == "" || Db.Policy.is_self_hosting(db) == false {
+    let +src = if db == "" { "" } else { Db.Store.db_load_branch_src(db, branch) };
+    if src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed (self-check could not read the merged source)");
+        3
+    } else if db == "" || (Db.Policy.is_self_hosting(db) == false && src.contains("fn Emit.Build.compile_dirt_source(") == false) {
         0
     } else {
-        let +r0 = Core.Proc.run_out("env", "DIRT_HOST_TESTS=", bin_path, "check", f"--full:${db}", branch);
-        let +r = if r0.starts_with("0\n") { r0 } else if r0.contains("selfcheck: ok") { Core.Proc.run_out("env", "DIRT_HOST_TESTS=", bin_path, "check-only", f"--full:${db}", branch) } else { r0 };
-        if r.starts_with("0\n") {
+        let +digest = Core.Hash.probe_file_hash(bin_path);
+        let +source = Core.Hash.content_hash(src);
+        let +subject = f"${digest}:${source}";
+        if digest.len() == 64 && Db.Schema.get_meta(db, "selfchecked") == subject {
             0
         } else {
-            let +oom = r.starts_with("137\n");
-            let _e = Io.println(if oom { r.slice(4, r.len()) } else { f"error: SelfCheckFailed (candidate compiler failed full self-check on ${branch}; refusing to promote) => ${r}" });
-            if oom { 137 } else { 5 }
+            let +prove = Db.Identity.engine_installed(db, branch) == false;
+            let +laws = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", branch).where_eq("kind", "law"));
+            let +r = Core.Proc.run_out("env", "DIRT_HOST_TESTS=", bin_path, if prove { "check" } else { "check-only" }, f"--full:${db}", branch);
+            let +proved = prove == false || r.contains(f"selfcheck: laws=${laws} replayed=");
+            if r.starts_with("0\n") && r.contains("selfcheck: ok") && proved {
+                let _done = Io.println(if prove { f"selfcheck: candidate compiler proved ${laws}/${laws} laws" } else { "selfcheck: prover unchanged" });
+                let _save = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "selfchecked").set("value", subject));
+                0
+            } else {
+                let +oom = r.starts_with("137\n");
+                let _e = Io.println(if oom { r.slice(4, r.len()) } else { f"error: SelfCheckFailed (candidate compiler must verify all ${laws} laws of ${branch}; refusing to promote) => ${r}" });
+                if oom { 137 } else { 5 }
+            }
         }
     }
 }
 
 fn Db.Mut.stage2_selfcheck(+db: String, +st: String) -> u64 needs { Fs, Process, Sqlite, Io } {
-    if Db.Policy.is_self_hosting(db) == false {
+    let +src = Db.Identity.compiler_source(db, st);
+    if src == "" || src.starts_with("ERROR") {
+        let _e = Io.println("error: DbReadFailed (stage-2 self-check could not read the merged source)");
+        3
+    } else if Db.Policy.is_self_hosting(db) == false && src.contains("fn Emit.Build.compile_dirt_source(") == false {
         0
     } else {
-        let +src = Db.Identity.compiler_source(db, st);
-        if src == "" || src.starts_with("ERROR") {
-            0
-        } else {
-            let +s2 = f"/tmp/dirt_sh2_${Db.Runner.compiler_input(src)}";
-            if Db.Identity.cached(s2) {
-                Db.Mut.selfcheck_candidate_bin(s2, db, st)
-            } else {
-                0
-            }
-        }
+        let +h = Db.Runner.compiler_input(src);
+        let +s2 = f"/tmp/dirt_sh2_${h}";
+        let +rc = if Db.Identity.cached(s2) { 0 } else { Db.Stages.build_selfhost(src, h, s2) };
+        if rc != 0 { rc } else { Db.Mut.selfcheck_candidate_bin(s2, db, st) }
     }
 }
 

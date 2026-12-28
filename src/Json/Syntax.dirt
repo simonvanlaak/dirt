@@ -1,0 +1,122 @@
+fn Json.Syntax.after(c:u64,top:u64) -> u64 {
+    if Json.Syntax.space(c) { 6 }
+    else if top == 0 { 0 }
+    else if c == 44 { if top == 1 { 1 } else { 4 } }
+    else if (top == 1 && c == 93) || (top == 2 && c == 125) { 66 }
+    else { 0 }
+}
+
+fn Json.Syntax.context(stack:u64) -> u64 {
+    if stack == 1 { 0 } else { stack.wrap_rem(2) +% 1 }
+}
+
+fn Json.Syntax.document(rem:u64,j:String,i:u64,q:u64,stack:u64) -> u64 {
+    // WHY: One sentinel and one bit per container bound nesting to 63. Zero is array, one is object.
+    if rem == 0 { if stack == 1 { Json.Syntax.final_state(q) } else { 0 } }
+    else {
+        let +a = Json.Syntax.step(q,j.byte_at(i),Json.Syntax.context(stack));
+        if Json.Syntax.reject(stack,a) { 0 }
+        else { Json.Syntax.document(rem -| 1,j,i +% 1,Json.Syntax.next_state(a),Json.Syntax.move(stack,a)) }
+    }
+}
+
+fn Json.Syntax.final_state(q:u64) -> u64 {
+    if q == 6 || q == 11 || q == 12 || q == 14 || q == 17 { 1 } else { 0 }
+}
+
+fn Json.Syntax.hex(c:u64) -> u64 {
+    if c >= 48 && c <= 57 { c -| 48 }
+    else if c >= 65 && c <= 70 { c -| 55 }
+    else if c >= 97 && c <= 102 { c -| 87 }
+    else { 65536 }
+}
+
+fn Json.Syntax.literal(q:u64,c:u64) -> u64 {
+    if (q == 20 && c == 114) || (q == 21 && c == 117) || (q == 23 && c == 97)
+        || (q == 24 && c == 108) || (q == 25 && c == 115) || (q == 27 && c == 117)
+        || (q == 28 && c == 108) { q +% 1 }
+    else if ((q == 22 || q == 26) && c == 101) || (q == 29 && c == 108) { 6 }
+    else { 0 }
+}
+
+fn Json.Syntax.move(stack:u64,a:u64) -> u64 {
+    if a == 66 { stack.wrap_div(2) } else if a >= 64 { stack.wrap_mul(2).wrap_add(a.wrap_rem(2)) } else { stack }
+}
+
+fn Json.Syntax.next_state(a:u64) -> u64 {
+    if a == 66 { 6 } else if a >= 64 { a -| 62 } else { a }
+}
+
+fn Json.Syntax.number(q:u64,c:u64,top:u64) -> u64 {
+    // WHY: States 10..17 follow minus, zero, integer, dot, fraction, exponent marker, sign, exponent digits.
+    let +digit = c >= 48 && c <= 57;
+    if q == 10 { if c == 48 { 11 } else if digit { 12 } else { 0 } }
+    else if q == 13 { if digit { 14 } else { 0 } }
+    else if q == 15 && (c == 43 || c == 45) { 16 }
+    else if q == 15 || q == 16 { if digit { 17 } else { 0 } }
+    else if digit && q != 11 { q }
+    else if c == 46 && q <= 12 { 13 }
+    else if (c == 101 || c == 69) && q <= 14 { 15 }
+    else { Json.Syntax.after(c,top) }
+}
+
+fn Json.Syntax.quoted(q:u64,c:u64,base:u64) -> u64 {
+    // WHY: A key returns to colon and a value returns to separator. Both share the same escape and UTF-8 grammar.
+    let +s = q -| base;
+    if s == 0 {
+        if c < 32 { 0 } else if c == 34 { if base == 32 { 6 } else { 5 } }
+        else if c == 92 { base +% 1 } else if c < 128 { base }
+        else { Json.Syntax.utf_start(c,base) }
+    } else if s == 1 {
+        if c == 117 { base +% 2 }
+        else if c == 34 || c == 47 || c == 92 || c == 98 || c == 102 || c == 110 || c == 114 || c == 116 { base }
+        else { 0 }
+    } else if s <= 5 {
+        // WHY: RFC 8259 section 8.2 permits unpaired escaped code units syntactically. Scalar decoding remains fallible.
+        if Json.Syntax.hex(c) > 15 { 0 } else if s == 5 { base } else { q +% 1 }
+    } else if c < 128 || c > 191 || (s == 9 && c < 160) || (s == 10 && c > 159)
+        || (s == 11 && c < 144) || (s == 12 && c > 143) { 0 }
+    else if s == 6 { base }
+    else if s == 7 || s == 9 || s == 10 { base +% 6 }
+    else { base +% 7 }
+}
+
+fn Json.Syntax.reject(stack:u64,a:u64) -> bool {
+    a == 0 || (a >= 64 && a < 66 && stack >= 9223372036854775808)
+}
+
+fn Json.Syntax.space(c:u64) -> bool {
+    c == 32 || c == 9 || c == 10 || c == 13
+}
+
+fn Json.Syntax.start(c:u64) -> u64 {
+    if c == 91 { 64 } else if c == 123 { 65 } else if c == 34 { 32 }
+    else if c == 116 { 20 } else if c == 102 { 23 } else if c == 110 { 27 }
+    else if c == 45 { 10 } else if c == 48 { 11 } else if c >= 49 && c <= 57 { 12 }
+    else { 0 }
+}
+
+fn Json.Syntax.step(q:u64,c:u64,top:u64) -> u64 {
+    // WHY: 1 value, 2 first array entry, 3 first member, 4 mandatory key, 5 colon, 6 separator or EOF.
+    if q >= 32 { Json.Syntax.quoted(q,c,if q >= 48 { 48 } else { 32 }) }
+    else if q >= 20 { Json.Syntax.literal(q,c) }
+    else if q >= 10 { Json.Syntax.number(q,c,top) }
+    else if Json.Syntax.space(c) { q }
+    else if q == 6 { Json.Syntax.after(c,top) }
+    else if q == 5 { if c == 58 { 1 } else { 0 } }
+    else if (q == 2 && c == 93) || (q == 3 && c == 125) { 66 }
+    else if q == 3 || q == 4 { if c == 34 { 48 } else { 0 } }
+    else { Json.Syntax.start(c) }
+}
+
+fn Json.Syntax.utf_start(c:u64,base:u64) -> u64 {
+    if c < 194 || c > 244 { 0 }
+    else if c < 224 { base +% 6 }
+    else if c == 224 { base +% 9 }
+    else if c == 237 { base +% 10 }
+    else if c < 240 { base +% 7 }
+    else if c == 240 { base +% 11 }
+    else if c == 244 { base +% 12 }
+    else { base +% 8 }
+}
+

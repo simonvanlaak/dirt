@@ -124,6 +124,33 @@ fn Db.Identity.drift(+pinned: String, +current: String) -> String {
     }
 }
 
+fn Db.Identity.engine_hash(+db: String, +branch: String, +entries: String) -> String needs { Sqlite } {
+    // WHY: Everything the entry points run, read from the dependency graph. Empty means unknown.
+    let +roots = entries.split(" ");
+    let +br = Core.Query.sql_quote(branch);
+    let +r1 = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_or(Core.Sql.pred().where_in("name", roots).where_in("kind", Core.Str.empty_strs().push("extern").push("impl")));
+    let +r2 = Core.Sql.from("def_attrs").select("def_name").where_eq("branch", branch).where_eq("attr", "runtime");
+    let +calls = Core.Query.with_join(Core.Sql.from_as("comp", "c").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", f"d.branch = ${br} AND d.def_name = c.name");
+    let +site = Core.Query.with_join(Core.Sql.from_as("comp", "c").select("a.def_name"), "CROSS JOIN", "defs", "s", f"s.branch = ${br} AND s.name = c.name");
+    let +handlers = Core.Query.with_join(site, "JOIN", "def_attrs", "a", f"a.branch = ${br} AND a.attr = 'register' AND instr(s.src, 'dispatch ' || a.arg || '(') > 0");
+    let +defs = Core.Sql.from("defs").select("name, kind, hash").where_eq("branch", branch).where_in_sub("name", Core.Sql.from("comp").select("name")).order_by("name", "");
+    let +raw = Core.Sql.run_ro(db, Core.Sql.from_sub(defs).with_cte("comp", "name", r1.union(r2).union(calls).union(handlers)).select("COALESCE(GROUP_CONCAT(name || ':' || kind || ':' || hash, ','), '')"));
+    let +found = for ok = raw.starts_with("ERROR") == false; r in roots { ok && raw.contains(r.concat(":fn:")) };
+    if found { Core.Hash.content_hash(f"engine-v1 ${entries}\n${raw}") } else { "" }
+}
+
+fn Db.Identity.engine_installed(+db: String, +branch: String) -> bool needs { Sqlite } {
+    // WHY: The running compiler checked the laws. Its verdict covers the branch only if both share one engine.
+    let +seed = Db.Schema.get_meta(db, "seed_hash");
+    let (engine, _search) = Db.Identity.engines(db, branch);
+    seed.len() == 64 && engine != "" && Core.Identity.build().ends_with("|".concat(seed)) && Db.Schema.get_meta(db, "seed_engine") == engine
+}
+
+fn Db.Identity.engines(+db: String, +branch: String) -> (String, String) needs { Sqlite } {
+    // WHY: The first covers lowering, proving and code generation. The second covers proof search and checking alone.
+    (Db.Identity.engine_hash(db, branch, "Db.Mut.check_full_uncached Db.Build.compile_file_opts"), Db.Identity.engine_hash(db, branch, "Db.Build.verify_laws_arena"))
+}
+
 fn Db.Identity.fingerprint(+db: String) -> String needs { Process, Sqlite } {
     Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version())
 }
