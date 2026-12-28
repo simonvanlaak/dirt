@@ -44,6 +44,30 @@ fn Ir.LowPost.hof(
     }
 }
 
+fn Ir.LowPost.member(
+    fuel: u64,
+    +ts: TokStream,
+    pos: u64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: u64,
+    lhs_id: u64,
+    +lhs_ty: String,
+) -> IrLowRes {
+    let +p_name = pos.wrap_add(1);
+    let +mname = ts.texts.get_str(p_name);
+    let +p_after_m = p_name.wrap_add(1);
+    let +fty = Ir.Generic.field_type(syms.struct_fields, lhs_ty, mname);
+    if fty == "" {
+        Ir.Arena.low_err(ar, ds, p_after_m, counter, Ir.Payload.no_field(syms.struct_fields, ts, p_name, lhs_ty))
+    } else {
+        let (ar1, nid) = Ir.Arena.push(ar, 42, fty, mname, lhs_ty, "", lhs_id, 0, 0, 0);
+        Ir.LowPost.postfix(fuel.sat_sub(1), ts, p_after_m, syms, vtypes, ar1, ds, counter, nid, fty)
+    }
+}
+
 fn Ir.LowPost.method_call(
     fuel: u64,
     +ts: TokStream,
@@ -419,9 +443,7 @@ fn Ir.LowPost.postfix(
                 Ir.LowPost.postfix(fuel.sat_sub(1), ts, p_after_m, syms, vtypes, ar1, ds, counter, nid, fty)
             }
         } else {
-            let +fty = Ir.Generic.field_type(syms.struct_fields, lhs_ty, mname);
-            let (ar1, nid) = Ir.Arena.push(ar, 42, fty, mname, lhs_ty, "", lhs_id, 0, 0, 0);
-            Ir.LowPost.postfix(fuel.sat_sub(1), ts, p_after_m, syms, vtypes, ar1, ds, counter, nid, fty)
+            Ir.LowPost.member(fuel, ts, pos, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty)
         }
     } else if ts.kinds.get_u64(pos) == 28 {
         Ir.LowPost.postfix_try(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty)
@@ -474,5 +496,39 @@ fn Ir.LowPost.postfix_try(
             }
         }
     }
+}
+
+law Ir.LowPost.member_known(+next: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1).push(14).push(1).push(0), Vec::new().push("p").push(".").push("q").push(next));
+    let +syms = Ir.Payload.sample(Map::new().insert("Pt.q", "u64"));
+    let +r = Ir.LowPost.member(2, ts, 1, syms, Map::new(), Ir.Arena.new(), Ir.Arena.decls_new(), 5, 0, "Pt");
+    let +short = Ir.LowPost.member(1, ts, 1, syms, Map::new(), Ir.Arena.new(), Ir.Arena.decls_new(), 5, 0, "Pt");
+    r.pos == 3 && r.err == "" && r.ty == "u64" && short.err == "FuelExhausted"
+}
+
+law Ir.LowPost.member_unknown(+next: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1).push(14).push(1).push(0), Vec::new().push("q").push(".").push("z").push(next));
+    let +syms = Ir.Payload.sample(Map::new().insert("Pt.q", "u64"));
+    let +r = Ir.LowPost.member(1, ts, 1, syms, Map::new(), Ir.Arena.new(), Ir.Arena.decls_new(), 5, 0, "Pt");
+    r.pos == 3
+}
+
+law Ir.LowPost.postfix_field(+next: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1).push(14).push(1).push(0), Vec::new().push("q").push(".").push("z").push(next));
+    let +syms = Ir.Payload.sample(Map::new().insert("Pt.q", "u64").insert("$method_fn:Pt.z", "f"));
+    let +r = Ir.LowPost.postfix(1, ts, 1, syms, Map::new(), Ir.Arena.new(), Ir.Arena.decls_new(), 5, 0, "Pt");
+    r.pos == 3
+}
+
+law Ir.LowPost.postfix_vec_calls(+after: String) -> {
+    let +kinds = Vec::new().push(1).push(14).push(1).push(4);
+    let +map = Check.TypeNames.sample(kinds, Vec::new().push("q").push(".").push("map").push("(").push(after));
+    let +filter = Check.TypeNames.sample(kinds, Vec::new().push("q").push(".").push("filter").push("(").push(after));
+    let +fold = Check.TypeNames.sample(kinds, Vec::new().push("q").push(".").push("fold").push("(").push(after));
+    let +syms = Ir.Payload.sample(Map::new());
+    Ir.LowPost.postfix(1, map, 1, syms, Map::new(), Ir.Arena.new(), Ir.Arena.decls_new(), 5, 0, "Vec").pos == 3
+        && Ir.LowPost.postfix(1, filter, 1, syms, Map::new(), Ir.Arena.new(), Ir.Arena.decls_new(), 5, 0, "Vec").pos == 3
+        && Ir.LowPost.postfix(1, fold, 1, syms, Map::new(), Ir.Arena.new(), Ir.Arena.decls_new(), 5, 0, "Vec").pos == 3
+        && Ir.LowPost.postfix(1, map, 1, syms, Map::new(), Ir.Arena.new(), Ir.Arena.decls_new(), 5, 0, "Pt").pos == 1
 }
 

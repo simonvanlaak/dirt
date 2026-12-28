@@ -1,32 +1,212 @@
-fn Ir.Payload.lower(+syms:SymTables,+ts:TokStream,pos:u64,+txt:String,+vname:String,fr:IrLowRes) -> IrLowRes {
-    let +issue = if fr.err.is_empty() && syms.struct_fields.contains("$enum_variants:".concat(txt)) { Ir.Payload.validate(syms,txt,vname,fr) } else { "" };
-    if fr.err != "" { fr } else if issue != "" {
-        Ir.Arena.low_err(fr.arena,fr.decls,pos,fr.counter,Core.Fmt.fmt_diag("TypeMismatch",ts,pos,issue,""))
-    } else {
-        let (ar1, nid) = Ir.Arena.push(fr.arena, 43, txt, txt, txt, vname, fr.node, 0, 0, 1);
-        Ir.Arena.low_ok(ar1, fr.decls, nid, fr.pos, txt, fr.counter)
+fn Ir.Payload.add(+acc: String, +name: String) -> String {
+    if acc == "" { name } else { f"${acc}, ${name}" }
+}
+
+fn Ir.Payload.build(+txt: String, +vname: String, +cr: IrLowRes) -> IrLowRes {
+    if cr.err == "" {
+        let (ar1, nid) = Ir.Arena.push(cr.arena, 43, txt, txt, txt, vname, cr.node, 0, 0, 1);
+        Ir.Arena.low_ok(ar1, cr.decls, nid, cr.pos, txt, cr.counter)
+    } else { cr }
+}
+
+fn Ir.Payload.check(+syms: SymTables, +ts: TokStream, pos: u64, +owner: String, +ty: String, +fr: IrLowRes) -> IrLowRes {
+    if fr.err == "" { Ir.Payload.reject(Ir.Payload.verdict(syms, ts, pos, owner, ty, fr), pos, fr) } else { fr }
+}
+
+fn Ir.Payload.field_err(+ts: TokStream, pos: u64, +owner: String, +names: String, +seen: String, +key: String, +actual: String, +expected: String) -> String {
+    if !Ir.Payload.has(names, key) { Core.Fmt.fmt_diag("UnknownField", ts, pos, f"unknown field '${key}' in ${owner} (${Ir.Payload.valid(owner, names)})", "remove it or fix the spelling") }
+    else if Ir.Payload.has(seen, key) { Core.Fmt.fmt_diag("DuplicateField", ts, pos, f"field '${key}' is set twice in ${owner}", "keep one value") }
+    else if expected == "" || Check.Types.types_compat(actual, expected) { "" }
+    else { Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"${owner}.${key} expects ${expected}, got ${actual}", "") }
+}
+
+fn Ir.Payload.has(+names: String, +name: String) -> bool {
+    f", ${names},".contains(f", ${name},")
+}
+
+fn Ir.Payload.is_record(+syms: SymTables, +name: String) -> bool {
+    let +sf = syms.struct_fields;
+    sf.contains("$fields:".concat(name)) || sf.contains("$has_eq:".concat(name)) || sf.contains("$err_root:".concat(name))
+}
+
+fn Ir.Payload.lost(+names: String, +seen: String) -> String {
+    let +parts = names.split(", ");
+    if names == "" { "" } else { Ir.Payload.missing(parts.len(), parts, 0, seen, "") }
+}
+
+fn Ir.Payload.lower(+syms: SymTables, +ts: TokStream, pos: u64, +txt: String, +vname: String, fr: IrLowRes) -> IrLowRes {
+    let +owner = f"${txt}::${vname}";
+    Ir.Payload.build(txt, vname, Ir.Payload.check(syms, ts, pos, owner, owner, fr))
+}
+
+fn Ir.Payload.missing(rem: u64, +names: Vec<String>, idx: u64, +seen: String, +acc: String) -> String {
+    if rem == 0 { acc } else {
+        let +name = names.get_str(idx);
+        Ir.Payload.missing(rem -| 1, names, idx +% 1, seen, if Ir.Payload.has(seen, name) { acc } else { Ir.Payload.add(acc, name) })
     }
 }
 
-fn Ir.Payload.validate(+syms:SymTables,+name:String,+variant:String,+fr:IrLowRes) -> String {
-    let +owner = name.concat("::").concat(variant);
-    let +fields = syms.struct_fields.get_str("$fields:".concat(owner));
-    let (_tail,seen,err) = for (p,keys,bad) = (fr.node,Core.Util.empty_u64_map(),""); i in 0..fr.arena.list_val.len() {
-        if p == 0 || !bad.is_empty() { break (p,keys,bad) } else {
-            let +n = fr.arena.list_val.get_u64(p);
-            let +key = fr.arena.s1.get_str(n);
-            let +actual = fr.arena.ty.get_str(n);
-            let +expected = syms.struct_fields.get_str(owner.concat(".").concat(key));
-            let +detail = if expected.is_empty() || keys.contains(key) { f"unknown or duplicate field ${owner}.${key}" }
-                else if !Check.Types.types_compat(actual,expected) { f"${owner}.${key} expects ${expected}, got ${actual}" }
-                else { "" };
-            (fr.arena.list_nxt.get_u64(p),keys.insert(key,1),detail)
-        }
-    };
-    if !err.is_empty() { err } else {
-        for msg = ""; field in fields.split(",") {
-            if field.is_empty() || seen.contains(field.split(":").get_str(0)) { msg } else { break "missing field in ".concat(owner).concat(": ").concat(field) }
-        }
+fn Ir.Payload.missing_err(+ts: TokStream, pos: u64, +owner: String, +names: String, +seen: String) -> String {
+    let +lost = Ir.Payload.lost(names, seen);
+    if lost == "" { "" } else { Core.Fmt.fmt_diag("MissingField", ts, pos, f"missing field in ${owner}: ${lost} (${Ir.Payload.valid(owner, names)})", "set every field. Dirt has no default field values") }
+}
+
+fn Ir.Payload.names(+fields: String) -> String {
+    let +parts = fields.split(",");
+    Ir.Payload.names_from(parts.len(), parts, 0, "")
+}
+
+fn Ir.Payload.names_from(rem: u64, +parts: Vec<String>, idx: u64, +acc: String) -> String {
+    if rem == 0 { acc } else {
+        let +part = parts.get_str(idx);
+        // WHY: A type such as Map<String,u64> also splits at its comma. Only real fields keep a colon.
+        let +next = if part.contains(":") { Ir.Payload.add(acc, part.split(":").get_str(0)) } else { acc };
+        Ir.Payload.names_from(rem -| 1, parts, idx +% 1, next)
     }
+}
+
+fn Ir.Payload.no_field(+fields: Map<String, String>, +ts: TokStream, pos: u64, +owner: String) -> String {
+    let +name = ts.texts.get_str(pos);
+    let +names = Ir.Payload.names(fields.get_str("$fields:".concat(owner.split("<").get_str(0))));
+    let +hint = if names == "" { f"'${owner}' has no fields. A method call needs parentheses: .${name}()" } else { Ir.Payload.valid(owner, names) };
+    Core.Fmt.fmt_diag("UnknownField", ts, pos, f"unknown field '${name}' on '${owner}'", hint)
+}
+
+fn Ir.Payload.reject(+bad: String, pos: u64, fr: IrLowRes) -> IrLowRes {
+    if bad == "" { fr } else { Ir.Arena.low_err(fr.arena, fr.decls, pos, fr.counter, bad) }
+}
+
+fn Ir.Payload.sample(+fields: Map<String, String>) -> SymTables {
+    SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: fields, enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" }
+}
+
+fn Ir.Payload.valid(+owner: String, +names: String) -> String {
+    if names.is_empty() { f"${owner} has no fields" } else { f"valid fields of ${owner}: ${names}" }
+}
+
+fn Ir.Payload.verdict(+syms: SymTables, +ts: TokStream, pos: u64, +owner: String, +ty: String, +fr: IrLowRes) -> String {
+    Ir.Payload.walk(fr.arena.list_val.len(), syms, ts, pos, fr, fr.node, owner, ty, Ir.Payload.names(syms.struct_fields.get_str("$fields:".concat(owner))), "")
+}
+
+fn Ir.Payload.walk(rem: u64, +syms: SymTables, +ts: TokStream, pos: u64, +fr: IrLowRes, item: u64, +owner: String, +ty: String, +names: String, +seen: String) -> String {
+    if rem == 0 || item == 0 { Ir.Payload.missing_err(ts, pos, owner, names, seen) } else {
+        let +node = fr.arena.list_val.get_u64(item);
+        let +key = fr.arena.s1.get_str(node);
+        let +bad = Ir.Payload.field_err(ts, pos, owner, names, seen, key, fr.arena.ty.get_str(node), Ir.Generic.field_type(syms.struct_fields, ty, key));
+        if bad == "" { Ir.Payload.walk(rem -| 1, syms, ts, pos, fr, fr.arena.list_nxt.get_u64(item), owner, ty, names, Ir.Payload.add(seen, key)) } else { bad }
+    }
+}
+
+law Ir.Payload.build_spec(+ty: String, +vname: String) -> {
+    let +none = Ir.Arena.low_ok(Ir.Arena.new(), Ir.Arena.decls_new(), 0, 3, "", 5);
+    let +failed = Ir.Arena.low_err(Ir.Arena.new(), Ir.Arena.decls_new(), 0, 5, "Earlier");
+    Ir.Payload.build(ty, vname, none).ty == ty && Ir.Payload.build(ty, vname, none).pos == 3
+        && Ir.Payload.build(ty, vname, failed).err == "Earlier"
+}
+
+law Ir.Payload.check_spec(+err: String) -> {
+    let +syms = Ir.Payload.sample(Map::new().insert("$fields:Nil", "").insert("$fields:Pt", "x:u64"));
+    let +ts = Check.TypeNames.sample(Vec::new().push(1), Vec::new().push("Nil"));
+    let +none = Ir.Arena.low_ok(Ir.Arena.new(), Ir.Arena.decls_new(), 0, 3, "", 5);
+    let +failed = Ir.Arena.low_err(Ir.Arena.new(), Ir.Arena.decls_new(), 0, 5, err);
+    Ir.Payload.check(syms, ts, 0, "Nil", "Nil", none).err == ""
+        && Ir.Payload.check(syms, ts, 0, "Nil", "Nil", none).pos == 3
+        && (err == "" || Ir.Payload.check(syms, ts, 0, "Pt", "Pt", failed).err == err)
+}
+
+law Ir.Payload.field_spec(+owner: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1), Vec::new().push("Pt"));
+    Ir.Payload.field_err(ts, 0, owner, "a, b", "", "a", "u64", "u64") == "" && Ir.Payload.field_err(ts, 0, owner, "a", "", "a", "u64", "") == ""
+        && Ir.Payload.field_err(ts, 0, owner, "", "", "c", "u64", "") == Core.Fmt.fmt_diag("UnknownField", ts, 0, f"unknown field 'c' in ${owner} (${owner} has no fields)", "remove it or fix the spelling")
+        && Ir.Payload.field_err(ts, 0, owner, "a, b", "a", "a", "u64", "u64") == Core.Fmt.fmt_diag("DuplicateField", ts, 0, f"field 'a' is set twice in ${owner}", "keep one value")
+        && Ir.Payload.field_err(ts, 0, owner, "a, b", "b", "a", "u64", "String") == Core.Fmt.fmt_diag("TypeMismatch", ts, 0, f"${owner}.a expects String, got u64", "")
+}
+
+law Ir.Payload.lost_spec(+seen: String) -> {
+    Ir.Payload.lost("", seen) == "" && Ir.Payload.lost("a, b, c", "b") == "a, c" && Ir.Payload.lost("a, b", "b, a") == ""
+}
+
+law Ir.Payload.lower_spec(+err: String) -> {
+    let +syms = Ir.Payload.sample(Map::new().insert("$fields:Ev::Bb", ""));
+    let +ts = Check.TypeNames.sample(Vec::new().push(1), Vec::new().push("Pt"));
+    let +failed = Ir.Arena.low_err(Ir.Arena.new(), Ir.Arena.decls_new(), 0, 5, err);
+    err == "" || Ir.Payload.lower(syms, ts, 0, "Ev", "Bb", failed).err == err
+}
+
+law Ir.Payload.missing_err_none(+owner: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1), Vec::new().push("Pt"));
+    Ir.Payload.missing_err(ts, 0, owner, "x", "x") == "" && Ir.Payload.missing_err(ts, 0, owner, "", "") == ""
+}
+
+law Ir.Payload.missing_err_spec(+owner: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1), Vec::new().push("Pt"));
+    Ir.Payload.missing_err(ts, 0, owner, "x", "") == Core.Fmt.fmt_diag("MissingField", ts, 0, f"missing field in ${owner}: x (${Ir.Payload.valid(owner, "x")})", "set every field. Dirt has no default field values")
+}
+
+law Ir.Payload.missing_spec(+acc: String) -> {
+    Ir.Payload.missing(3, "a, b, c".split(", "), 0, "b", "") == "a, c"
+        && Ir.Payload.missing(0, "a".split(", "), 0, "", acc) == acc
+}
+
+law Ir.Payload.names_spec(+name: String) -> {
+    Ir.Payload.names("a:Map<String,u64>,b:u64") == "a, b" && Ir.Payload.names("") == ""
+        && Ir.Payload.names_from(0, Vec::new().push("a:u64"), 0, name) == name
+        && Ir.Payload.add("", name) == name && (name == "" || Ir.Payload.add(name, "b") == f"${name}, b")
+}
+
+law Ir.Payload.no_field_spec(+name: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1), Vec::new().push(name));
+    let +sf = Map::new().insert("$fields:Pt", "x:u64,y:u64");
+    Ir.Payload.no_field(sf, ts, 0, "Pt<u64>") == Core.Fmt.fmt_diag("UnknownField", ts, 0, f"unknown field '${name}' on 'Pt<u64>'", "valid fields of Pt<u64>: x, y")
+        && Ir.Payload.no_field(sf, ts, 0, "u64") == Core.Fmt.fmt_diag("UnknownField", ts, 0, f"unknown field '${name}' on 'u64'", f"'u64' has no fields. A method call needs parentheses: .${name}()")
+}
+
+law Ir.Payload.reject_spec(+bad: String, +ty: String) -> {
+    let +fr = Ir.Arena.low_ok(Ir.Arena.new(), Ir.Arena.decls_new(), 0, 3, ty, 5);
+    Ir.Payload.reject("", 0, fr).pos == 3 && Ir.Payload.reject("", 0, fr).ty == ty
+        && (bad == "" || Ir.Payload.reject(bad, 0, fr).err == bad)
+}
+
+law Ir.Payload.valid_spec(+owner: String) -> {
+    Ir.Payload.valid(owner, "") == f"${owner} has no fields" && Ir.Payload.valid(owner, "a, b") == f"valid fields of ${owner}: a, b"
+}
+
+law Ir.Payload.verdict_spec(+ty: String) -> {
+    let +syms = Ir.Payload.sample(Map::new().insert("$fields:Pt", "x:u64"));
+    let +ts = Check.TypeNames.sample(Vec::new().push(1), Vec::new().push("Pt"));
+    let +none = Ir.Arena.low_ok(Ir.Arena.new(), Ir.Arena.decls_new(), 0, 3, ty, 5);
+    Ir.Payload.verdict(syms, ts, 0, "Pt", "Pt", none) == Ir.Payload.walk(1, syms, ts, 0, none, 0, "Pt", "Pt", "x", "")
+}
+
+law Ir.Payload.walk_end(+name: String) -> {
+    let +syms = Ir.Payload.sample(Map::new().insert("Pt.x", "u64"));
+    let +ts = Check.TypeNames.sample(Vec::new().push(1), Vec::new().push("Pt"));
+    let (ar1, bad) = Ir.Arena.push(Ir.Arena.new(), 41, "u64", "q", name, "", 0, 0, 0, 0);
+    let (ar2, node) = Ir.Arena.push(ar1, 41, "u64", "x", name, "", 0, 0, 0, 0);
+    let (ar3, last) = Ir.Arena.cons(ar2, bad, 0);
+    let (ar4, two) = Ir.Arena.cons(ar3, node, last);
+    let +fr = Ir.Arena.low_ok(ar4, Ir.Arena.decls_new(), two, 0, "", 0);
+    Ir.Payload.walk(0, syms, ts, 0, fr, two, "Pt", "Pt", "x", "") == Ir.Payload.missing_err(ts, 0, "Pt", "x", "")
+}
+
+law Ir.Payload.walk_spec(+name: String) -> {
+    let +syms = Ir.Payload.sample(Map::new().insert("Pt.x", "u64"));
+    let +ts = Check.TypeNames.sample(Vec::new().push(1), Vec::new().push("Pt"));
+    let (ar1, node) = Ir.Arena.push(Ir.Arena.new(), 41, "u64", "x", name, "", 0, 0, 0, 0);
+    let (ar2, item) = Ir.Arena.cons(ar1, node, 0);
+    let +fr = Ir.Arena.low_ok(ar2, Ir.Arena.decls_new(), item, 0, "", 0);
+    Ir.Payload.walk(2, syms, ts, 0, fr, item, "Pt", "Pt", "x", "") == ""
+        && Ir.Payload.walk(2, syms, ts, 0, fr, item, "Pt", "Pt", "y", "") == Ir.Payload.field_err(ts, 0, "Pt", "y", "", "x", "u64", "u64")
+}
+
+law Ir.Payload.walk_stops(+name: String) -> {
+    let +syms = Ir.Payload.sample(Map::new().insert("Pt.x", "u64"));
+    let +ts = Check.TypeNames.sample(Vec::new().push(1), Vec::new().push("Pt"));
+    let (ar1, bad) = Ir.Arena.push(Ir.Arena.new(), 41, "u64", "q", name, "", 0, 0, 0, 0);
+    let (ar2, node) = Ir.Arena.push(ar1, 41, "u64", "x", name, "", 0, 0, 0, 0);
+    let (ar3, last) = Ir.Arena.cons(ar2, bad, 0);
+    let (ar4, two) = Ir.Arena.cons(ar3, node, last);
+    let +fr = Ir.Arena.low_ok(ar4, Ir.Arena.decls_new(), two, 0, "", 0);
+    Ir.Payload.walk(1, syms, ts, 0, fr, two, "Pt", "Pt", "x", "") == ""
 }
 

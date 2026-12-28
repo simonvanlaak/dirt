@@ -1,0 +1,104 @@
+fn Ir.LowGeneric.generic_struct(
+    fuel: u64,
+    +ts: TokStream,
+    pos: u64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: u64,
+    +tr: TypeRes,
+) -> IrLowRes {
+    let +txt = ts.texts.get_str(pos);
+    let +inst = Ir.Generic.instance(tr.bty, vtypes);
+    let +fr = Ir.Payload.check(syms, ts, pos, txt, inst, Ir.Low.fields(fuel.sat_sub(1), ts, tr.pos.wrap_add(1), syms, vtypes, ar, ds, counter, 0));
+    if fr.err != "" {
+        fr
+    } else {
+        let (ar1, nid) = Ir.Arena.push(fr.arena, 40, inst, inst, Check.Types.c_type_of(inst), "", fr.node, 0, 0, 0);
+        Ir.Arena.low_ok(ar1, fr.decls, nid, fr.pos, inst, fr.counter)
+    }
+}
+
+fn Ir.LowGeneric.generic_variant(
+    fuel: u64,
+    +ts: TokStream,
+    pos: u64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: u64,
+    +tr: TypeRes,
+) -> IrLowRes {
+    let +txt = ts.texts.get_str(pos);
+    let +p_name = tr.pos.wrap_add(1);
+    let +vname = ts.texts.get_str(p_name);
+    let +p_after_v = p_name.wrap_add(1);
+    if ts.kinds.get_u64(p_after_v) == 6 {
+        let +fr = Ir.Payload.check(syms, ts, pos, f"${txt}::${vname}", "", Ir.Low.fields(fuel.sat_sub(1), ts, p_after_v.wrap_add(1), syms, vtypes, ar, ds, counter, 0));
+        if fr.err != "" {
+            fr
+        } else {
+            let (ar1, nid) = Ir.Arena.push(fr.arena, 43, tr.bty, tr.bty, tr.cty, vname, fr.node, 0, 0, 1);
+            Ir.Arena.low_ok(ar1, fr.decls, nid, fr.pos, tr.bty, fr.counter)
+        }
+    } else {
+        let (ar1, nid) = Ir.Arena.push(ar, 43, tr.bty, tr.bty, tr.cty, vname, 0, 0, 0, 0);
+        Ir.Arena.low_ok(ar1, ds, nid, p_after_v, tr.bty, counter)
+    }
+}
+
+law Ir.LowGeneric.generic_struct_spec(+next: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1).push(6).push(7), Vec::new().push("Bx").push("{").push("}").push(next));
+    let +syms = Ir.Payload.sample(Map::new());
+    let +tr = TypeRes { pos: 1, bty: "Bx<u64>", cty: "Bx" };
+    let +short = Ir.LowGeneric.generic_struct(1, ts, 0, syms, Map::new(), Ir.Arena.new(), Ir.Arena.decls_new(), 5, tr);
+    short.err == "FuelExhausted" && short.pos == 2
+}
+
+law Ir.LowGeneric.generic_unit_variant(+vname: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1).push(12).push(1).push(13), Vec::new().push("Op").push("::").push(vname).push(";"));
+    let +tr = TypeRes { pos: 1, bty: "Op<u64>", cty: "Op" };
+    let +r = Ir.LowGeneric.generic_variant(1, ts, 0, Ir.Payload.sample(Map::new()), Map::new(), Ir.Arena.new(), Ir.Arena.decls_new(), 5, tr);
+    r.pos == 3 && r.err == "" && r.ty == "Op<u64>"
+}
+
+law Ir.LowGeneric.generic_variant_spec(+next: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1).push(12).push(1).push(6).push(7), Vec::new().push("Op").push("::").push("Yes").push("{").push("}").push(next));
+    let +syms = Ir.Payload.sample(Map::new());
+    let +tr = TypeRes { pos: 1, bty: "Op<u64>", cty: "Op" };
+    let +short = Ir.LowGeneric.generic_variant(1, ts, 0, syms, Map::new(), Ir.Arena.new(), Ir.Arena.decls_new(), 5, tr);
+    short.err == "FuelExhausted" && short.pos == 4
+}
+
+law Ir.LowGeneric.ident_generic_name(+next: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1).push(1).push(6).push(7), Vec::new().push("q").push("Zz").push("{").push(next));
+    let +gs = Ir.Payload.sample(Map::new().insert("$gstruct_pos:Zz", "1"));
+    let +ge = Ir.Payload.sample(Map::new().insert("$genum_pos:Zz", "1"));
+    Ir.Low.ident_p2(1, ts, 1, gs, Map::new(), Ir.Arena.new(), Ir.Arena.decls_new(), 5).err == Check.TypeNames.unknown(ts, 1)
+        && Ir.Low.ident_p2(1, ts, 1, ge, Map::new(), Ir.Arena.new(), Ir.Arena.decls_new(), 5).err == Check.TypeNames.unknown(ts, 1)
+}
+
+law Ir.LowGeneric.ident_known_record(+next: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1).push(1).push(6).push(7), Vec::new().push("q").push("Pt").push("{").push("}").push(next));
+    let +syms = Ir.Payload.sample(Map::new().insert("$fields:Pt", "").insert("$gfn_pos:Pt", "1"));
+    let +short = Ir.Low.ident_p2(1, ts, 1, syms, Map::new(), Ir.Arena.new(), Ir.Arena.decls_new(), 5);
+    short.pos == 3
+}
+
+law Ir.LowGeneric.ident_record_error(+next: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1).push(1).push(6).push(7), Vec::new().push("q").push("Pt").push("{").push("}").push(next));
+    let +syms = Ir.Payload.sample(Map::new().insert("$fields:Pt", "").insert("$gfn_pos:Pt", "1"));
+    let +short = Ir.Low.ident_p2(1, ts, 1, syms, Map::new(), Ir.Arena.new(), Ir.Arena.decls_new(), 5);
+    short.err == "FuelExhausted"
+}
+
+law Ir.LowGeneric.ident_unknown_record(+next: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1).push(1).push(6).push(7), Vec::new().push("q").push("Zz").push("{").push(next));
+    let +syms = Ir.Payload.sample(Map::new());
+    let +held = Map::new().insert("Zz", "u64");
+    Ir.Low.ident_p2(1, ts, 1, syms, held, Ir.Arena.new(), Ir.Arena.decls_new(), 5).err == Check.TypeNames.unknown(ts, 1)
+        && Ir.Low.ident_p2(0, ts, 1, syms, held, Ir.Arena.new(), Ir.Arena.decls_new(), 5).err == "FuelExhausted"
+}
+

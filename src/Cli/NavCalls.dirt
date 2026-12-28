@@ -1,0 +1,38 @@
+fn Cli.NavCalls.method_owner(+d: Cli.Nav.Defs, +ar: IrArena, i: u64) -> String {
+    let +symbol = ar.s1.get_str(i);
+    let +owner = symbol.slice(0, symbol.len() -| (ar.s3.get_str(i).len() +| 2));
+    if ar.op.get_u64(i) == 33 && d.kinds.get_str(owner) == "impl" { owner } else { "" }
+}
+
+fn Cli.NavCalls.owner_links(rem: u64, +d: Cli.Nav.Defs, +ar: IrArena, i: u64, +rel: String, +links: String) -> String {
+    if rem == 0 { links } else {
+        Cli.NavCalls.owner_links(rem -| 1, d, ar, i +% 1, rel, Cli.NavIndex.add(links, Cli.NavCalls.method_owner(d, ar, i), rel, ""))
+    }
+}
+
+fn Cli.NavCalls.sample(+kinds: Map<String, String>) -> Cli.Nav.Defs {
+    Cli.Nav.Defs { names: Vec::new(), kinds: kinds, hashes: Map::new(), sources: Map::new(), layers: Map::new(), groups: Map::new(), error: "" }
+}
+
+law Cli.NavCalls.method_links_spec(+raw: String) -> {
+    Cli.NavIndex.method_links(Cli.NavCalls.sample(Map::new()), "Demo.use", Check.TypeNames.sample(Vec::new(), Vec::new()), Ir.Payload.sample(Map::new()), raw) == raw
+}
+
+law Cli.NavCalls.method_owner_spec(+other: String) -> {
+    let +d = Cli.NavCalls.sample(Map::new().insert("Boxed", "impl").insert("Plain", "fn"));
+    let (ar1, call) = Ir.Arena.push(Ir.Arena.new(), 33, "u64", "Boxed__push", other, "push", 0, 0, 0, 0);
+    let (ar2, plain) = Ir.Arena.push(ar1, 33, "u64", "Plain__push", other, "push", 0, 0, 0, 0);
+    let (ar3, field) = Ir.Arena.push(ar2, 42, "u64", "Boxed__push", other, "push", 0, 0, 0, 0);
+    let +ar = ar3;
+    Cli.NavCalls.method_owner(d, ar, call) == "Boxed" && Cli.NavCalls.method_owner(d, ar, plain) == "" && Cli.NavCalls.method_owner(d, ar, field) == ""
+}
+
+law Cli.NavCalls.owner_links_spec(+raw: String) -> {
+    let +d = Cli.NavCalls.sample(Map::new().insert("Boxed", "impl"));
+    let (ar1, call) = Ir.Arena.push(Ir.Arena.new(), 33, "u64", "Boxed__push", "", "push", 0, 0, 0, 0);
+    let +ar = ar1;
+    Cli.NavCalls.owner_links(0, d, ar, call, "calls", raw) == raw
+        && Cli.NavCalls.owner_links(2, d, ar, 0, "calls", raw) == Cli.NavIndex.add(raw, "Boxed", "calls", "")
+        && Cli.NavCalls.owner_links(1, d, ar, 0, "calls", raw) == raw
+}
+

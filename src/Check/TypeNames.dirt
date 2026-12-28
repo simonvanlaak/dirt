@@ -1,0 +1,241 @@
+fn Check.TypeNames.annotation(+ts: TokStream, pos: u64, +known: Map<String, u64>) -> String {
+    let +name = if ts.kinds.get_u64(pos +% 1) == 24 { pos +% 2 } else { pos +% 1 };
+    let +ty = name +% 2;
+    if ts.texts.get_str(pos) != "let" || ts.kinds.get_u64(name +% 1) != 11 { "" }
+    else if Check.TypeNames.is_known(known, "", ts.texts.get_str(ty)) { Core.Fmt.fmt_diag("SyntaxError", ts, ty, "let bindings take no type annotation", "write 'let x = value;'. The type is inferred") }
+    else { Check.TypeNames.unknown(ts, ty) }
+}
+
+fn Check.TypeNames.builtin(+name: String) -> bool {
+    name == "u8" || name == "u32" || name == "u64" || name == "i64" || name == "f64" || name == "bool" || name == "String" || name == "Unit" || name == "Bytes" || name == "StrBuf" || name == "Vec" || name == "Map" || name == "Set" || name == "Option" || name == "Result" || name == "Tuple" || name == "Nat" || name == "Box" || name == "Tape"
+}
+
+fn Check.TypeNames.check(+ts: TokStream) -> String {
+    let +known = Check.TypeNames.declared(ts.kinds.len(), ts, 0, Core.Util.empty_u64_map());
+    Check.TypeNames.scan(ts.kinds.len(), ts, 0, 0, "", known, "")
+}
+
+fn Check.TypeNames.declared(rem: u64, +ts: TokStream, pos: u64, +known: Map<String, u64>) -> Map<String, u64> {
+    if rem == 0 { known } else {
+        let +found = Check.TypeNames.is_word(ts, pos) && Check.TypeNames.names_type(ts.texts.get_str(pos));
+        Check.TypeNames.declared(rem -| 1, ts, pos +% 1, if found { known.insert(ts.texts.get_str(pos +% 1), 1) } else { known })
+    }
+}
+
+fn Check.TypeNames.hint(+name: String) -> String {
+    let +use_ty = Check.TypeNames.replacement(name);
+    if use_ty == "" { "declare it with struct, enum, error or type, or check the spelling with 'dirt find'" } else { f"use ${use_ty} instead of ${name}. Primitive types are lowercase: u8, u32, u64, i64, f64, bool" }
+}
+
+fn Check.TypeNames.is_known(+known: Map<String, u64>, +params: String, +name: String) -> bool {
+    Check.TypeNames.builtin(name) || known.contains(name) || f",${params},".contains(f",${name},")
+}
+
+fn Check.TypeNames.is_type_use(+ts: TokStream, pos: u64, mode: u64) -> bool {
+    (mode == 2 || mode == 4 || mode == 7) && ts.kinds.get_u64(pos +% 1) != 11 && ts.kinds.get_u64(pos -| 1) != 26 && ts.texts.get_str(pos) != "needs"
+}
+
+fn Check.TypeNames.is_word(+ts: TokStream, pos: u64) -> bool {
+    ts.kinds.get_u64(pos) == 1 && ts.kinds.get_u64(pos +% 1) == 1
+}
+
+fn Check.TypeNames.issue(+ts: TokStream, pos: u64, mode: u64, +params: String, +known: Map<String, u64>) -> String {
+    if ts.kinds.get_u64(pos) != 1 { "" }
+    else if mode == 0 { Check.TypeNames.annotation(ts, pos, known) }
+    else if !Check.TypeNames.is_type_use(ts, pos, mode) || Check.TypeNames.is_known(known, params, ts.texts.get_str(pos)) { "" }
+    else { Check.TypeNames.unknown(ts, pos) }
+}
+
+fn Check.TypeNames.joined(+err: String, +bad: String) -> String {
+    if err == "" { bad } else { f"${err}\n@@ERR@@\n${bad}" }
+}
+
+fn Check.TypeNames.names_type(+word: String) -> bool {
+    word == "struct" || word == "enum" || word == "error" || word == "type"
+}
+
+fn Check.TypeNames.next_mode(mode: u64, kind: u64) -> u64 {
+    // WHY: 1 signature, 2 its types, 3 record header, 4 record body, 5 enum header, 6 variants, 7 payload.
+    if mode == 1 && (kind == 11 || kind == 15) { 2 }
+    else if mode <= 2 && (kind == 6 || kind == 13 || kind == 17) { 0 }
+    else if (mode == 3 || mode == 5 || mode == 6) && kind == 6 { mode +| 1 }
+    else if (mode == 4 || mode == 6) && kind == 7 { 0 }
+    else if mode == 7 && kind == 7 { 6 }
+    else { mode }
+}
+
+fn Check.TypeNames.opened(+ts: TokStream, pos: u64) -> u64 {
+    if Check.TypeNames.is_word(ts, pos) { Check.TypeNames.word_mode(ts.texts.get_str(pos)) } else { 0 }
+}
+
+fn Check.TypeNames.params_at(+ts: TokStream, pos: u64) -> String {
+    // WHY: An unclosed '<' such as 'while i < n' would otherwise collect the rest of the program.
+    if ts.kinds.get_u64(pos +% 2) == 8 && Check.TypeNames.opened(ts, pos) != 0 { Check.TypeNames.params_from(64, ts, pos +% 3, "") } else { "" }
+}
+
+fn Check.TypeNames.params_from(rem: u64, +ts: TokStream, pos: u64, +acc: String) -> String {
+    if rem == 0 || ts.kinds.get_u64(pos) == 9 { acc } else {
+        Check.TypeNames.params_from(rem -| 1, ts, pos +% 1, acc.concat(ts.texts.get_str(pos)))
+    }
+}
+
+fn Check.TypeNames.replacement(+name: String) -> String {
+    if name == "usize" || name == "u128" || name == "uint" || name == "size_t" || name == "uint64_t" || name == "U64" { "u64" }
+    else if name == "i32" || name == "i16" || name == "i8" { "i64 (signed) or u32 (unsigned)" }
+    else if name == "isize" || name == "i128" || name == "int" || name == "int64_t" || name == "I64" { "i64" }
+    else if name == "u16" || name == "U32" || name == "uint32_t" { "u32" }
+    else if name == "U8" || name == "byte" { "u8" }
+    else if name == "f32" || name == "float" || name == "double" || name == "F64" { "f64" }
+    else if name == "str" || name == "string" || name == "char" || name == "Str" { "String" }
+    else if name == "Bool" || name == "boolean" { "bool" }
+    else if name == "void" || name == "unit" { "Unit" }
+    else if name == "Array" || name == "List" || name == "Slice" { "Vec<T>" }
+    else if name == "HashMap" || name == "BTreeMap" || name == "Dict" { "Map<K, V>" }
+    else if name == "HashSet" || name == "BTreeSet" { "Set<T>" }
+    else if name == "Rc" || name == "Arc" { "the plain type (values are reference counted)" }
+    else { "" }
+}
+
+fn Check.TypeNames.sample(+kinds: Vec<u64>, +texts: Vec<String>) -> TokStream {
+    TokStream { kinds: kinds, texts: texts, lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" }
+}
+
+fn Check.TypeNames.scan(rem: u64, +ts: TokStream, pos: u64, mode: u64, +params: String, +known: Map<String, u64>, +err: String) -> String {
+    if rem == 0 { err } else {
+        let +next = if mode == 0 { Check.TypeNames.opened(ts, pos) } else { Check.TypeNames.next_mode(mode, ts.kinds.get_u64(pos)) };
+        let +scope = if mode == 0 { Check.TypeNames.params_at(ts, pos) } else { params };
+        let +after = pos +% 1;
+        let +bad = Check.TypeNames.issue(ts, pos, mode, params, known);
+        if bad.is_empty() {
+            Check.TypeNames.scan(rem -| 1, ts, after, next, scope, known, err)
+        } else {
+            Check.TypeNames.scan(rem -| 1, ts, after, next, scope, known.insert(ts.texts.get_str(pos), 1), Check.TypeNames.joined(err, bad))
+        }
+    }
+}
+
+fn Check.TypeNames.unknown(+ts: TokStream, pos: u64) -> String {
+    let +name = ts.texts.get_str(pos);
+    Core.Fmt.fmt_diag("UnknownType", ts, pos, f"unknown type '${name}'", Check.TypeNames.hint(name))
+}
+
+fn Check.TypeNames.word_mode(+word: String) -> u64 {
+    if word == "fn" || word == "law" || word == "host_test" || word == "const" { 1 }
+    else if word == "struct" || word == "error" { 3 }
+    else if word == "enum" { 5 }
+    else { 0 }
+}
+
+law Check.TypeNames.annotation_spec(kind: u64) -> {
+    let +plain = Check.TypeNames.sample(Vec::new().push(1).push(1).push(kind).push(1), Vec::new().push("let").push("a").push(":").push("Zz"));
+    let +reuse = Check.TypeNames.sample(Vec::new().push(1).push(24).push(1).push(11).push(1), Vec::new().push("let").push("+").push("a").push(":").push("u64"));
+    let +other = Check.TypeNames.sample(Vec::new().push(1).push(1).push(11).push(1), Vec::new().push("if").push("a").push(":").push("Zz"));
+    let +issue = Check.TypeNames.annotation(plain, 0, Map::new());
+    (if kind == 11 { issue == Check.TypeNames.unknown(plain, 3) } else { issue == "" })
+        && Check.TypeNames.annotation(reuse, 0, Map::new()).contains("no type annotation")
+        && Check.TypeNames.annotation(other, 0, Map::new()) == ""
+}
+
+law Check.TypeNames.check_spec(+name: String) -> {
+    let +use = Check.TypeNames.sample(Vec::new().push(1).push(1).push(11).push(1), Vec::new().push("let").push(name).push(":").push("Zz"));
+    Check.TypeNames.check(use) == Check.TypeNames.unknown(use, 3)
+}
+
+law Check.TypeNames.declared_spec(+name: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1).push(1).push(6).push(1).push(1), Vec::new().push("struct").push(name).push("{").push("let").push("q"));
+    let +known = Check.TypeNames.declared(1, ts, 0, Map::new());
+    known.contains(name) && Check.TypeNames.declared(0, ts, 0, Map::new()).len() == 0
+        && Check.TypeNames.declared(4, ts, 0, Map::new()).len() == 1
+        && Check.TypeNames.declared(2, Check.TypeNames.sample(Vec::new().push(6).push(1).push(1), Vec::new().push("{").push("enum").push(name)), 0, Map::new()).contains(name)
+}
+
+law Check.TypeNames.hint_spec(+name: String) -> {
+    let +use_ty = Check.TypeNames.replacement(name);
+    let +hint = Check.TypeNames.hint(name);
+    if use_ty == "" { hint.starts_with("declare") } else { hint == f"use ${use_ty} instead of ${name}. Primitive types are lowercase: u8, u32, u64, i64, f64, bool" }
+}
+
+law Check.TypeNames.is_word_spec(a: u64, b: u64) -> {
+    Check.TypeNames.is_word(Check.TypeNames.sample(Vec::new().push(9).push(a).push(b), Vec::new()), 1) == (a == 1 && b == 1)
+}
+
+law Check.TypeNames.issue_spec(kind: u64) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(11).push(kind).push(10), Vec::new().push(":").push("Zz").push(","));
+    let +let_ts = Check.TypeNames.sample(Vec::new().push(1).push(1).push(11).push(1), Vec::new().push("let").push("a").push(":").push("Zz"));
+    Check.TypeNames.issue(ts, 1, 2, "", Map::new()) == (if kind == 1 { Check.TypeNames.unknown(ts, 1) } else { "" })
+        && Check.TypeNames.issue(ts, 1, 2, "Zz", Map::new()) == ""
+        && Check.TypeNames.issue(ts, 1, 1, "", Map::new()) == ""
+        && Check.TypeNames.issue(let_ts, 0, 0, "", Map::new()) == Check.TypeNames.unknown(let_ts, 3)
+}
+
+law Check.TypeNames.joined_spec(+err: String, +bad: String) -> {
+    Check.TypeNames.joined("", bad) == bad
+        && (err == "" || Check.TypeNames.joined(err, bad) == f"${err}\n@@ERR@@\n${bad}")
+}
+
+law Check.TypeNames.known_spec(+name: String, +params: String) -> {
+    Check.TypeNames.is_known(Core.Util.empty_u64_map().insert(name, 1), params, name)
+}
+
+law Check.TypeNames.names_type_spec(+word: String) -> {
+    if Check.TypeNames.names_type(word) { word == "struct" || word == "enum" || word == "error" || word == "type" } else { word != "struct" && word != "enum" && word != "error" && word != "type" }
+}
+
+law Check.TypeNames.next_mode_spec(mode: u64, kind: u64) -> {
+    let +next = Check.TypeNames.next_mode(mode, kind);
+    if kind != 6 && kind != 7 && kind != 11 && kind != 13 && kind != 15 && kind != 17 { next == mode }
+    else if kind == 7 { next == (if mode == 4 || mode == 6 { 0 } else if mode == 7 { 6 } else { mode }) }
+    else if kind == 6 { next == (if mode <= 2 { 0 } else if mode == 3 || mode == 5 || mode == 6 { mode +| 1 } else { mode }) }
+    else if kind == 11 || kind == 15 { next == (if mode == 1 { 2 } else { mode }) }
+    else { next == (if mode <= 2 { 0 } else { mode }) }
+}
+
+law Check.TypeNames.opened_spec(kind: u64, +word: String) -> {
+    Check.TypeNames.opened(Check.TypeNames.sample(Vec::new().push(1).push(kind), Vec::new().push(word)), 0) == (if kind == 1 { Check.TypeNames.word_mode(word) } else { 0 })
+}
+
+law Check.TypeNames.params_spec(+param: String) -> {
+    let +kinds = Vec::new().push(1).push(1).push(8).push(1).push(9);
+    let +open = Check.TypeNames.sample(kinds, Vec::new().push("struct").push("Ab").push("<").push(param).push(">"));
+    let +less = Check.TypeNames.sample(kinds, Vec::new().push("while").push("i").push("<").push(param).push(">"));
+    Check.TypeNames.params_at(open, 0) == param
+        && Check.TypeNames.params_at(less, 0) == ""
+        && Check.TypeNames.params_at(open, 1) == ""
+        && Check.TypeNames.params_from(0, open, 3, param) == param
+        && Check.TypeNames.params_from(1, open, 3, "") == param
+}
+
+law Check.TypeNames.replacement_spec(+name: String) -> {
+    Check.TypeNames.builtin(name) == false || Check.TypeNames.replacement(name) == ""
+}
+
+law Check.TypeNames.scan_spec(+err: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1).push(11).push(1).push(7), Vec::new().push("b").push(":").push("Zz").push("}"));
+    Check.TypeNames.scan(0, ts, 0, 4, "", Map::new(), err) == err
+        && Check.TypeNames.scan(1, ts, 0, 4, "", Map::new(), err) == err
+        && Check.TypeNames.scan(1, ts, 2, 4, "Zz", Map::new(), err) == err
+        && Check.TypeNames.scan(1, ts, 2, 4, "", Map::new(), err) == Check.TypeNames.joined(err, Check.TypeNames.unknown(ts, 2))
+        && Check.TypeNames.scan(2, ts, 1, 4, "Zz", Map::new(), err) == err
+        && Check.TypeNames.scan(2, ts, 1, 4, "", Map::new(), "") == Check.TypeNames.unknown(ts, 2)
+}
+
+law Check.TypeNames.type_use_spec(before: u64, after: u64) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(before).push(1).push(after), Vec::new().push("").push("Zz"));
+    let +needs = Check.TypeNames.sample(Vec::new().push(before).push(1).push(after), Vec::new().push("").push("needs"));
+    let +plain = before != 26 && after != 11;
+    (if plain { Check.TypeNames.is_type_use(ts, 1, 2) && Check.TypeNames.is_type_use(ts, 1, 4) && Check.TypeNames.is_type_use(ts, 1, 7) } else { !Check.TypeNames.is_type_use(ts, 1, 2) })
+        && Check.TypeNames.is_type_use(needs, 1, 2) == false
+        && Check.TypeNames.is_type_use(ts, 1, 3) == false
+}
+
+law Check.TypeNames.unknown_spec(+name: String, +params: String) -> {
+    Check.TypeNames.is_known(Core.Util.empty_u64_map(), params, name) == (Check.TypeNames.builtin(name) || f",${params},".contains(f",${name},"))
+}
+
+law Check.TypeNames.word_mode_spec(+word: String) -> {
+    let +mode = Check.TypeNames.word_mode(word);
+    if word == "fn" || word == "law" || word == "host_test" || word == "const" { mode == 1 }
+    else if word == "struct" || word == "error" { mode == 3 }
+    else { mode == (if word == "enum" { 5 } else { 0 }) }
+}
+
