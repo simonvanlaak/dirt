@@ -44,7 +44,30 @@ runs:
             "$seed" build --promote
             echo '6ad30b9fc3c9776e5e7d88b0d9ed06634724342df36cec2005c4b79f058a53a8  bin/dirt' | sha256sum -c -
           )
-          cp "$bridge/bin/dirt" bin/dirt-stage0
+          # Hop 2: allow renamed legacy CLI registrations (Cli.Build/Cli.Shovel/Cli.Lsp)
+          # and build a HEAD stage-1 compiler before the full 3-stage verified promote.
+          mkdir -p "$bridge/bridge2"
+          git archive "$rev" src | tar -x -C "$bridge/bridge2"
+          python3 - "$bridge/bridge2/src/Parse/Cli.dirt" "$PWD" "$bridge/head.dirt" <<'PY'
+        import pathlib, sys
+        cli_path = pathlib.Path(sys.argv[1])
+        s = cli_path.read_text()
+        old = 'CliOps:build:Boot.cmd_build'
+        new = 'CliOps:build:Boot.cmd_build CliOps:build:Cli.Build.cmd_build CliServe:shovel:Cli.Shovel.cmd_shovel CliServe:lsp:Cli.Lsp.cmd_lsp'
+        assert old in s, 'expected Boot.cmd_build in 1321a1dd Parse/Cli.dirt'
+        cli_path.write_text(s.replace(old, new, 1))
+        repo = pathlib.Path(sys.argv[2])
+        files = [l.strip() for l in (repo / 'src/_manifest.txt').read_text().splitlines() if l.strip()]
+        pathlib.Path(sys.argv[3]).write_text('\n\n'.join((repo / 'src' / f).read_text().rstrip('\n') for f in files) + '\n')
+        PY
+          (
+            cd "$bridge/bridge2"
+            unset DIRT_DB DIRT_BRANCH
+            mkdir -p bin
+            "$bridge/bin/dirt" build --no-laws bin/dirt-bridge2
+            ./bin/dirt-bridge2 "$bridge/head.dirt" "$bridge/dirt-stage0" --no-laws --no-budgets
+          )
+          cp "$bridge/dirt-stage0" bin/dirt-stage0
           rm -rf "$bridge"
         elif [ "${BOOTSTRAP_TAG}" = "v0.96.1" ]; then
           # The release predates String.is_empty and SMT support for DirectCtx.
