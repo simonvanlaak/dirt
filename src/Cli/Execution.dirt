@@ -52,6 +52,10 @@ fn Cli.Execution.bind(+db: String, +br: String, +dbo: String, +bro: String, +sco
         } else { db } }
 }
 
+fn Cli.Execution.branch_operand(+path: String, create: bool, +operand: String) -> String {
+    if path == "diff" || path == "branch rm" || (path == "switch" && create == false) { operand } else { "" }
+}
+
 fn Cli.Execution.canonical(+db: String) -> String needs { Process } {
     if db == "" || db.starts_with("postgres://") || db.starts_with("postgresql://") || db == ":memory:" {
         db
@@ -134,6 +138,21 @@ fn Cli.Execution.guard(+ctx: Cli.Execution.Context) -> String needs { Env } {
     } else { "" }
 }
 
+fn Cli.Execution.missing_branch(+q: Cli.Contract.Request) -> String needs { Sqlite } {
+    let ctx = q.call.context;
+    let opts = q.call.options;
+    let path = q.spec.path;
+    let queue = opts.contains("--queue") || opts.contains("--wait-job") || opts.contains("--drain") || opts.contains("--mirror-flush") || opts.contains("--queue-worker") || opts.contains("--commit-staged");
+    let reads = ctx.scope != "bootstrap" && Cli.Execution.reads_branch(path, q.spec.layout, queue, ctx.branch_origin == "argument");
+    let proposal = path == "merge" && ctx.branch.starts_with("p") && Syntax.Ascii.is_digit(ctx.branch.byte_at(1));
+    let selected = if reads && proposal == false { Cli.Execution.unknown_branch(ctx.db, ctx.branch) } else { "" };
+    if selected != "" { selected } else {
+        let named = Cli.Execution.unknown_branch(ctx.db, Cli.Execution.branch_operand(path, opts.contains("--create"), q.call.operands.get_str(0)));
+        // WHY: a workspace without definitions on main has only new branches to switch to.
+        if path == "switch" && named.contains("did you mean") == false && Db.Vcs.main_is_empty(ctx.db) { "" } else { named }
+    }
+}
+
 fn Cli.Execution.named_branch(+q: Cli.Contract.Request) -> String needs { Sqlite } {
     let path = q.spec.path;
     let a = q.call.operands.get_str(0);
@@ -198,6 +217,12 @@ fn Cli.Execution.pin_read(+q: Cli.Contract.Request) -> bool needs { Fs, Sqlite }
     lookup && q.db != "" && q.db != ":memory:" && q.db.starts_with("postgres") == false && Fs.exists(q.db) && Core.Sql.Internal.read_boundary(q.db, true)
 }
 
+fn Cli.Execution.reads_branch(+path: String, layout: u64, queue: bool, positional: bool) -> bool {
+    // WHY: queue controls outlive the branch their merge dropped, tee and bag writes create the branch they name.
+    let creates = positional && (path == "tee" || path == "tee-batch" || path == "bag add" || path == "bag import" || path == "bag install");
+    (layout >= 2 && queue == false && creates == false) || path == "log" || path == "policy topology list"
+}
+
 fn Cli.Execution.scope(+s: Cli.Contract.Spec, +db: String, +av: Vec<String>) -> String {
     let path = s.path;
     if path == "init" || path == "remote clone" {
@@ -252,5 +277,32 @@ fn Cli.Execution.shovel_args(+ctx: Cli.Execution.Context, +av: Vec<String>) -> V
     if sub == "eval" || ((sub == "routes" || sub == "jobs") && av.get_str(5) == "") {
         Cli.Main.cli_insert(av, 5, ctx.branch)
     } else { av }
+}
+
+fn Cli.Execution.unknown_branch(+db: String, +br: String) -> String needs { Sqlite } {
+    let rows = if db == "" || br == "" || br == "main" { "" } else { Core.Sql.run_ro(db, Core.Sql.from("branches").select("name").order_by("name", "")) };
+    let names = rows.split("\n");
+    if Cli.Query.absent(rows) || Core.Args.has_flag(names, br) || Core.Sql.run_ro(db, Core.Sql.from("defs").select("1").where_eq("branch", br).limit(1)) == "1" { "" } else {
+        let shown = for v = Core.Str.empty_strs(); n in names { if n.starts_with("_") { v } else { v.push(n) } };
+        let near = Core.Suggest.suggest(br, shown);
+        f"BranchNotFound (${br})${near}"
+    }
+}
+
+law Cli.Execution.branch_operand_spec(+path: String, create: bool, +operand: String) -> {
+    Cli.Execution.branch_operand(path, create, operand) == (if path == "switch" { if create { "" } else { operand } } else if path == "diff" || path == "branch rm" { operand } else { "" })
+}
+
+law Cli.Execution.reads_branch_spec(layout: u64, queue: bool, positional: bool) -> {
+    Cli.Execution.reads_branch("log", layout, queue, positional)
+        && Cli.Execution.reads_branch("tee", layout, queue, true) == false
+        && Cli.Execution.reads_branch("merge", layout, true, positional) == false
+        && Cli.Execution.reads_branch("cat", layout, false, positional) == (layout >= 2)
+        && Cli.Execution.reads_branch("tee", layout, false, false) == (layout >= 2)
+        && Cli.Execution.reads_branch("tee-batch", layout, queue, true) == false
+        && Cli.Execution.reads_branch("bag add", layout, queue, true) == false
+        && Cli.Execution.reads_branch("bag import", layout, queue, true) == false
+        && Cli.Execution.reads_branch("bag install", layout, queue, true) == false
+        && Cli.Execution.reads_branch("policy topology list", layout, queue, positional)
 }
 

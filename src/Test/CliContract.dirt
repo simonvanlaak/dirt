@@ -303,6 +303,34 @@ host_test Test.CliContract.reject_registration() {
     }
 }
 
+host_test Test.CliContract.unknown_branch() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealHttp, RealIo } {
+        let dir = Env.get("TMPDIR");
+        let db = (if dir == "" { "/tmp" } else { dir }).concat("/dt_cli_unknown_branch.db");
+        let _rm = Core.Fs.rm_quiet(db);
+        let _init = Db.Store.db_init(db);
+        let bin = Env.get("DIRT_BRANCH_BIN");
+        let exe = if bin == "" { Db.Runner.self_exe_path() } else { bin };
+        let _made = Core.Proc.run_out(exe, "branch", "create", db, "feature", "");
+        let status = Core.Proc.run_out(exe, "status", db, "featur", "", "");
+        let flag = Core.Proc.run_out(exe, "-b", "featur", "find", db, "");
+        let env = Core.Proc.run_out("env", "DIRT_BRANCH=featur", f"DIRT_DB=${db}", exe, "diff", "");
+        let queue = Core.Proc.run_out("env", "DIRT_BRANCH=featur", f"DIRT_DB=${db}", exe, "merge", "--queue");
+        let switched = Core.Proc.run_out(exe, "switch", db, "featur", "", "");
+        let absent = Db.Store.branch_exists(db, "featur") == false;
+        let made = Core.Proc.run_out(exe, "switch", db, "featur", "--create", "");
+        let present = Db.Store.branch_exists(db, "featur");
+        let _cl = Core.Fs.rm_quiet(db);
+        let want = "BranchNotFound (featur) | did you mean feature?";
+        assert(status.starts_with("1\n") && status.contains(want), f"positional branch ${status}")
+            .wrap_add(assert(flag.starts_with("1\n") && flag.contains(want), f"flag branch ${flag}"))
+            .wrap_add(assert(env.starts_with("1\n") && env.contains(want), f"environment branch ${env}"))
+            .wrap_add(assert(queue.starts_with("0\n"), f"queue controls outlive a branch ${queue}"))
+            .wrap_add(assert(switched.starts_with("1\n") && switched.contains(want) && absent, f"switch keeps branches ${switched}"))
+            .wrap_add(assert(made.starts_with("0\n") && present, f"switch --create ${made}"))
+    }
+}
+
 host_test Test.CliContract.wave7_args() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv } {
         let +tee = Core.Str.empty_strs().push("dirt").push("tee").push("demo.db").push("work").push("Demo.x");

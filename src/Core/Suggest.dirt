@@ -1,0 +1,73 @@
+fn Core.Suggest.closer(+word: String, +name: String, +best: String, limit: u64) -> bool {
+    Core.Suggest.edit_distance(word, name) < (if best == "" { limit } else { Core.Suggest.edit_distance(word, best) })
+}
+
+fn Core.Suggest.edit_cell(swap: u64, drop: u64, add: u64, same: bool) -> u64 {
+    let side = (if drop < add { drop } else { add }).sat_add(1);
+    let kept = if same { swap } else { swap.sat_add(1) };
+    if kept < side { kept } else { side }
+}
+
+fn Core.Suggest.edit_distance(+a: String, +b: String) -> u64 {
+    let first = for row = Vec::new().push(0); j in 0..b.len() { row.push(j.wrap_add(1)) };
+    let last = for row = first; i in 0..a.len() { Core.Suggest.edit_row(row, a, b, i) };
+    last.get_u64(b.len())
+}
+
+fn Core.Suggest.edit_limit(len: u64) -> u64 { if len < 6 { 2 } else { len.wrap_div(3).wrap_add(1) } }
+
+fn Core.Suggest.edit_row(+above: Vec<u64>, +a: String, +b: String, i: u64) -> Vec<u64> {
+    for row = Vec::new().push(i.wrap_add(1)); j in 0..b.len() {
+        row.push(Core.Suggest.edit_cell(above.get_u64(j), above.get_u64(j.wrap_add(1)), row.get_u64(j), a.byte_at(i) == b.byte_at(j)))
+    }
+}
+
+fn Core.Suggest.nearest(+word: String, +names: Vec<String>) -> String {
+    let limit = Core.Suggest.edit_limit(word.len());
+    for best = ""; i in 0..names.len() {
+        if Core.Suggest.closer(word, names.get_str(i), best, limit) { names.get_str(i) } else { best }
+    }
+}
+
+fn Core.Suggest.suggest(+word: String, +names: Vec<String>) -> String {
+    let near = Core.Suggest.nearest(word, names);
+    if near == "" { "" } else { f" | did you mean ${near}?" }
+}
+
+law Core.Suggest.closer_spec(+word: String, +name: String, +best: String, limit: u64) -> {
+    let d = Core.Suggest.edit_distance(word, name);
+    if best == "" { Core.Suggest.closer(word, name, best, limit) == (d < limit) }
+    else { Core.Suggest.closer(word, name, best, limit) == (d < Core.Suggest.edit_distance(word, best)) }
+}
+
+law Core.Suggest.edit_cell_spec(swap: u64, drop: u64, add: u64, same: bool) -> {
+    let side = (if drop < add { drop } else { add }).sat_add(1);
+    Core.Suggest.edit_cell(swap, drop, add, same) <= (if same { swap } else { swap.sat_add(1) })
+        && Core.Suggest.edit_cell(swap, drop, add, true) == (if swap < side { swap } else { side })
+        && Core.Suggest.edit_cell(swap, swap, swap, false) == swap.sat_add(1)
+}
+
+law Core.Suggest.edit_distance_empty(+a: String) -> {
+    (a != "" || Core.Suggest.edit_distance(a, "") == 0) && (a != "" || Core.Suggest.edit_distance(a, "b") == 1)
+}
+
+law Core.Suggest.edit_limit_spec(len: u64) -> {
+    if len < 6 { Core.Suggest.edit_limit(len) == 2 } else { Core.Suggest.edit_limit(len) == len.wrap_div(3).wrap_add(1) }
+}
+
+law Core.Suggest.edit_row_spec(+above: Vec<u64>, +a: String, i: u64) -> {
+    Core.Suggest.edit_row(above, a, "", i) == Vec::new().push(i.wrap_add(1))
+        && Core.Suggest.edit_row(Vec::new().push(0).push(1), "a", "b", 0).get_u64(1) == 1
+        && Core.Suggest.edit_row(Vec::new().push(0).push(1), "a", "a", 0).get_u64(1) == 0
+        && Core.Suggest.edit_row(Vec::new().push(20).push(3), "a", "b", 9).get_u64(1) == 4
+}
+
+law Core.Suggest.nearest_empty(+word: String) -> {
+    Core.Suggest.nearest(word, Vec::new()) == "" && (word != "a" || Core.Suggest.nearest("a", Vec::new().push("a")) == "a")
+}
+
+law Core.Suggest.suggest_spec(+word: String, +names: Vec<String>) -> {
+    let near = Core.Suggest.nearest(word, names);
+    Core.Suggest.suggest(word, names) == (if near == "" { "" } else { " | did you mean ".concat(near).concat("?") })
+}
+
