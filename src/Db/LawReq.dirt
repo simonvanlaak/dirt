@@ -37,6 +37,13 @@ fn Db.LawReq.all_scalar_tys(rem: u64, +tys: Vec<String>, idx: u64) -> bool {
     }
 }
 
+fn Db.LawReq.all_verified(+db: String, +branch: String, verified: u64, rc: u64) -> u64 needs { Sqlite, Io } {
+    let +stored = if branch.starts_with("_m_") { Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", branch).where_eq("kind", "law")) } else { "0" };
+    let +out = Db.LawReq.count_rc(rc, stored != "" && stored.starts_with("ERROR") == false, Core.Str.str_to_u64(stored), verified);
+    let _e = if out != rc { Io.println(f"error: LawsUnverified (verified ${verified} of ${stored} laws on ${branch})") } else { true };
+    out
+}
+
 fn Db.LawReq.arms_has_extern(fuel: u64, +m: IrMod, lhead: u64, +syms: SymTables, +env: Map<String, u64>, scan: bool) -> bool {
     if fuel == 0 || lhead == 0 {
         false
@@ -165,7 +172,9 @@ fn Db.LawReq.check_gates_with_ir(
 
 fn Db.LawReq.check_host_tests(+db: String, +st: String) -> String needs { Sqlite } {
     let +cands = Core.Sql.run(db, Core.Sql.from_as("defs", "s").select("s.name").where_eq("s.branch", st).where_eq("s.kind", "host_test").order_by("s.name", ""));
-    if cands == "OK" || cands == "" || cands.starts_with("ERROR") {
+    if cands.starts_with("ERROR") {
+        "host test lookup failed"
+    } else if cands == "OK" || cands == "" {
         ""
     } else {
         let +sl = Db.LawReq.slice_cands_src(db, st, cands);
@@ -182,6 +191,10 @@ fn Db.LawReq.check_host_tests(+db: String, +st: String) -> String needs { Sqlite
             Db.Strict.hosts(db, st, im, syms, names)
         }
     }
+}
+
+fn Db.LawReq.count_rc(rc: u64, readable: bool, stored: u64, verified: u64) -> u64 {
+    if rc != 0 { rc } else if readable && verified >= stored { 0 } else { 6 }
 }
 
 fn Db.LawReq.eff_methods_ok(rem: u64, +eff: String, +methods: Vec<String>, idx: u64, +syms: SymTables) -> bool {
@@ -533,5 +546,10 @@ fn Db.LawReq.scoped(+db: String, +br: String, host: bool) -> String needs { Sqli
 
 fn Db.LawReq.slice_cands_src(+db: String, +st: String, +cands_nl: String) -> String needs { Sqlite } {
     Db.ExampleProof.slice(db, st, cands_nl, false)
+}
+
+law Db.LawReq.count_rc_spec(rc: u64, readable: bool, stored: u64, verified: u64) -> {
+    let out = Db.LawReq.count_rc(rc, readable, stored, verified);
+    (rc == 0 || out == rc) && (rc != 0 || readable || out == 6) && (rc != 0 || verified >= stored || out == 6) && (rc != 0 || readable == false || verified < stored || out == 0)
 }
 

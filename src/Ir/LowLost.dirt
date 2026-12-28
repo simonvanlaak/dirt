@@ -1,0 +1,73 @@
+fn Ir.LowLost.dropped(+ar: IrArena, idx: u64) -> String {
+    let +op = ar.op.get_u64(idx);
+    let +ty = ar.ty.get_str(Ir.LowLost.source(op, ar.a.get_u64(idx), ar.c.get_u64(idx), ar.d.get_u64(idx)));
+    let +more = ar.s3.get_str(idx).split(",");
+    let +head = Ir.LowLost.pick(Ir.LowLost.name_ty(op, ar.s1.get_str(idx), Check.Types.tup_elem_at(ty, 0)), Ir.LowLost.name_ty(op, ar.s2.get_str(idx), Check.Types.tup_elem_at(ty, 1)));
+    let +tail = Ir.LowLost.pick(Ir.LowLost.name_ty(op, more.get_str(0), Check.Types.tup_elem_at(ty, 2)), Ir.LowLost.name_ty(op, more.get_str(1), Check.Types.tup_elem_at(ty, 3)));
+    if Ir.LowDrop.is_drop(op, ar.s1.get_str(idx), ar.s3.get_str(idx)) {
+        ar.s3.get_str(idx)
+    } else {
+        Ir.LowLost.pick(Ir.LowLost.loop_ty(op, ar.ty.get_str(idx), ty), Ir.LowLost.pick(head, tail))
+    }
+}
+
+fn Ir.LowLost.loop_ty(op: u64, +out_ty: String, +body_ty: String) -> String {
+    if (op == 19 || op == 20) && body_ty.starts_with("Result<") && out_ty.starts_with("Result<") == false { body_ty } else { "" }
+}
+
+fn Ir.LowLost.name_ty(op: u64, +name: String, +ty: String) -> String {
+    if op == 11 && name.starts_with("_") && ty.starts_with("Result<") { ty } else { "" }
+}
+
+fn Ir.LowLost.pick(+first: String, +rest: String) -> String {
+    if first != "" { first } else { rest }
+}
+
+fn Ir.LowLost.source(op: u64, a: u64, c: u64, d: u64) -> u64 {
+    if op == 19 { d } else if op == 20 { c } else { a }
+}
+
+law Ir.LowLost.dropped_keeps_named(+ty: String) -> {
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 6, ty, "Ab.r", "", "", 0, 0, 0, 0);
+    let (a2, x2) = Ir.Arena.push(a1, 11, "u64", "a", "b", "c,d", x1, 0, 4, 0);
+    Ir.LowLost.dropped(a2, x2) == ""
+}
+
+law Ir.LowLost.dropped_loop_body(call_op: u64) -> {
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), call_op, "Result<u64,Er>", "Ab.r", "", "", 0, 0, 0, 0);
+    let (a2, x2) = Ir.Arena.push(a1, 19, "Unit", "", "i", "Unit", 0, 0, 0, x1);
+    let (a3, x3) = Ir.Arena.push(a2, 20, "Unit", "", "i", "Unit|u64", 0, 0, x1, 0);
+    Ir.LowLost.dropped(a3, x2) == "Result<u64,Er>" && Ir.LowLost.dropped(a3, x3) == "Result<u64,Er>"
+}
+
+law Ir.LowLost.dropped_statement(+bind: String) -> {
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 10, "u64", bind, "_", "Result<u64,Er>", 0, 0, 0, 0);
+    Ir.LowLost.dropped(a1, x1) == (if bind == "_" { "Result<u64,Er>" } else { "" })
+}
+
+law Ir.LowLost.loop_ty_accepts(op: u64, +inner: String) -> {
+    Ir.LowLost.loop_ty(op, "Result<".concat(inner), "Result<u64,Er>") == "" && Ir.LowLost.loop_ty(op, inner, "u64") == ""
+}
+
+law Ir.LowLost.loop_ty_reports(op: u64, +inner: String) -> {
+    let +res = "Result<".concat(inner);
+    Ir.LowLost.loop_ty(op, "Unit", res) == (if op == 19 || op == 20 { res } else { "" })
+}
+
+law Ir.LowLost.name_ty_accepts(op: u64, +name: String, +inner: String) -> {
+    Ir.LowLost.name_ty(op, name, "u64") == "" && Ir.LowLost.name_ty(op, "a", inner) == ""
+}
+
+law Ir.LowLost.name_ty_reports(op: u64, +inner: String) -> {
+    let +res = "Result<".concat(inner);
+    Ir.LowLost.name_ty(op, "_", res) == (if op == 11 { res } else { "" })
+}
+
+law Ir.LowLost.pick_first(+first: String, +rest: String) -> {
+    Ir.LowLost.pick("", rest) == rest && (first == "" || Ir.LowLost.pick(first, rest) == first)
+}
+
+law Ir.LowLost.source_by_op(op: u64, a: u64, c: u64, d: u64) -> {
+    Ir.LowLost.source(19, a, c, d) == d && Ir.LowLost.source(20, a, c, d) == c && (op == 19 || op == 20 || Ir.LowLost.source(op, a, c, d) == a)
+}
+

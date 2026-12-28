@@ -5,6 +5,15 @@ host_test Rt.TestSRejPat.suite_reject_bare_variant() {
 } } } } }
 }
 
+host_test Rt.TestSRejPat.suite_reject_dropped_in_loop_and_tuple() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+    let +pre = "error E : Root { code: u64 }\nfn f(n: u64) -> Result<u64, E> { Ok(n) }\nfn main() -> u64 { ";
+    Db.Runner.run_negative_case(dirt, "reject_dropped_loop_body", "/tmp/dt_reject_dropped_loop_body.dirt", f"${pre}for i in 0..3 { f(i) }; 0 }\n", "5\n", "DroppedResult")
+        .wrap_add(Db.Runner.run_negative_case(dirt, "reject_dropped_tuple_name", "/tmp/dt_reject_dropped_tuple_name.dirt", f"${pre}let (_, b) = (f(1), 2); b }\n", "5\n", "DroppedResult"))
+} } } } }
+}
+
 host_test Rt.TestSRejPat.suite_reject_dropped_statement() {
     provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
     let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
@@ -16,6 +25,17 @@ host_test Rt.TestSRejPat.suite_reject_nested_variant() {
     provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
     let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
     Db.Runner.run_negative_case(dirt, "reject_nested_variant", "/tmp/dt_reject_nested_variant.dirt", "enum Co { Red, Blue }\nfn f(c: Option<Co>) -> u64 { match c { Some(Red) => 1, None => 2 } }\nfn main() -> u64 { f(None) }\n", "5\n", "UnknownPattern")
+} } } } }
+}
+
+host_test Rt.TestSRejPat.suite_reject_payload_variant() {
+    provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } { {
+    let +dirt = ({ let +_db = Env.get("DIRT_BRANCH_BIN"); if _db != "" { _db } else { let +_ds = Env.get("DIRT_SELF_BIN"); if _ds != "" { _ds } else { "./bin/dirt" } } });
+    let +pre = "enum Co { Red, Blue }\nenum Bx { Pk { c: Co }, No }\nfn f(b: Bx) -> u64 { match b { Bx::Pk { c: ";
+    let +post = " } => 1, Bx::No => 2 } }\nfn main() -> u64 { f(Bx::No) }\n";
+    Db.Runner.run_negative_case(dirt, "reject_payload_variant", "/tmp/dt_reject_payload_variant.dirt", f"${pre}Red${post}", "5\n", "UnknownPattern")
+        .wrap_add(Db.Runner.run_negative_case(dirt, "reject_payload_qualified", "/tmp/dt_reject_payload_qualified.dirt", f"${pre}Co::Red${post}", "5\n", "UnknownPattern"))
+        .wrap_add(Db.Runner.run_negative_case(dirt, "accept_payload_name", "/tmp/dt_accept_payload_name.dirt", f"${pre}x${post}", "0\n", "compiled_by_dirtc: ok"))
 } } } } }
 }
 

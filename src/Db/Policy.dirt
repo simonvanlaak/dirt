@@ -198,7 +198,7 @@ fn Db.Policy.check_gates_post_cov(+db: String, +br: String) -> u64 needs { Fs, P
             .where_col("s.hash", "!=", "COALESCE(m.hash, '')")
             .where_null("c.name").order_by("s.name", "")
     );
-    let +has_uncov = uncov != "OK" && uncov != "" && uncov.starts_with("ERROR") == false;
+    let +has_uncov = uncov != "OK" && uncov != "";
     let +orph = Db.Mut.check_orphan_proofs(db, br);
     let +law_req = Db.LawReq.scoped(db, br, false);
     let +pure_ht = Db.LawReq.scoped(db, br, true);
@@ -218,7 +218,10 @@ fn Db.Policy.db_check_budgets(+db: String, +branch: String, as_json: bool) -> u6
 fn Db.Policy.db_check_visibility(+db: String, +branch: String) -> u64 needs { Sqlite, Io } {
     let _t = Db.Policy.vis_ensure_table(db);
     let +raw = Core.Sql.run(db, Core.Sql.from("visibility").select("target || '\t' || policy || '\t' || allowlist").order_by("target", ""));
-    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+    if raw.starts_with("ERROR") {
+        let _e = Io.println(f"error: DbReadFailed (visibility rules: ${raw})");
+        3
+    } else if raw == "" || raw == "OK" {
         0
     } else {
         let +rs = raw.split("\n");
@@ -509,7 +512,7 @@ fn Db.Policy.vis_check_rules_loop(rem: u64, +db: String, +branch: String, +rules
                 let +is_pfx = tgt.len() > 0 && tgt.slice(tgt.len().sat_sub(1), tgt.len()) == ".";
                 let +q0 = Core.Sql.from("def_deps").select("def_name || '\t' || dep_name").where_eq("branch", branch);
                 let +edges_raw = Core.Sql.run(db, (if is_pfx { q0.where_starts_with("dep_name", tgt) } else { q0.where_eq("dep_name", tgt) }).order_by("def_name", "").order_by("dep_name", ""));
-                let +nf = if edges_raw == "" || edges_raw == "OK" || edges_raw.starts_with("ERROR") { fails } else { Db.Policy.vis_check_edges_loop(edges_raw.split("\n").len().wrap_add(1), edges_raw.split("\n"), 0, pol, alw, fails) };
+                let +nf = if edges_raw.starts_with("ERROR") { fails +| 1 } else if edges_raw == "" || edges_raw == "OK" { fails } else { Db.Policy.vis_check_edges_loop(edges_raw.split("\n").len().wrap_add(1), edges_raw.split("\n"), 0, pol, alw, fails) };
                 Db.Policy.vis_check_rules_loop(rem.sat_sub(1), db, branch, rules, idx.wrap_add(1), nf)
             }
         }

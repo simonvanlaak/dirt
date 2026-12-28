@@ -1,0 +1,84 @@
+fn Ir.LowField.arm_field(+ar: IrArena, aid: u64) -> u64 {
+    if ar.s1.get_str(aid) == "enum_pay" { Ir.LowField.bad_field(ar.list_val.len(), ar, ar.c.get_u64(aid)) } else { 0 }
+}
+
+fn Ir.LowField.bad_arm(rem: u64, +ar: IrArena, head: u64) -> u64 {
+    if rem == 0 || head == 0 {
+        0
+    } else {
+        let +bad = Ir.LowField.arm_field(ar, ar.list_val.get_u64(head));
+        if bad > 0 { bad } else { Ir.LowField.bad_arm(rem.sat_sub(1), ar, ar.list_nxt.get_u64(head)) }
+    }
+}
+
+fn Ir.LowField.bad_field(rem: u64, +ar: IrArena, head: u64) -> u64 {
+    if rem == 0 || head == 0 {
+        0
+    } else if Ir.LowPat.is_binder(ar.s2.get_str(ar.list_val.get_u64(head))) {
+        Ir.LowField.bad_field(rem.sat_sub(1), ar, ar.list_nxt.get_u64(head))
+    } else {
+        ar.list_val.get_u64(head)
+    }
+}
+
+fn Ir.LowField.hint(+variants: String, +fty: String, +name: String) -> String {
+    if f",${variants},".contains(f",${name},") {
+        f"bind the field to a lowercase name and match that name against ${fty}::${name}"
+    } else {
+        "bind the field to a lowercase name and match that name in a nested match"
+    }
+}
+
+fn Ir.LowField.report(+ts: TokStream, pos: u64, +syms: SymTables, +ar: IrArena, bad: u64) -> String {
+    let +name = ar.s2.get_str(bad);
+    let +fty = ar.ty.get_str(bad);
+    if bad == 0 {
+        ""
+    } else {
+        Core.Fmt.fmt_diag("UnknownPattern", ts, Ir.LowPat.name_pos(ts.kinds.len(), ts, pos, name, pos), f"'${name}' is not a binding name", Ir.LowField.hint(syms.struct_fields.get_str("$enum_variants:".concat(fty)), fty, name))
+    }
+}
+
+law Ir.LowField.arm_field_reads_payload(+kind: String) -> {
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 17, "Co", "c", "Re", "", 0, 0, 0, 0);
+    let (a2, h1) = Ir.Arena.cons(a1, x1, 0);
+    let (a3, x2) = Ir.Arena.push(a2, 16, "u64", kind, "Pk", "Bx", 0, 0, h1, 0);
+    Ir.LowField.arm_field(a3, x2) == (if kind == "enum_pay" { x1 } else { 0 })
+}
+
+law Ir.LowField.bad_arm_first(g: u64) -> {
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 17, "Co", "c", "Re", "", g, 0, 0, 0);
+    let (a2, h1) = Ir.Arena.cons(a1, x1, 0);
+    let (a3, x2) = Ir.Arena.push(a2, 16, "u64", "enum_pay", "Pk", "Bx", 0, 0, h1, 0);
+    let (a4, h2) = Ir.Arena.cons(a3, x2, 0);
+    Ir.LowField.bad_arm(1, a4, h2) == x1 && Ir.LowField.bad_arm(0, a4, h2) == 0 && Ir.LowField.bad_arm(1, a4, 0) == 0
+}
+
+law Ir.LowField.bad_arm_later(g: u64) -> {
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 17, "Co", "c", "Re", "", g, 0, 0, 0);
+    let (a2, h1) = Ir.Arena.cons(a1, x1, 0);
+    let (a3, x2) = Ir.Arena.push(a2, 16, "u64", "enum_tag", "Bx::No", "Bx", g, 0, 0, 0);
+    let (a4, h2) = Ir.Arena.cons(a3, x2, h1);
+    Ir.LowField.bad_arm(3, a4, h2) == Ir.LowField.bad_arm(2, a4, h1) && Ir.LowField.bad_arm(1, a4, h2) == 0
+}
+
+law Ir.LowField.bad_field_finds_variant(g: u64) -> {
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 17, "Co", "c", "Re", "", g, 0, 0, 0);
+    let (a2, h1) = Ir.Arena.cons(a1, x1, 0);
+    let (a3, x2) = Ir.Arena.push(a2, 17, "u64", "n", "n", "", g, 0, 0, 0);
+    let (a4, h2) = Ir.Arena.cons(a3, x2, h1);
+    Ir.LowField.bad_field(2, a4, h2) == x1 && Ir.LowField.bad_field(1, a4, h2) == 0
+}
+
+law Ir.LowField.hint_cases(+fty: String) -> {
+    Ir.LowField.hint("Re,Bl", fty, "Re").ends_with(fty.concat("::Re")) && Ir.LowField.hint("Re,Bl", fty, "Co").ends_with("nested match")
+}
+
+law Ir.LowField.report_names_variant(g: u64) -> {
+    let +sy = Ir.Payload.sample(Map::new().insert("$enum_variants:Co", "Re,Bl"));
+    let +ts = Check.TypeNames.sample(Vec::new().push(1), Vec::new().push("Re"));
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 17, "Co", "c", "Re", "", g, 0, 0, 0);
+    let +err = Ir.LowField.report(ts, 0, sy, a1, x1);
+    err.starts_with("UnknownPattern") && err.ends_with("Co::Re") && Ir.LowField.report(ts, 0, sy, a1, 0) == ""
+}
+

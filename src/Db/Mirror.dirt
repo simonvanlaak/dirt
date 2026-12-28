@@ -91,7 +91,7 @@ fn Db.Mirror.branch_added_shift_loop(rem: u64, +db: String, +br: String, +names:
         let +kd = Core.Sql.run(db, Core.Sql.from("defs").select("kind").where_eq("branch", br).where_eq("name", nm));
         let +s1 = Db.Schema.get_def_src(db, br, nm);
         let +ok1 = s1 != "" && s1 != "OK" && s1.starts_with("ERROR") == false;
-        let +shifted = if Db.SqlPolicy.is_sql_protected_def(nm) || (ok1 && Db.Policy.is_tcb_def(nm, s1, self_hosting)) {
+        let +shifted = if s1.starts_with("ERROR") || Db.SqlPolicy.is_sql_protected_def(nm) || (ok1 && Db.Policy.is_tcb_def(nm, s1, self_hosting)) {
             true
         } else if ok1 == false {
             false
@@ -114,7 +114,7 @@ fn Db.Mirror.branch_contract_shift_loop(rem: u64, +db: String, +br: String, +nam
         let +ok1 = s1 != "" && s1 != "OK" && s1.starts_with("ERROR") == false;
         let +ok2 = s2 != "" && s2 != "OK" && s2.starts_with("ERROR") == false;
         let +tcb = (ok1 && Db.Policy.is_tcb_def(nm, s1, self_hosting)) || (ok2 && Db.Policy.is_tcb_def(nm, s2, self_hosting));
-        if tcb || Db.SqlPolicy.is_sql_protected_def(nm) || (ok2 && Db.Store.iface_hash_of(s1) != Db.Store.iface_hash_of(s2)) {
+        if tcb || s1.starts_with("ERROR") || s2.starts_with("ERROR") || Db.SqlPolicy.is_sql_protected_def(nm) || (ok2 && Db.Store.iface_hash_of(s1) != Db.Store.iface_hash_of(s2)) {
             true
         } else {
             Db.Mirror.branch_contract_shift_loop(rem.sat_sub(1), db, br, names, idx.wrap_add(1), self_hosting)
@@ -128,7 +128,7 @@ fn Db.Mirror.branch_deleted_tcb_loop(rem: u64, +db: String, +names: Vec<String>,
     } else {
         let +nm = names.get_str(idx);
         let +s2 = Db.Schema.get_def_src(db, "main", nm);
-        if s2 != "" && s2 != "OK" && s2.starts_with("ERROR") == false && Db.Policy.is_tcb_def(nm, s2, self_hosting) {
+        if s2.starts_with("ERROR") || (s2 != "" && s2 != "OK" && Db.Policy.is_tcb_def(nm, s2, self_hosting)) {
             true
         } else {
             Db.Mirror.branch_deleted_tcb_loop(rem.sat_sub(1), db, names, idx.wrap_add(1), self_hosting)
@@ -145,11 +145,11 @@ fn Db.Mirror.branch_has_contract_shift(+db: String, +br: String) -> bool needs {
     let +pub_and = Core.Sql.pred().where_not_in("m.kind", Core.Str.empty_strs().push("host_test")).where_ne("substr(m.name, 1, 1)", "_");
     let +pub_or = Core.Query.where_group(Core.Sql.pred().where_eq("m.kind", "law"), "AND", pub_and, "AND");
     let +del_pub = Core.Sql.run(db, Core.Sql.from_as("defs", "m").select("m.name").left_join("defs", "s", f"s.branch = ${bq} AND s.name = m.name").where_eq("m.branch", "main").where_null("s.name").where_or(base_or).where_or(pub_or).limit(1));
-    let +del_shift = if del_pub != "" && del_pub != "OK" && del_pub.starts_with("ERROR") == false {
+    let +del_shift = if del_pub != "" && del_pub != "OK" {
         true
     } else {
         let +del_all = Core.Sql.run(db, Core.Sql.from_as("defs", "m").select("m.name").left_join("defs", "s", f"s.branch = ${bq} AND s.name = m.name").where_eq("m.branch", "main").where_null("s.name").where_or(base_or).order_by("m.name", ""));
-        if del_all == "" || del_all == "OK" || del_all.starts_with("ERROR") { false } else {
+        if del_all.starts_with("ERROR") { true } else if del_all == "" || del_all == "OK" { false } else {
             let +dns = del_all.split("\n");
             Db.Mirror.branch_deleted_tcb_loop(dns.len().wrap_add(1), db, dns, 0, sh)
         }
@@ -158,13 +158,13 @@ fn Db.Mirror.branch_has_contract_shift(+db: String, +br: String) -> bool needs {
         true
     } else {
         let +added = Core.Sql.run(db, Core.Sql.from_as("defs", "s").select("s.name").left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").where_eq("s.branch", br).where_null("m.name").order_by("s.name", ""));
-        let +add_shift = if added == "" || added == "OK" || added.starts_with("ERROR") { false } else {
+        let +add_shift = if added.starts_with("ERROR") { true } else if added == "" || added == "OK" { false } else {
             let +ans = added.split("\n");
             Db.Mirror.branch_added_shift_loop(ans.len().wrap_add(1), db, br, ans, 0, sh)
         };
         if add_shift { true } else {
             let +raw = Core.Sql.run(db, Core.Sql.from_as("defs", "s").select("s.name").join("defs", "m", "m.branch = 'main' AND m.name = s.name").where_eq("s.branch", br).where_col("s.hash", "!=", "m.hash").order_by("s.name", ""));
-            if raw == "" || raw == "OK" || raw.starts_with("ERROR") { false } else {
+            if raw.starts_with("ERROR") { true } else if raw == "" || raw == "OK" { false } else {
                 let +ns = raw.split("\n");
                 Db.Mirror.branch_contract_shift_loop(ns.len().wrap_add(1), db, br, ns, 0, sh)
             }
