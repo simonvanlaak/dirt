@@ -15,6 +15,27 @@ host_test Test.Proof.quantifier_relevance() {
     }
 }
 
+host_test Test.Proof.selftest_boundary_counterexamples() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-bounds-XXXXXX", "", "", ""));
+        let dirt = Env.get("DIRT_BRANCH_BIN");
+        let source = "law Ab.a(x: u64) -> { x +% 1 > x }\nlaw Ab.b(x: i64) -> { x +| 1 > x }\nlaw Ab.c(x: u64) -> { x.to_u32().to_u64() == x }\nlaw Ab.d(x: u64, y: u64) -> { if x > 0 && y > 0 { x *% y > 0 } else { true } }\nlaw Ab.e(s: String) -> { s.trim().len() == s.len() }\nlaw Ab.f(v: Vec<u64>, i: u64) -> { v.get_u64(i) == 0 || i < v.len() }\nlaw Ab.g(b: bool) -> { b.to_string().len() == 1 }\nfn main() -> u64 { 0 }\n";
+        if !job.starts_with("/tmp/apparent-dev-dirt-bounds-") || !Core.Fs.write_ok(f"${job}/laws.dirt", source) { 1 } else {
+            let out = Core.Proc.run_out(dirt, f"${job}/laws.dirt", f"${job}/laws.bin", "", "", "");
+            let _written = Core.Fs.write_ok(f"${job}/bits.dirt", "law Ab.h(x: u64) -> { x.bit_and(1) <= 1 }\nfn main() -> u64 { 0 }\n");
+            let bits = Core.Proc.run_out(dirt, f"${job}/bits.dirt", f"${job}/bits.bin", "", "", "");
+            let _clean = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(out.contains("LawFalsified (Ab.a) | counterexample: sat: (define-fun v__x () Int 18446744073709551615)"), f"u64 maximum: ${out}")
+                .wrap_add(assert(out.contains("LawFalsified (Ab.b) | counterexample: sat: (define-fun v__x () Int 9223372036854775807)"), "i64 maximum"))
+                .wrap_add(assert(out.contains("LawFalsified (Ab.c)") && out.contains("LawFalsified (Ab.d)"), "narrowing and wrapping products"))
+                .wrap_add(assert(out.contains("LawFalsified (Ab.e) | counterexample: sat: (define-fun v__s () String \" \")"), "blank string"))
+                .wrap_add(assert(out.contains("ProofRequired (Ab.f) | no counterexample in "), "a true law is never falsified"))
+                .wrap_add(assert(out.contains("ProofRequired (Ab.g)") && out.contains("because of bool.to_string"), "inexact encodings are named and never falsify a law"))
+                .wrap_add(assert(bits.contains("SmtUnsupported") && bits.contains("(u64.bit_and)"), f"unsupported construct is named: ${bits}"))
+        }
+    }
+}
+
 host_test Test.Proof.selftest_checked_derivations() {
     provide { RealFs, RealProcess, RealSqlite, RealIo } {
         let bad = Emit.Build.compile_dirt_source("law upper(x: u64) -> { x >= 9223372036854775808 }\nlaw sat(x: u64) -> { if x == 18446744073709551615 { x +| 1 == 0 } else { true } }\nlaw mul(x: u64) -> { if x == 4294967296 { match x.checked_mul(4294967296) { Some(v) => true, None => false } } else { true } }\nlaw split(x: bool, s: String) -> { if x { (s == \"v__x\") == (s == \"true\") } else { true } }\nlaw rename(y: bool, s: String) -> { if y { (s == \"v__x\") == (s == \"true\") } else { true } }\nlaw bad_manual(x: u64) -> { x >= 9223372036854775808 } proof { { == } }\nlaw trunc(x: u64) -> { x +% 1 >= x }\nlaw prefix(x: bool, xx: bool) -> { if x { xx } else { true } }\nlaw diff(x: u32, y: u32) -> { if x < y { x.to_u64().wrap_sub(y.to_u64()) <= x.to_u64() } else { true } }\nfn main() -> u64 { 0 }\n");

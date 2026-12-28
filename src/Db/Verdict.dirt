@@ -1,19 +1,11 @@
-fn Db.Verdict.record_failure(+db_path: String, +branch: String, +lname: String, +version: String, +compiler: String, +smt: String, +native_ce: String, bounded: bool) -> String needs { Sqlite } {
+fn Db.Verdict.record_failure(+db_path: String, +branch: String, +lname: String, +version: String, +compiler: String, +smt: String, bounded: bool) -> (bool, String) needs { Sqlite, Arena } {
     let +sh = Core.Hash.z3_verdict_key(smt, version, "500000", compiler);
     let _u = if db_path != "" {
         Core.Sql.run(db_path, Core.Sql.insert_or_replace("verdicts").set("branch", branch).set("law_name", lname).set("hash", sh).set_str_lit("status", "fail"))
     } else {
         "OK"
     };
-    if native_ce != "" {
-        f"error: LawFalsified (${lname}) | counterexample: ${native_ce}"
-    } else if bounded {
-        f"error: ProofRequired (${lname}) | nested string folds left opaque during proof search. Supply supporting lemmas and a manual proof."
-    } else if smt.starts_with("Z3H:") {
-        f"error: ProofUnverified (${lname}) | hint: manual proof could not be discharged"
-    } else {
-        f"error: ProofRequired (${lname}) | hint: write a manual proof ${lname} block with the law parameters. Prove supporting lemmas first."
-    }
+    Smt.Falsify.explain(lname, smt, bounded)
 }
 
 fn Db.Verdict.save(+db:String,+br:String,+name:String,+s:String,+key:String,+goal:String,+engine:String,+code:String,hit:bool) -> (u64,u64) needs { Sqlite } {

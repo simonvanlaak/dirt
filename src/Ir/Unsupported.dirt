@@ -1,0 +1,25 @@
+fn Ir.Unsupported.construct(+m: IrMod, +syms: SymTables, +law: String) -> String needs { Arena } {
+    // WHY: Children are allocated before parents, so the first failing node of this law is the innermost.
+    let idx = Ir.Arena.find_decl_idx(m.decls.names.len() +| 1, m.decls, 0, "law", law);
+    let root = if idx < m.decls.names.len() { m.decls.roots.get_u64(idx) } else { 0 };
+    let low = for best = 0.to_u64(); i in 0..m.decls.roots.len() {
+        let other = m.decls.roots.get_u64(i);
+        if other < root && other > best { other } else { best }
+    };
+    let node = for found = 0.to_u64(); nid in (low +| 1)..(root +| 1) {
+        let op = m.arena.op.get_u64(nid);
+        if op != 4 && op != 23 && op != 55 { found } else {
+            let mark = Arena.mark();
+            let stuck = Ir.EmitSmt.expr(512, m, nid, syms, Core.Str.empty_str_map()).err == "SkipSmt";
+            let _reset = Arena.reset(mark);
+            if stuck { break nid } else { found }
+        }
+    };
+    if node == 0 { "" } else if m.arena.op.get_u64(node) == 4 { "raw or multi-line string literal" } else { f"${m.arena.s2.get_str(node)}.${m.arena.s1.get_str(node)}" }
+}
+
+fn Ir.Unsupported.explain(+m: IrMod, +syms: SymTables, +err: String) -> String needs { Arena } {
+    let found = if err.starts_with("SmtUnsupported: law '") && err.contains(" yet |") { Ir.Unsupported.construct(m, syms, err.split("'").get_str(1)) } else { "" };
+    if found == "" { err } else { err.replace(" yet |", f" yet (${found}) |") }
+}
+

@@ -294,7 +294,7 @@ fn Db.Build.finish_check_ir(
         Ir.EmitSmt.mod(im, syms)
     };
     if cr.err != "" {
-        let +errs = cr.err.split("\n@@ERR@@\n");
+        let +errs = Ir.Unsupported.explain(im, syms, cr.err).split("\n@@ERR@@\n");
         if as_json {
             let +j = Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new());
             let _p = Io.println(f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":${errs.len()},\"errors\":[${j}]}");
@@ -637,10 +637,9 @@ fn Db.Build.verify_laws_arena_inner(
             let +nc = if is_cached { cached.wrap_add(1) } else { cached };
             Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, trusted, if verdict == 4 { hits +| 1 } else { hits }, passed.wrap_add(1), nc, ex, fail_lines, err_rc, quiet, reuse, stage_engine, started, nm, ncg, ni, profile)
         } else {
-            let +native_ce = if reason == 4 { Smt.Eval.string_witness(smt) } else { Smt.Eval.find_counterexample(smt) };
+            let (falsified, msg) = Db.Verdict.record_failure(db_path, branch, lname, z3_ver, compiler_hash, smt, reason == 4);
             let _ce = if profile { Db.Stats.proof_sample(lname, "searched", smt.len(), verdict) } else { true };
-            let +msg = Db.Verdict.record_failure(db_path, branch, lname, z3_ver, compiler_hash, smt, native_ce, reason == 4);
-            let +rc1 = if native_ce != "" { 6 } else if smt.starts_with("Z3H:") { 5 } else { 6 };
+            let +rc1 = if falsified { 6 } else if smt.starts_with("Z3H:") { 5 } else { 6 };
             let +nrc = if err_rc == 6 || rc1 == 6 { 6 } else { rc1 };
             Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, trusted, hits, passed, cached, extra, fail_lines.push(msg), nrc, quiet, reuse, stage_engine, started, nm, ncg, ni, profile)
         }
