@@ -39,6 +39,14 @@ jobs:
 
       - uses: ./.github/actions/bootstrap-dirt
 
+      - name: Restore warm dirt.db cache (proof verdicts, hints, check snap, test coverage)
+        uses: actions/cache@v4
+        with:
+          path: dirt.db
+          key: dirt-db-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            dirt-db-v1-${{ runner.os }}-
+
       - name: Enforce language-level structural & dependency budgets (Axiom 5)
         run: ./bin/dirt check src/ --budgets
 
@@ -50,10 +58,10 @@ jobs:
           ./bin/dirt db cache pull || true
           ./bin/dirt check
 
-      - name: Run every host_test (compiler selftests + integration suite)
-        # Select every host test from the hydrated checkout. Compiling src/
-        # again in the test process exceeds the runner's 12 GB memory limit.
-        run: PATH="$PWD/bin:$PATH" DIRT_BRANCH_BIN="$PWD/bin/dirt" ./bin/dirt test --no-cache
+      - name: Run affected host_tests (compiler selftests + integration suite, reusing cached passes)
+        # Reuse cached host_test passes from dirt.db (two-bucket subprocess invalidation)
+        # while staying within the runner's 12 GB memory limit.
+        run: PATH="$PWD/bin:$PATH" DIRT_BRANCH_BIN="$PWD/bin/dirt" ./bin/dirt test
 
       - name: Verify guide examples, standard bags & CLI smoke checks
         run: |
@@ -71,6 +79,9 @@ jobs:
             ./bin/dirt check /tmp/ci_bags_verify.db check-bags
             rm -f /tmp/ci_bags_verify.db*
           fi
+
+      - name: Checkpoint dirt.db WAL for Actions cache persistence
+        run: sqlite3 dirt.db "PRAGMA wal_checkpoint(TRUNCATE);"
 
       - name: Export verified proof cache and prebuilt dirt.db artifacts
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
