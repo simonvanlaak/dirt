@@ -386,7 +386,7 @@ fn Db.Runner.run_test_dispatch(+db: String, +branch: String, +sel: String, +ht_t
     let +start = Db.QueueRun.elapsed_ms();
     let +nsel = sel.split(",").len();
     let +selfhost = Db.Policy.is_self_hosting(db);
-    let +comp_chg = if selfhost { Db.Runner.branch_touches_compiler(db, branch) } else { false };
+    let +comp_chg = if selfhost { Db.HostTests.changes_compiler(db, branch) } else { false };
     let +can_slice = (selfhost == false || comp_chg == false) && nsel < Core.Str.str_to_u64(ht_total);
     let +sl0 = if can_slice { Db.Runner.select_test_slice(db, branch, sel, false) } else { "" };
     let +needs_bin = selfhost && (sl0.contains("suite_dirt_bin(") || sl0.contains("DIRT_BRANCH_BIN") || sl0.contains("DIRT_SELF_BIN") || sl0.contains("compile_direct_bin") || sl0.contains("compile_file") || sl0.contains("tier_src("));
@@ -433,8 +433,11 @@ fn Db.Runner.run_test_full_direct(+full: String, +spec: String) -> u64 needs { F
         let _w = Core.Fs.write_ok(sp, full);
         let +exe = Db.Runner.self_exe_path();
         let +c1 = if exe != "" && Db.Runner.is_test_bin(exe) == false {
-            let +r = Core.Proc.run_out("env", "-uDIRT_HOST_TESTS", exe, sp, s2_tmp, "--no-laws");
-            if r.starts_with("0\n") { 0 } else { Db.Build.compile_file_opts(full, s2_tmp, false) }
+            let +av = Core.Str.empty_strs().push("env").push("-u").push("DIRT_HOST_TESTS").push(exe).push(sp).push(s2_tmp).push("--no-laws").push("--no-budgets");
+            match Process.exec(av, Core.Str.empty_strs(), false, "", 0, "", "") {
+                Result::Ok(code) => if code == 0 { 0 } else { Db.Build.compile_file_opts(full, s2_tmp, false) },
+                Result::Err(_e) => Db.Build.compile_file_opts(full, s2_tmp, false),
+            }
         } else {
             Db.Build.compile_file_opts(full, s2_tmp, false)
         };

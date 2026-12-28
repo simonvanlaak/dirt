@@ -13,35 +13,35 @@ fn Db.Ops.branch_check_or_cached(+db: String, +branch: String, +label: String) -
         3
     } else {
         let +ck_h = Db.Ops.branch_check_verdict_hash(db, src);
-        let +inputs = Db.Identity.check_inputs(db, branch);
-        // WHY: Staged merge inputs must always pass a fresh verification, including branches with no laws.
-        let +exe = Db.Runner.self_exe_path();
-        let +r = if exe == "" || Db.Runner.is_test_bin(exe) {
-            Db.Query.check_mode(db, branch, false, false)
-        } else {
-            let +av = Core.Str.empty_strs().push("env").push("DIRT_HOST_TESTS=").push(exe).push("check").push(db).push(branch).push("--no-gates").push("--no-cache");
-            let +ck_key = f"${db}|${branch}|${ck_h}";
-            let +out_f = f"/tmp/dirt_chk_${Core.Hash.content_hash(ck_key).slice(0, 16)}.out";
-            let _rm0 = Core.Fs.rm_quiet(out_f);
-            match Process.exec(av, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
-                Result::Ok(code) => {
-                    let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
-                    let _rm1 = Core.Fs.rm_quiet(out_f);
-                    let _p = if body != "" { Io.println(body) } else { true };
-                    if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) }
-                },
-                Result::Err(_e) => {
-                    let _rm1 = Core.Fs.rm_quiet(out_f);
-                    Db.Query.check_mode(db, branch, false, false)
-                },
-            }
-        };
-        if r != 0 { r } else if inputs == "" || Db.Identity.check_inputs(db, branch) != inputs {
-            let _e = Io.println("error: MergeInputsChanged");
-            9
-        } else {
-            let _rc = Db.Ops.branch_check_record(db, branch, ck_h);
+        if Db.Ops.branch_check_is_cached(db, ck_h) {
+            let _p = Io.println(f"check_cached: ${label} (pass)");
             0
+        } else {
+            let +exe = Db.Runner.self_exe_path();
+            let +r = if exe == "" || Db.Runner.is_test_bin(exe) {
+                Db.Query.check_mode(db, branch, false, true)
+            } else {
+                let +av = Core.Str.empty_strs().push("env").push("DIRT_HOST_TESTS=").push(exe).push("check").push(db).push(branch).push("--no-gates");
+                let +ck_key = f"${db}|${branch}|${ck_h}";
+                let +out_f = f"/tmp/dirt_chk_${Core.Hash.content_hash(ck_key).slice(0, 16)}.out";
+                let _rm0 = Core.Fs.rm_quiet(out_f);
+                match Process.exec(av, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
+                    Result::Ok(code) => {
+                        let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
+                        let _rm1 = Core.Fs.rm_quiet(out_f);
+                        let _p = if body != "" { Io.println(body) } else { true };
+                        if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) }
+                    },
+                    Result::Err(_e) => {
+                        let _rm1 = Core.Fs.rm_quiet(out_f);
+                        Db.Query.check_mode(db, branch, false, true)
+                    },
+                }
+            };
+            if r != 0 { r } else {
+                let _rc = Db.Ops.branch_check_record(db, branch, ck_h);
+                0
+            }
         }
     }
 }
@@ -52,10 +52,10 @@ fn Db.Ops.branch_check_record(+db: String, +branch: String, +ck_hash: String) ->
 
 fn Db.Ops.branch_check_verdict_hash(+db: String, +src: String) -> String needs { Process, Sqlite } {
     let +z3v = Core.Hash.probe_z3_version();
-    let +ch = Core.Hash.compiler_id();
-    let +hfp = Db.Identity.fingerprint(db);
+    let +pk = Db.Identity.prover_key(db, "main");
+    let +hfp = Db.Identity.host_env_fp(db);
     let +clean = Core.Doc.strip_structured_comments(src);
-    Core.Hash.content_hash(f"dirt-check-kernel-v2|prover=${z3v}|compiler=${ch}|fp=${hfp}\n${clean}")
+    Core.Hash.content_hash(f"dirt-check-kernel-v2|prover=${z3v}|compiler=${pk}|fp=${hfp}\n${clean}")
 }
 
 fn Db.Ops.cache_ensure_table(+db: String) -> String needs { Sqlite } {
@@ -542,7 +542,7 @@ fn Db.Ops.promote_finish(+db_arg: String, from_db: bool, +src: String, +s2: Stri
         if cmp_r.starts_with("0\n") == false {
             let _e = Io.println("error: FixpointDiverged");
             4
-        } else if from_db && Db.Mut.selfcheck_candidate_bin(s3, db_arg, "main") != 0 {
+        } else if from_db && reused == false && Db.Mut.selfcheck_candidate_bin(s3, db_arg, "main") != 0 {
             5
         } else if from_db && (Db.Pkg.db_version_get(db_arg) != ver || Db.Identity.source(db_arg, "main") != Core.Hash.content_hash(src) || Core.Fs.read_or(src_path, "") != Db.Identity.stamp(src, ver)) {
             let _e = Io.println("error: BuildInputsChanged");

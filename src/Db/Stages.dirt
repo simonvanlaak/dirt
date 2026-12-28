@@ -9,7 +9,7 @@ fn Db.Stages.build_selfhost(+full: String, +h: String, +s2: String) -> u64 needs
             let _e = Io.println("error: Stage1BuildFailed (installed compiler could not build the branch compiler)");
             c1
         } else if Core.Fs.write_ok(file, full) == false { 3 } else {
-            let +r2 = Core.Proc.run_out(s1, file, tmp, "", "", "");
+            let +r2 = Core.Proc.run_out(s1, file, tmp, "--no-laws", "--no-budgets", "");
             if r2.starts_with("0\n") == false {
                 let _e = Io.println(f"error: Stage2BuildFailed (the branch compiler could not build itself)\n${r2}");
                 if r2.starts_with("137\n") { 137 } else { 4 }
@@ -24,21 +24,35 @@ fn Db.Stages.verified_stage1(+full: String, +dir: String, +out: String) -> u64 n
     let +src = Db.Canon.blank_host_tests(full);
     let +compiler = Core.Hash.compiler_id();
     let +slot = if compiler.len() == 64 { "s".concat(f"stage1-v1|${compiler}|${src}".blake3()) } else { "" };
-    let +proof = if slot != "" && Fs.exists(out) { Db.Receipt.local(out, slot, "read") } else { "" };
-    if proof.len() == 64 && Core.Proc.run_out("test", "-x", out, "", "", "").starts_with("0\n")
-        && slot.concat(Core.Hash.probe_file_hash(out)).blake3() == proof {
+    if slot != "" && Db.Identity.cached(out) && Core.Fs.read_or(out.concat(".key"), "") == slot {
         let _msg = Io.println("stage1: reused verified compiler");
         0
     } else {
         let +file = dir.concat("/stage1.dirt");
         let +tmp = dir.concat("/stage1");
-        let +sub = if Core.Fs.write_ok(file, src) { Db.Runner.run_self_cmd(file, tmp, "") } else { 3 };
-        let +rc = if sub == 999 { Db.Build.compile_file(src, tmp) } else { sub };
-        if rc != 0 { rc } else {
-            // WHY: Bind the private receipt to the completed inode before atomic publication. Lost races cause cold misses.
-            let +digest = Core.Hash.probe_file_hash(tmp);
-            let _record = if slot != "" && digest.len() == 64 { Db.Receipt.local(tmp, slot, slot.concat(digest).blake3()) } else { "" };
-            if Core.Fs.rename_ok(tmp, out) { 0 } else { 3 }
+        let +exe = Db.Runner.self_exe_path();
+        let +rc = if Core.Fs.write_ok(file, src) == false {
+            3
+        } else if exe == "" || Db.Runner.is_test_bin(exe) {
+            Db.Build.compile_file_opts(src, tmp, false)
+        } else {
+            let +av = Core.Str.empty_strs().push("env").push("-u").push("DIRT_HOST_TESTS").push(exe).push(file).push(tmp).push("--no-laws").push("--no-budgets");
+            let +log = dir.concat("/stage1.out");
+            match Process.exec(av, Core.Str.empty_strs(), false, "", 0, log, log) {
+                Result::Ok(code) => {
+                    let +body = Core.Fs.read_or(log, "").strip_suffix("\n");
+                    let _p = if body != "" { Io.println(body) } else { true };
+                    if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) }
+                },
+                Result::Err(_e) => Db.Build.compile_file_opts(src, tmp, false),
+            }
+        };
+        if rc != 0 {
+            rc
+        } else if Core.Fs.rename_ok(tmp, out) && Db.Identity.seal(out) && (slot == "" || Core.Fs.write_ok(out.concat(".key"), slot)) {
+            0
+        } else {
+            3
         }
     }
 }

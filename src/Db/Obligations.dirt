@@ -94,8 +94,18 @@ fn Db.Obligations.prove(+db: String, +st: String, +deps: String, +goal: String) 
             .where_eq("d.branch", st).where_eq("l.kind", "law").where_in("d.dep_name", deps.split("\n"));
         let +roots = Core.Sql.run_ro(db, laws);
         let +src = Db.ExampleProof.slice(db, st, roots, true);
-        src != "" && Db.ExampleProof.verify(src, goal)
+        src != "" && Db.Obligations.prove_cached(db, st, src, goal)
     }
+}
+
+fn Db.Obligations.prove_cached(+db: String, +st: String, +src: String, +goal: String) -> bool needs { Sqlite } {
+    let +pk = Db.Identity.prover_hash(db, st);
+    let +key = Core.Hash.content_hash(f"oblig-v1|${pk}\n${goal}\n${src}");
+    let +hit = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$oblig").where_eq("hash", key).where_eq("status", "pass").limit(1)) == "pass";
+    if hit { true } else if Db.ExampleProof.verify(src, goal) {
+        let _save = Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set_str_lit("branch", "$shared").set_str_lit("law_name", "$oblig").set("hash", key).set_str_lit("status", "pass"));
+        true
+    } else { false }
 }
 
 fn Db.Obligations.replay(+db: String, +st: String) -> String needs { Sqlite } {

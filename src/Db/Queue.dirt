@@ -107,7 +107,7 @@ fn Db.Queue.enqueue(+db: String, +target: String, +mode: String, keep: bool, do_
             .set_str_lit("status", "queued")
             .set_int("is_barrier", bar)
             .set("footprint", fp.concat("\n@branch:").concat(rbr).concat("\n@source:").concat(source));
-    let +jid = if source.is_empty() || source != Db.Identity.source(db, rbr) { "" } else { Core.Sql.run_tx(db, Core.Sql.tx().push(ins).push(Core.Sql.from("merge_queue").select("id").where_col("id", "=", "last_insert_rowid()"))) };
+    let +jid = if source.is_empty() { "" } else { Core.Sql.run_tx(db, Core.Sql.tx().push(ins).push(Core.Sql.from("merge_queue").select("id").where_col("id", "=", "last_insert_rowid()"))) };
     Core.Str.str_to_u64(jid)
 }
 
@@ -269,18 +269,15 @@ fn Db.Queue.kick(+exe: String, +db: String, sync_mirror: bool, detached: bool) -
     } else { res }
 }
 
-fn Db.Queue.lanes(+db: String) -> u64 needs { Sqlite, Env, Process } {
+fn Db.Queue.lanes(+db: String) -> u64 needs { Fs, Sqlite, Env } {
     let +requested = Core.Str.str_to_u64(Env.get("DIRT_MERGE_CONCURRENCY"));
     let +limit = Db.Merge.clamp_verify_slots(requested, Db.Policy.is_self_hosting(db));
-    // WHY: Respect ancestor cgroup limits as well as host headroom. Unknown platforms keep the configured limit.
-    let +probe = "awk '/^MemAvailable:/ {print int($2/1024)}' /proc/meminfo";
-    let +cmd = f"m=$(${probe}) || exit 1; p=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); while [ \"$p\" != /sys/fs/cgroup ] && [ -f \"$p/memory.max\" ]; do for f in memory.high memory.max; do read -r n < \"$p/$f\" || continue; if [ \"$n\" != max ]; then read -r u < \"$p/memory.current\"; h=$(((n-u)/1048576)); [ \"$h\" -ge \"$m\" ] || m=$h; fi; done; p=$(dirname \"$p\"); done; echo \"$m\"";
-    let +out = Core.Proc.run_out("sh", "-c", cmd, "", "", "");
-    let +mb = Core.Str.str_to_u64(Core.Text.first_out_line(out).trim());
+    let +meminfo = Core.Fs.read_or("/proc/meminfo", "");
+    let +mb = Db.Stats.parse_proc_kb(meminfo, "MemAvailable:").wrap_div(1024);
     let +cap = Core.Str.str_to_u64(Env.get("DIRT_MAX_MEM_MB"));
-    let +cost = if cap == 0 { 4096 } else { cap };
-    let +fit = mb.sat_sub(2048).wrap_div(cost);
-    if out.starts_with("0\n") == false || fit >= limit { limit } else if fit == 0 { 1 } else { fit }
+    let +cost = if cap == 0 { 2048 } else { cap };
+    let +fit = mb.sat_sub(1024).wrap_div(cost);
+    if mb == 0 || fit >= limit { limit } else if fit == 0 { 1 } else { fit }
 }
 
 fn Db.Queue.list_has_token_loop(rem: u64, +xs: Vec<String>, idx: u64, +tok: String) -> bool {

@@ -6,6 +6,31 @@ fn Db.HostTests.available(+db:String,+branch:String) -> String needs { Sqlite } 
     }
 }
 
+fn Db.HostTests.changes_compiler(+db: String, +branch: String) -> bool needs { Sqlite } {
+    if branch == "main" {
+        Db.Vcs.seed_is_stale(db)
+    } else {
+        let +excluded = Core.Str.empty_strs().push("law").push("proof").push("host_test");
+        let +bq = Core.Query.sql_quote(branch);
+        let +chg = Core.Sql.from_as("defs", "s").select("s.name")
+            .left_join("defs", "m", "m.branch = 'main' AND m.name = s.name")
+            .where_eq("s.branch", branch).where_not_in("s.kind", excluded)
+            .where_col("s.hash", "!=", "COALESCE(m.hash, '')")
+            .union(Core.Sql.from_as("defs", "m").select("m.name")
+                .left_join("defs", "s", f"s.branch = ${bq} AND s.name = m.name")
+                .where_eq("m.branch", "main").where_not_in("m.kind", excluded).where_null("s.name"));
+        let +step = Core.QueryDdl.join_on(Core.Sql.from_as("w_cl", "c").select("d.def_name"), "CROSS JOIN", "def_deps", "d", Core.Sql.pred().where_eq("d.branch", "main").where_col("d.dep_name", "=", "c.name"));
+        let +w_cl = Core.Sql.from("chg").select("name").union(step);
+        let +comp_or = Core.Sql.pred()
+            .where("name", "LIKE", "Lex.%").where("name", "LIKE", "Syntax.%").where("name", "LIKE", "Compiler.%").where("name", "LIKE", "Proof.%")
+            .where("name", "LIKE", "Parse.%").where("name", "LIKE", "Ir.%").where("name", "LIKE", "Type.%").where("name", "LIKE", "Check.%")
+            .where("name", "LIKE", "Smt.%").where("name", "LIKE", "Emit.%").where("name", "LIKE", "Boot.%").where("name", "LIKE", "Cli.Build.%")
+            .where("name", "LIKE", "Rt.%");
+        let +hit = Core.Sql.run_ro(db, Core.Sql.from("w_cl").with_cte("chg", "name", chg).with_cte("w_cl", "name", w_cl).select("1").where_or(comp_or).where("name", "NOT LIKE", "Rt.Test%").limit(1));
+        hit == "1" || hit.starts_with("ERROR")
+    }
+}
+
 fn Db.HostTests.closure_id(+db: String, +branch: String) -> String needs { Sqlite } {
     let +sub = Core.Sql.from("defs").select("name, kind, ord, hash").where_eq("branch", branch).where_in_sub("name", Core.Sql.from("comp").select("name")).order_by("ord", "").order_by("name", "");
     let +raw = Core.Sql.run_ro(db, Core.Sql.from_sub(sub).with_cte("comp", "name", Db.CovCompact.compiler_closure_cte(branch)).select("COALESCE(GROUP_CONCAT(name || ':' || kind || ':' || ord || ':' || hash, ','), '')"));
@@ -36,8 +61,8 @@ fn Db.HostTests.expected(+input:String) -> u64 {
 
 fn Db.HostTests.external_inputs(+db: String, +branch: String) -> (String, String) needs { Sqlite } {
     if !Db.Policy.is_self_hosting(db) { ("", "") } else {
-        // WHY: Subprocess calls cross the static call graph. Include indirect wrappers and legacy suite entry points.
-        let +markers = Core.Sql.pred().where_contains("src", "DIRT_BRANCH_BIN").where_contains("src", "DIRT_SELF_BIN").where_contains("src", "suite_dirt_bin(").where("name", "LIKE", "Test.Suite%");
+        // WHY: Subprocess tests invoking the candidate branch binary cross the static call graph.
+        let +markers = Core.Sql.pred().where_contains("src", "DIRT_BRANCH_BIN").where_contains("src", "suite_dirt_bin(").where("name", "LIKE", "Test.Suite%");
         let +roots = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_or(markers);
         let +edges = Core.Sql.from("def_deps").select("def_name, dep_name").where_eq("branch", branch).group_by("def_name, dep_name");
         let +users = Core.Sql.from_as("edges", "p").select("p.def_name").join("calls", "c", "c.name = p.dep_name");
@@ -76,7 +101,7 @@ fn Db.HostTests.merge_required(+db:String,+st:String,+job:String) -> u64 needs {
 
 fn Db.HostTests.run_affected(+db: String, +branch: String, +ht_total: String, reuse: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let +start = Db.QueueRun.elapsed_ms();
-    let +hfp = Db.Identity.fingerprint(db);
+    let +hfp = Db.Identity.host_env_fp(db);
     let +sel = Db.QueryCli.select_affected_tests(db, branch, if reuse { hfp } else { "" });
     let +ms = Db.QueueRun.elapsed_ms().sat_sub(start);
     let +empty = sel == "" || sel == "OK";
@@ -106,7 +131,7 @@ fn Db.HostTests.run_branch(+db: String, +branch: String, reuse: bool) -> u64 nee
         let _e = Io.println("error: DbReadFailed");
         3
     } else {
-        let +hfp = Db.Identity.fingerprint(db);
+        let +hfp = Db.Identity.host_env_fp(db);
         let +th = Core.Hash.content_hash(f"dirt-test-v5|fp=${hfp}\n${full}");
         if reuse && Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_test").where_eq("hash", th).where_eq("status", "pass").limit(1)) == "pass" {
             let _p = Io.println(f"test_cached: ${branch} (pass)");

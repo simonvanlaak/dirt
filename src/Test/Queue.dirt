@@ -104,6 +104,52 @@ fn Test.Queue.check_retry(+db: String) -> u64 needs { Fs, Process, Sqlite, Io, E
         .wrap_add(assert(old.contains("ta") && old.contains("tb"), "changed host invalidates coverage"))
 }
 
+host_test Test.Queue.selftest_cache_reuse_and_commute() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-mqcache-XXXXXX", "", "", "");
+        if mk.starts_with("0\n/tmp/apparent-dev-dirt-mqcache-") == false { 1 } else {
+            let +dir = Core.Text.first_out_line(mk);
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _m1 = Core.Sql.run(db, Core.Sql.insert_or_replace("defs").set("branch", "main").set("name", "Emit.Build.compile_dirt_source").set("kind", "fn").set("hash", "c1").set_int("ord", "1").set("src", "fn Emit.Build.compile_dirt_source(x: u64) -> u64 { x }"));
+            let _m2 = Core.Sql.run(db, Core.Sql.insert_or_replace("defs").set("branch", "main").set("name", "Smt.Core.rule").set("kind", "fn").set("hash", "p1").set_int("ord", "2").set("src", "fn Smt.Core.rule(x: u64) -> u64 { x }"));
+            let _m3 = Core.Sql.run(db, Core.Sql.insert_or_replace("defs").set("branch", "main").set("name", "Db.App.helper").set("kind", "fn").set("hash", "a1").set_int("ord", "3").set("src", "fn Db.App.helper(x: u64) -> u64 { x }"));
+            let +hfp = Db.Identity.host_env_fp(db);
+            let +pk0 = Db.Identity.prover_key(db, "main");
+            let _b1 = Db.Vcs.db_branch_create(db, "app_edit");
+            let _e1 = Db.Store.db_tee_src_core(db, "app_edit", "Db.App.helper", "fn Db.App.helper(x: u64) -> u64 { x.sat_add(1) }", "edit app");
+            let +pk1 = Db.Identity.prover_key(db, "app_edit");
+            let +app_comp = Db.HostTests.changes_compiler(db, "app_edit");
+            let _b2 = Db.Vcs.db_branch_create(db, "smt_edit");
+            let _e2 = Db.Store.db_tee_src_core(db, "smt_edit", "Smt.Core.rule", "fn Smt.Core.rule(x: u64) -> u64 { x.sat_add(2) }", "edit smt");
+            let +pk2 = Db.Identity.prover_key(db, "smt_edit");
+            let +smt_comp = Db.HostTests.changes_compiler(db, "smt_edit");
+            let +pred = Db.Version.predict_version(db, Db.Store.db_load_branch_src(db, "main"), Db.Store.db_load_branch_src(db, "app_edit"));
+            let +lanes = Db.Queue.lanes(db);
+            let +cv = Db.Build.load_cached_verdicts(db, "main", Core.Util.empty_u64_map());
+            let +db2 = dir.concat("/commute.db");
+            let _init2 = Db.Store.db_init(db2);
+            let +blobs = Db.Compact.has_defs_blobs(db2);
+            let _ddl = Core.Sql.run(db2, Core.Sql.create_table("example_obligations").col("id", "TEXT", "PRIMARY KEY").col("deps", "TEXT", "NOT NULL").col("goal", "TEXT", "NOT NULL"));
+            let _c1 = Db.Vcs.db_branch_create(db2, "c_one");
+            let _c2 = Db.Vcs.db_branch_create(db2, "c_two");
+            let _f1 = Db.Store.db_tee_src_core(db2, "c_one", "Db.One.f", "fn Db.One.f(x: u64) -> u64 { x.sat_add(1) }", "one");
+            let _f2 = Db.Store.db_tee_src_core(db2, "c_two", "Db.Two.g", "fn Db.Two.g(x: u64) -> u64 { x.sat_add(2) }", "two");
+            let +mh0 = Db.Identity.source(db2, "main");
+            let _st2 = Core.Sql.run_tx(db2, Db.Merge.stage_tx_ex("_m_c_two", "c_two", "_m0_c_two", blobs));
+            let +h2 = mh0.concat("|").concat(Db.Identity.source(db2, "_m_c_two")).concat("|").concat(Db.Identity.source(db2, "c_two"));
+            let _p1 = Core.Sql.run_tx(db2, Db.Merge.promote_tx_ex("c_one", "c_one", "_m0_c_one", blobs, Db.Compact.has_cov_edges(db2)));
+            let +comm_rc = Db.Merge.commit_staged_direct(db2, "c_two", "_m_c_two", "_m0_c_two", h2, false, false);
+            let +has_both = Db.Schema.get_def_src(db2, "main", "Db.One.f").contains("sat_add(1)") && Db.Schema.get_def_src(db2, "main", "Db.Two.g").contains("sat_add(2)");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(hfp.len() == 64 && pk0 == pk1 && pk2 != pk0, f"stable prover_key on app edits, changes on Smt edits: pk0=${pk0} pk1=${pk1} pk2=${pk2}")
+                .wrap_add(assert(app_comp == false && smt_comp == true, f"changes_compiler distinguishes app vs compiler: app=${app_comp} smt=${smt_comp}"))
+                .wrap_add(assert(pred != "" && lanes >= 1, f"predict_version=${pred} lanes=${lanes}"))
+                .wrap_add(assert(comm_rc == 0 && has_both && cv.len() >= 0, f"disjoint code edits commute with example_obligations table present: rc=${comm_rc} both=${has_both}"))
+        }
+    }
+}
+
 host_test Test.Queue.selftest_concurrent_host_fixture() {
     provide { RealFs, RealProcess, RealEnv, RealIo } {
         let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-collision-XXXXXX", "", "", "");

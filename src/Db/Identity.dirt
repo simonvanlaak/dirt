@@ -63,7 +63,16 @@ fn Db.Identity.compile_cached(+src: String, +bin: String, +db: String, +branch: 
 
 fn Db.Identity.compiler_source(+db: String, +branch: String) -> String needs { Sqlite } {
     let +src = Db.Store.db_load_branch_src(db, branch);
-    if Db.Policy.is_self_hosting(db) { Db.Identity.stamp(src, Db.Pkg.db_version_get(db)) } else { src }
+    if Db.Policy.is_self_hosting(db) {
+        let +ver = if branch.starts_with("_m_") {
+            Db.Version.predict_version(db, Db.Store.db_load_branch_src(db, "main"), src)
+        } else {
+            Db.Pkg.db_version_get(db)
+        };
+        Db.Identity.stamp(src, ver)
+    } else {
+        src
+    }
 }
 
 fn Db.Identity.components(+db: String, +tri: String, +backend: String) -> String needs { Process, Sqlite } {
@@ -125,6 +134,15 @@ fn Db.Identity.has_commands(+db: String, +branch: String) -> bool needs { Sqlite
     rows != "" && rows != "OK"
 }
 
+fn Db.Identity.host_env_fp(+db: String) -> String needs { Process, Sqlite } {
+    if Db.Policy.is_self_hosting(db) == false {
+        Db.Identity.fingerprint(db)
+    } else {
+        let +p = Db.Identity.local(db).split("\t");
+        Core.Hash.content_hash(f"dirt-host-env-v1\n${p.get_str(0)}\t${p.get_str(1)}\t${p.get_str(2)}\t${p.get_str(3)}\t${p.get_str(5)}\t${p.get_str(6)}\t${p.get_str(7)}\t${p.get_str(8)}")
+    }
+}
+
 fn Db.Identity.inputs(+db: String, +branch: String, +target: String, +config: String, +policy: String) -> String needs { Sqlite, Process } {
     let (manifest, _tools) = Db.Identity.capture_inputs(db, branch, target, config, policy);
     manifest
@@ -160,6 +178,22 @@ fn Db.Identity.native(+db: String) -> (String, String) needs { Sqlite, Process }
 fn Db.Identity.passed(+db: String, +inputs: String) -> bool needs { Sqlite } {
     let +key = Core.Hash.content_hash(inputs);
     inputs != "" && Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_check_m").where_eq("hash", key).where_eq("status", "pass").limit(1)) == "pass"
+}
+
+fn Db.Identity.prover_hash(+db: String, +branch: String) -> String needs { Sqlite } {
+    if db == "" || Db.Policy.is_self_hosting(db) == false {
+        ""
+    } else {
+        let +p = Core.Sql.pred().where("name", "LIKE", "Smt.%").where("name", "LIKE", "Proof.%");
+        let +rows = Core.Sql.from("defs").select("name, hash").where_eq("branch", branch).where_or(p).order_by("name", "");
+        let +raw = Core.Sql.run_ro(db, Core.Sql.from_sub(rows).select("COALESCE(GROUP_CONCAT(name || ':' || hash, ','), '')"));
+        if raw == "" || raw == "OK" || raw.starts_with("ERROR") { "" } else { Core.Hash.content_hash("prover-v1\n".concat(raw)) }
+    }
+}
+
+fn Db.Identity.prover_key(+db: String, +branch: String) -> String needs { Process, Sqlite } {
+    let +h = Db.Identity.prover_hash(db, branch);
+    if h != "" { h } else { Core.Hash.compiler_id() }
 }
 
 fn Db.Identity.record_check(+db: String, +branch: String, +key: String) -> String needs { Process, Sqlite } {
