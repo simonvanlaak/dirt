@@ -314,6 +314,14 @@ layer BagTestDom : Dom {
     fn clear(id: u64) -> bool { id > 0 }
 }
 
+layer Infra.Law.Files(wrote: bool, moved: bool, removed: bool) : Fs {
+    fn exists(path: String) -> bool { false }
+    fn read_file(path: String) -> Result<String, FsErr> { Ok(path) }
+    fn write_file(path: String, data: String) -> Result<bool, FsErr> { Ok(wrote) }
+    fn rename(src: String, dst: String) -> Result<bool, FsErr> { Ok(moved) }
+    fn remove_file(path: String) -> Result<bool, FsErr> { Ok(removed) }
+}
+
 fn Ui.empty_attrs() -> Vec<UiAttr> {
     Vec::new()
 }
@@ -5607,16 +5615,16 @@ fn Infra.plan(stack: Infra.Model.Stack) -> Result<Infra.Model.Plan, Infra.Model.
 
 fn Infra.rename(src: String, dst: String) -> Result<bool, Infra.Model.Error> needs { Fs } {
     match Fs.rename(src, dst) {
-        Ok(true) => Ok(true),
-        _ => Err(Infra.fail("RenameFailed", dst)),
+        Ok(done) => if done { Ok(true) } else { Err(Infra.fail("RenameFailed", dst)) },
+        Err(_e) => Err(Infra.fail("RenameFailed", dst)),
     }
 }
 
 fn Infra.write(path: String, text: String) -> Result<bool, Infra.Model.Error> needs { Fs } {
     let tmp = f".write-${path}";
     match Fs.write_file(tmp, text) {
-        Ok(true) => Infra.rename(tmp, path),
-        _ => Err(Infra.fail("WriteFailed", path)),
+        Ok(done) => if done { Infra.rename(tmp, path) } else { Err(Infra.fail("WriteFailed", path)) },
+        Err(_e) => Err(Infra.fail("WriteFailed", path)),
     }
 }
 
@@ -5625,9 +5633,8 @@ fn Infra.execute(stage: String, f: Infra.Model.File, step: Infra.Model.Step) -> 
     let live = Infra.observe(path)?;
     if live == step.desired { Ok(true) }
     else if live != step.before { Err(Infra.fail("ConcurrentChange", f.key)) }
-    else if f.retire {
-        match Fs.remove_file(path) { Ok(true) => Ok(true), _ => Err(Infra.fail("DeleteFailed", f.key)) }
-    } else { Infra.write(path, f.content) }
+    else if f.retire { Infra.remove(path, f.key) }
+    else { Infra.write(path, f.content) }
 }
 
 fn Infra.commit(stack: Infra.Model.Stack, plan: Infra.Model.Plan) -> Result<bool, Infra.Model.Error> needs { Fs } {
@@ -6376,6 +6383,13 @@ fn Cf.Provider.exact(names:Vec<String>,csv:String)->bool {
 fn Test.Cf.profile(dbs:Vec<Cf.Provider.Database>,buckets:Vec<Cf.Provider.Bucket>)->Cf.Provider.Worker {
     let w=Test.Cf.fixture();
     Cf.Provider.Worker {stage:w.stage,account:w.account,name:w.name,date:w.date,workers_dev:w.workers_dev,databases:dbs,buckets:buckets,vars:w.vars,crons:w.crons,secret_name:w.secret_name}
+}
+
+fn Infra.remove(path: String, key: String) -> Result<bool, Infra.Model.Error> needs { Fs } {
+    match Fs.remove_file(path) {
+        Ok(done) => if done { Ok(true) } else { Err(Infra.fail("DeleteFailed", key)) },
+        Err(_e) => Err(Infra.fail("DeleteFailed", key)),
+    }
 }
 
 law Ui.Dom.diff_same_tag_and_key_reuses(same_tag: bool, same_key: bool) -> {
@@ -7236,6 +7250,27 @@ law Cf.Provider.endpoint(w:Cf.Provider.Worker) -> {
 
 law Cf.Provider.exposure(w:Cf.Provider.Worker) -> {
     Cf.Provider.Wire.subdomain(w)==if w.workers_dev { r#"{"enabled":true,"previews_enabled":false}"# } else { r#"{"enabled":false,"previews_enabled":false}"# }
+}
+
+law Infra.Law.rename_reports_refusal(src: String, dst: String, wrote: bool, moved: bool, removed: bool) -> {
+    provide { Infra.Law.Files(wrote, moved, removed) } {
+        match Infra.rename(src, dst) { Ok(done) => moved && done, Err(e) => moved == false && e.code == "RenameFailed" && e.key == dst }
+    }
+}
+
+law Infra.Law.write_reports_refusal(path: String, text: String, wrote: bool, moved: bool, removed: bool) -> {
+    provide { Infra.Law.Files(wrote, moved, removed) } {
+        match Infra.write(path, text) {
+            Ok(done) => wrote && moved && done,
+            Err(e) => e.key == path && (if wrote { moved == false && e.code == "RenameFailed" } else { e.code == "WriteFailed" }),
+        }
+    }
+}
+
+law Infra.Law.remove_reports_refusal(path: String, key: String, wrote: bool, moved: bool, removed: bool) -> {
+    provide { Infra.Law.Files(wrote, moved, removed) } {
+        match Infra.remove(path, key) { Ok(done) => removed && done, Err(e) => removed == false && e.code == "DeleteFailed" && e.key == key }
+    }
 }
 
 host_test Test.Bags.selftest_ui_and_uidev() {
