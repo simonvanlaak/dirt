@@ -10,6 +10,10 @@ fn Ir.Transition.alias(+ts:TokStream,i:u64) -> bool {
     ts.kinds.get_u64(i) == 1 && t.get_str(i) == "type" && t.get_str(i.wrap_add(2)) == "=" && t.get_str(i.wrap_add(3)) == "Transition" && t.get_str(i.wrap_add(4)) == "<"
 }
 
+fn Ir.Transition.conditions(+name:String,+f:Ir.Transition.Fields) -> String {
+    f"\nfn ${name}.requires(t:${name},before:${f.before},input:${f.input},allowed:bool) -> bool { allowed && t.before == before && t.input == input }\nfn ${name}.ensures(t:${name},after:${f.before},output:${f.output},post:bool) -> bool { post && t.after == after && t.output == output }\n"
+}
+
 fn Ir.Transition.expand(+src:String) -> String {
     if !src.contains("Transition") || src.contains("struct Transition<") { src } else {
         let +ts = Syntax.Lex.lex_source(src);
@@ -46,7 +50,7 @@ fn Ir.Transition.record_source(+name:String,+fields:Ir.Transition.Fields) -> Str
 }
 
 fn Ir.Transition.render(+name:String,+fields:Ir.Transition.Fields) -> String {
-    Ir.Transition.record_source(name,fields).concat(Ir.Transition.observe(name,fields))
+    Ir.Transition.record_source(name,fields).concat(Ir.Transition.observe(name,fields)).concat(Ir.Transition.conditions(name,fields))
 }
 
 fn Ir.Transition.scan(rem:u64,+src:String,+ts:TokStream,i:u64,start:u64,+acc:String) -> String {
@@ -72,6 +76,11 @@ fn Ir.Transition.validate(+t:Vec<String>,a:u64,b:u64,c:u64,+parsed:Ir.Transition
     if Ir.Transition.valid(t.get_str(a),t.get_str(b),t.get_str(c),t.get_str(parsed.stop)) {
         parsed
     } else { Ir.Transition.Fields { before:"",input:"",output:"",stop:0 } }
+}
+
+law Ir.Transition.condition_types(s:String,i:String,o:String) -> {
+    let +f = Ir.Transition.Fields { before:s,input:i,output:o,stop:0 };
+    Ir.Transition.conditions("Step",f) == f"\nfn Step.requires(t:Step,before:${s},input:${i},allowed:bool) -> bool { allowed && t.before == before && t.input == input }\nfn Step.ensures(t:Step,after:${s},output:${o},post:bool) -> bool { post && t.after == after && t.output == output }\n"
 }
 
 law Ir.Transition.incomplete(s:String) -> {

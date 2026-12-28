@@ -1,3 +1,17 @@
+host_test Test.Transition.conditions() {
+    provide { RealIo,RealFs,RealProcess,RealSqlite } {
+        let +src = "type Step = Transition<bool,u64,bool>; law checked(s:bool,k:u64) -> { let +t = Step.observe(s,k,!s,s); Step.requires(t,s,k,true) && Step.ensures(t,!s,s,true) && !Step.requires(t,s,k,false) && !Step.ensures(t,!s,s,false) && !Step.requires(t,!s,k,true) && !Step.ensures(t,!s,!s,true) } fn main() -> u64 { 0 }";
+        let +good = Emit.Build.check_dirt_source(src);
+        let +bad_pre = Emit.Build.check_dirt_source(src.replace("Step.requires(t,s,k,true)","Step.requires(t,s,k,false)"));
+        let +bad_post = Emit.Build.check_dirt_source(src.replace("Step.ensures(t,!s,s,true)","Step.ensures(t,s,s,true)"));
+        let +ok = good.err == "" && good.law_names.len() == 1 && bad_pre.err == "" && bad_post.err == ""
+            && Smt.verify_laws_quiet_loop(3,0,good.law_names,good.law_smts,"","","","") == 0
+            && Smt.verify_laws_quiet_loop(3,0,bad_pre.law_names,bad_pre.law_smts,"","","","") == 6
+            && Smt.verify_laws_quiet_loop(3,0,bad_post.law_names,bad_post.law_smts,"","","","") == 6;
+        if ok { 0 } else { let _m = Io.println(f"transition contract failed ${good.err} ${bad_pre.err} ${bad_post.err}"); 1 }
+    }
+}
+
 host_test Test.Transition.consumer() {
     provide { RealIo,RealFs,RealProcess,RealSqlite } {
         let +src = "type Step = Transition<bool,u64,bool>; effect Switch { fn flip(s:bool,k:u64) -> Step; law next(s:bool,k:u64) -> { provide { Local } { run(s,k) } } } layer Local : Switch { fn flip(s:bool,k:u64) -> Step { Step.observe(s,k,!s,s) } } fn run(s:bool,k:u64) -> bool needs { Switch } { let +t = Switch.flip(s,k); t.before == s && t.input == k && t.after == !s && t.output == s } fn main() -> u64 { if provide { Local } { run(true,7) } { 0 } else { 1 } }";
