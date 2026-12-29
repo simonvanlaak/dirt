@@ -1,11 +1,11 @@
 fn Cli.Script.build_source_db(+db: String, +branch: String, +raw: String) -> (String, String, String, String) needs { Sqlite } {
-    let +entry = if Cli.Script.has_main_fn(raw) { "main" } else { "_script" };
     let +nr = Db.Ingest.normalize(db, branch, raw, "");
-    let +wrapped = if entry == "main" {
-        nr.src
-    } else {
-        f"fn _script() -> String needs { Dirt, Io } {\n(({ ${nr.src} })).to_dbg()\n}\n"
-    };
+    let (own, call) = if Cli.Script.has_main_fn(raw) { (nr.src.concat("\n"), "main()") } else { ("", nr.src) };
+    let +parts = own.split("fn main").get_str(1).split("{");
+    let +needs = Cli.Script.needs_list(parts.get_str(0).trim().concat(" "), parts.get_str(1));
+    // WHY: A name no script would pick, so a helper of the script cannot clash with it.
+    let +entry = "script_entry__";
+    let +wrapped = f"${own}fn ${entry}() -> String needs { ${needs} } {\nSome(({ ${call} })).to_dbg()\n}\n";
     let +echo = if nr.src.len() <= 2400 { nr.src } else { "(normalized script exceeds 2400 bytes)" };
     let +postel_note = if nr.norm_count > 0 { f"warn(postel): normalized ${nr.norm_count.to_string()} construct(s) (${nr.norm_notes})\nDirt: ${echo}\n" } else { "" };
     let +slice0 = Db.Runner.eval_slice_src(db, branch, wrapped);
@@ -48,10 +48,12 @@ fn Cli.Script.cmd_run(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process, S
 }
 
 @register(CliOps, "script")
-fn Cli.Script.cmd_script(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+fn Cli.Script.cmd_script(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io } { Cli.Script.command(av, argc, Core.Args.has_flag(av, "--full"), false).0 }
+
+fn Cli.Script.command(+av: Vec<String>, argc: u64, full: bool, json: bool) -> (u64, String) needs { Fs, Process, Sqlite, Env, Io } {
     if argc < 4 {
-        let _p = Io.println("usage: dirt script [--msg \"why\"] [--dry-run] [--no-check] [--fuel N] [-e '<dirt>' | <DefName> | <file> | stdin]");
-        1
+        let _p = Io.println("usage: dirt script [--msg \"why\"] [--dry-run] [--no-check] [--fuel N] [--full] [-e '<dirt>' | <DefName> | <file> | stdin]");
+        (1, "")
     } else {
         let +db = av.get_str(2);
         let +branch = av.get_str(3);
@@ -79,10 +81,10 @@ fn Cli.Script.cmd_script(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process
         } else {
             Core.Util.read_stdin_all()
         };
-        let (rc, out, notes) = Cli.Script.run_report(db, branch, raw, msg, dry, run_chk, fuel);
-        let _log = Cli.Execute.telemetry(av, "script", rc, notes);
-        let _p = if out.is_empty() == false { Io.println(out) } else { true };
-        rc
+        let +r = Cli.Script.report(db, branch, raw, msg, dry, run_chk, fuel, full, json);
+        let _log = Cli.Execute.telemetry(av, "script", r.status, r.notes);
+        let _p = if r.out.is_empty() == false { Io.println(r.out) } else { true };
+        (r.status, r.value)
     }
 }
 
@@ -124,13 +126,17 @@ fn Cli.Script.finish_tx(
         } else {
             (0, "script: applied")
         };
-        let _cl = Core.Sql.run_tx(db, Db.Schema.branch_drop_full_tx_ex(tmp, Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+        let _cl = Core.Sql.run_tx(db, Db.Moves.forget(db, Db.Schema.branch_drop_full_tx_ex(tmp, Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)), tmp));
         result
     }
 }
 
 fn Cli.Script.has_main_fn(+raw: String) -> bool {
     raw.contains("fn main(") || raw.contains("fn main (")
+}
+
+fn Cli.Script.needs_list(+head: String, +rest: String) -> String {
+    if head.ends_with("needs ") { rest.split("}").get_str(0).trim() } else { "Dirt, Io" }
 }
 
 fn Cli.Script.prelude_for(+slice: String) -> String {
@@ -172,7 +178,7 @@ fn Cli.Script.prelude_for(+slice: String) -> String {
     }
 }
 
-fn Cli.Script.run_report(
+fn Cli.Script.report(
     +db: String,
     +branch: String,
     +raw: String,
@@ -180,36 +186,45 @@ fn Cli.Script.run_report(
     dry_run: bool,
     run_check: bool,
     fuel: u64,
-) -> (u64, String, String) needs { Fs, Process, Sqlite } {
+    full: bool,
+    json: bool,
+) -> Cli.ScriptRows.Report needs { Fs, Process, Sqlite } {
     let +tr = raw.trim();
     if tr.is_empty() {
-        (1, "usage: dirt script [--msg \"why\"] [--dry-run] [--no-check] [--fuel N] [-e '<dirt>' | <DefName> | <file> | stdin]", "")
+        Cli.ScriptRows.Report { status: 1, out: "usage: dirt script [--msg \"why\"] [--dry-run] [--no-check] [--fuel N] [-e '<dirt>' | <DefName> | <file> | stdin]", notes: "", value: "" }
     } else {
         let (full_src, entry, postel_note, notes) = Cli.Script.build_source_db(db, branch, tr);
-        let (im, _syms) = Emit.Build.lower_dirt_ir_with_syms(full_src);
+        let (lowered, syms) = Emit.Build.lower_dirt_ir_with_syms(full_src);
+        let im = Ir.Compiled.checked(lowered, syms, "script");
         if im.err.is_empty() == false {
-            (5, f"${postel_note}${Db.Diag.actionable(im.err)}", notes)
+            Cli.ScriptRows.Report { status: 5, out: f"${postel_note}${Db.Diag.actionable(im.err)}", notes: notes, value: "" }
         } else {
             let +didx = Cli.Interp.find_decl_loop(im.decls.names.len().wrap_add(1), im.decls, entry, 0);
             if didx >= im.decls.names.len() {
-                (5, f"${postel_note}error: ScriptEntryNotFound (${entry})", notes)
+                Cli.ScriptRows.Report { status: 5, out: f"${postel_note}error: ScriptEntryNotFound (${entry})", notes: notes, value: "" }
             } else {
                 let +mem0 = Cli.InterpMem.new(db, branch, msg, fuel);
                 let +res = Cli.Interp.eval_call_trampoline(fuel, im, mem0, entry, Core.Util.empty_u64s());
                 let +ok = res.sig == 0 || res.sig == 1;
                 let (tx_rc, tx_note) = Cli.Script.finish_tx(db, branch, res.mem.active_branch, res.mem.mutated, dry_run, run_check, ok);
                 let +printed = res.mem.out.finish();
-                let +ret_s = if ok { Cli.InterpMem.val_to_str(12, res.mem, res.vid) } else { "" };
-                let +show_ret = ok && ret_s != "()" && ret_s.is_empty() == false;
+                let +value = if ok { Cli.ScriptRows.value(Cli.InterpMem.val_to_str(12, res.mem, res.vid)) } else { "()" };
+                let +ret_s = Cli.ScriptRows.text(value, full || json, json == false);
+                let +show_ret = ok && value != "()" && ret_s.is_empty() == false;
                 let +sb = StrBuf::new().push(postel_note).push(printed);
                 let +sb2 = if show_ret { sb.push(ret_s).push("\n") } else { sb };
                 let +sb3 = if ok == false { sb2.push(Cli.Script.failure_text(res.sig, res.err)).push("\n") } else { sb2 };
                 let +sb4 = if tx_note.is_empty() == false { sb3.push(tx_note).push("\n") } else { sb3 };
                 let +rc = if ok { tx_rc } else if res.sig == 4 { 6 } else if res.err.contains("ProtectedBranch") { 7 } else { 5 };
-                (rc, sb4.finish().trim(), notes)
+                Cli.ScriptRows.Report { status: rc, out: sb4.finish().strip_suffix("\n"), notes: notes, value: if ok && json { Cli.ScriptRows.json(3000, value) } else { "" } }
             }
         }
     }
+}
+
+fn Cli.Script.run_report(+db: String, +branch: String, +raw: String, +msg: String, dry_run: bool, run_check: bool, fuel: u64) -> (u64, String, String) needs { Fs, Process, Sqlite } {
+    let +r = Cli.Script.report(db, branch, raw, msg, dry_run, run_check, fuel, false, false);
+    (r.status, r.out, r.notes)
 }
 
 fn Cli.Script.run_src(
@@ -248,5 +263,12 @@ fn Cli.Script.try_fast_eval_cli(+av: Vec<String>) -> (bool, u64) needs { Fs, Pro
             }
         }
     }
+}
+
+fn Cli.Script.typed(+av: Vec<String>) -> (u64, String, String) needs { Fs, Process, Sqlite, Env, Io } {
+    let _before = Db.Agent.touch_cli_write(av, "script");
+    let (rc, value) = Cli.Script.command(av, av.len(), true, true);
+    let _after = if rc == 0 { Db.Agent.touch_cli_write(av, "script") } else { "OK" };
+    (rc, "", if value == "" { "" } else { "\"value\":".concat(value) })
 }
 

@@ -1,3 +1,7 @@
+fn Ir.LowLoop.body_err(+ts: TokStream, pos: u64, +acc_ty: String, +body_ty: String) -> String {
+    if body_ty == "" { "" } else { Check.Slot.err(ts, pos, "loop or fold body", acc_ty, body_ty) }
+}
+
 fn Ir.LowLoop.break_expr(
     fuel: u64,
     +ts: TokStream,
@@ -42,9 +46,9 @@ fn Ir.LowLoop.break_expr(
 }
 
 fn Ir.LowLoop.for_env(+vtypes: Map<String, String>, +ivar: String, +ity: String, has_acc: bool, +acc_name: String, +acc_ty: String) -> Map<String, String> {
-    let +f0 = vtypes.insert(ivar, ity).insert("$reuse:".concat(ivar), "1").insert("$cvar:".concat(ivar), ivar)
+    let +f0 = Ir.Scope.bind(vtypes, ivar, ity, ivar)
         .insert("$tail", "0").insert("$in_for", "1").insert("$for_acc_name", acc_name).insert("$for_acc_ty", acc_ty);
-    if has_acc { f0.insert(acc_name, acc_ty).insert("$reuse:".concat(acc_name), "1").insert("$cvar:".concat(acc_name), acc_name) } else { f0 }
+    if has_acc { Ir.Scope.bind(f0, acc_name, acc_ty, acc_name) } else { f0 }
 }
 
 fn Ir.LowLoop.for_out_ty(+acc_ty: String, +body_ty: String) -> String {
@@ -77,10 +81,13 @@ fn Ir.LowLoop.for_tup_emit(
 ) -> IrLowRes {
     if ts.kinds.get_u64(sr.pos) == 33 {
         let +er = Ir.Low.expr(fuel.sat_sub(1), 1, ts, sr.pos.wrap_add(1), syms, vtypes.insert("$tail", "0"), sr.arena, sr.decls, sr.counter, 0, "", 1);
-        if er.err != "" { er } else {
-            let +fvt = fvt0.insert(ivar, "u64").insert("$reuse:".concat(ivar), "1").insert("$cvar:".concat(ivar), ivar);
+        if er.err != "" { er } else if Check.Signed.range_err(ts, sr.pos, sr.ty, er.ty) != "" {
+            Ir.Arena.low_err(er.arena, er.decls, sr.pos, er.counter, Check.Signed.range_err(ts, sr.pos, sr.ty, er.ty))
+        } else {
+            let +fvt = Ir.Scope.bind(fvt0, ivar, Check.Signed.range(sr.ty, er.ty), ivar);
             let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, er.pos.wrap_add(1), syms, fvt, er.arena, er.decls, er.counter, 0, "", 1);
-            if br.err != "" { br } else {
+            let +bad = Ir.LowLoop.body_err(ts, er.pos, acc_ty, br.ty);
+            if br.err != "" { br } else if bad != "" { Ir.Arena.low_err(br.arena, br.decls, er.pos, br.counter, bad) } else {
                 let +out_ty = Ir.LowLoop.for_out_ty(acc_ty, br.ty);
                 let (ar_v, vnid) = Ir.Arena.push(br.arena, 6, acc_ty, acc_name, acc_name, "", 0, 0, 0, 0);
                 let (ar_t, tnid) = Ir.Arena.push(ar_v, 11, br.ty, n0, n1, extra, vnid, br.node, arity, 0);
@@ -90,9 +97,10 @@ fn Ir.LowLoop.for_tup_emit(
         }
     } else {
         let +ety = if sr.ty.starts_with("Vec<") { Check.Types.arr_inner(sr.ty) } else { "u64" };
-        let +fvt = fvt0.insert(ivar, ety).insert("$reuse:".concat(ivar), "1").insert("$cvar:".concat(ivar), ivar);
+        let +fvt = Ir.Scope.bind(fvt0, ivar, ety, ivar);
         let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, sr.pos.wrap_add(1), syms, fvt, sr.arena, sr.decls, sr.counter, 0, "", 1);
-        if br.err != "" { br } else {
+        let +bad = Ir.LowLoop.body_err(ts, sr.pos, acc_ty, br.ty);
+        if br.err != "" { br } else if bad != "" { Ir.Arena.low_err(br.arena, br.decls, sr.pos, br.counter, bad) } else {
             let +out_ty = Ir.LowLoop.for_out_ty(acc_ty, br.ty);
             let (ar_v, vnid) = Ir.Arena.push(br.arena, 6, acc_ty, acc_name, acc_name, "", 0, 0, 0, 0);
             let (ar_t, tnid) = Ir.Arena.push(ar_v, 11, br.ty, n0, n1, extra, vnid, br.node, arity, 0);
@@ -142,15 +150,30 @@ fn Ir.LowLoop.for_tup_expr(
                 let +ivar = ts.texts.get_str(p_iter);
                 let +sr = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_iter.wrap_add(2), syms, vtypes.insert("$tail", "0"), init_r.arena, init_r.decls, init_r.counter, 0, "", 1);
                 if sr.err != "" { sr } else {
-                    let +vt0 = vtypes.insert(n0, Check.Types.tup_elem_at(acc_ty, 0)).insert("$reuse:".concat(n0), "1").insert("$cvar:".concat(n0), n0)
-                        .insert(n1, Check.Types.tup_elem_at(acc_ty, 1)).insert("$reuse:".concat(n1), "1").insert("$cvar:".concat(n1), n1)
+                    let +vt0 = Ir.Scope.bind(Ir.Scope.bind(vtypes, n0, Check.Types.tup_elem_at(acc_ty, 0), n0), n1, Check.Types.tup_elem_at(acc_ty, 1), n1)
                         .insert("$tail", "0").insert("$in_for", "1").insert("$for_acc_name", acc_name).insert("$for_acc_ty", acc_ty);
-                    let +vt1 = if has2 { vt0.insert(n2, Check.Types.tup_elem_at(acc_ty, 2)).insert("$reuse:".concat(n2), "1").insert("$cvar:".concat(n2), n2) } else { vt0 };
-                    let +vt2 = if has3 { vt1.insert(n3, Check.Types.tup_elem_at(acc_ty, 3)).insert("$reuse:".concat(n3), "1").insert("$cvar:".concat(n3), n3) } else { vt1 };
+                    let +vt1 = if has2 { Ir.Scope.bind(vt0, n2, Check.Types.tup_elem_at(acc_ty, 2), n2) } else { vt0 };
+                    let +vt2 = if has3 { Ir.Scope.bind(vt1, n3, Check.Types.tup_elem_at(acc_ty, 3), n3) } else { vt1 };
                     Ir.LowLoop.for_tup_emit(fuel, ts, syms, vtypes, vt2, acc_name, acc_ty, ivar, n0, n1, f"${n2},${n3}", arity, init_r.node, sr)
                 }
             }
         }
     }
+}
+
+fn Ir.LowLoop.signed(+ar: IrArena, nid: u64) -> bool {
+    ar.ty.get_str(ar.b.get_u64(nid)) == "i64" || ar.ty.get_str(ar.c.get_u64(nid)) == "i64"
+}
+
+law Ir.LowLoop.body_err_spec(+acc: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new(), Vec::new());
+    Ir.LowLoop.body_err(ts, 0, acc, "") == "" && Ir.LowLoop.body_err(ts, 0, acc, acc) == "" && Ir.LowLoop.body_err(ts, 0, "Port", "IntLit").starts_with("TypeMismatch")
+}
+
+law Ir.LowLoop.signed_spec(+low: String, +high: String) -> {
+    let none = Vec::new().push("").push("").push("").push("");
+    let zero = Vec::new().push(0).push(0).push(0).push(0);
+    let ar = IrArena { op: zero, ty: Vec::new().push("").push("u64").push(low).push(high), s1: none, s2: none, s3: none, a: zero, b: Vec::new().push(0).push(2).push(0).push(0), c: Vec::new().push(0).push(3).push(0).push(0), d: zero, list_val: zero, list_nxt: zero };
+    Ir.LowLoop.signed(ar, 1) == (low == "i64" || high == "i64")
 }
 

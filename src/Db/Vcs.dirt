@@ -35,12 +35,12 @@ fn Db.Vcs.db_branch_rm(+db: String, +b: String) -> u64 needs { Sqlite, Io } {
         let _e = Io.println("error: ProtectedBranch");
         7
     } else {
-        let +r = Core.Sql.run_tx(db, Db.Schema.branch_drop_full_tx_ex(b, Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+        let +r = Core.Sql.run_tx(db, Db.Moves.forget(db, Db.Schema.branch_drop_full_tx_ex(b, Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)), b));
         if r.starts_with("ERROR") {
             let _e = Io.println("error: DbWriteFailed");
             3
         } else {
-            let _hs = Db.Compact.hygiene_sweep(db);
+            let _hs = Db.Compact.merge_sweep(db);
             let _p = Io.println(f"branch_removed: ${b}");
             0
         }
@@ -121,7 +121,7 @@ fn Db.Vcs.db_diff_run(+db: String, +br1: String, +br2: String, +trace_path: Stri
 }
 
 fn Db.Vcs.db_drop_branch_quiet(+db: String, +b: String) -> u64 needs { Sqlite, Io } {
-    let +r = Core.Sql.run_tx(db, Db.Schema.branch_drop_full_tx_ex(b, Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+    let +r = Core.Sql.run_tx(db, Db.Moves.forget(db, Db.Schema.branch_drop_full_tx_ex(b, Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)), b));
     if r.starts_with("ERROR") { 3 } else { let _p = Io.println(f"branch_removed: ${b} (merged; pass --keep to retain)"); 0 }
 }
 
@@ -156,7 +156,7 @@ fn Db.Vcs.db_export_dir(+db: String, +branch: String, +dir0: String) -> u64 need
         let _ro = Core.Proc.run_out("sh", "-c", f"find '${d}' -name '*.dirt' -exec chmod 444 {} + 2>/dev/null || true", "", "", "");
         let +mf = Db.Mirror.ns_manifest_loop(nss.len().wrap_add(1), nss, 0, StrBuf::new());
         let +manifest = if extra.is_empty() { mf } else { mf.concat("_obligations.dirt\n") };
-        let +written = saved && Core.Fs.write_ok(d.concat("_manifest.txt"), manifest);
+        let +written = saved && Db.Asset.export(db, branch, d) && Core.Fs.write_ok(d.concat("_manifest.txt"), manifest);
         let _meta = if written && branch == "main" {
             Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "src_hash").set("value", Core.Hash.content_hash(Db.Mirror.read_dirt_dir(d))))
         } else {
@@ -211,7 +211,7 @@ fn Db.Vcs.db_merge_entry(+db: String, +target_or_prop: String, do_push: bool, ke
 fn Db.Vcs.db_merge_gates(+db: String, +st: String, +job: String) -> (u64, bool) needs { Fs, Process, Sqlite, Io, Arena } {
     let _coverage = Db.QueueRun.publish(db, job, "coverage");
     let _tm = Db.Schema.ensure_meta(db);
-    let _ea = Db.Store.ensure_def_attrs(db, st);
+    let +attrs = Db.Store.ensure_def_attrs(db, st);
     let +rt_attr = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", st).where_col("a.def_name", "=", "s.name").where_eq("a.attr", "runtime");
     let +rt_skip = Core.Sql.pred().where("s.name", "LIKE", "Rt.%").where_exists(rt_attr);
     let +cov_ks = Core.Str.empty_strs().push("law").push("host_test");
@@ -229,7 +229,7 @@ fn Db.Vcs.db_merge_gates(+db: String, +st: String, +job: String) -> (u64, bool) 
     } else if orph != "" {
         let _e = Io.println(f"error: OrphanProof (${Core.Text.summarize_csv(orph.split("\n"), 12)}) | hint: every 'proof Name' block must accompany a matching 'law Name'; write a real 'law' or 'host_test'");
         (6, false)
-    } else if uncov.starts_with("ERROR") {
+    } else if uncov.starts_with("ERROR") || attrs != 0 {
         let _e = Io.println(f"error: DbReadFailed (coverage lookup: ${uncov})");
         (3, false)
     } else if has_uncov {
@@ -251,13 +251,7 @@ fn Db.Vcs.db_merge_gates(+db: String, +st: String, +job: String) -> (u64, bool) 
             let _strength = Db.QueueRun.publish(db, job, "strength");
             let (law_rc, shifted, report) = Db.Strength.judge(db, st);
             let _report = if report == "" { true } else { Io.println(report) };
-            let +ht_rc = if law_rc == 0 { Db.HostTests.merge_required(db,st,job) } else { 0 };
-            let _selfcheck = if law_rc == 0 && ht_rc == 0 { Db.QueueRun.publish(db, job, "stage2") } else { "OK" };
-            let +stage_rc = if law_rc == 0 && ht_rc == 0 { Db.Mut.stage2_selfcheck(db, st) } else { 0 };
-            if law_rc != 0 { (law_rc, shifted) } else if ht_rc != 0 {
-                let _e = if ht_rc == 137 { true } else { Io.println("error: HostTestFailed") };
-                (ht_rc, shifted)
-            } else { (stage_rc, shifted) }
+            (if law_rc == 0 { Db.GatePair.verify(db, st, job) } else { law_rc }, shifted)
         }
     }
 }
@@ -267,23 +261,11 @@ fn Db.Vcs.db_mv(+db: String, +branch: String, +old_name: String, +new_name: Stri
         let _e = Io.println("error: ProtectedBranch");
         7
     } else {
-        let +osrc = Db.Schema.get_def_src(db, branch, old_name);
-        let +has_src = osrc != "" && osrc != "OK" && osrc.starts_with("ERROR") == false;
-        let +br_has_defs = has_src || Core.Sql.run(db, Core.Sql.from("defs").select("1").where_eq("branch", branch).limit(1)) == "1";
-        if has_src == false && br_has_defs {
-            let _e = Io.println(f"error: DefNotFound (${old_name})");
-            3
-        } else {
-            let +nsrc = if has_src { Db.Canon.rewrite_ident_in_src(osrc, old_name, new_name) } else { osrc };
-            let +callers = Core.Sql.run(db, Core.Sql.from("def_deps").select("def_name").where_eq("branch", branch).where_eq("dep_name", old_name));
-            let +r = Core.Sql.run(db, Core.Sql.update("defs").set("name", new_name).where_eq("branch", branch).where_eq("name", old_name));
-            let _rs = if has_src { Core.Sql.run(db, Core.Sql.update("defs").set("src", nsrc).where_eq("branch", branch).where_eq("name", new_name)) } else { "OK" };
-            let _sm = if has_src { Db.History.mv_sync_meta(db, branch, old_name, new_name, nsrc, "") } else { 0 };
-            let _rc = if callers != "" && callers != "OK" && callers.starts_with("ERROR") == false { Db.Vcs.db_mv_callers_loop(callers.len().wrap_add(1), db, branch, callers, 0, old_name, new_name) } else { 0 };
-            let _d1 = Core.Sql.run(db, Core.Sql.update("def_deps").set("def_name", new_name).where_eq("branch", branch).where_eq("def_name", old_name));
-            let _d2 = Core.Sql.run(db, Core.Sql.update("def_deps").set("dep_name", new_name).where_eq("branch", branch).where_eq("dep_name", old_name));
+        let +out = Db.Refactor.mv_one_core(db, branch, old_name, new_name, "");
+        let _p = Io.println(out);
+        if out.starts_with("error") { 3 } else {
             let _s = Core.Sql.run(db, Core.Sql.insert_into("snapshots").set("branch", branch).set("action", "mv").set("detail", f"${old_name}->${new_name}"));
-            if r.starts_with("ERROR") { let _e = Io.println("error: DbWriteFailed"); 3 } else { let _p = Io.println(f"renamed: ${old_name} -> ${new_name}"); 0 }
+            0
         }
     }
 }
@@ -299,7 +281,12 @@ fn Db.Vcs.db_mv_callers_loop(rem: u64, +db: String, +branch: String, +rows: Stri
             if csrc != "" && csrc != "OK" && csrc.starts_with("ERROR") == false {
                 let +rew = Db.Canon.rewrite_ident_in_src(csrc, old_name, new_name);
                 let +nh = Core.Hash.content_hash(Db.Canon.canon_decl_norm(rew));
-                let _w = Core.Sql.run(db, Core.Sql.update("defs").set("src", rew).set("hash", nh).where_eq("branch", branch).where_eq("name", cname));
+                // WHY: The index lists fields and locals of the same name too. Such a definition must not follow the rename.
+                let _w = if rew == csrc {
+                    Core.Sql.run(db, Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_eq("def_name", cname).where_eq("dep_name", old_name))
+                } else {
+                    Core.Sql.run(db, Core.Sql.update("defs").set("src", rew).set("hash", nh).where_eq("branch", branch).where_eq("name", cname))
+                };
                 0
             } else { 0 }
         } else { 0 };

@@ -1,0 +1,167 @@
+fn Ir.Show.arms(+base: String, +ty: String, +sf: Map<String, String>) -> String {
+    let +out = for acc = StrBuf::new(); v in sf.get_str("$enum_variants:".concat(base)).split(",") {
+        let +full = f"${base}::${v}";
+        let +csv = sf.get_str("$fields:".concat(full));
+        acc.push(f"${ty}::${v}${Ir.Show.binds(csv)} => ${Ir.Show.record(full, csv, "", ty, sf)}, ")
+    };
+    out.finish()
+}
+
+fn Ir.Show.binds(+csv: String) -> String {
+    let +names = for acc = Core.Str.empty_strs(); entry in Ir.Show.items(csv) { acc.push(Ir.Show.field_name(entry)) };
+    Ir.Show.braces(Ir.Show.join(names, ", "))
+}
+
+fn Ir.Show.body(+ty: String, +sf: Map<String, String>) -> String {
+    let +shown = Ir.Show.part("x", ty, sf);
+    if shown == "x.to_dbg()" { Ir.Show.whole(Ir.Show.kind(ty), ty, sf) } else { shown }
+}
+
+fn Ir.Show.boxed(+ty: String, +sf: Map<String, String>) -> String {
+    "let +v = x.unbox(); ".concat(Ir.Show.part("v", Check.Types.box_inner(ty), sf))
+}
+
+fn Ir.Show.braces(+names: String) -> String {
+    if names == "" { "" } else { " { ".concat(names).concat(" }") }
+}
+
+fn Ir.Show.elements(+ty: String, +sf: Map<String, String>) -> String {
+    let +rows = for acc = Core.Str.empty_strs(); i in 0..Check.Types.tup_arity(ty) {
+        acc.push(f".push(${Ir.Show.part("x.".concat(i.to_string()), Check.Types.tup_elem_at(ty, i), sf)})")
+    };
+    "StrBuf::new().push(\"(\")".concat(Ir.Show.join(rows, ".push(\", \")")).concat(".push(\")\").finish()")
+}
+
+fn Ir.Show.field_name(+entry: String) -> String { entry.split(":").get_str(0) }
+
+fn Ir.Show.field_type(+entry: String, +ty: String, +sf: Map<String, String>) -> String {
+    let +base = ty.split("<").get_str(0);
+    let +params = sf.get_str("$gstruct_tparams:".concat(base)).concat(sf.get_str("$genum_tparams:".concat(base)));
+    let +args = ty.strip_prefix(base).strip_prefix("<").strip_suffix(">");
+    let +raw = entry.strip_prefix(Ir.Show.field_name(entry).concat(":"));
+    Check.Types.subst_type_name(16, raw, Check.Types.build_tparam_map(16, params, 0, args, 0, Map::new()))
+}
+
+fn Ir.Show.fields(+csv: String, +owner: String, +ty: String, +sf: Map<String, String>) -> String {
+    let +rows = for acc = Core.Str.empty_strs(); entry in Ir.Show.items(csv) {
+        let +name = Ir.Show.field_name(entry);
+        acc.push(f".push(\"${name}: \").push(${Ir.Show.part(owner.concat(name), Ir.Show.field_type(entry, ty, sf), sf)})")
+    };
+    Ir.Show.join(rows, ".push(\", \")")
+}
+
+fn Ir.Show.float() -> String {
+    // WHY: The interpreter keeps a float's literal text, so trailing zeros go here to match compiled code.
+    r#"let +s = x.to_string(); if s.contains(".") { let +r = for (t, n) = (s, 0); i in 0..s.len() { if t.ends_with("0") { (t.slice(0, t.len().sat_sub(1)), n) } else { break (t, n) } }; if r.0.ends_with(".") { r.0.concat("0") } else { r.0 } } else if s.contains("n") || s.contains("N") { s } else { s.concat(".0") }"#
+}
+
+fn Ir.Show.inner(+e: String, +leaf: String) -> String {
+    if leaf == "" { e.concat(".to_dbg()") } else { leaf }
+}
+
+fn Ir.Show.items(+csv: String) -> Vec<String> {
+    let +ty = "Tuple<".concat(csv).concat(">");
+    for acc = Core.Str.empty_strs(); i in 0..Check.Types.tup_arity(ty) { acc.push(Check.Types.tup_elem_at(ty, i)) }
+}
+
+fn Ir.Show.join(+parts: Vec<String>, +sep: String) -> String {
+    Core.Str.join_strs_loop(parts.len(), parts, 0, sep, "")
+}
+
+fn Ir.Show.kind(+ty: String) -> String {
+    if ty.starts_with("Vec<") { "Vec<" } else if ty.starts_with("Option<") { "Option<" } else if ty.starts_with("Result<") { "Result<" }
+    else if ty.starts_with("Tuple<") { "Tuple<" } else if ty.starts_with("Box<") { "Box<" } else { ty }
+}
+
+fn Ir.Show.leaf(+e: String, +ty: String) -> String {
+    if ty == "String" { Ir.Show.quote(e) }
+    else if ty == "bool" { "(if ".concat(e).concat(" { \"true\" } else { \"false\" })") }
+    else if ty == "Unit" || ty == "()" { "\"()\"" }
+    else if ty == "i64" { "" }
+    else if Syntax.Types.is_int_type(ty) { e.concat(".to_string()") }
+    else { "" }
+}
+
+fn Ir.Show.named(+ty: String, +sf: Map<String, String>) -> String {
+    let +base = ty.split("<").get_str(0);
+    if Ir.Show.size(ty) != "" { Ir.Show.wrap(base, "\"len: \".concat(x.len().to_string())") }
+    else if sf.contains("$enum_variants:".concat(base)) { "match x { ".concat(Ir.Show.arms(base, ty, sf)).concat("}") }
+    else if sf.contains("$fields:".concat(base)) || sf.contains("$err_root:".concat(base)) { Ir.Show.record(base, sf.get_str("$fields:".concat(base)), "x.", ty, sf) }
+    else { Ir.Show.opaque(ty) }
+}
+
+fn Ir.Show.opaque(+ty: String) -> String { "\"<".concat(ty).concat(">\"") }
+
+fn Ir.Show.option(+ty: String, +sf: Map<String, String>) -> String {
+    "match x { Some(v) => ".concat(Ir.Show.wrap("Some", Ir.Show.part("v", Core.Ast.opt_inner(ty), sf))).concat(", None => \"None\" }")
+}
+
+fn Ir.Show.part(+e: String, +ty: String, +sf: Map<String, String>) -> String {
+    let +base = sf.get_str("$ref_base:".concat(ty));
+    if base == "" { Ir.Show.inner(e, Ir.Show.leaf(e, ty)) } else {
+        let +raw = e.concat(".value()");
+        Ir.Show.inner(raw, Ir.Show.leaf(raw, base))
+    }
+}
+
+fn Ir.Show.quote(+e: String) -> String {
+    // WHY: Only escapes that Dirt source accepts. JSON escapes such as \u0001 are not valid Dirt.
+    "\"\\\"\".concat(".concat(e).concat(r#".replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r")).concat("\"")"#)
+}
+
+fn Ir.Show.record(+name: String, +csv: String, +owner: String, +ty: String, +sf: Map<String, String>) -> String {
+    if csv == "" { "\"".concat(name).concat("\"") } else {
+        "StrBuf::new().push(\"".concat(name).concat(" { \")").concat(Ir.Show.fields(csv, owner, ty, sf)).concat(".push(\" }\").finish()")
+    }
+}
+
+fn Ir.Show.result(+ty: String, +sf: Map<String, String>) -> String {
+    f"match x { Ok(v) => ${Ir.Show.wrap("Ok", Ir.Show.part("v", Core.Util.res_ok_ty(ty), sf))}, Err(e) => ${Ir.Show.wrap("Err", Ir.Show.part("e", Core.Util.res_err_ty(ty), sf))} }"
+}
+
+fn Ir.Show.sequence(+kind: String, +ty: String, +sf: Map<String, String>) -> String {
+    if kind == "Vec" { "\"[]\"" } else if kind == "Vec<" { Ir.Show.vec(ty, sf) }
+    else if kind == "Tuple<" { Ir.Show.tuple(ty, Check.Types.tup_arity(ty), sf) } else { Ir.Show.wrapper(kind, ty, sf) }
+}
+
+fn Ir.Show.signed() -> String {
+    "if x.to_u64().shr(63) == 1 { \"-\".concat(0.wrap_sub(x.to_u64()).to_string()) } else { x.to_u64().to_string() }"
+}
+
+fn Ir.Show.size(+ty: String) -> String {
+    let +name = ty.split("<").get_str(0);
+    if name == "Map" || name == "Set" || name == "Bytes" || name == "StrBuf" { name } else { "" }
+}
+
+fn Ir.Show.symbol(+ty: String) -> String {
+    // WHY: Source names cannot contain a dollar sign, so neither user functions nor two types can share this name.
+    "dbg$".concat(ty.replace(".", "$d").replace("<", "$l").replace(">", "$g").replace(",", "$c").replace("|", "$o").replace(" ", ""))
+}
+
+fn Ir.Show.tuple(+ty: String, arity: u64, +sf: Map<String, String>) -> String {
+    // WHY: Dirt can build a longer tuple, but no Dirt code can read its fifth element.
+    if arity > 4 { Ir.Show.opaque(ty) } else { Ir.Show.elements(ty, sf) }
+}
+
+fn Ir.Show.vec(+ty: String, +sf: Map<String, String>) -> String {
+    // WHY: The script interpreter copies a whole buffer on each push. Filling chunks of 64 keeps long lists cheap there.
+    f"let +r = for (out, chunk, i) = (StrBuf::new(), StrBuf::new(), 0); e in x { let line = chunk.push(${Ir.Show.part("e", Check.Types.arr_inner(ty), sf)}).push(\", \"); if i.bit_and(63) == 63 { (out.push(line.finish()), StrBuf::new(), i.sat_add(1)) } else { (out, line, i.sat_add(1)) } }; \"[\".concat(r.0.push(r.1.finish()).finish().strip_suffix(\", \")).concat(\"]\")"
+}
+
+fn Ir.Show.wants(+mname: String, +ty: String) -> bool {
+    mname == "to_dbg" && (ty == "Unit" || ty == "()" || Ir.Show.leaf("x", Check.Types.resolve_concrete_ty(ty)) == "")
+}
+
+fn Ir.Show.whole(+kind: String, +ty: String, +sf: Map<String, String>) -> String {
+    if kind == "i64" { Ir.Show.signed() } else if kind == "f64" { Ir.Show.float() } else { Ir.Show.sequence(kind, ty, sf) }
+}
+
+fn Ir.Show.wrap(+name: String, +inner: String) -> String {
+    "\"".concat(name).concat("(\".concat(").concat(inner).concat(").concat(\")\")")
+}
+
+fn Ir.Show.wrapper(+kind: String, +ty: String, +sf: Map<String, String>) -> String {
+    if kind == "Option<" { Ir.Show.option(ty, sf) } else if kind == "Result<" { Ir.Show.result(ty, sf) }
+    else if kind == "Box<" { Ir.Show.boxed(ty, sf) } else { Ir.Show.named(ty, sf) }
+}
+

@@ -283,6 +283,42 @@ host_test Test.Policy.selftest_policy_gates_locked_down() {
     }
 }
 
+host_test Test.Policy.selftest_provided_layers_shift() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, CapIo, RealIoCap } {
+        let +db = "/tmp/dt_provided_layers_shift.db";
+        let _rm = Core.Fs.rm_quiet(db);
+        let _in = Db.Store.db_init(db);
+        let +probe = "@export fn Out.probe() -> bool { provide { RealFs } { Fs.exists(\"x\") } }";
+        let _s1 = Db.Store.db_tee_src_core(db, "seed", "Out.read", "@export fn Out.read() -> bool { false }", "seed");
+        let _s2 = Db.Store.db_tee_src_core(db, "seed", "Out.probe", probe, "seed");
+        let _s3 = Db.Store.db_tee_src_core(db, "seed", "main", "fn main() -> u64 { 0 }", "seed");
+        let _m1 = Core.Sql.run(db, Core.Sql.update("defs").set("branch", "main").where_eq("branch", "seed"));
+        let _m2 = Core.Sql.run(db, Core.Sql.update("def_deps").set("branch", "main").where_eq("branch", "seed"));
+        let _b1 = Db.Vcs.db_branch_create(db, "gain");
+        let _t1 = Db.Store.db_tee_src_core(db, "gain", "Out.read", "@export fn Out.read() -> bool { provide { RealFs } { Fs.exists(\"x\") } }", "gain Fs");
+        let _b2 = Db.Vcs.db_branch_create(db, "body");
+        let _t2 = Db.Store.db_tee_src_core(db, "body", "Out.read", "@export fn Out.read() -> bool { true }", "body only");
+        let _t3 = Db.Store.db_tee_src_core(db, "body", "Out.probe", probe.replace("\"x\"", "\"y\""), "same layers");
+        let _b3 = Db.Vcs.db_branch_create(db, "relay");
+        let _t4 = Db.Store.db_tee_src_core(db, "relay", "main", "fn main() -> u64 { if Out.probe() { 0 } else { 1 } }", "main gains Fs");
+        let _b4 = Db.Vcs.db_branch_create(db, "send");
+        let _t5 = Db.Store.db_tee_src_core(db, "send", "Out.send", "fn Out.send(x: u64) -> u64 { Rpc.run(x) }", "generated dispatcher");
+        let _c0 = IoCap.clear();
+        let _d1 = Db.Mirror.db_diff_contracts(db, "gain", "main");
+        let +gain = IoCap.drain();
+        let _c1 = IoCap.clear();
+        let _d2 = Db.Mirror.db_diff_contracts(db, "relay", "main");
+        let +relay = IoCap.drain();
+        let +res = assert(Db.Mirror.branch_has_contract_shift(db, "gain"), "a new provided layer is a contract shift")
+            .wrap_add(assert(gain.contains("contract_shifted\tOut.read\tmodified") && gain.contains("provides { RealFs }"), "the diff names the layer: ".concat(gain)))
+            .wrap_add(assert(Db.Mirror.branch_has_contract_shift(db, "body") == false, "a body edit with the same layers is no contract shift"))
+            .wrap_add(assert(Db.Mirror.branch_has_contract_shift(db, "relay") && relay.contains("contract_shifted\tmain\tmodified"), "main gains the layers of an entry point it calls: ".concat(relay)))
+            .wrap_add(assert(Db.Mirror.branch_has_contract_shift(db, "send"), "a new call to the generated dispatcher is a contract shift"));
+        let _cl = Core.Fs.rm_quiet(db);
+        res
+    }
+}
+
 host_test Test.Policy.selftest_raw_sql_hardening() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
     let +db = "/tmp/dt_raw_sql_hard.db";

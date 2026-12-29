@@ -1,3 +1,30 @@
+host_test Cli.Test.reverse_deps() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo, RealEnv, RealArena } {
+        let root = Env.get("TMPDIR");
+        let parent = if root == "" { "/tmp" } else { root };
+        let temp = Core.Proc.run_out("mktemp", "-d", parent.concat("/proof-rev-XXXXXXXX"), "", "", "");
+        let dir = temp.split("\n").get_str(1);
+        if temp.starts_with("0\n") == false || dir == "" { 1 } else {
+            let db = dir.concat("/proof.db");
+            let _init = Db.Store.db_init(db);
+            let _br = Db.Vcs.db_branch_create(db, "test");
+            let _e = Db.Store.db_tee_src_core(db, "test", "Identity", "effect Identity { fn id(x:u64) -> u64; law same(x:u64) -> { let observed = Identity.id(x); observed == x } }", "effect");
+            let _loc = Db.Store.db_tee_src_core(db, "test", "Local", "layer Local : Identity { fn id(x:u64) -> u64 { x } }", "pure");
+            let _cl = Db.Store.db_tee_src_core(db, "test", "client", "law client(x:u64,y:u64) -> { if Identity.same_holds(x,y) { y == x } else { true } }", "client");
+            let _un = Db.Store.db_tee_src_core(db, "test", "unrelated", "law unrelated(x:u64) -> { x.sat_add(0) == x }", "unrelated");
+            let _ht = Db.Store.db_tee_src_core(db, "test", "Conformance.RealIdentity.Identity.same", "host_test Conformance.RealIdentity.Identity.same() { 0 }", "conformance");
+            let empty = Core.Str.empty_strs();
+            let rev = Cli.Parse.call(Cli.Registry.lookup("proof deps"), db, "test", empty.push("Identity.same"), empty.push("--reverse"));
+            let res = Cli.Proof.cmd_deps(rev);
+            let body = for acc = StrBuf::new(); l in res.lines { acc.push(l).push("\n") };
+            let txt = body.finish();
+            let (bad_rc, _bad_msg) = Cli.Proof.run(empty.push("dirt").push("proof").push(db).push("test").push("show").push("client").push("--reverse"));
+            let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+            assert(res.status == 0 && txt.contains("Identity.same__Local") && txt.contains("client") && txt.contains("host_test=Conformance.RealIdentity.Identity.same") && !txt.contains("unrelated") && bad_rc == 1, f"reverse deps mismatch: status=${res.status.to_string()} bad=${bad_rc.to_string()} body=${txt}")
+        }
+    }
+}
+
 host_test Cli.Test.selftest_certificate_store() {
     provide { RealFs, RealProcess, RealSqlite, RealIo, RealEnv, RealArena } {
         let root = Env.get("TMPDIR");
@@ -51,6 +78,43 @@ host_test Cli.Test.selftest_compat_cli_dispatch() {
             .wrap_add(assert_eq(r3, 999, "dispatch_verify fallback"))
             .wrap_add(assert_eq(c1, 2, "tee-batch class"))
             .wrap_add(assert_eq(c2, 4, "check-only class"))
+    }
+}
+
+host_test Cli.Test.unverified_suite() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo, RealEnv, RealArena } {
+        let +root = Env.get("TMPDIR");
+        let +parent = if root == "" { "/tmp" } else { root };
+        let +temp = Core.Proc.run_out("mktemp","-d",parent.concat("/effectaudit-XXXXXXXX"),"","","");
+        let +dir = temp.split("\n").get_str(1);
+        if !temp.starts_with("0\n") || dir == "" { 1 } else {
+            let +db = dir.concat("/proof.db");
+            let _init = Db.Store.db_init(db);
+            let _br = Db.Vcs.db_branch_create(db,"test");
+            let _e = Db.Store.db_tee_src_core(db,"test","Identity","effect Identity { fn id(x:u64) -> u64; law same(x:u64) -> { let observed = Identity.id(x); observed == x } }","effect");
+            let _loc = Db.Store.db_tee_src_core(db,"test","Local","layer Local : Identity { fn id(x:u64) -> u64 { x } }","pure");
+            let _cl = Db.Store.db_tee_src_core(db,"test","client","law client(x:u64,y:u64) -> { if Identity.same_holds(x,y) { y == x } else { true } }","client");
+            let _gd = Db.Store.db_tee_src_core(db,"test","guarded","law guarded(x:u64) -> { if x == 0 { provide { Local } { Identity.same(x) } } else { true } }","guarded");
+            let _ck = Db.Store.db_tee_src_core(db,"test","Clock","effect Clock { @infallible fn now() -> u64; law epoch(x:u64) -> { Clock.now().sat_add(x) >= x } }","clock");
+            let _rc = Db.Store.db_tee_src_core(db,"test","RealClock","extern layer RealClock : Clock { fn now() -> u64; }","extern");
+            let +empty = Core.Str.empty_strs();
+            let +args = Cli.Parse.call(Cli.Registry.lookup("proof unverified"),db,"test",empty,empty);
+            let +r0 = Cli.Proof.cmd_unverified(args);
+            let +b0 = for acc = StrBuf::new(); l in r0.lines { acc.push(l).push("\n") };
+            let +t0 = b0.finish();
+            let +chk = Db.Query.db_check(db,"test");
+            let +r1 = Cli.Proof.cmd_unverified(args);
+            let +b1 = for acc = StrBuf::new(); l in r1.lines { acc.push(l).push("\n") };
+            let +t1 = b1.finish();
+            let _rm = Core.Proc.run_out("rm","-rf",dir,"","","");
+            assert(r0.status == 0 && t0.contains("law=Identity.same__Local") && t0.contains("evidence=unverified")
+                && chk == 0 && r1.status == 0
+                && !t1.contains("law=Identity.same__Local")
+                && t1.contains("law=client") && t1.contains("evidence=assumed")
+                && t1.contains("law=guarded") && t1.contains("evidence=restricted")
+                && t1.contains("Conformance.RealClock.Clock.epoch evidence=no-current-fixture-receipt"),
+                f"unverified audit mismatch: chk=${chk.to_string()} r0=${r0.status.to_string()} r1=${r1.status.to_string()}\n${t1}")
+        }
     }
 }
 

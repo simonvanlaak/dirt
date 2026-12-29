@@ -11,6 +11,31 @@ law Smt.ReplayLaws.citations_are_replayed(+s: String) -> { Smt.Derive.manual_val
 
 law Smt.ReplayLaws.induction_needs_natural(+g: String, +l: String, +d: Map<String, String>) -> { Smt.Replay.induction(g, l, d, Map::new()) == "" }
 
+law Smt.ReplayLaws.log_a(a: String, b: String, h: Map<String, String>) -> {
+ Smt.Replay.logical("A", "and", a, b, h) == (true, a, b, h)
+ && Smt.Replay.logical("A", "or", a, b, h) == (false, "", "", h)
+ && Smt.Replay.logical("X", "and", a, b, h) == (false, "", "", h)
+} proof { {==} }
+
+law Smt.ReplayLaws.log_h(b: String, h: Map<String, String>) -> {
+ Smt.Replay.logical("H", "=>", "false", b, h) == (true, "", "", h)
+ && Smt.Replay.logical("H", "and", "false", b, h) == (false, "", "", h)
+} proof { {==} }
+
+law Smt.ReplayLaws.log_lr(a: String, b: String, h: Map<String, String>) -> {
+ Smt.Replay.logical("L", "or", a, b, h) == (true, a, "", h)
+ && Smt.Replay.logical("L", "and", a, b, h) == (false, "", "", h)
+ && Smt.Replay.logical("R", "or", a, b, h) == (true, b, "", h)
+ && Smt.Replay.logical("R", "and", a, b, h) == (false, "", "", h)
+} proof { {==} }
+
+law Smt.ReplayLaws.log_ov(b: String, h: Map<String, String>) -> {
+ Smt.Replay.logical("O", "or", "false", b, h) == (true, f"(=> ${Smt.Native.neg_cond_rec(16, "false")} ${b})", "", h)
+ && Smt.Replay.logical("O", "and", "false", b, h) == (false, "", "", h)
+ && Smt.Replay.logical("V", "=>", "false", b, h) == (true, Smt.Native.neg_cond_rec(16, "false"), "", h)
+ && Smt.Replay.logical("V", "and", "false", b, h) == (false, "", "", h)
+} proof { {==} }
+
 law Smt.ReplayLaws.lower_bound(+h: Map<String, String>) -> { Smt.Bounds.constrain(">=", "v__x", "0", h) == Smt.Native.tighten_lb("v__x", 0, h) }
 
 law Smt.ReplayLaws.no_citation(+h: String, +g: String, +t: String) -> {
@@ -24,4 +49,33 @@ law Smt.ReplayLaws.only_order_constrains(+a: String, +b: String, +h: Map<String,
 law Smt.ReplayLaws.plain_script(+s: String) -> { s != "Z3H:;PROOF:{==}\n(assert (not true))\n(check-sat)\n" || Smt.Replay.obligations(s) == Vec::new().push(s) }
 
 law Smt.ReplayLaws.second_loop_rejected(+s: String) -> { s != "Z\n;ENTRY:\"a\"\n;ENTRY:\"b\"\n(assert (not G))\n(check-sat)\n" || Smt.Replay.obligations(s).len() == 0 }
+
+law Smt.ReplayLaws.split_spec(g: String, h: Map<String, String>) -> {
+ let c = Smt.Native.find_ite_cond(12, g);
+ if c == "" { Smt.Replay.split(g, h) == (false, "", "", h) }
+ else {
+  let t = Core.Sexp.subst_ite_cond(16, g, c, true);
+  let e = Core.Sexp.subst_ite_cond(16, g, c, false);
+  Smt.Replay.split(g, h) == (t != g && e != g, f"(=> ${c} ${t})", f"(=> ${Smt.Native.neg_cond_rec(16, c)} ${e})", h)
+ }
+} proof { {==} }
+
+law Smt.ReplayLaws.unclamp_spec(t: String) -> {
+ let x = Core.Util.sexp_args(Core.Util.sexp_args(t).get_str(3)).get_str(3);
+ Smt.Replay.unclamp(t) == (if x != "" && t == f"(ite (> ${x} 18446744073709551615) 18446744073709551615 (ite (< ${x} 0) 0 ${x}))" { x } else { "" })
+} proof { {==} }
+
+law Smt.ReplayLaws.use_order_guard_spec(g: String, c: String) -> {
+ let r = Core.Sexp.subst_ite_cond(16, g, c, true);
+ Smt.Replay.use_order_guard(g, c) == (
+  if !r.contains("(ite ") { r }
+  else {
+   let p = Core.Util.sexp_args(c);
+   let o = p.get_str(0);
+   let v = if o == "<" { ">" } else if o == ">" { "<" } else if o == "<=" { ">=" } else if o == ">=" { "<=" } else { "" };
+   if v == "" || p.len() != 3 { r }
+   else { let f = f"(${v} ${p.get_str(2)} ${p.get_str(1)})"; if r.contains(f) { Core.Sexp.subst_ite_cond(16, r, f, true) } else { r } }
+  }
+ )
+} proof { {==} }
 

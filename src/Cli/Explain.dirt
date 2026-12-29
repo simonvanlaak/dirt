@@ -1,0 +1,299 @@
+fn Cli.Explain.body(+src: String, +ts: TokStream) -> String {
+    let +size = ts.kinds.len();
+    let +open = for at = size; i in 0..size { if at == size && ts.kinds.get_u64(i) == 6 { i } else { at } };
+    let +end = Core.Ast.skip_braced(size, ts, open +| 1, 1) -| 1;
+    src.slice(ts.offsets.get_u64(open) +| 1, ts.offsets.get_u64(end)).trim()
+}
+
+fn Cli.Explain.bounded(+text: String) -> String { if text.len() > 600 { text.slice(0, 600).concat(" ...") } else { text } }
+
+fn Cli.Explain.call(+text: String, +callee: String) -> Vec<String> {
+    let +at = text.split(f"(fn__${callee} ").get_str(0).len();
+    let +rest = text.slice(at, text.len());
+    Core.Util.sexp_args(Core.Util.sexp_args(f"(${rest})").get_str(0))
+}
+
+fn Cli.Explain.cases(+script: String, +name: String) -> String needs { Arena } {
+    let +rows = script.split("\n");
+    let +end = rows.len() -| 3;
+    let +negated = Core.Util.sexp_args(Core.Util.sexp_args(rows.get_str(end)).get_str(1)).get_str(1);
+    let +goal = Smt.Term.instantiate(negated.len() +| 1, negated, Core.Str.empty_str_map());
+    let +defs = Smt.fast_extract_defs_loop(end, rows, 0, Core.Str.empty_str_map());
+    let +bounds = Smt.Native.fast_extract_nonneg_loop(end, rows, 0, Core.Str.empty_str_map());
+    let +v = "v__".concat(name);
+    let +base = Smt.fast_inline_one(32, Smt.Term.replace(goal, v, "0"), defs.insert("$base", "1"));
+    let +step = Smt.Proof.unfold_once(24, Smt.Term.replace(goal, v, f"(+ ${v} 1)"), defs, v);
+    let +first = Cli.Explain.close(f"base case ${name} = 0", base, bounds);
+    let +second = Cli.Explain.close(f"step case ${name} + 1", f"(=> ${goal} ${step})", bounds);
+    f"${first}\n${second}"
+}
+
+fn Cli.Explain.close(+label: String, +raw: String, +bounds: Map<String, String>) -> String needs { Arena } {
+    let +goal = Smt.Native.fast_norm_expr(128, Smt.Native.strip_safe_mod(16, raw, bounds));
+    let +shown = Cli.Explain.readable(goal);
+    let mark = Arena.mark();
+    let (code, left) = Smt.Derive.search(48, 32768, goal, bounds);
+    let closed = code != "";
+    let _reset = Arena.reset(mark);
+    Cli.Explain.verdict(label, closed, left == 0, shown)
+}
+
+fn Cli.Explain.earliest(at: u64, i: u64, +params: Vec<String>, +args: Vec<String>) -> u64 {
+    if at == 0 && Cli.Explain.shrinks(params.get_str(i), args.get_str(i +| 1)) { i +| 1 } else { at }
+}
+
+fn Cli.Explain.fits(+source: String, +name: String) -> bool needs { Arena } {
+    let mark = Arena.mark();
+    let (im, syms) = Emit.Build.lower_dirt_ir_opts(source, false, true);
+    let +cr = Ir.EmitSmt.mod(im, syms);
+    let +script = for s = ""; i in 0..cr.law_names.len() { if cr.law_names.get_str(i) == name { cr.law_smts.get_str(i) } else { s } };
+    let ok = cr.err.is_empty() && script.is_empty() == false && Smt.Derive.issue(script) != "";
+    let _reset = Arena.reset(mark);
+    ok
+}
+
+fn Cli.Explain.holds(+db: String, +br: String, +name: String, +script: String) -> bool needs { Sqlite } {
+    let +code = Smt.Cert.lookup(db, br, name, script);
+    // WHY: Full expansion of a recursive call can use up all memory, so only cheap searches run without a certificate.
+    if script.is_empty() { false }
+    else if code != "" && Smt.Replay.check(script, code) { true }
+    else if Cli.Explain.recursive(script.split("\n"), script.split("\n(assert (not ").get_str(1)) == "" || script.split("\n").get_str(0).contains("IH") || script.contains("\n;CITE:") { Smt.Derive.issue(script) != "" }
+    else { script.starts_with("Z3H:") == false && (Smt.Fold.check(script) || Smt.Derive.issue_at_depth(script, true) != "") }
+}
+
+fn Cli.Explain.law(+db: String, +br: String, +name: String) -> Cli.Contract.Result needs { Sqlite, Arena } {
+    let +src = Db.Schema.get_def_src(db, br, name);
+    let +goal = Cli.Explain.bounded(Cli.Explain.body(src, Syntax.Lex.lex_source(src)));
+    let +part = Db.ExampleProof.slice(db, br, f"${name}\n${name}.$proof", true);
+    let (small, tables) = Emit.Build.lower_dirt_ir_opts(part, false, true);
+    let (im, syms) = if small.err.is_empty() { (small, tables) } else { Emit.Build.lower_dirt_ir_opts(Db.Store.db_load_branch_src(db, br), false, true) };
+    let +cr = if im.err.is_empty() { Ir.EmitSmt.mod(im, syms) } else { CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im.err } };
+    let +script = for s = ""; i in 0..cr.law_names.len() { if cr.law_names.get_str(i) == name { break cr.law_smts.get_str(i) } else { s } };
+    if cr.err != "" || script.is_empty() { Cli.Explain.report(name, "unproved", goal, if cr.err.is_empty() { "the prover got no goal for this law" } else { Cli.Explain.bounded(cr.err) }, "fix that error, then dirt check") }
+    else {
+        let +open = Cli.Explain.unmet(db, br, cr, name);
+        if open.is_empty() {
+            let +first = if Proof.Replay.uncertified(db, br, cr, name).is_empty() { "" } else { "dirt check, then " };
+            Cli.Explain.report(name, "proved", goal, "", f"${first}dirt proof show ${name}")
+        } else {
+        let +found = provide { Smt.Falsify.RetainedArena } { Smt.Falsify.search(script) };
+        if found.model != "" { Cli.Explain.report(name, "falsified", goal, f"counterexample ${Cli.Explain.readable(found.model.strip_prefix("sat: "))}", f"correct the law or the function, dirt cat ${name} shows the law") }
+        else if open != name { Cli.Explain.report(name, "unproved", goal, f"this proof counts only if ${open} holds, and ${open} is not proved", f"dirt proof explain ${open}") }
+        else {
+            let +tried = Smt.Falsify.outcome(found);
+            let +step = Smt.Falsify.blame(script).strip_prefix(" | ");
+            let (why, next) = if step != "" { (Cli.Explain.readable(step), "cite a law that gives this step. A function hidden by opaque needs a law with both of its bounds (dirt guide laws)") }
+                else { provide { Smt.Falsify.RetainedArena } { Cli.Explain.unproved(name, script, cr.law_names, part, syms.struct_fields.get_str("$proof_src:".concat(name))) } };
+            Cli.Explain.report(name, "unproved", goal, f"${why}\ntried: ${tried}", next)
+        }
+        }
+    }
+}
+
+fn Cli.Explain.lemma(+name: String, +params: String, +callee: String, +how: String) -> String {
+    f"if the law holds, prove what ${callee} returns as its own law LEMMA, ${how}, then cite it (dirt guide proof)\nproof ${name}(${params}) { opaque ${callee}; use LEMMA(...); {==} }"
+}
+
+fn Cli.Explain.opaque(+callee: String, looped: bool, +proof: String) -> String {
+    if callee == "" { "" }
+    else if proof.starts_with("opaque ") { f"opaque hides ${callee}, and the proof cites no law about it" }
+    else if looped == false { f"${callee} is a loop without an invariant or another function that the prover cannot open" }
+    else if proof.contains(f"${callee}__post") { f"the invariant of ${callee} is too weak for this goal" }
+    else { f"${callee} is a while loop, so the proof must use its invariant" }
+}
+
+fn Cli.Explain.opens(+row: String, +goal: String) -> bool {
+    let +head = "(define-fun-rec fn__";
+    let +end = Core.Str.find_sub_loop(row.len() +| 1, row, " ((", 0);
+    row.starts_with(head) && goal.contains(f"(fn__${row.slice(head.len(), end)} ")
+}
+
+fn Cli.Explain.position(+params: Vec<String>, +args: Vec<String>) -> u64 {
+    for at = 0; i in 0..params.len() { Cli.Explain.earliest(at, i, params, args) }
+}
+
+fn Cli.Explain.readable(+term: String) -> String {
+    Cli.Explain.bounded(term.replace("fn__", "").replace("v__", "").replace("dt__", "").replace("18446744073709551616", "2^64").replace("18446744073709551615", "MAX"))
+}
+
+fn Cli.Explain.recursion(+callee: String, +name: String, +ty: String, +proof: String) -> String {
+    if name == "" { f"${callee} is recursive, and the law does not pass the argument it shrinks as a plain parameter" }
+    else if ty != "u64" { f"${callee} recurses on ${name}: ${ty}, and induction needs a u64 parameter" }
+    else if proof == "" { f"${callee} recurses on ${name}, so the goal needs induction on ${name}" }
+    else if proof.starts_with(f"match ${name} ") == false { f"${callee} recurses on ${name}, but the proof does not start with match ${name}" }
+    else if proof.contains("IH") == false { f"the proof does not use IH, so the step case on ${name} stays open" }
+    else { f"induction on ${name} leaves a case open" }
+}
+
+fn Cli.Explain.recursive(+rows: Vec<String>, +goal: String) -> String {
+    for seen = ""; i in 0..rows.len() {
+        let +row = rows.get_str(i);
+        if seen == "" && Cli.Explain.opens(row, goal) { row } else { seen }
+    }
+}
+
+fn Cli.Explain.report(+name: String, +state: String, +goal: String, +stopped: String, +next: String) -> Cli.Contract.Result {
+    let +why = if stopped == "" { "" } else { f"\nstopped: ${stopped}" };
+    let +text = f"${name}  ${state}\ngoal: ${goal}${why}\nnext: ${next}";
+    let +detail = f"{\"name\":\"${name.json_escape()}\",\"state\":\"${state.json_escape()}\",\"goal\":\"${goal.json_escape()}\",\"stopped\":\"${stopped.json_escape()}\",\"next\":\"${next.json_escape()}\"}";
+    Cli.Result.rows(Core.Str.empty_strs().push(text), Core.Str.empty_strs().push(detail), "{}")
+}
+
+fn Cli.Explain.shrinking(+define: String, +callee: String, +args: Vec<String>) -> String {
+    let +parts = Core.Util.sexp_args(define);
+    let +at = Cli.Explain.position(Core.Util.sexp_args(parts.get_str(2)), Cli.Explain.call(parts.get_str(4), callee));
+    Cli.Explain.variable(args.get_str(at))
+}
+
+fn Cli.Explain.shrinks(+param: String, +arg: String) -> bool {
+    let +name = param.slice(1, Core.Str.find_sub_loop(param.len() +| 1, param, " ", 0));
+    arg != name && arg.contains(f"(- ${name} ")
+}
+
+fn Cli.Explain.unmet(+db: String, +br: String, +cr: CompileRes, +name: String) -> String needs { Sqlite } {
+    // WHY: A proof assumes the laws it cites, so it counts only while each of those is proved too.
+    let (left, _, bad) = for (todo, seen, bad) = (name.concat("\n"), Core.Str.empty_str_map(), ""); _k in 0..cr.law_names.len() *% 64 +% 64 {
+        let +law = todo.split("\n").get_str(0);
+        let +rest = todo.slice(law.len() +| 1, todo.len());
+        let +script = for s = ""; i in 0..cr.law_names.len() { if cr.law_names.get_str(i) == law { cr.law_smts.get_str(i) } else { s } };
+        if bad != "" || todo == "" { break (todo, seen, bad) }
+        else if law == "" || seen.contains(law) { (rest, seen, bad) }
+        else if Cli.Explain.holds(db, br, law, script) { (Proof.Replay.cited(script).concat(rest), seen.insert(law, "1"), bad) }
+        else { (rest, seen, law) }
+    };
+    if bad.is_empty() { left.trim() } else { bad }
+}
+
+fn Cli.Explain.unproved(+name: String, +script: String, +laws: Vec<String>, +source: String, +proof: String) -> (String, String) needs { Arena } {
+    let +cut = if script.starts_with("Z3H:") { Core.Str.find_sub_loop(script.len() +| 1, script, "\n", 0) +| 1 } else { 0 };
+    let +plain = script.slice(cut, script.len());
+    let +params = plain.split("\n;DIRT:").get_str(1).split("|").get_str(1);
+    let +define = Cli.Explain.recursive(plain.split("\n"), plain.split("\n(assert (not ").get_str(1));
+    let +callee = define.strip_prefix("(define-fun-rec fn__").split(" ").get_str(0);
+    let +rows = plain.split("\n");
+    let +args = Cli.Explain.call(rows.get_str(rows.len() -| 3), callee);
+    let +on = if define.is_empty() { "" } else { Cli.Explain.shrinking(define, callee, args) };
+    let +ty = Ir.Cite.declared(params.split(";"), on);
+    let +how = f"by induction and with the operator of ${callee}";
+    let +typed = params.replace(":", ": ").replace(";", ", ");
+    if define != "" {
+        let +why = Cli.Explain.recursion(callee, on, ty, proof);
+        if on.is_empty() { (why, Cli.Explain.lemma(name, typed, callee, how)) }
+        else if ty != "u64" { (why, "state the function and the law over u64, dirt guide proof has the form") } else {
+            let +steps = f"match ${on} { 0 => {==}, _ => { rewrite IH; {==} } }";
+            let +fits = Smt.Derive.issue(f"Z3H:;PROOF:${steps}\n${plain}") != "";
+            let +where = if proof.is_empty() { "" } else { " in place of the current one" };
+            if fits { (why, f"this proof checks, add it with dirt tee${where}\nproof ${name}(${typed}) { ${steps} }") }
+            else { (f"${why}\n${Cli.Explain.cases(plain, on)}", Cli.Explain.lemma(name, typed, callee, how)) }
+        }
+    } else {
+        let (goal, bounds) = Smt.Replay.start(script, false);
+        let +left = goal.split("(fn__").get_str(1).split(" ").get_str(0);
+        let +looped = Core.Args.has_flag(laws, f"${left}$while_entry");
+        let +why = Cli.Explain.opaque(left, looped, proof);
+        let +case = Cli.Explain.close("goal", goal, bounds);
+        let +names = for text = ""; p in params.split(";") { if text == "" { p.split(":").get_str(0) } else { f"${text}, ${p.split(":").get_str(0)}" } };
+        let +steps = f"proof ${name}(${typed}) { use ${left}__post(${names}); {==} }";
+        let +post = f"with the parameters of ${left} and its invariant from ${left}__post";
+        let +next = if looped && proof.is_empty() && Cli.Explain.fits(f"${source}\n${steps}\n", name) { f"this proof checks, add it with dirt tee\n${steps}" }
+            else if looped { Cli.Explain.lemma(name, typed, left, post) }
+            else if proof.starts_with("opaque ") { Cli.Explain.lemma(name, typed, left, f"by induction and with the operator of ${left}") } else { "dirt guide proof" };
+        (if why.is_empty() { case } else { why }, next)
+    }
+}
+
+fn Cli.Explain.variable(+arg: String) -> String {
+    if arg.starts_with("v__") && arg.contains(" ") == false { arg.slice(3, arg.len()) } else { "" }
+}
+
+fn Cli.Explain.verdict(+label: String, closed: bool, spent: bool, +goal: String) -> String {
+    if closed { f"${label}: closed" }
+    else if spent { f"${label}: open, the search budget ran out on ${goal}" }
+    else { f"${label}: open, no rule closes ${goal}" }
+}
+
+law Cli.Explain.body_spec(src: String, ts: TokStream) -> {
+    let size = ts.kinds.len();
+    let open = for at = size; i in 0..size { if at == size && ts.kinds.get_u64(i) == 6 { i } else { at } };
+    let end = Core.Ast.skip_braced(size, ts, open +| 1, 1) -| 1;
+    Cli.Explain.body(src, ts) == src.slice(ts.offsets.get_u64(open) +| 1, ts.offsets.get_u64(end)).trim()
+}
+
+law Cli.Explain.bounded_spec(text: String) -> {
+    Cli.Explain.bounded(text) == (if text.len() > 600 { text.slice(0, 600).concat(" ...") } else { text })
+}
+
+law Cli.Explain.call_spec(text: String, callee: String) -> {
+    let at = text.split("(fn__".concat(callee).concat(" ")).get_str(0).len();
+    let first = Core.Util.sexp_args("(".concat(text.slice(at, text.len())).concat(")")).get_str(0);
+    Cli.Explain.call(text, callee) == Core.Util.sexp_args(first)
+}
+
+law Cli.Explain.earliest_spec(at: u64, i: u64, +params: Vec<String>, +args: Vec<String>) -> {
+    Cli.Explain.earliest(at, i, params, args) == (if at != 0 { at } else { if Cli.Explain.shrinks(params.get_str(i), args.get_str(i +| 1)) { i +| 1 } else { at } })
+}
+
+law Cli.Explain.lemma_spec(name: String, params: String, callee: String, how: String) -> {
+    Cli.Explain.lemma(name, params, callee, how) == "if the law holds, prove what ".concat(callee).concat(" returns as its own law LEMMA, ").concat(how).concat(", then cite it (dirt guide proof)\nproof ").concat(name).concat("(").concat(params).concat(") { opaque ").concat(callee).concat("; use LEMMA(...); {==} }")
+}
+
+law Cli.Explain.opaque_spec(callee: String, looped: bool, proof: String) -> {
+    let why = Cli.Explain.opaque(callee, looped, proof);
+    if callee == "" { why == "" }
+    else { if proof.starts_with("opaque ") { why == f"opaque hides ${callee}, and the proof cites no law about it" }
+    else { if looped == false { why == f"${callee} is a loop without an invariant or another function that the prover cannot open" }
+    else { if proof.contains(f"${callee}__post") { why == f"the invariant of ${callee} is too weak for this goal" }
+    else { why == f"${callee} is a while loop, so the proof must use its invariant" } } } }
+}
+
+law Cli.Explain.opens_spec(row: String, goal: String) -> {
+    let end = Core.Str.find_sub_loop(row.len() +| 1, row, " ((", 0);
+    Cli.Explain.opens(row, goal) == (row.starts_with("(define-fun-rec fn__") && goal.contains(f"(fn__${row.slice(20, end)} "))
+}
+
+law Cli.Explain.position_absent(+args: Vec<String>) -> { Cli.Explain.position(Vec::new(), args) == 0 }
+
+law Cli.Explain.readable_spec(term: String) -> {
+    Cli.Explain.readable(term) == Cli.Explain.bounded(term.replace("fn__", "").replace("v__", "").replace("dt__", "").replace("18446744073709551616", "2^64").replace("18446744073709551615", "MAX"))
+}
+
+law Cli.Explain.recursion_spec(callee: String, name: String, ty: String, proof: String) -> {
+    let why = Cli.Explain.recursion(callee, name, ty, proof);
+    if name == "" { why == f"${callee} is recursive, and the law does not pass the argument it shrinks as a plain parameter" }
+    else { if ty != "u64" { why == f"${callee} recurses on ${name}: ${ty}, and induction needs a u64 parameter" }
+    else { if proof == "" { why == f"${callee} recurses on ${name}, so the goal needs induction on ${name}" }
+    else { if proof.starts_with(f"match ${name} ") == false { why == f"${callee} recurses on ${name}, but the proof does not start with match ${name}" }
+    else { if proof.contains("IH") == false { why == f"the proof does not use IH, so the step case on ${name} stays open" }
+    else { why == f"induction on ${name} leaves a case open" } } } } }
+}
+
+law Cli.Explain.recursive_absent(+goal: String) -> { Cli.Explain.recursive(Vec::new(), goal) == "" }
+
+law Cli.Explain.report_spec(name: String, state: String, goal: String, stopped: String, next: String) -> {
+    let r = Cli.Explain.report(name, state, goal, stopped, next);
+    let why = if stopped == "" { "" } else { f"\nstopped: ${stopped}" };
+    r.status == 0 && r.lines.get_str(0) == f"${name}  ${state}\ngoal: ${goal}${why}\nnext: ${next}"
+}
+
+law Cli.Explain.shrinking_spec(+define: String, +callee: String, +args: Vec<String>) -> {
+    let parts = Core.Util.sexp_args(define);
+    let at = Cli.Explain.position(Core.Util.sexp_args(parts.get_str(2)), Cli.Explain.call(parts.get_str(4), callee));
+    Cli.Explain.shrinking(define, callee, args) == Cli.Explain.variable(args.get_str(at))
+}
+
+law Cli.Explain.shrinks_spec(param: String, arg: String) -> {
+    let name = param.slice(1, Core.Str.find_sub_loop(param.len() +| 1, param, " ", 0));
+    Cli.Explain.shrinks(param, arg) == (arg != name && arg.contains("(- ".concat(name).concat(" ")))
+}
+
+law Cli.Explain.variable_spec(arg: String) -> {
+    let name = Cli.Explain.variable(arg);
+    if arg.starts_with("v__") && arg.contains(" ") == false { name == arg.slice(3, arg.len()) } else { name == "" }
+}
+
+law Cli.Explain.verdict_spec(label: String, closed: bool, spent: bool, goal: String) -> {
+    let text = Cli.Explain.verdict(label, closed, spent, goal);
+    if closed { text == f"${label}: closed" }
+    else { if spent { text == f"${label}: open, the search budget ran out on ${goal}" } else { text == f"${label}: open, no rule closes ${goal}" } }
+}
+

@@ -5,24 +5,37 @@ fn Cli.Execute.builtin(+q: Cli.Contract.Request) -> Cli.Contract.Result needs { 
 }
 
 fn Cli.Execute.capture(+q: Cli.Contract.Request) -> Cli.Contract.Result needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
-    // WHY: Plain progress must survive resource exits. Keep JSON capture outside per-law arena resets.
+    // WHY: Plain progress and helper output must survive a kill. Keep JSON capture outside per-law arena resets.
     let stats = q.spec.path == "check" && Core.Args.has_flag(q.av, "--stats");
-    let stream = (!q.json && stats) || Cli.Registry.stream(q.spec, q.av);
+    let stream = (!q.json && (stats || q.spec.path == "check-only")) || Cli.Registry.stream(q.spec, q.av);
     let av = if Cli.Execute.native_json(q) || (q.json && stats) { q.av.push("--json") } else { q.av };
     let _start = if stream { false } else { IoCap.clear() };
     let (rc, diags, fields) = Cli.Execute.operation(q, av);
     let raw = if stream { "" } else { IoCap.drain().strip_suffix("\n") };
-    let _log = if av.get_str(1) == "script" { false } else { Cli.Execute.telemetry(av, av.get_str(1), rc, raw) };
+    let _log = if av.get_str(1) == "script" || (stream && q.spec.path == "check-only") { false } else { Cli.Execute.telemetry(av, av.get_str(1), rc, raw) };
     Cli.Execute.payload(q, rc, raw, fields, diags)
 }
 
 fn Cli.Execute.check_child(+exe: String, +db: String, +br: String, +flag: String) -> u64 needs { Process, Io } {
     let proc = Core.Proc.run_out(exe, "check-only", db, br, flag, "");
     let split = Core.Str.find_sub_loop(proc.len().wrap_add(1), proc, "\n", 0);
-    let body = if split < proc.len() { proc.slice(split.wrap_add(1), proc.len()).strip_suffix("\n") } else { "" };
-    let _print = if body == "" { true } else { Io.println(body) };
+    let all = if split < proc.len() { proc.slice(split.wrap_add(1), proc.len()).strip_suffix("\n") } else { "" };
     let code = proc.slice(0, split);
-    if Cli.Parse.numeric(code, false) { Core.Str.str_to_u64(code) } else { 127 }
+    let rc = if Cli.Parse.numeric(code, false) { Core.Str.str_to_u64(code) } else { 127 };
+    let body = if rc == 137 { all.strip_suffix("error: OutOfMemory").strip_suffix("\n") } else { all };
+    let _print = if body == "" { true } else { Io.println(body) };
+    let died = Cli.Execute.death(rc, Cli.Execute.phase(flag, body));
+    let _died = if died == "" { true } else { Io.println(died) };
+    rc
+}
+
+fn Cli.Execute.checked(+av: Vec<String>, +db: String, +br: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let exe = Db.Runner.self_exe_path();
+    if exe == "" || Db.Runner.is_test_bin(exe) || Core.Args.has_flag(av, "--json") {
+        Db.Query.check_mode(db, br, Core.Args.has_flag(av, "--json"), Core.Args.has_flag(av, "--no-cache") == false)
+    } else {
+        Cli.Execute.check_child(exe, db, br, if Core.Args.has_flag(av, "--no-cache") { "--no-cache" } else { "" })
+    }
 }
 
 fn Cli.Execute.coverage(+db: String, +br: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
@@ -32,6 +45,19 @@ fn Cli.Execute.coverage(+db: String, +br: String) -> u64 needs { Fs, Process, Sq
     } else {
         Cli.Execute.check_child(exe, db, br, "--coverage")
     }
+}
+
+fn Cli.Execute.death(rc: u64, +phase: String) -> String {
+    // WHY: Only SIGKILL and the memory limit end with 137. A crash or a failed start must not be blamed on memory.
+    if rc == 137 { f"error: OutOfMemory (the check died in phase=${phase})" }
+    else if rc > 128 { f"error: CheckCrashed (signal ${(rc -| 128).to_string()} in phase=${phase})" }
+    else if rc == 127 { "error: CheckNotStarted (the check process could not run)" }
+    else if rc == 125 { f"error: CheckStatusLost (no exit status, phase=${phase})" }
+    else { "" }
+}
+
+fn Cli.Execute.diagnostic(+code: String, +message: String, +hint: String) -> String {
+    f"{\"code\":\"${code.json_escape()}\",\"message\":\"${message.json_escape()}\",\"hint\":\"${hint.json_escape()}\"}"
 }
 
 fn Cli.Execute.dispatch(+q: Cli.Contract.Request) -> Cli.Contract.Result needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
@@ -48,21 +74,46 @@ fn Cli.Execute.dispatch(+q: Cli.Contract.Request) -> Cli.Contract.Result needs {
 }
 
 fn Cli.Execute.failure_code(rc: u64, +path: String, +raw: String) -> String {
-    if rc == 1 && path == "check" { if raw.starts_with("error: FileNotFound") { "FileNotFound" } else { "HostTestFailed" } } else { Cli.Result.code(rc) }
+    if rc == 137 { "ResourceExit" } else if rc == 1 && path == "check" { if raw.starts_with("error: FileNotFound") { "FileNotFound" } else { "HostTestFailed" } } else { Cli.Result.code(rc) }
+}
+
+fn Cli.Execute.finding(+line: String) -> String {
+    // WHY: The message may quote source text, so only the last delimiter starts the hint.
+    let at = line.split(" | hint: ");
+    let hint = at.get_str(at.len() -| 1);
+    let text = line.slice(7, line.len() -| (hint.len() +% 9));
+    if !line.starts_with("error: ") || at.len() < 2 { "" } else { Cli.Execute.diagnostic(text.split(" ").get_str(0), text, hint) }
+}
+
+fn Cli.Execute.findings(rem: u64, +lines: Vec<String>, i: u64, +acc: String) -> String {
+    if rem == 0 || i >= lines.len() { acc } else {
+        let one = Cli.Execute.finding(lines.get_str(i));
+        Cli.Execute.findings(rem.sat_sub(1), lines, i.sat_add(1), if one == "" { acc } else if acc == "" { one } else { f"${acc},${one}" })
+    }
+}
+
+fn Cli.Execute.handler(+q: Cli.Contract.Request, +av: Vec<String>) -> (u64, String, String) needs { Fs, Process, Sqlite, Env, Http, Io, Arena } {
+    let path = q.spec.path;
+    if path == "script" && q.json { Cli.Script.typed(av) } else {
+        let slot = if path == "test" { Cli.Execute.test_slot(av) } else { 999 };
+        let rc = if slot == 999 { Cli.Verb.run_legacy_dispatch(av, av.get_str(1), av.len()) } else { slot };
+        (rc, "", "")
+    }
 }
 
 fn Cli.Execute.invoke(+q: Cli.Contract.Request, +av: Vec<String>) -> (u64, String, String) needs { Fs, Process, Sqlite, Env, Http, Io, Arena } {
     let path = q.spec.path;
     if path == "check" {
-        Cli.Execute.verify(if q.call.options.contains("--full") { av.push("--no-cache") } else { av })
+        // WHY: JSON needs the diagnostics as values, and --stats measures its own process.
+        let own = q.json || Core.Args.has_flag(av, "--stats");
+        let full = if q.call.options.contains("--full") { av.push("--no-cache") } else { av };
+        Cli.Execute.verify(if own { full } else { full.push("--helper") })
     } else if q.call.options.contains("--coverage") {
         (Db.Policy.check_gates_post_cov(q.db, q.branch), "", "")
     } else if path == "<file.dirt>" {
         (Cli.Compile.file(av, av.get_str(1)), "", "")
     } else {
-        let slot = if path == "test" { Cli.Execute.test_slot(av) } else { 999 };
-        let rc = if slot == 999 { Cli.Verb.run_legacy_dispatch(av, av.get_str(1), av.len()) } else { slot };
-        (rc, "", "")
+        Cli.Execute.handler(q, av)
     }
 }
 
@@ -110,23 +161,23 @@ fn Cli.Execute.payload(+q: Cli.Contract.Request, rc: u64, +raw: String, +fields:
     let details = if valid { raw } else { f"{${fields}}" };
     let code = Cli.Execute.failure_code(rc, q.spec.path, raw);
     let r = Cli.Result.text(rc, code, if valid { "" } else { raw });
-    Cli.Contract.Result { status: rc, code: code, lines: r.lines, records: r.records, diagnostics: diags, details: details }
+    Cli.Contract.Result { status: rc, code: code, lines: r.lines, records: r.records, diagnostics: if diags == "" && rc == 6 { let ls = raw.split("\n"); Cli.Execute.findings(ls.len(), ls, 0, "") } else { diags }, details: details }
+}
+
+fn Cli.Execute.phase(+flag: String, +body: String) -> String {
+    if flag == "--coverage" { "coverage" } else if body.starts_with("laws: ") || body.contains("\nlaws: ") { "gates" } else { "compile or laws" }
 }
 
 fn Cli.Execute.preflight(+av: Vec<String>, +db: String, +br: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
-    // WHY: Release the check process and its IR before coverage loads the same branch.
-    let exe = Db.Runner.self_exe_path();
-    let checked = if exe == "" || Db.Runner.is_test_bin(exe) || Core.Args.has_flag(av, "--json") {
-        Cli.Cmd.dispatch_verify(av, "check-only", av.len())
-    } else {
-        Cli.Execute.check_child(exe, db, br, if Core.Args.has_flag(av, "--no-cache") { "--no-cache" } else { "" })
-    };
+    let checked = Cli.Execute.checked(av, db, br);
     if checked != 0 { checked } else {
         let cov = Cli.Execute.coverage(db, br);
+        if cov > 124 { cov } else {
         let budget = Db.Policy.db_check_budgets(db, br, false);
         let visibility = Db.Policy.db_check_visibility(db, br);
         let topology = Db.Topology.db_check_topology(db, br);
         if cov != 0 { cov } else if budget != 0 { budget } else if visibility != 0 || topology != 0 { 7 } else { Db.Strength.finish(db, br) }
+        }
     }
 }
 
@@ -136,9 +187,10 @@ fn Cli.Execute.run(+s: Cli.Contract.Spec, +av: Vec<String>, +g: Vec<String>) -> 
         Cli.Render.whole(Cli.Execution.offline(parsed), Cli.Result.failure(err.split(" ").get_str(0), err.concat("\n").concat(Cli.Registry.synopsis(s))))
     } else {
         let pinned = Cli.Execution.pin_read(parsed);
+        let opts = parsed.call.options;
         // WHY: The queue asks for its next job every half second and never shows which source it saw.
-        let poll = s.path == "merge" && Core.Args.flag_value(parsed.av, "--queue-worker") == "refill";
-        let lazy = (pinned || poll) && Cli.Execution.defer_identity(parsed);
+        let refill = s.path == "merge" && Core.Args.flag_value(parsed.av, "--queue-worker") == "refill" && opts.contains("--drain") == false && opts.contains("--commit-staged") == false;
+        let lazy = (pinned || refill) && Cli.Execution.defer_identity(parsed);
         let ctx = Cli.Execution.selected(parsed, av, Core.Args.flag_value(g, "--branch"), lazy);
         let guard = Cli.Execution.guard(ctx);
         let q = Cli.Execution.attach(parsed, ctx);
@@ -214,7 +266,9 @@ fn Cli.Execute.verify(+av: Vec<String>) -> (u64, String, String) needs { Fs, Pro
     let br = av.get_str(3);
     let special = Core.Args.has_flag(av, "--no-laws") || Core.Args.has_flag(av, "--no-gates") || Core.Args.has_flag(av, "--budgets") || Core.Args.has_flag(av, "--gates");
     if Core.Args.has_flag(av, "--strict") && Cli.Main.cli_looks_like_db(db) && Db.Ops.db_toolchain_check(db, true) != 0 { (7, "", "") } else if Core.Args.has_flag(av, "--gates") && Cli.Main.cli_looks_like_db(db) {
-        (Cli.Execute.preflight(av, db, br), "", "\"host_tests\":\"skipped\"")
+        let rc = Cli.Execute.preflight(av, db, br);
+        let listed = if rc == 0 { ",".concat(Db.HostEdit.details(db, br)) } else { "" };
+        (rc, "", "\"host_tests\":\"skipped\"".concat(listed))
     } else if special || db.starts_with("--") {
         (Cli.Cmd.dispatch_verify(av, "check", av.len()), "", "\"host_tests\":\"skipped\"")
     } else {
@@ -236,8 +290,40 @@ fn Cli.Execute.workspace_version(+call: Cli.Contract.Call) -> Cli.Contract.Resul
     else { Cli.Result.text(0, Cli.Result.code(0), version) }
 }
 
+law Cli.Execute.death_spec(rc: u64, +p: String) -> {
+    Cli.Execute.death(rc, p) == (if rc == 125 { f"error: CheckStatusLost (no exit status, phase=${p})" }
+        else if rc == 127 { "error: CheckNotStarted (the check process could not run)" }
+        else if rc <= 128 { "" }
+        else if rc != 137 { f"error: CheckCrashed (signal ${(rc -| 128).to_string()} in phase=${p})" }
+        else { f"error: OutOfMemory (the check died in phase=${p})" })
+}
+
+law Cli.Execute.diagnostic_spec(code: String, message: String, hint: String) -> {
+    Cli.Execute.diagnostic(code, message, hint) == f"{\"code\":\"${code.json_escape()}\",\"message\":\"${message.json_escape()}\",\"hint\":\"${hint.json_escape()}\"}"
+}
+
 law Cli.Execute.failure_code_spec(rc: u64, +path: String, +raw: String) -> {
-    Cli.Execute.failure_code(rc, path, raw) == (if rc != 1 || path != "check" { Cli.Result.code(rc) }
+    Cli.Execute.failure_code(rc, path, raw) == (if rc == 137 { "ResourceExit" } else if rc != 1 || path != "check" { Cli.Result.code(rc) }
         else if raw.starts_with("error: FileNotFound") { "FileNotFound" } else { "HostTestFailed" })
+}
+
+law Cli.Execute.finding_spec(named: bool, err: bool) -> {
+    (!named || Cli.Execute.finding("error: Bad (f) | hint: fix it") == Cli.Execute.diagnostic("Bad", "Bad (f)", "fix it"))
+        && (named || !err || Cli.Execute.finding("error: Bad (f)") == "")
+        && (named || err || Cli.Execute.finding("note: Bad (f) | hint: fix it") == "")
+        && (!err || Cli.Execute.finding("error: Bad ('a | hint: b') | hint: fix it") == Cli.Execute.diagnostic("Bad", "Bad ('a | hint: b')", "fix it"))
+}
+
+law Cli.Execute.findings_end(lines: Vec<String>, acc: String, i: u64) -> { Cli.Execute.findings(0, lines, i, acc) == acc && (i < lines.len() || Cli.Execute.findings(5, lines, i, acc) == acc) }
+
+law Cli.Execute.findings_step(rem: u64, lines: Vec<String>, i: u64, acc: String) -> {
+    let one = Cli.Execute.finding(lines.get_str(i));
+    let next = if one == "" { acc } else if acc == "" { one } else { f"${acc},${one}" };
+    rem == 0 || i >= lines.len() || Cli.Execute.findings(rem, lines, i, acc) == Cli.Execute.findings(rem.sat_sub(1), lines, i.sat_add(1), next)
+}
+
+law Cli.Execute.phase_spec(+t: String) -> {
+    Cli.Execute.phase("--coverage", t) == "coverage" && Cli.Execute.phase("", f"laws: ${t}") == "gates"
+    && Cli.Execute.phase("", f"warn: x\nlaws: ${t}") == "gates" && Cli.Execute.phase("", "error: OutOfMemory") == "compile or laws"
 }
 

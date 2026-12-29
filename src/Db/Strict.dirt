@@ -1,10 +1,12 @@
 fn Db.Strict.audit(+db: String, +st: String, +im: IrMod, +syms: SymTables, +names: Vec<String>, +same: String, +prior: String) -> (String, bool) needs { Sqlite } {
     let +frozen = Db.BagScope.unchanged(db, st, "fn");
     let +entries = Db.BagScope.listed(db, st, "fn", false);
+    let +grants = Ir.Entry.entries(im.arena, im.decls);
     for (bad, sure) = ("", true); nm in names {
         let +key = f"\n${nm}\n";
         let +legacy = same.contains(key) && prior.contains(key);
-        let +pure = syms.fn_needs.get_str(nm) == "";
+        // WHY: Laws cannot call an entry point that provides an extern layer, so only host coverage can apply.
+        let +pure = syms.fn_needs.get_str(nm) == "" && grants.contains(nm) == false;
         let +excluded = nm.starts_with("Test.") || nm.starts_with("Rt.") || nm.starts_with("_");
         // WHY: No law can call an entry point that provides an extern layer. Its changed callees are gated themselves.
         let +entry = entries.contains(key) && Db.BagScope.entry(8, im.arena, im.decls.roots.get_u64(Ir.Arena.find_decl_idx(im.decls.names.len().wrap_add(1), im.decls, 0, "fn", nm)));
@@ -55,12 +57,20 @@ fn Db.Strict.hosts(+db: String, +st: String, +im: IrMod, +syms: SymTables, +name
     let +same = Db.Strict.unchanged(db, st, "host_test");
     let +prior = Db.LawReq.host_baseline(db, st);
     let +fuel = Db.HostCheck.traversal_fuel(im.arena.op.len());
-    let +strict = Core.Util.empty_u64_map().insert("$boundary", 1);
+    let +entries = Ir.Entry.entries(im.arena, im.decls);
+    let +strict = for env = Core.Util.empty_u64_map().insert("$boundary", 1); nm in im.decls.names {
+        if entries.contains(nm) { env.insert("$entry:".concat(nm), 1) } else { env }
+    };
     for bad = ""; nm in names {
         let +i = Ir.Arena.find_decl_idx(im.decls.names.len().wrap_add(1), im.decls, 0, "host_test", nm);
-        let +legacy = same.contains(f"\n${nm}\n") || (same != "" && Db.Obligations.retained(db, st, "main", nm));
+        let +held = same.contains(f"\n${nm}\n");
+        let (kept, added) = if held || same == "" { (false, 0) } else {
+            match Db.HostEdit.grown(db, st, "main", nm) { Some(n) => (true, n), None => (false, 0) }
+        };
+        let +legacy = held || kept || (same != "" && Db.Obligations.retained(db, st, "main", nm));
         let +reject = if i >= im.decls.names.len() { true } else if legacy {
             Db.LawReq.ht_filter_loop(2, im, syms, Core.Str.empty_strs().push(nm), 0, "", prior) != ""
+                || Db.HostEdit.loose(fuel, im, im.decls.roots.get_u64(i), syms, strict, added)
         } else {
             let +root = im.decls.roots.get_u64(i);
             Db.LawReq.node_has_extern(fuel, im, root, syms, strict, false) == false
@@ -125,6 +135,14 @@ fn Db.Strict.reject_early(+db: String, +branch: String, +im: IrMod, +syms: SymTa
             }
         }
     }
+}
+
+fn Db.Strict.same_as_main(+db: String, +branch: String, +failed: String) -> String needs { Sqlite } {
+    let +names = Core.Sql.run_ro(db, Core.Sql.from_as("defs", "s").select("s.name")
+        .join("defs", "m", "m.branch = 'main' AND m.name = s.name AND m.hash = s.hash")
+        .where_eq("s.branch", branch).where_in("s.name", failed.split(", ")).order_by("s.name", ""));
+    if branch == "main" || names == "" || names == "OK" || names.starts_with("ERROR") { "" }
+    else { f" Unchanged from main: ${Core.Text.summarize_csv(names.split("\n"), 12)}. Compare dirt -b main check --no-tests." }
 }
 
 fn Db.Strict.unchanged(+db: String, +st: String, +kind: String) -> String needs { Sqlite } {

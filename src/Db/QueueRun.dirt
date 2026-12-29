@@ -10,6 +10,37 @@ case "$0" in *-small-v1) main=${0%-small-v1}-v1 ;; esac
 own=$0
 # A job that ran out of memory is not small.
 [ -z "$retry" ] || own=$main
+# A small merge of a test suite takes one of two slots in the folder of that suite. The database or repository it
+# serves must lie in there, and the suite must be alive: it holds the exclusive lock that this process inherited.
+# This catches stale or mixed-up runs. Processes of one user can always imitate each other, so it is no security boundary.
+fd=8
+suite_of() {
+    run=$(readlink -f -- "$db") || return 1
+    case "$run" in /tmp/d[0-9a-z]/*) ;; *) return 1 ;; esac
+    run=${run#/tmp/}
+    run=/tmp/${run%%/*}
+    [ ! -L "$run/.dirt-test-dir" ] && [ ! -L "$run/.merge-suite" ] || return 1
+    # The marker has no newline at its end, so read reports a failure although it filled every name.
+    ino=
+    read -r kind uid ino _ 2>/dev/null <"$run/.dirt-test-dir" || [ -n "$ino" ] || return 1
+    read -r pid at 2>/dev/null <"$run/.merge-suite" || return 1
+    [ "$kind $uid $ino 700" = "dirt-test-dir $(stat -c '%u %d:%i %a' "$run")" ] && [ "$uid" = "$(id -u)" ] || return 1
+    locks "$pid" "$at" || return 1
+    for f in /proc/$$/fd/*; do
+        [ "$f" -ef "$run" ] && locks $$ "${f##*/}" && return 0
+    done
+    return 1
+}
+# Only one open file can carry the exclusive lock, so two processes that show it share that file.
+locks() { [ "/proc/$1/fd/$2" -ef "$run" ] && grep -q '^lock:.*FLOCK.*WRITE' "/proc/$1/fdinfo/$2" 2>/dev/null; }
+case "$0" in /tmp/dirt-merge-v1 | /tmp/dirt-merge-small-v1)
+    if [ -n "$db" ] && { [ -z "$job" ] || [ "$own" != "$main" ]; } && suite_of; then
+        # A host slot of an ancestor stays on 8 for large work. It never admits a small merge of the suite.
+        fd=7
+        own=$run/.merge-slots-v1
+        main=$own
+    fi ;;
+esac
 a=$own.0
 b=$own.1
 for d in "$a" "$b"; do
@@ -18,8 +49,8 @@ for d in "$a" "$b"; do
 done
 # A small job may run inside either pair. A large one never runs inside a small slot.
 for d in "$a" "$b" "$main.0" "$main.1"; do
-    if [ /proc/self/fd/8 -ef "$d" ]; then
-        flock -n 8 || exit 3
+    if [ "/proc/self/fd/$fd" -ef "$d" ]; then
+        flock -n "$fd" || exit 3
         exec "$@"
     fi
 done
@@ -31,7 +62,7 @@ holders() {
         who=
         read -r pid who 2>/dev/null <"$d/holder" || :
         # Only the process whose open slot carries the lock is the holder.
-        if [ -z "$who" ] || ! [ "/proc/$pid/fd/8" -ef "$d" ] || ! grep -q '^lock:.*FLOCK' "/proc/$pid/fdinfo/8" 2>/dev/null; then
+        if [ -z "$who" ] || ! [ "/proc/$pid/fd/$fd" -ef "$d" ] || ! grep -q '^lock:.*FLOCK' "/proc/$pid/fdinfo/$fd" 2>/dev/null; then
             who=unknown
             lost=1
         fi
@@ -42,8 +73,8 @@ said=
 late=0
 while :; do
     for d in "$a" "$b"; do
-        exec 8<"$d"
-        if flock -n -E 75 8; then
+        eval "exec $fd<\"\$d\""
+        if flock -n -E 75 "$fd"; then
             { printf '%s %s\n' "$$" "${me:-unnamed (CI gate)}" >"$d/holder.new" && mv -f "$d/holder.new" "$d/holder"; } 2>/dev/null || :
             exec "$@"
         else [ "$?" = 75 ] || exit 3; fi
@@ -55,7 +86,7 @@ while :; do
     if [ "$by" != "$said" ] && { [ "$late" = 0 ] || [ "$late" -gt 5 ]; }; then
         said=$by
         note="slots=$own held by $by"
-        [ -n "$exe" ] && "$exe" merge "$db" --queue-worker "wait $job $note" 8<&- >/dev/null 2>&1 || echo "merge_waiting: $note"
+        [ -n "$exe" ] && "$exe" merge "$db" --queue-worker "wait $job $note" 7<&- 8<&- >/dev/null 2>&1 || echo "merge_waiting: $note"
     fi
     sleep 0.2
 done"#;

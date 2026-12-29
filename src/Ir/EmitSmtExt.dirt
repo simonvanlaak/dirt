@@ -42,9 +42,10 @@ fn Ir.EmitSmtExt.for_range(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +lm
         else if hir.err != "" { hir }
         else if br.err != "" { br }
         else {
+            let +rest = Ir.SmtNames.loop_rest(f"${ir.expr} ${lor.expr} ${hir.expr}", s1, s2, br.expr);
             let +step1 = f"(let ((v__${s1} ${ir.expr}) (v__${s2} ${lor.expr})) ${br.expr})";
-            let +e = f"(ite (>= ${lor.expr} ${hir.expr}) ${ir.expr} (ite (= (+ ${lor.expr} 1) ${hir.expr}) ${step1} (for__range ${ir.expr} ${lor.expr} ${hir.expr})))";
-            ExprRes { pos: 0, stmts: "", expr: e, ty: ty, counter: 0, err: "" }
+            let +e = f"(ite (>= ${lor.expr} ${hir.expr}) ${ir.expr} (ite (= (+ ${lor.expr} 1) ${hir.expr}) ${step1} ${rest}))";
+            ExprRes { pos: 0, stmts: "", expr: e, ty: ty, counter: 0, err: if rest.is_empty() { "SkipSmt:loop body is nested too deeply" } else { "" } }
         }
     }
 }
@@ -66,13 +67,38 @@ fn Ir.EmitSmtExt.tup_destruct(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, 
         if br.err != "" {
             br
         } else {
-            let +tmp = f"v__tup_${nid.to_string()}";
-            let +ex = s3.split(",");
-            let +b0 = f"(v__${s1} (fld__0 ${tmp})) (v__${s2} (fld__1 ${tmp}))";
-            let +b1 = if c >= 3 && ex.len() >= 1 { f"${b0} (v__${ex.get_str(0)} (fld__2 ${tmp}))" } else { b0 };
-            let +b2 = if c >= 4 && ex.len() >= 2 { f"${b1} (v__${ex.get_str(1)} (fld__3 ${tmp}))" } else { b1 };
-            ExprRes { pos: 0, stmts: "", expr: f"(let ((${tmp} ${rr.expr})) (let (${b2}) ${br.expr}))", ty: ty, counter: 0, err: "" }
+            // WHY: A node number would void stored proofs when unrelated code moves. A longer body also separates nested names.
+            let +tmp = Ir.SmtNames.temp(br.expr.len());
+            ExprRes { pos: 0, stmts: "", expr: Ir.EmitSmtExt.unpacked(tmp, rr.expr, br.expr, s1, s2, c, s3.split(",")), ty: ty, counter: 0, err: "" }
         }
     }
+}
+
+fn Ir.EmitSmtExt.unpacked(+tmp: String, value: String, body: String, +first: String, +second: String, arity: u64, +more: Vec<String>) -> String {
+    let +two = f"(v__${first} (fld__0 ${tmp})) (v__${second} (fld__1 ${tmp}))";
+    let +three = if arity >= 3 && more.len() >= 1 { f"${two} (v__${more.get_str(0)} (fld__2 ${tmp}))" } else { two };
+    let +binds = if arity >= 4 && more.len() >= 2 { f"${three} (v__${more.get_str(1)} (fld__3 ${tmp}))" } else { three };
+    f"(let ((${tmp} ${value})) (let (${binds}) ${body}))"
+}
+
+law Ir.EmitSmtExt.unpacked_four(+tmp: String, value: String, body: String, x: String, y: String, z: String, w: String) -> {
+    let +more = Vec::new().push(z).push(w);
+    let +two = f"(v__${x} (fld__0 ${tmp})) (v__${y} (fld__1 ${tmp}))";
+    Ir.EmitSmtExt.unpacked(tmp, value, body, x, y, 4, more) == f"(let ((${tmp} ${value})) (let (${two} (v__${z} (fld__2 ${tmp})) (v__${w} (fld__3 ${tmp}))) ${body}))"
+}
+
+law Ir.EmitSmtExt.unpacked_nests(tmp: String, value: String, +body: String, x: String, y: String, arity: u64, more: Vec<String>) -> {
+    Ir.EmitSmtExt.unpacked(tmp, value, body, x, y, arity, more).len() > body.len()
+}
+
+law Ir.EmitSmtExt.unpacked_pair(+tmp: String, value: String, body: String, x: String, y: String, more: Vec<String>) -> {
+    let +two = f"(v__${x} (fld__0 ${tmp})) (v__${y} (fld__1 ${tmp}))";
+    Ir.EmitSmtExt.unpacked(tmp, value, body, x, y, 2, more) == f"(let ((${tmp} ${value})) (let (${two}) ${body}))"
+}
+
+law Ir.EmitSmtExt.unpacked_triple(+tmp: String, value: String, body: String, x: String, y: String, z: String) -> {
+    let +more = Vec::new().push(z);
+    let +two = f"(v__${x} (fld__0 ${tmp})) (v__${y} (fld__1 ${tmp}))";
+    Ir.EmitSmtExt.unpacked(tmp, value, body, x, y, 3, more) == f"(let ((${tmp} ${value})) (let (${two} (v__${z} (fld__2 ${tmp}))) ${body}))"
 }
 

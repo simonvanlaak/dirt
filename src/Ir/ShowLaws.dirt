@@ -1,0 +1,146 @@
+law Ir.ShowLaws.attach_keeps_errors(+err: String, +name: String, value: u64, pos: u64, counter: u64) -> {
+    Ir.ShowCall.attach(Ir.Arena.low_err(Ir.Arena.new(), Ir.Arena.decls_new(), 0, 0, err), name, value, pos, counter).err == err
+}
+
+law Ir.ShowLaws.attach_moves_past_the_call(+name: String, value: u64, pos: u64, counter: u64) -> {
+    let +r = Ir.ShowCall.attach(Ir.Arena.low_ok(Ir.Arena.new(), Ir.Arena.decls_new(), 0, 0, "u64", 0), name, value, pos, counter);
+    r.pos == pos && r.counter == counter && r.ty == "String"
+}
+
+law Ir.ShowLaws.body_uses_value_or_whole(+ty: String, +sf: Map<String, String>) -> {
+    let +shown = Ir.Show.part("x", ty, sf);
+    if shown == "x.to_dbg()" { Ir.Show.body(ty, sf) == Ir.Show.whole(Ir.Show.kind(ty), ty, sf) } else { Ir.Show.body(ty, sf) == shown }
+}
+
+law Ir.ShowLaws.braces_only_around_names(+names: String) -> {
+    if names == "" { Ir.Show.braces(names) == "" } else { Ir.Show.braces(names) == " { ".concat(names).concat(" }") }
+}
+
+law Ir.ShowLaws.call_ends_after_four_tokens(pos: u64) -> { Ir.ShowCall.after(pos) == pos +% 4 }
+
+law Ir.ShowLaws.close_is_the_fourth_token(+next: String) -> {
+    Ir.ShowCall.close(Check.TypeNames.sample(Vec::new().push(14).push(1).push(4).push(5), Vec::new().push(".").push("m").push("(").push(next)), 0) == next
+}
+
+law Ir.ShowLaws.containers_without_items_show_size(+ty: String) -> {
+    let +r = Ir.Show.size(ty);
+    (r == "" || r == "Map" || r == "Set" || r == "Bytes" || r == "StrBuf")
+    && Ir.Show.size("Map<String,u64>") == "Map" && Ir.Show.size("Set<u64>") == "Set" && Ir.Show.size("Bytes") == "Bytes" && Ir.Show.size("StrBuf") == "StrBuf" && Ir.Show.size("Vec<u64>") == ""
+}
+
+law Ir.ShowLaws.finish_keeps_errors(+err: String, +name: String, pos: u64, counter: u64) -> {
+    let +r = Ir.ShowCall.finish(Ir.Arena.low_err(Ir.Arena.new(), Ir.Arena.decls_new(), pos, counter, err), name, "Row", Map::new());
+    if err == "" { r.decls.names.len() == 1 && r.decls.names.get_str(0) == name && r.decls.extra2.get_str(0) == "x" } else { r.err == err && r.decls.names.len() == 0 }
+}
+
+law Ir.ShowLaws.hit_needs_an_empty_call(+close: String) -> {
+    Ir.ShowCall.hit("to_dbg", "Row", close) == (close == ")") && Ir.ShowCall.hit("to_json", "Row", close) == false
+}
+
+law Ir.ShowLaws.inner_prefers_leaf(+e: String, +leaf: String) -> {
+    Ir.Show.inner(e, "") == e.concat(".to_dbg()") && (leaf == "" || Ir.Show.inner(e, leaf) == leaf)
+}
+
+law Ir.ShowLaws.keep_prefers_first_error(+err: String, +later: String, pos: u64, counter: u64) -> {
+    let +r = Ir.ShowCall.keep(err, Ir.Arena.low_err(Ir.Arena.new(), Ir.Arena.decls_new(), pos, counter, later));
+    r.pos == pos && (if err == "" { r.err == later } else { r.err == err })
+}
+
+law Ir.ShowLaws.kinds(+ty: String) -> {
+    let +k = Ir.Show.kind(ty);
+    (k == ty || k == "Vec<" || k == "Option<" || k == "Result<" || k == "Tuple<" || k == "Box<")
+    && Ir.Show.kind("Vec<u64>") == "Vec<" && Ir.Show.kind("Option<u64>") == "Option<" && Ir.Show.kind("Result<u64,E>") == "Result<"
+    && Ir.Show.kind("Tuple<u64,u64>") == "Tuple<" && Ir.Show.kind("Box<Row>") == "Box<" && Ir.Show.kind("i64") == "i64" && Ir.Show.kind("Map<String,u64>") == "Map<String,u64>"
+}
+
+law Ir.ShowLaws.long_tuples_are_opaque(+ty: String, arity: u64, +sf: Map<String, String>) -> {
+    if arity > 4 { Ir.Show.tuple(ty, arity, sf) == Ir.Show.opaque(ty) } else { Ir.Show.tuple(ty, arity, sf).starts_with("StrBuf::new().push(\"(\")") }
+}
+
+law Ir.ShowLaws.method_picks_the_printer(counter: u64, value: u64) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(14).push(1).push(4).push(5), Vec::new().push(".").push("to_dbg").push("(").push(")"));
+    let +syms = Ir.Payload.sample(Map::new());
+    let +ds = Ir.Arena.decls_mark_mono(Ir.Arena.decls_new(), Ir.Show.symbol("Row"), 0);
+    let +shown = Ir.ShowCall.method(0, ts, 0, "to_dbg", syms, Map::new(), Ir.Arena.new(), ds, counter, value, "Row");
+    let +other = Ir.ShowCall.method(0, ts, 0, "to_json", syms, Map::new(), Ir.Arena.new(), ds, counter, value, "Row");
+    shown.pos == 4 && other.pos == 0 && shown.counter == counter && other.counter == counter
+}
+
+law Ir.ShowLaws.method_refuses_a_whole_record(counter: u64, value: u64, +csv: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(14).push(1).push(4).push(5), Vec::new().push(".").push("to_string").push("(").push(")"));
+    let +syms = Ir.Payload.sample(Map::new().insert("$fields:Row", csv));
+    let +refused = Ir.ShowCall.method(0, ts, 0, "to_string", syms, Map::new(), Ir.Arena.new(), Ir.Arena.decls_new(), counter, value, "Row");
+    let +kept = Ir.ShowCall.method(0, ts, 0, "to_string", syms, Map::new(), Ir.Arena.new(), Ir.Arena.decls_new(), counter, value, "u64");
+    refused.err == Ir.ShowCall.refusal(ts, 1, "Row") && kept.err == "FuelExhausted" && refused.counter == counter
+}
+proof { opaque Core.Fmt.fmt_diag; {==} }
+
+law Ir.ShowLaws.named_forms(+csv: String) -> {
+    let +row = Map::new().insert("$fields:Row", csv);
+    let +oops = Map::new().insert("$err_root:Oops", csv);
+    let +shape = Map::new().insert("$enum_variants:Sh", csv);
+    Ir.Show.named("Bytes", row) == Ir.Show.wrap("Bytes", "\"len: \".concat(x.len().to_string())")
+    && Ir.Show.named("Row", row) == Ir.Show.record("Row", csv, "x.", "Row", row)
+    && Ir.Show.named("Oops", oops) == Ir.Show.record("Oops", "", "x.", "Oops", oops)
+    && Ir.Show.named("Sh", shape) == "match x { ".concat(Ir.Show.arms("Sh", "Sh", shape)).concat("}")
+    && Ir.Show.named("Mystery", row) == Ir.Show.opaque("Mystery")
+}
+
+law Ir.ShowLaws.number_forms(+ty: String, +sf: Map<String, String>) -> {
+    Ir.Show.whole("i64", ty, sf) == Ir.Show.signed() && Ir.Show.whole("f64", ty, sf) == Ir.Show.float() && Ir.Show.whole("Row", ty, sf) == Ir.Show.named(ty, sf)
+}
+
+law Ir.ShowLaws.one_printer_per_type(+name: String) -> {
+    Ir.ShowCall.ensure(0, name, "Row", Ir.Payload.sample(Map::new()), Ir.Arena.new(), Ir.Arena.decls_mark_mono(Ir.Arena.decls_new(), name, 0)).err == ""
+}
+
+law Ir.ShowLaws.only_single_values_have_to_string(+root: String) -> {
+    if root == "String" || root == "bool" || root == "f64" || root == "StrBuf" { Ir.ShowCall.one_text(root) } else { Ir.ShowCall.one_text(root) == Syntax.Types.is_int_type(root) }
+}
+proof { opaque Syntax.Types.is_int_type; {==} }
+
+law Ir.ShowLaws.only_to_string_is_refused(+mname: String, +root: String) -> {
+    Ir.ShowCall.refused(mname, root) == (mname == "to_string" && Ir.ShowCall.one_text(root) == false)
+}
+proof { opaque Ir.ShowCall.one_text; {==} }
+
+law Ir.ShowLaws.other_types_recurse(+e: String) -> {
+    Ir.Show.leaf(e, "Vec<u64>") == "" && Ir.Show.leaf(e, "Row") == "" && Ir.Show.leaf(e, "i64") == "" && Ir.Show.leaf(e, "f64") == ""
+}
+
+law Ir.ShowLaws.refined_types_follow_their_base(+csv: String) -> {
+    let +sf = Map::new().insert("$ref_base:Port", "u64").insert("$ref_base:Low", "Port").insert("$ref_base:ValidRow", "Row").insert("$fields:Row", csv);
+    Ir.ShowCall.root_type("Port", sf) == "u64" && Ir.ShowCall.root_type("Low", sf) == "u64" && Ir.ShowCall.root_type("ValidRow", sf) == "Row" && Ir.ShowCall.root_type("Row", sf) == "Row" && Ir.ShowCall.root_type("A|B", sf) == "A|B"
+}
+
+law Ir.ShowLaws.refinements_print_their_value(+e: String, +sf: Map<String, String>) -> {
+    if sf.get_str("$ref_base:Row") == "" { Ir.Show.part(e, "Row", sf) == e.concat(".to_dbg()") }
+    else { Ir.Show.part(e, "Row", sf) == Ir.Show.inner(e.concat(".value()"), Ir.Show.leaf(e.concat(".value()"), sf.get_str("$ref_base:Row"))) }
+}
+
+law Ir.ShowLaws.scalars_print_directly(+e: String) -> {
+    Ir.Show.leaf(e, "u64") == e.concat(".to_string()") && Ir.Show.leaf(e, "u8") == e.concat(".to_string()")
+    && Ir.Show.leaf(e, "Unit") == "\"()\"" && Ir.Show.leaf(e, "()") == "\"()\"" && Ir.Show.leaf(e, "String") == Ir.Show.quote(e)
+    && Ir.Show.leaf(e, "bool") == "(if ".concat(e).concat(" { \"true\" } else { \"false\" })")
+}
+
+law Ir.ShowLaws.sequence_forms(+ty: String, +sf: Map<String, String>) -> {
+    let +tuple = Ir.Show.sequence("Tuple<", ty, sf);
+    Ir.Show.sequence("Vec<", ty, sf) == Ir.Show.vec(ty, sf) && Ir.Show.sequence("Vec", ty, sf) == "\"[]\""
+    && (tuple == Ir.Show.opaque(ty) || tuple.starts_with("StrBuf::new().push(\"(\")"))
+}
+
+law Ir.ShowLaws.unit_records_print_their_name(+name: String, +csv: String, +owner: String, +ty: String, +sf: Map<String, String>) -> {
+    if csv == "" { Ir.Show.record(name, csv, owner, ty, sf) == "\"".concat(name).concat("\"") }
+    else { Ir.Show.record(name, csv, owner, ty, sf) == "StrBuf::new().push(\"".concat(name).concat(" { \")").concat(Ir.Show.fields(csv, owner, ty, sf)).concat(".push(\" }\").finish()") }
+}
+
+law Ir.ShowLaws.wants_only_composites(+ty: String) -> {
+    Ir.Show.wants("to_dbg", "Vec<u64>") && Ir.Show.wants("to_dbg", "Row") && Ir.Show.wants("to_dbg", "Unit") && Ir.Show.wants("to_dbg", "()")
+    && Ir.Show.wants("to_dbg", "i64") && Ir.Show.wants("to_dbg", "u64") == false && Ir.Show.wants("to_dbg", "String") == false && Ir.Show.wants("to_json", ty) == false
+}
+
+law Ir.ShowLaws.wrapper_forms(+ty: String, +sf: Map<String, String>) -> {
+    Ir.Show.whole("Option<", ty, sf) == Ir.Show.option(ty, sf) && Ir.Show.whole("Result<", ty, sf) == Ir.Show.result(ty, sf) && Ir.Show.whole("Box<", ty, sf) == Ir.Show.boxed(ty, sf)
+}
+

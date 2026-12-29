@@ -1,0 +1,54 @@
+fn Db.Binding.binds(rem: u64, +t: Vec<String>, j: u64, open: u64, last: bool, closure: bool) -> u64 {
+    // WHY: Returns 1 for a binding. It is followed by its pattern's own closers and then by a mark such as "=" or "in".
+    if rem == 0 || j >= t.len() { 0 } else {
+        let +x = t.get_str(j);
+        let +kind = Db.Binding.mark(x, Db.Binding.word(x));
+        if kind == 0 || kind == 1 || kind == 5 { Db.Binding.ends(kind, last, closure) }
+        else { Db.Binding.binds(rem.sat_sub(1), t, j.wrap_add(1), Db.Binding.within(kind, open), kind == 3 && open == 0, closure) }
+    }
+}
+
+fn Db.Binding.declared(i: u64, sig: u64) -> bool { i <= sig }
+
+fn Db.Binding.depth(depth: u64, +x: String) -> u64 {
+    if x == ")" || x == "]" || x == "}" { depth.wrap_add(1) } else if x == "(" || x == "[" || x == "{" { depth.sat_sub(1) } else { depth }
+}
+
+fn Db.Binding.ends(kind: u64, last: bool, closure: bool) -> u64 {
+    if last && (kind == 1 || kind == 5) { 1 } else if closure && kind == 5 { 1 } else { 0 }
+}
+
+fn Db.Binding.following(i: u64) -> u64 { i.wrap_add(1) }
+
+fn Db.Binding.found(code: u64) -> bool { code == 1 }
+
+fn Db.Binding.mark(+x: String, word: bool) -> u64 {
+    // WHY: 0 ends without a binding, 1 and 5 are marks that end one, 2 opens, 3 closes, 4 continues the pattern.
+    if x == "=" || x == "=>" || x == "in" || x == "if" { 1 }
+    else if x == "|" { 5 }
+    else if x == "(" || x == "{" { 2 }
+    else if x == ")" || x == "}" { 3 }
+    else if x == "," || x == ":" || x == "+" || word { 4 }
+    else { 0 }
+}
+
+fn Db.Binding.outer(rem: u64, +t: Vec<String>, i: u64, depth: u64) -> String {
+    if rem == 0 || i == 0 { "" } else {
+        let +x = t.get_str(i.sat_sub(1));
+        if depth == 0 && Db.Binding.starts_group(x) { x } else { Db.Binding.outer(rem.sat_sub(1), t, i.sat_sub(1), Db.Binding.depth(depth, x)) }
+    }
+}
+
+fn Db.Binding.piped(+around: String) -> bool { around == "|" }
+
+fn Db.Binding.starts_group(+x: String) -> bool { x == "(" || x == "[" || x == "{" || x == "|" }
+
+fn Db.Binding.typed(+prev: String, +next: String, +around: String) -> bool { next == ":" && (around != "{" || prev == "+") }
+
+fn Db.Binding.within(kind: u64, open: u64) -> u64 { if kind == 2 { open.wrap_add(1) } else if kind == 3 { open.sat_sub(1) } else { open } }
+
+fn Db.Binding.word(+x: String) -> bool {
+    // WHY: The lexer yields whole tokens, so the first byte decides. Literals inside a pattern count as part of it.
+    Syntax.Ascii.is_ident_cont(x.byte_at(0))
+}
+

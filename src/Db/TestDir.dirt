@@ -160,7 +160,8 @@ def suite(fd, slot, binary, spec, link=''):
             os.fchmod(dst.fileno(), 0o700)
         binary = copy
     env = os.environ.copy()
-    for key in ('DIRT_DB','DIRT_BRANCH','BASH_ENV','ENV'):
+    # The memory asked for the suite must not turn every fixture merge into a large job.
+    for key in ('DIRT_DB','DIRT_BRANCH','DIRT_MERGE_ASK','DIRT_TEST_VERDICT','BASH_ENV','ENV'):
         env.pop(key, None)
     if link:
         key, value = link.split('=', 1)
@@ -169,6 +170,9 @@ def suite(fd, slot, binary, spec, link=''):
     path, sep, only = selection.partition('|')
     if not sep:
         path, only = '', '' if selection == '1' else selection
+    # Small merges of this suite share slots in its folder while this process holds the lock.
+    with open(os.open('.merge-suite', os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd), 'w') as live:
+        live.write(f'{os.getpid()} {fd}\n')
     log = run + '/.bin/passes'
     if env.get('DIRT_FS_ROOT') == '/tmp':
         env['DIRT_FS_ROOT'] = run
@@ -182,10 +186,14 @@ def suite(fd, slot, binary, spec, link=''):
         with open(os.open(log, os.O_RDONLY | flags), 'rb') as records:
             lines = records.readlines()
         passed = {line[:-1] for line in lines if line.endswith(b'\n') and line.strip()}
-        if path and passed:
+        failed = set()
+        if os.path.exists(log + '.failed'):
+            with open(os.open(log + '.failed', os.O_RDONLY | flags), 'rb') as records:
+                failed = {line[:-1] for line in records if line.startswith(b'!') and line.endswith(b'\n')}
+        if path and (passed or failed):
             with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | flags, 0o600), 'ab') as out:
                 fcntl.flock(out, fcntl.LOCK_EX)
-                out.writelines(name + b'\n' for name in sorted(passed))
+                out.writelines(name + b'\n' for name in sorted(passed) + sorted(failed))
     except OSError as error:
         if not code:
             print('error: HostTestsMissing', error, file=sys.stderr)
@@ -258,7 +266,7 @@ if rename(fd, b'.', fd, b'.', 1) == -1 and ctypes.get_errno() in (errno.EBUSY, e
         Core.Proc.run_out(Core.Text.first_out_line(result), "-ISc", script, bin, spec, link)
     } else {
         let _note = Io.println("note: test runs are not isolated (Python 3.11+ or renameat2 unavailable)");
-        Core.Proc.run_out("/usr/bin/env", "-S-uDIRT_DB -uDIRT_BRANCH -uBASH_ENV -uENV", "", spec, link, bin)
+        Core.Proc.run_out("/usr/bin/env", "-S-uDIRT_DB -uDIRT_BRANCH -uDIRT_MERGE_ASK -uDIRT_TEST_VERDICT -uBASH_ENV -uENV", "", spec, link, bin)
     }
 }
 

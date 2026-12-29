@@ -36,6 +36,35 @@ host_test Test.Remote.effect_laws() {
     }
 }
 
+host_test Test.Remote.entrypoint_completion() {
+    provide { RealFs, RealProcess, RealSqlite, CapIo, RealIoCap } {
+        let +head = Test.Remote.contract().concat("struct State { phase:String }\nfn Echo.on_list(m:State,result:Result<Vec<Msg>,Failure>,ticket:String) -> State { m }\n@export fn Echo.on_put(m:State,result:Result<Msg,Failure>,ticket:String) -> State ");
+        let +tail = "\nfn Out.use(m:State) -> Option<State> { Rpc.receive(m,\"put\",\"\") }\nfn main() -> u64 { 0 }\n";
+        let +plain = Test.Language.entry_case(head.concat("{ m }").concat(tail));
+        let +entry = Test.Language.entry_case(head.concat("{ provide { RealFs } { let _f = Fs.exists(\"/tmp\"); m } }").concat(tail));
+        assert(plain.contains("compiled_by_dirtc: ok"), "an export without extern layers may complete a request: ".concat(plain))
+            .wrap_add(assert(entry.contains("EntrypointCall") && entry.contains("'Echo.on_put'") && entry.contains("RealFs"), "an entry point cannot complete a request: ".concat(entry)))
+    }
+}
+
+host_test Test.Remote.generated_dispatcher() {
+    provide { RealFs, RealProcess, RealSqlite, CapIo, RealIoCap } {
+        let +calls = "fn Echo.on_put(m:State,result:Result<Msg,Failure>,ticket:String) -> State { m }\nfn Echo.on_list(m:State,result:Result<Vec<Msg>,Failure>,ticket:String) -> State { m }\nfn main() -> u64 { 0 }\n";
+        let +src = Test.Remote.contract().concat("struct State { phase:String }\n").concat(calls);
+        let +body = "() -> bool { Echo.put(Msg { body:\"ok\" }) }\n";
+        let (copy,_t) = Emit.Remote.input(src,false);
+        let (web,_w) = Emit.Remote.lower_web(Ir.RtBundle.tier_src(16).concat("\n").concat(src));
+        let +ok = Test.Language.entry_case(src);
+        let +relay = Test.Language.entry_case(src.concat("fn relay").concat(body));
+        let +own = Test.Language.entry_case(src.concat("fn Rpc.run").concat(body));
+        let +typed = Test.Language.entry_case(copy);
+        assert(ok.contains("compiled_by_dirtc: ok") && web.err == "", "generated dispatchers compile: ".concat(ok).concat(web.err))
+            .wrap_add(assert(relay.contains("EntrypointCall") && relay.contains("'relay'"), "user code cannot call a generated stub: ".concat(relay)))
+            .wrap_add(assert(own.contains("reserved remote binding Rpc.run"), "Rpc.run is reserved beside generated clients: ".concat(own)))
+            .wrap_add(assert(typed.contains("EntrypointCall") && typed.contains("'Rpc.run'"), "the same Rpc.run typed by hand is rejected: ".concat(typed)))
+    }
+}
+
 host_test Test.Remote.inherited_predicate() {
     provide { RealIo } {
         let +src = "effect Identity { fn id(x:u64) -> u64; law same(x:u64) -> { Identity.id(x) == x } } layer First : Identity { fn id(x:u64) -> u64 { x } } layer Second : Identity { fn id(x:u64) -> u64 { x } } law A(x:u64) -> { provide { First } { Identity.same(x) } } law B(x:u64) -> { provide { Second } { Identity.same(x) } } fn main() -> u64 { 0 }";

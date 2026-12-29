@@ -8,6 +8,12 @@ fn Smt.Cert.hint_key(+script: String) -> String {
     } else { Core.Hash.content_hash(script) }
 }
 
+fn Smt.Cert.hint_places(+branch: String) -> Vec<String> {
+    // WHY: The goal binds script, prover and compiler, so any branch may use it. One branch proves for all of them.
+    let +own = Vec::new().push(branch);
+    if branch == "$shared" { own } else { own.push("$shared") }
+}
+
 fn Smt.Cert.hint_schema() -> DbQuery {
     Core.Sql.create_table("proof_hints").col("branch", "TEXT", "NOT NULL").col("law_name", "TEXT", "NOT NULL").col("goal", "TEXT", "NOT NULL").col("steps", "TEXT", "NOT NULL").primary_key("branch, law_name")
 }
@@ -25,10 +31,9 @@ fn Smt.Cert.persist(+db: String, +br: String, +name: String, +script: String, +k
     let cert = Core.Sql.insert_or_replace("proof_certificates")
         .set("branch", br).set("law_name", name)
         .set("subject", Smt.Cert.subject(name, script)).set("steps", code);
-    let hint = Core.Sql.insert_or_replace("proof_hints")
-        .set("branch", br).set("law_name", name)
-        .set("goal", goal).set("steps", code);
-    let batch = Core.Sql.tx().push(Smt.Cert.schema()).push(cert).push(Smt.Cert.hint_schema()).push(hint);
+    let batch = for tx = Core.Sql.tx().push(Smt.Cert.schema()).push(cert).push(Smt.Cert.hint_schema()); place in Smt.Cert.hint_places(br) {
+        tx.push(Core.Sql.insert_or_replace("proof_hints").set("branch", place).set("law_name", name).set("goal", goal).set("steps", code))
+    };
     let tx = Smt.push_verdict_sql(db, br, name, key, batch);
     if Smt.flush_verdicts(db, tx).starts_with("ERROR") { 3.to_u64() } else if replayed { 1.to_u64() } else { 2.to_u64() }
 }
@@ -70,8 +75,8 @@ fn Smt.Cert.schema() -> DbQuery {
     Core.Sql.create_table("proof_certificates").col("branch", "TEXT", "NOT NULL").col("law_name", "TEXT", "NOT NULL").col("subject", "TEXT", "NOT NULL").col("steps", "TEXT", "NOT NULL").primary_key("branch, law_name")
 }
 
-fn Smt.Cert.subject(+name: String, +script: String) -> String {
-    Core.Hash.content_hash(f"DirtProof/1|terms=1|integers=1|rules=3\n${name}\n${script}")
+fn Smt.Cert.subject(+name:String,+script:String) -> String {
+ f"DirtProof/1|terms=1|integers=1|rules=3\n${name}\n${script}".blake3()
 }
 
 fn Smt.Cert.verify(+db: String, +br: String, +name: String, +script: String, +key: String, +goal: String, reuse: bool) -> u64 needs { Sqlite } {
@@ -80,5 +85,11 @@ fn Smt.Cert.verify(+db: String, +br: String, +name: String, +script: String, +ke
     else if db == "" { 2.to_u64() } else {
         Smt.Cert.persist(db, br, name, script, key, goal, code, replayed)
     }
+}
+
+law Smt.Cert.hint_places_reach_all(+branch: String) -> {
+    let +places = Smt.Cert.hint_places(branch);
+    let +last = places.get_str(places.len() -% 1);
+    places.get_str(0) == branch && last == "$shared" && places.len() == (if branch == "$shared" { 1 } else { 2 })
 }
 

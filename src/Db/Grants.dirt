@@ -1,0 +1,58 @@
+fn Db.Grants.calls(+name: String, +src: String, +entries: Vec<String>) -> String {
+    // WHY: main and entry points gain the layers of each entry point they call, so the calls count too.
+    let +ts = Syntax.Lex.lex_source(src);
+    if Db.Grants.holds(name, src) == false { "" } else if ts.err != "" { Db.Layers.unreadable(src) } else {
+        let +used = for seen = Core.Util.empty_u64_map(); word in ts.texts { seen.insert(word, 1) };
+        for out = ""; entry in entries { out.concat(Db.Grants.pick(name, used, entry)) }
+    }
+}
+
+fn Db.Grants.entries(+db: String, +br: String) -> String needs { Sqlite } {
+    Core.Sql.run(db, Core.Sql.from("defs").select("name").where_eq("branch", br).where_eq("kind", "fn").where_contains("src", "@export").where_contains("src", "provide").order_by("name", ""))
+}
+
+fn Db.Grants.holds(+name: String, +src: String) -> bool {
+    name == "main" || Db.Layers.granted(src) != ""
+}
+
+fn Db.Grants.is_entry(+kind: String, +src: String) -> bool {
+    kind == "fn" && src.contains("@export") && src.contains("provide")
+}
+
+fn Db.Grants.opens_boundary(+kind: String, +name: String, +src: String) -> bool {
+    // WHY: Approval, the contract diff and versioning share this rule for a new definition.
+    Db.Mirror.is_boundary_cap_src(kind, src) || Db.Layers.added(kind, name, src)
+}
+
+fn Db.Grants.pick(+name: String, +used: Map<String, u64>, +entry: String) -> String {
+    if entry != name && used.contains(entry) { entry.concat("\n") } else { "" }
+}
+
+fn Db.Grants.same(+name: String, +s1: String, +e1: Vec<String>, +s2: String, +e2: Vec<String>) -> bool {
+    Db.Store.iface_hash_of(s1) == Db.Store.iface_hash_of(s2) && Db.Grants.calls(name, s1, e1) == Db.Grants.calls(name, s2, e2)
+}
+
+law Db.Grants.is_entry_spec(+kind: String, +src: String) -> {
+    Db.Grants.is_entry(kind, src) == (if kind == "fn" { src.contains("@export") && src.contains("provide") } else { false })
+}
+
+law Db.Grants.opens_boundary_spec(+kind: String, +name: String, +src: String) -> {
+    Db.Grants.opens_boundary(kind, name, src) == (Db.Mirror.is_boundary_cap_src(kind, src) || Db.Layers.added(kind, name, src))
+}
+
+law Db.Grants.pick_spec(+name: String, +entry: String) -> {
+    Db.Grants.pick(name, Core.Util.empty_u64_map().insert(entry, 1), entry) == (if entry != name { entry.concat("\n") } else { "" })
+}
+
+law Db.Grants.pick_unused(+name: String, +entry: String) -> {
+    Db.Grants.pick(name, Core.Util.empty_u64_map(), entry) == ""
+}
+
+law Db.Grants.same_needs_calls(+name: String, +s1: String, +e1: Vec<String>, +s2: String, +e2: Vec<String>) -> {
+    Db.Grants.same(name, s1, e1, s2, e2) == false || Db.Grants.calls(name, s1, e1) == Db.Grants.calls(name, s2, e2)
+}
+
+law Db.Grants.same_reflexive(+name: String, +src: String, +entries: Vec<String>) -> {
+    Db.Grants.same(name, src, entries, src, entries)
+}
+

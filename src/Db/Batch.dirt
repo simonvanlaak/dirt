@@ -12,3 +12,66 @@ fn Db.Batch.batch_tmp_name(+db: String, +branch: String) -> String needs { Sqlit
     if token.len() == 32 { f"_batch_${branch}_${token}" } else { "" }
 }
 
+fn Db.Batch.broken(+db: String, +after: String, +gone: String) -> String needs { Sqlite } {
+    for out = ""; name in gone.split(",") {
+        if name == "" { out } else { out.concat(Db.Batch.users_of(db, after, name, gone)) }
+    }
+}
+
+fn Db.Batch.broken_by_rm(+db: String, +branch: String, +av: Vec<String>) -> String needs { Sqlite } {
+    let (names, _i, _skip) = for state = (",", 0.to_u64(), false); tok in av {
+        let (csv, i, skip) = state;
+        if i < 4 || skip || tok.starts_with("-") { (csv, i +| 1, tok == "--msg") } else { (f"${csv}${tok},", i +| 1, false) }
+    };
+    Db.Batch.broken(db, branch, names)
+}
+
+fn Db.Batch.gone(+db: String, +before: String, +after: String) -> String needs { Sqlite } {
+    let +rows = Core.Sql.run(db, Core.Sql.from_as("defs", "o").select("'=' || o.name")
+        .left_join("defs", "t", f"t.branch = ${Core.Query.sql_quote(after)} AND t.name = o.name")
+        .where_eq("o.branch", before).where_null("t.name").order_by("o.name", ""));
+    for csv = ","; row in rows.split("\n") { if row.starts_with("=") { f"${csv}${row.slice(1, row.len())}," } else { csv } }
+}
+
+fn Db.Batch.outcome(+db: String, +branch: String, +raw_in: String, +msg: String, dry: bool, run_check: bool) -> (u64, String) needs { Sqlite } {
+    if branch == "main" {
+        (7, "error: ProtectedBranch")
+    } else {
+        let +secs = Core.Patch.split_batch_secs(raw_in);
+        let +issue = Core.Batch.issue(Core.Batch.preamble(raw_in.len() +% 1, raw_in.split("\n"), 0), secs);
+        let +tmp = if issue == "" { Db.Batch.batch_tmp_name(db, branch) } else { "" };
+        if issue != "" {
+            (5, f"${issue}\nbatch: nothing applied")
+        } else if tmp == "" || Db.Refactor.batch_copy_tmp(db, tmp, branch).starts_with("ERROR") {
+            (5, "error: DbWriteFailed\nbatch: nothing applied")
+        } else { Db.Store.batch_run_tmp(db, branch, tmp, secs, msg, dry, run_check) }
+    }
+}
+
+fn Db.Batch.rm_cli(+db: String, +branch: String, +av: Vec<String>) -> u64 needs { Sqlite, Io } {
+    // WHY: Each removal drops its edges, so the note is built before the first one.
+    let +note = Db.Batch.broken_by_rm(db, branch, av);
+    let rc = Db.QueryCli.db_rm_many(av.len().wrap_add(1), db, branch, av, 4);
+    if rc == 0 && note != "" { let _n = Io.println(note.strip_suffix("\n")); rc } else { rc }
+}
+
+fn Db.Batch.users_of(+db: String, +after: String, +gone: String, +all_gone: String) -> String needs { Sqlite } {
+    // WHY: Stored edges miss names that were gone when the user was written, so the text decides, as in a rename.
+    let +quoted = Core.Query.sql_quote(gone);
+    let +rows = Core.Sql.run(db, Core.Sql.from("defs").select("'=' || name").where_eq("branch", after)
+        .where_col(f"INSTR(src, ${quoted})", ">", "0")
+        .where_col(f"INSTR(${Core.Query.sql_quote(all_gone)}, ',' || name || ',')", "=", "0").order_by("name", "").limit(200));
+    let (shown, more) = for state = ("", false); row in rows.split("\n") {
+        let (csv, full) = state;
+        if full || !row.starts_with("=") { (csv, full) } else {
+            let +user = row.slice(1, row.len());
+            let +src = Db.Schema.get_def_src(db, after, user);
+            if Db.Canon.rewrite_ident_in_src(src, gone, f"${gone}_") == src { (csv, full) }
+            else if csv == "" { (user, full) }
+            else if csv.split(", ").len() < 12 { (f"${csv}, ${user}", full) }
+            else { (csv, true) }
+        }
+    };
+    Core.Batch.still_used(gone, shown, more)
+}
+

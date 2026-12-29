@@ -51,20 +51,6 @@ fn Smt.Falsify.blame(+script: String) -> String {
     }
 }
 
-fn Smt.Falsify.blocked(+smt: String, +body: String) -> String needs { Arena } {
-    // WHY: Compiled code prints a bool as 1 or 0, unlike this encoding. An inexpressible refinement is omitted.
-    let mark = Arena.mark();
-    let lost = for bad = false; param in smt.split("\n;DIRT:").get_str(1).split("\n").get_str(0).split("|").get_str(1).split(";") {
-        let name = param.split(":").get_str(0);
-        let ty = param.split(":").get_str(1);
-        let plain = ty == "" || ty == "bool" || ty == "String" || ty == "StrBuf" || ty == "Unit" || ty.contains("<") || Syntax.Types.is_int_type(ty);
-        let direct = smt.contains(f"(declare-const v__${name} ${ty})") || smt.contains(f"(define-fun v__${name} () ${ty} ");
-        bad || !(plain || direct || smt.contains(f"((v__self v__${name}))"))
-    };
-    let _reset = Arena.reset(mark);
-    if lost { "a refinement type" } else if body.contains(" \"true\" \"false\")") { "bool.to_string" } else { "" }
-}
-
 fn Smt.Falsify.choices(+name: String, +sort: String, +ty: String, +script: String, +body: String, +range: String) -> Vec<String> needs { Arena } {
     if sort == "Bool" { "false,true".split(",") }
     else if sort == "String" {
@@ -128,6 +114,10 @@ fn Smt.Falsify.next_step(+name: String, +call: String, +opaque: String, bounded:
     else { f"write a manual proof ${name} block with the law parameters. Prove supporting lemmas first." }
 }
 
+fn Smt.Falsify.omitted(+name: String) -> String {
+    if name == "" { "" } else { f"the predicate of refinement type '${name}'" }
+}
+
 fn Smt.Falsify.opaque_name(+goal: String) -> String needs { Arena } {
     let mark = Arena.mark();
     let parts = goal.split("(");
@@ -147,14 +137,14 @@ fn Smt.Falsify.outcome(+found: Smt.Falsify.Search) -> String {
     let tries = found.decided.to_string();
     if found.decided == 0 && found.undecided == 0 { "no input could be tried, the law may be true or false" }
     else if found.decided == 0 { f"no try could be evaluated because of ${found.opaque}, the law may be true or false" }
-    else if found.undecided == 0 { f"no counterexample in ${tries} tries, the law may be true" }
-    else { f"no counterexample in ${tries} tries, the law may be true. ${found.undecided.to_string()} more could not be evaluated because of ${found.opaque}" }
+    else if found.undecided == 0 { f"no counterexample in ${tries} tries. The search is bounded, so the law may still be false" }
+    else { f"no counterexample in ${tries} tries. The search is bounded, so the law may still be false. ${found.undecided.to_string()} more could not be evaluated because of ${found.opaque}" }
 }
 
 fn Smt.Falsify.report(+name: String, +model: String, +tried: String, +next: String, manual: bool) -> String {
     if model != "" { f"error: LawFalsified (${name}) | counterexample: ${model}" }
-    else if manual { f"error: ProofUnverified (${name}) | ${tried} | hint: manual proof could not be discharged" }
-    else { f"error: ProofRequired (${name}) | ${tried} | hint: ${next}" }
+    else if manual { f"error: ProofUnverified (${name}) | ${tried} | hint: manual proof could not be discharged | next: dirt proof explain ${name}" }
+    else { f"error: ProofRequired (${name}) | ${tried} | hint: ${next} | next: dirt guide proof" }
 }
 
 fn Smt.Falsify.search(+smt: String) -> Smt.Falsify.Search needs { Arena } {
@@ -169,7 +159,9 @@ fn Smt.Falsify.search(+smt: String) -> Smt.Falsify.Search needs { Arena } {
     };
     let none = Smt.Falsify.Search { model: "", decided: 0, undecided: 0, opaque: "" };
     let body = for out = StrBuf::new().push(goal); row in defs { out.push("\n").push(row) }.finish();
-    let blocked = Smt.Falsify.blocked(smt, body);
+    let lost = Smt.Falsify.omitted(smt.split("\n;OMITTED:").get_str(1).split("\n").get_str(0));
+    // WHY: Compiled code prints a bool as 1 or 0, unlike this encoding.
+    let blocked = if lost == "" && body.contains(" \"true\" \"false\")") { "bool.to_string" } else { lost };
     if !goal.starts_with("(assert (not ") { none } else if blocked != "" { Smt.Falsify.Search { model: "", decided: 0, undecided: 1, opaque: blocked } } else {
         let space = Smt.Falsify.space(rows, smt, body.slice(0, 16384));
         let all = claims.push(Core.Util.sexp_args(Core.Util.sexp_args(goal).get_str(1)).get_str(1));
@@ -213,16 +205,20 @@ law Smt.Falsify.next_step_spec(name: String, call: String, opaque: String) -> {
     && (opaque == "" || Smt.Falsify.next_step(name, "", opaque, false) == f"the prover may also treat ${opaque} as opaque. Prove a lemma about it first, then write a manual proof ${name} block with the law parameters.")
 }
 
+law Smt.Falsify.omitted_spec(name: String) -> {
+    Smt.Falsify.omitted("") == "" && (name == "" || Smt.Falsify.omitted(name) == f"the predicate of refinement type '${name}'")
+}
+
 law Smt.Falsify.outcome_spec(found: Smt.Falsify.Search) -> {
     Smt.Falsify.outcome(found) == (if found.decided == 0 {
         if found.undecided == 0 { "no input could be tried, the law may be true or false" } else { f"no try could be evaluated because of ${found.opaque}, the law may be true or false" }
-    } else if found.undecided == 0 { f"no counterexample in ${found.decided.to_string()} tries, the law may be true" }
-    else { f"no counterexample in ${found.decided.to_string()} tries, the law may be true. ${found.undecided.to_string()} more could not be evaluated because of ${found.opaque}" })
+    } else if found.undecided == 0 { f"no counterexample in ${found.decided.to_string()} tries. The search is bounded, so the law may still be false" }
+    else { f"no counterexample in ${found.decided.to_string()} tries. The search is bounded, so the law may still be false. ${found.undecided.to_string()} more could not be evaluated because of ${found.opaque}" })
 }
 
 law Smt.Falsify.report_spec(name: String, model: String, tried: String, next: String, manual: bool) -> {
     (model == "" || Smt.Falsify.report(name, model, tried, next, manual) == f"error: LawFalsified (${name}) | counterexample: ${model}")
-    && Smt.Falsify.report(name, "", tried, next, true) == f"error: ProofUnverified (${name}) | ${tried} | hint: manual proof could not be discharged"
-    && Smt.Falsify.report(name, "", tried, next, false) == f"error: ProofRequired (${name}) | ${tried} | hint: ${next}"
+    && Smt.Falsify.report(name, "", tried, next, true) == f"error: ProofUnverified (${name}) | ${tried} | hint: manual proof could not be discharged | next: dirt proof explain ${name}"
+    && Smt.Falsify.report(name, "", tried, next, false) == f"error: ProofRequired (${name}) | ${tried} | hint: ${next} | next: dirt guide proof"
 }
 

@@ -1,0 +1,29 @@
+fn Test.SharedGoals.seed(+db: String, +branch: String) -> String needs { Sqlite } {
+    let +source = for sb = StrBuf::new().push("@@tee\nfn inc(x: u64) -> u64 { x +| 1 }\n"); i in 0..33 {
+        sb.push(f"law inc_${i}(x: u64) -> { inc(x) >= x }\n")
+    }.finish();
+    Db.Store.db_batch_core(db, branch, source, "seed", false, false)
+}
+
+host_test Test.SharedGoals.selftest_one_proof_serves_every_branch() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let _one = Db.Vcs.db_branch_create(db, "dev");
+            let _seed = Test.SharedGoals.seed(db, "dev");
+            let +first = Test.Upgrade.invoke(job, "dev", "check", "--no-tests");
+            let _two = Db.Vcs.db_branch_create(db, "side");
+            let _same = Test.SharedGoals.seed(db, "side");
+            let _extra = Db.Store.db_tee_src_core(db, "side", "main", "fn main() -> u64 { inc(1) }", "unrelated");
+            let +second = Test.Upgrade.invoke(job, "side", "check", "--no-tests");
+            let _edit = Db.Store.db_tee_src_core(db, "side", "inc", "fn inc(x: u64) -> u64 { x +| 2 }", "another body");
+            let +changed = Test.Upgrade.invoke(job, "side", "check", "--no-tests");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", job, "", "");
+            assert(first.starts_with("0\n") && first.contains("33/33 passed") && first.contains("cached") == false, f"the first branch proves every law: ${first}")
+                .wrap_add(assert(second.starts_with("0\n") && second.contains("33/33 passed (33 cached)"), f"another branch with other code reuses them: ${second}"))
+                .wrap_add(assert(changed.starts_with("0\n") && changed.contains("33/33 passed") && changed.contains("cached") == false, f"a changed function is proved again: ${changed}"))
+        }
+    }
+}
+

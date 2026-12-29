@@ -76,7 +76,7 @@ fn Cli.Tools.install_dirt_skill(+dest_opt: String) -> u64 needs { Fs, Process, I
 
 fn Cli.Tools.print_cli_guide(+topic: String) -> u64 needs { Io } {
     if topic == "script" {
-        let _1 = Io.println("dirt script [--dry-run] [--msg reason] [--fuel N] [--no-check] [-e 'expr' | file | Name | -]");
+        let _1 = Io.println("dirt script [--dry-run] [--msg reason] [--fuel N] [--no-check] [--full] [--json] [-e 'expr' | file | Name | -]");
         let _2 = Io.println("Read Dirt from stdin, evaluate an expression or call a zero-argument repository function.");
         let _3 = Io.println("dirt script -e 'Dirt.defs(\"App.\").filter(|d| d.kind == \"fn\").len()'");
         let _4 = Io.println(r#"dirt script -e 'Dirt.search("patch")'
@@ -86,6 +86,8 @@ dirt script -e 'Dirt.cmd("path",Vec::new().push("App.run").push("App.save"),"")'
 dirt script -e '[d.name for d in Dirt.defs("App.") if d.kind == "fn"]'
 Dirt.defs → name, kind, hash, bytes (source size).
 Use Dirt.cat(d.name) for the source text.
+A list prints one value per line and stops at 40. The last line counts every row, and --full shows them all. Text inside values is quoted. A script that returns text prints it as is.
+--json returns every row and puts the typed result in data.value. An option is its value or null, an enum case with fields is {"Case":{...}}.
 dirt script -e '[d for d in Dirt.defs("App.") if d.kind == "fn"].filter(lambda d: d.bytes > 1024).map(lambda d: (d.name, d.bytes))'
 Python-style inputs use Dirt types and effects. Try len(xs), xs.map(lambda x: x.name) or simple comprehensions over a vector or Dirt.defs("App."). Scripts echo the normalized Dirt. String lengths count UTF-8 bytes. No Python runtime or imports.
 Dirt.search("") lists operations. Dirt.eval(expr) sees staged edits.
@@ -102,7 +104,7 @@ Navigation operations for Dirt.cmd"#);
         let _1b = Io.println("Use an explicit database or DIRT_DB to pin a workspace. Linked worktrees share the repository database.");
         let _1c = Io.println("Branch order is --branch, positional branch, DIRT_BRANCH, session selection, worktree, main. An unknown branch fails with BranchNotFound. Create one with dirt switch --create NAME. DIRT_SESSION overrides the agent or terminal session.");
         let _1d = Io.println("status reports base and snapshot. Set DIRT_EXPECT_BASE or DIRT_EXPECT_SNAPSHOT to reject stale inputs. --version identifies this compiler. release version identifies the workspace.");
-        let _receipts = Io.println("dirt check recomputes proof obligations and reuses matching local receipts. dirt check --full independently derives all proofs. Both support --stats and --no-tests. Merge and release always verify proofs independently.");
+        let _receipts = Io.println("dirt check recomputes proof obligations and reuses matching local receipts. dirt check --full independently derives all proofs. Both support --stats and --no-tests. A merge reuses the record of a passing check only when every input is identical, and says so. Release always verifies proofs independently.");
         let _1e = Io.println("Use policy toolchain pin explicitly. check --strict rejects drift. build out --manifest build.json records inputs and output. Rebuild independently, then run build out --verify-manifest build.json with the same options to compare it.");
         let _1f = Io.println("JSON includes execution identity and selection origins. For writes across databases, DIRT_EXPECT_SECONDARY_SNAPSHOT checks the second source snapshot.");
         let _verbs = Io.println(Core.Commands.overview());
@@ -113,7 +115,7 @@ Navigation operations for Dirt.cmd"#);
         let _desc = Io.println("List script operations or search operation signatures and branch definitions by substring (up to 30 definitions).");
         0
     } else {
-        Cli.Tools.print_quickstart()
+        Cli.Guide.print(topic)
     }
 }
 
@@ -122,8 +124,9 @@ fn Cli.Tools.print_guide_topic(+topic: String) -> u64 needs { Fs, Process, Sqlit
         let +e1 = Cli.Tools.verify_one_guide_example("syntax", Core.Util.guide_example_syntax(), "20\n");
         let +e2 = Cli.Tools.verify_one_guide_example("laws", Core.Util.guide_example_laws(), "42\n");
         let +e3 = Cli.Tools.verify_one_guide_example("effects", Core.Util.guide_example_effects(), "42\n");
-        if e1.wrap_add(e2).wrap_add(e3) == 0 {
-            let _p = Io.println("guide_verify: 3/3 examples compiled, proved, and executed ok");
+        let +e4 = Cli.Tools.verify_one_guide_example("proof", Core.Util.guide_example_proof(), "42\n");
+        if e1.wrap_add(e2).wrap_add(e3).wrap_add(e4) == 0 {
+            let _p = Io.println("guide_verify: 3/3 examples compiled, proved, and executed ok, and so did the example of dirt guide proof");
             0
         } else {
             1
@@ -136,13 +139,13 @@ fn Cli.Tools.print_guide_topic(+topic: String) -> u64 needs { Fs, Process, Sqlit
         let _5 = Io.println("errors: error E : Root { ... } | Some(v)/None/Ok(v)/Err(e) (or Option::/Result::) | expr? (auto-trace + LIFO provide unwind) | res.ctx(msg) | err.trace()");
         let _6 = Io.println("attrs: @export | @register(Group, \"key\") + dispatch Group(k, ...) else fb | @budget(N) | @secret | @ffi(\"lib.so\") extern layer | ?hole");
         let _6b = Io.println("strings: \"esc \\n \\t \\\" \\\\\" | r#\"raw, no escapes, may span lines\"# | f\"x=${n} s=${name}\" (ints auto to_string) | fr#\"static ${cty} ${name}(void) {\"# (braces literal, only ${..} interpolates)");
-        let _6c = Io.println("namespaces: fn Auth.Token.check(..) | law Billing.tax_ok(..) | calls Auth.Token.check(x) | dirt find --ns Auth | dirt cat Auth.* | dirt mv Auth. Identity. | dirt export dir/ (one file per namespace)");
-        let _6d = Io.println("data: struct S { f: T } | enum E<T> { A { v: T }, B } | fn id<T>(x: T) -> T | (A, B) tuples, let (a, b) = t; t.0 | type Port = u64 where self >= 1 && self <= 65535; Port::new(v) -> Option<Port> | arr.map(|x| ..).filter(|x| ..).fold(init, |acc, x| ..)");
+        let _6c = Io.println("namespaces: fn Auth.Token.check(..) | law Billing.tax_ok(..) | calls Auth.Token.check(x) | dirt find --ns Auth | dirt cat Auth.* | dirt mv Auth. Identity. | dirt export dir/ (one file per namespace) | files: dirt cp logo.png Brand.LOGO, then Brand.LOGO.route, .width and .height | dirt cp Brand.LOGO out.png | css: dirt cp site.css Ui.SHEET imports a file, dirt cp . site.css writes all styles to one file | one class: declare struct Style { class: String, css: String } once, then const Card.BOX: Style = Style { class: \"card-box\", css: \"color: red;\" };");
+        let _6d = Io.println("data: struct S { f: T } | enum E<T> { A { v: T }, B } | fn id<T>(x: T) -> T | (A, B) tuples, let (a, b) = t; t.0 | type Port = u64 where self >= 1 && self <= 65535; Port::new(v) -> Option<Port> | [a, b] lists (xs.get(i) to read) | arr.map(|x| ..).filter(|x| ..).fold(init, |acc, x| ..)");
         let _7 = Io.println("example (verified by dirt guide --verify):\n".concat(Core.Util.guide_example_syntax()));
         0
     } else if topic == "types" {
         let _1 = Io.println("guide/types (strict integer widths; no implicit narrowing or signed/unsigned mixing)");
-        let _2 = Io.println("copy: bool | Unit | u8 | u32 | u64 | i64 | Nat (unbounded, bare + allowed) | f64 (use .eq_bits in laws)");
+        let _2 = Io.println("copy: bool | Unit | u8 | u32 | u64 | i64 | Nat (unbounded, bare + in laws) | f64 (use .eq_bits in laws)");
         let _3 = Io.println("literals: positive int -> IntLit (coerces to any int width, defaults u64 on let) | negative -> i64 | float -> f64");
         let _4 = Io.println("heap/affine: String (UTF-8) | Bytes | Vec<T> | Map<K, V> | StrBuf | Tape | Box<T>");
         let _5 = Io.println("algebraic: Option<T> (Some/None) | Result<T, E> (Ok/Err; String forbidden as E) | struct Name<A, B> | enum Name { V, V2 { f: T } }");
@@ -168,7 +171,7 @@ fn Cli.Tools.print_guide_topic(+topic: String) -> u64 needs { Fs, Process, Sqlit
         let _3 = Io.println("prover: 100% native deterministic prover (zero external Z3); sat emits concrete counterexample");
         let _4 = Io.println("labels: proved(native) (pure) | proved_under(<Layer>) (layer-dependent) | proved(manual) | proved(refl)");
         let _5 = Io.println("falsifier: dirt falsify <file|db br> [--replay <seed>] (Tape PRNG + ShortLex shrinking for String/u8/u64 laws)");
-        let _6 = Io.println("merge gates: 100% laws + 100% host_tests + changed-fn coverage (UncoveredDef) + law strength of changed fns (VacuousLaw blocks, pinned -> anything weaker is a contract shift, loose prints a witness and passes; see dirt proof strength)");
+        let _6 = Io.println("merge gates: 100% laws + 100% host_tests + changed-fn coverage (UncoveredDef) + law strength of changed fns (VacuousLaw blocks, pinned -> anything weaker is a contract shift, loose passes). Read loose f(x=0): its laws allow 0 or 1, then returns 3, as: for x=0 the laws accept 0, 1 and the real 3. Add a law that is false for the wrong ones, such as f(x) == 3 for x <= 5. dirt proof strength PREFIX shows the same for any function");
         let _7 = Io.println("example (verified by dirt guide --verify):\n".concat(Core.Util.guide_example_laws()));
         0
     } else if topic == "effects" {
@@ -193,13 +196,14 @@ fn Cli.Tools.print_guide_topic(+topic: String) -> u64 needs { Fs, Process, Sqlit
         let _3 = Io.println("TypeMismatch | ArityMismatch -> match exact int width (.to_u8/.to_u32/.to_u64/.to_i64) or use +%/-%/*%/+|/-| or wrap_*/sat_*/checked_* instead of bare +");
         let _4 = Io.println("Perceus reuse -> normal let x and params are reusable by default (let +x/+param also accepted); last-use elides retains automatically");
         let _4b = Io.println("UnknownLayer | UnknownExternOp | UnknownEffectOp -> fix the layer/op name, declare it, or bind custom C symbols with @ffi");
-        let _4c = Io.println("InvalidEscape -> use \\n \\t \\r \\\\ \\\" \\' \\0 or a raw string | ProofRequired -> supply a manual proof with the same parameters as the law | CompileError -> native codegen error");
+        let _4c = Io.println("InvalidEscape -> use \\n \\t \\r \\\\ \\\" \\' \\0 or a raw string | ProofRequired -> write a manual proof (dirt guide proof) | CompileError -> native codegen error");
         let _4d = Io.println("MergeConflict | RebaseConflict -> dirt rebase; dirt reset <def> to take main's version | HostTestFailed -> only failing tests' output is shown; DIRT_TEST_VERBOSE=1 for all");
         let _5 = Io.println("NonTerminatingRecursion | MutualRecursionForbidden -> guard p0 with p0 == 0 / p0 > 0 and shrink via p0.sat_sub(1), ADT subterm, or needs { Diverge }");
         let _6 = Io.println("MissingCapability -> add needs { Eff }, wrap call in provide { Layer } { ... }, or run 'dirt check --fix' for internal callers");
         let _7 = Io.println("NonExhaustiveMatch | UnknownPattern | UnreachableArm | DroppedResult | StringErrorForbidden | UnknownErrorRoot | NamingViolation | BudgetExceeded | FloatEqInLaw");
         let _8 = Io.println("ClosedLaw | LawFalsified | ProofUnverified | CircularProof | HoleGoal | HoleInLaw");
-        let _9 = Io.println("ProtectedBranch | ReadOnlySql | MergeConflict | UncoveredDef | WeakLaw | VacuousLaw | StrengthShift (warning) | HostTestFailed | RefactorLawChanged | BundleIntegrityError");
+        let _strength = Io.println("VacuousLaw -> the laws accept every result; add one that relates the result to the inputs | StrengthShift (warning) -> pinned to loose or vacuous: restore the clause that dirt diff shows as changed; pinned to unknown, resource_exceeded or unsupported: not decided, dirt proof strength NAME --all gives the reason | loose (no error) -> the laws accept the results shown; add a law that is false for the wrong ones");
+        let _9 = Io.println("ProtectedBranch | ReadOnlySql | MergeConflict | UncoveredDef | WeakLaw | HostTestFailed | RefactorLawChanged | BundleIntegrityError");
         0
     } else if topic == "telemetry" {
         let _1 = Io.println("usage: dirt db telemetry [file] [--top N] [--json]");
@@ -224,7 +228,7 @@ fn Cli.Tools.print_guide_topic(+topic: String) -> u64 needs { Fs, Process, Sqlit
 
 fn Cli.Tools.print_quickstart() -> u64 needs { Io } {
     let _1 = Io.println("dirt: self-hosted verified DB-native language (structured /// & // WHY: comments, native-proved laws, BLAKE3 De Bruijn AST, static capabilities)");
-    let _2 = Io.println("topics: dirt guide [syntax | types | methods | laws | effects | errors | cli | script | ci | skill | --verify]");
+    let _2 = Io.println(f"topics: dirt guide [${Cli.Guide.topics().replace(" ", " | ")} | --verify]");
     let _3 = Io.println("workflow: dirt init && dirt branch create v1 && cat <<'EOF' | dirt tee --msg \"why\" && dirt merge && dirt run && dirt release derive");
     let _4 = Io.println("syntax: fn Ns.name(x: u64) -> u64 { ... } | let x = ...; (reusable by default) | Some/None/Ok/Err | for (a,b) = init; x in arr { break e } | f\"a=${x}\" | s.to_json()");
     let _5 = Io.println("math: +% -% *% (wrap) | +| -| (sat) | wrap_*|sat_*|checked_* (-> Option<T>); no bare +-*/ on fixed ints; no plain // or /* comments");

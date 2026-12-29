@@ -1,0 +1,74 @@
+fn Test.Attrs.marks(+db: String, +branch: String) -> String needs { Sqlite } {
+    let _sync = Db.Store.ensure_def_attrs(db, branch);
+    Core.Sql.run_ro(db, Core.Sql.from("def_attrs").select("COALESCE(GROUP_CONCAT(def_name || ':' || attr || ':' || arg, ' '), '')").where_eq("branch", branch))
+}
+
+host_test Test.Attrs.selftest_every_writer_stores_marks() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-marks-XXXXXX", "", "", ""));
+        let +db = dir.concat("/fixture.db");
+        let _init = Db.Store.db_init(db);
+        let _br = Db.Vcs.db_branch_create(db, "w");
+        let +of = Core.Sql.from("def_attrs").select("COALESCE(GROUP_CONCAT(def_name || '>' || attr || '>' || arg, ' '), '')").where_eq("branch", "w");
+        let _t0 = Db.Store.db_batch_core(db, "w", "@@tee\n@register(G, \")@runtime\") fn App.quoted() -> u64 { 1 }\n@ runtime(ext)\nfn App.space() -> u64 { 2 }\n@register (Group, \"key\") @runtime(ext) fn App.gap() -> u64 { 3 }\n/// {odd} @runtime(core)\n@public fn App.doc() -> u64 { 4 }\nfn App.none() -> u64 { 5 }\n", "marks", false, false);
+        let +quoted = Core.Sql.run_ro(db, of.where_eq("def_name", "App.quoted"));
+        let +space = Core.Sql.run_ro(db, of.where_eq("def_name", "App.space"));
+        let +gap = Core.Sql.run_ro(db, of.where_eq("def_name", "App.gap"));
+        let +doc = Core.Sql.run_ro(db, of.where_eq("def_name", "App.doc"));
+        let _t1 = Db.Store.db_tee_src_core(db, "w", "Hook.run", "@register(Old, \"x\") fn Hook.run() -> u64 { 33 }", "old");
+        let +tee = Core.Sql.run_ro(db, of.where_eq("def_name", "Hook.run"));
+        let _t2 = Db.Store.db_patch_core(db, "w", "Hook.run", "Old", "New", "new", false);
+        let +patch = Core.Sql.run_ro(db, of.where_eq("def_name", "Hook.run"));
+        let (rc3, _o3) = Db.Batch.outcome(db, "w", "@@patch Hook.run\n<<<OLD\nNew\n===NEW\nNewer\n>>>END\n", "newer", false, false);
+        let +batch = Core.Sql.run_ro(db, of.where_eq("def_name", "Hook.run"));
+        let _bad = Core.Sql.run(db, Core.Sql.update("def_attrs").set("arg", "Stale").where_eq("branch", "w").where_eq("def_name", "Hook.run"));
+        let +slice = Db.Runner.eval_slice_src(db, "w", "dispatch Newer(\"x\") else 1");
+        let (rc4, _o4) = Db.Batch.outcome(db, "w", "@@rm Hook.run\n", "gone", false, false);
+        let +gone = Core.Sql.run_ro(db, of.where_eq("def_name", "Hook.run"));
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(quoted == "App.quoted>register>G", f"text in a string is no mark: ${quoted}")
+            .wrap_add(assert(space == "App.space>runtime>ext" && gap.contains("App.gap>register>Group") && gap.contains("App.gap>runtime>ext"), f"spaces do not hide a mark: ${space} ${gap}"))
+            .wrap_add(assert(doc == "App.doc>public>", f"a brace in a comment does not hide a mark: ${doc}"))
+            .wrap_add(assert(tee == "Hook.run>register>Old" && patch == "Hook.run>register>New", f"tee and patch store the new mark: ${tee} ${patch}"))
+            .wrap_add(assert(rc3 == 0 && batch == "Hook.run>register>Newer", f"a patch in a batch stores it as well: ${rc3} ${batch}"))
+            .wrap_add(assert(slice.contains("fn Hook.run("), "a direct evaluation finds the handler despite a stale row"))
+            .wrap_add(assert(rc4 == 0 && gone == "", f"a removal in a batch removes the mark: ${rc4} ${gone}"))
+    }
+}
+
+host_test Test.Attrs.selftest_gate_reads_marks_from_source() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-attrs-XXXXXX", "", "", ""));
+        let +db = dir.concat("/fixture.db");
+        let _init = Db.Store.db_init(db);
+        let _yolo = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_level").set("value", "2"));
+        let _b0 = Db.Vcs.db_branch_create(db, "base");
+        let _s0 = Db.Store.db_batch_core(db, "base", "@@tee\n@runtime(ext) fn Rt.App.seed(n: u64) -> u64 { n }\nfn App.odd(n: u64) -> u64 { n +% 1 }\nlaw App.odd_spec(n: u64) -> { App.odd(n) == n +% 1 }\nfn main() -> u64 { App.odd(2) }\n", "base", false, false);
+        let +rc_base = Db.Merge.merge_once(db, "base", false, false);
+        let +seeded = Test.Attrs.marks(db, "main");
+        let _b1 = Db.Vcs.db_branch_create(db, "plain");
+        let _t1 = Db.Store.db_tee_src_core(db, "plain", "App.new", "@runtime(ext) fn App.new(n: u64) -> u64 { n }", "marked");
+        let _t2 = Db.Store.db_batch_core(db, "plain", "@@tee\nfn App.new(n: u64) -> u64 { n +% 2 }\nfn Rt.App.seed(n: u64) -> u64 { n +% 3 }\n", "plain", false, false);
+        let +plain = Db.LawReq.check(db, "plain");
+        let +rc_plain = Db.Merge.merge_once(db, "plain", false, false);
+        let _b2 = Db.Vcs.db_branch_create(db, "marked");
+        let _t3 = Db.Store.db_batch_core(db, "marked", "@@tee\n@runtime(ext) fn App.rt(n: u64) -> u64 { n }\nfn App.bare(n: u64) -> u64 { n +% 4 }\n", "marked", false, false);
+        let +written = Core.Sql.run_ro(db, Core.Sql.from("def_attrs").select("COUNT(*)").where_eq("branch", "marked").where_eq("def_name", "App.rt"));
+        let +marked = Db.LawReq.check(db, "marked");
+        let _lost = Core.Sql.run(db, Core.Sql.delete_from("def_attrs").where_eq("branch", "marked").where_eq("def_name", "App.rt"));
+        let _fake = Core.Sql.run(db, Core.Sql.insert_into("def_attrs").set("branch", "marked").set("def_name", "App.bare").set("attr", "runtime").set("arg", "ext"));
+        let +missed = Db.LawReq.check(db, "marked");
+        let _t4 = Db.Store.db_batch_core(db, "plain", "@@tee\nlaw App.new_spec(n: u64) -> { App.new(n) == n +% 2 }\nlaw App.seed_spec(n: u64) -> { Rt.App.seed(n) == n +% 3 }\n", "laws", false, false);
+        let _stale = Core.Sql.run(db, Core.Sql.insert_into("def_attrs").set("branch", "plain").set("def_name", "App.new").set("attr", "runtime").set("arg", "ext"));
+        let +rc_laws = Db.Merge.merge_once(db, "plain", false, false);
+        let +landed = Core.Sql.run_ro(db, Core.Sql.from("def_attrs").select("COUNT(*)").where_eq("branch", "main"));
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(rc_base == 0 && seeded == "Rt.App.seed:runtime:ext", f"the base holds one mark: ${rc_base} ${seeded}")
+            .wrap_add(assert(plain.contains("App.new") && plain.contains("Rt.App.seed"), f"a function that lost its mark through batch needs a law: ${plain}"))
+            .wrap_add(assert(rc_plain != 0, "the merge refuses it as well"))
+            .wrap_add(assert(written == "1" && marked == "App.bare", f"batch stores the mark of a new runtime function: ${written} ${marked}"))
+            .wrap_add(assert(missed == "App.bare", f"rows changed behind the gate do not count: ${missed}"))
+            .wrap_add(assert(rc_laws == 0 && landed == "0", f"a stale mark does not reach main: ${rc_laws} ${landed}"))
+    }
+}
+

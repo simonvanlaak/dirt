@@ -1,0 +1,178 @@
+fn Db.Rename.after(base: u64, len: u64, i: u64) -> u64 {
+    // WHY: Text ends at a two-byte opener and code at a one-byte closer.
+    base.wrap_add(len).wrap_add(if i.wrap_rem(2) == 1 { 1 } else { 2 })
+}
+
+fn Db.Rename.apply(rem: u64, +src: String, +spots: Vec<u64>, width: u64, +new: String, i: u64, last: u64, +out: String) -> String {
+    if rem == 0 || i >= spots.len() { out.concat(src.slice(last, src.len())) } else {
+        let +at = spots.get_u64(i);
+        Db.Rename.apply(rem.sat_sub(1), src, spots, width, new, i.wrap_add(1), at.wrap_add(width), out.concat(src.slice(last, at)).concat(new))
+    }
+}
+
+fn Db.Rename.body(+txt: String) -> String { txt.slice(1, txt.len()) }
+
+fn Db.Rename.content(+txt: String) -> String {
+    let +body = Db.Rename.body(txt);
+    Db.Rename.cooked(txt.starts_with("R"), body, Core.Fmt.dirt_unescape(body))
+}
+
+fn Db.Rename.cooked(raw: bool, +body: String, +plain: String) -> String { if raw { body } else { plain } }
+
+fn Db.Rename.count(n: u64) -> Vec<u64> { Db.Rename.upto(n.wrap_add(1), 0, Core.Util.empty_u64s()) }
+
+fn Db.Rename.decide(plain: bool, +prev: String, +next: String, declared: bool, bound: bool) -> u64 {
+    // WHY: 0 is a field or label, 1 a reference, 2 a local binding. Only plain lower-case names can be fields or locals.
+    if prev == "." { 0 }
+    else if !plain { 1 }
+    else if Syntax.Names.decl_keyword(prev) || prev == "const" { if declared { 1 } else { 0 } }
+    else if prev == ":" && (next == "=" || next == "|") { 1 }
+    else if prev == "let" || bound { 2 }
+    else if next == ":" { 0 }
+    else { 1 }
+}
+
+fn Db.Rename.finish(+src: String, +spots: Vec<u64>, +uses: Vec<u64>, width: u64, +new: String) -> String {
+    // WHY: One name that is both a local and a reference cannot be rewritten without scopes. Empty text means refused.
+    if uses.len() == spots.len() { Db.Rename.apply(uses.len(), src, uses, width, new, 0, 0, "") }
+    else if Db.Rename.locals(spots) { src } else { "" }
+}
+
+fn Db.Rename.first(end: u64, none: u64, at: u64, hit: bool) -> u64 { if hit && end == none { at } else { end } }
+
+fn Db.Rename.fuel(len: u64) -> u64 { len.wrap_add(2) }
+
+fn Db.Rename.hidden(named: bool, role: u64) -> bool { named && role == 2 }
+
+fn Db.Rename.hides(+ts: TokStream, i: u64, +old: String, sig: u64) -> bool { Db.Rename.hidden(Db.Rename.named(ts, i, old), Db.Rename.role(ts, i, old, sig)) }
+
+fn Db.Rename.hole(fuel: u64, i: u64, +part: String, start: u64, +at: Vec<u64>, +old: String, +acc: Vec<u64>) -> Vec<u64> {
+    if fuel == 0 { Db.Rename.unclear(acc) }
+    else if i.wrap_rem(2) == 1 { Db.Rename.scan(fuel.sat_sub(1), part, Db.Rename.trace(at, start, Db.Rename.count(part.len())), old, false, acc) }
+    else { acc }
+}
+
+fn Db.Rename.holes(fuel: u64, +code: String, +at: Vec<u64>, +old: String, +acc: Vec<u64>) -> Vec<u64> {
+    if fuel == 0 || at.len() != code.len().wrap_add(1) { Db.Rename.unclear(acc) } else {
+        let +parts = Db.Rename.parts(code);
+        let +starts = Db.Rename.starts(parts.len(), parts, 0, 0, Core.Util.empty_u64s());
+        for spots = acc; i in 0..parts.len() { Db.Rename.hole(fuel.sat_sub(1), i, parts.get_str(i), starts.get_u64(i), at, old, spots) }
+    }
+}
+
+fn Db.Rename.inside(+view: String, from: u64, +txt: String, +at: Vec<u64>) -> Vec<u64> {
+    let +quote = Core.Str.find_sub_loop(view.len(), view, "\"", from);
+    let +body = Db.Rename.body(txt);
+    Db.Rename.trace(at, Db.Binding.following(quote), Db.Rename.origins(body.len(), body, txt.starts_with("R"), 0, Core.Util.empty_u64s()))
+}
+
+fn Db.Rename.local(at: u64) -> bool { at == 18446744073709551614 }
+
+fn Db.Rename.locals(+spots: Vec<u64>) -> bool { for all = true; at in spots { all && Db.Rename.local(at) } }
+
+fn Db.Rename.mark(role: u64, declared: bool, at: u64, +acc: Vec<u64>) -> Vec<u64> {
+    if role == 1 { acc.push(at) } else if role == 2 && !declared { acc.push(18446744073709551614) } else { acc }
+}
+
+fn Db.Rename.named(+ts: TokStream, i: u64, +old: String) -> bool { ts.kinds.get_u64(i) == 1 && ts.texts.get_str(i) == old }
+
+fn Db.Rename.next(+t: Vec<String>, i: u64) -> String { if i < t.len() { t.get_str(i) } else { "" } }
+
+fn Db.Rename.opens(+text: String) -> bool { text == "{" }
+
+fn Db.Rename.origins(rem: u64, +body: String, raw: bool, i: u64, +acc: Vec<u64>) -> Vec<u64> {
+    // WHY: The compiler unescapes a formatted string before it reads the calls inside. This maps each byte back.
+    if rem == 0 || i >= body.len() { acc.push(i) } else {
+        let +w = Db.Rename.width(body.byte_at(i), if i.wrap_add(1) < body.len() { body.byte_at(i.wrap_add(1)) } else { 0 }, raw);
+        Db.Rename.origins(rem.sat_sub(1), body, raw, i.wrap_add(w), acc.push(i))
+    }
+}
+
+fn Db.Rename.parts(+code: String) -> Vec<String> { Core.Str.fstr_parts_loop(Db.Rename.fuel(code.len()), code, 0, Core.Str.empty_strs()) }
+
+fn Db.Rename.place(+ts: TokStream, i: u64, +at: Vec<u64>, role: u64, sig: u64, +acc: Vec<u64>) -> Vec<u64> {
+    Db.Rename.mark(role, i < sig, at.get_u64(ts.offsets.get_u64(i)), acc)
+}
+
+fn Db.Rename.plain(+old: String) -> bool { !old.contains(".") && old.byte_at(0) >= 97 }
+
+fn Db.Rename.prev(+t: Vec<String>, i: u64) -> String { if i == 0 { "" } else { t.get_str(i.sat_sub(1)) } }
+
+fn Db.Rename.reach(+ts: TokStream, +old: String, sig: u64) -> u64 {
+    for end = ts.kinds.len(); i in 0..sig { Db.Rename.first(end, ts.kinds.len(), sig, Db.Rename.hides(ts, i, old, sig)) }
+}
+
+fn Db.Rename.role(+ts: TokStream, i: u64, +old: String, sig: u64) -> u64 {
+    let +t = ts.texts;
+    let +prev = Db.Rename.prev(t, i);
+    let +next = Db.Rename.next(t, Db.Binding.following(i));
+    let +around = Db.Binding.outer(i, t, i, 0);
+    let +closed = Db.Binding.found(Db.Binding.binds(t.len(), t, Db.Binding.following(i), 0, true, Db.Binding.piped(around)));
+    Db.Rename.decide(Db.Rename.plain(old), prev, next, Db.Binding.declared(i, sig), Db.Binding.typed(prev, next, around) || closed)
+}
+
+fn Db.Rename.scan(fuel: u64, +view: String, +at: Vec<u64>, +old: String, top: bool, +acc: Vec<u64>) -> Vec<u64> {
+    if fuel == 0 { Db.Rename.unclear(acc) } else {
+        let +ts = Syntax.Lex.lex_source_unexpanded(view);
+        if ts.err != "" { Db.Rename.unclear(acc) } else {
+            let +sig = if top { Db.Rename.signature(ts) } else { 0 };
+            Db.Rename.tokens(fuel.sat_sub(1), ts, view, at, old, sig, Db.Rename.reach(ts, old, sig), acc)
+        }
+    }
+}
+
+fn Db.Rename.signature(+ts: TokStream) -> u64 {
+    for end = ts.texts.len(); i in 0..ts.texts.len() { Db.Rename.first(end, ts.texts.len(), i, Db.Rename.opens(ts.texts.get_str(i))) }
+}
+
+fn Db.Rename.spelled(+src: String, at: u64, +old: String) -> bool { at < src.len() && src.slice(at, at.wrap_add(old.len())) == old }
+
+fn Db.Rename.starts(rem: u64, +parts: Vec<String>, base: u64, i: u64, +acc: Vec<u64>) -> Vec<u64> {
+    if rem == 0 || i >= parts.len() { acc } else {
+        Db.Rename.starts(rem.sat_sub(1), parts, Db.Rename.after(base, parts.get_str(i).len(), i), i.wrap_add(1), acc.push(base))
+    }
+}
+
+fn Db.Rename.token(fuel: u64, +ts: TokStream, i: u64, +view: String, +at: Vec<u64>, +old: String, sig: u64, +acc: Vec<u64>) -> Vec<u64> {
+    if fuel == 0 { Db.Rename.unclear(acc) }
+    else if ts.kinds.get_u64(i) == 35 {
+        let +txt = ts.texts.get_str(i);
+        Db.Rename.holes(fuel.sat_sub(1), Db.Rename.content(txt), Db.Rename.inside(view, ts.offsets.get_u64(i), txt, at), old, acc)
+    } else if Db.Rename.named(ts, i, old) { Db.Rename.place(ts, i, at, Db.Rename.role(ts, i, old, sig), sig, acc) } else { acc }
+}
+
+fn Db.Rename.tokens(fuel: u64, +ts: TokStream, +view: String, +at: Vec<u64>, +old: String, sig: u64, end: u64, +acc: Vec<u64>) -> Vec<u64> {
+    // WHY: The count of unread tokens is kept too, so running out of steps differs from text that does not lex.
+    if fuel == 0 { Db.Rename.unclear(acc.push(end)) } else {
+        for spots = acc; i in 0..end { Db.Rename.token(fuel.sat_sub(1), ts, i, view, at, old, sig, spots) }
+    }
+}
+
+fn Db.Rename.trace(+at: Vec<u64>, base: u64, +from: Vec<u64>) -> Vec<u64> {
+    for out = Core.Util.empty_u64s(); i in 0..from.len() { out.push(Db.Rename.traced(at, base, from.get_u64(i))) }
+}
+
+fn Db.Rename.traced(+at: Vec<u64>, base: u64, from: u64) -> u64 { at.get_u64(base.wrap_add(from)) }
+
+fn Db.Rename.unclear(+acc: Vec<u64>) -> Vec<u64> {
+    // WHY: This position never spells the old name, so the final check rejects the whole rewrite.
+    acc.push(18446744073709551615)
+}
+
+fn Db.Rename.upto(rem: u64, i: u64, +acc: Vec<u64>) -> Vec<u64> {
+    if rem == 0 { acc } else { Db.Rename.upto(rem.sat_sub(1), i.wrap_add(1), acc.push(i)) }
+}
+
+fn Db.Rename.uses(rem: u64, +src: String, +spots: Vec<u64>, i: u64, +old: String, +out: Vec<u64>) -> Vec<u64> {
+    if rem == 0 || i >= spots.len() { out } else {
+        let at = spots.get_u64(i);
+        let +more = if Db.Rename.spelled(src, at, old) { out.push(at) } else { out };
+        Db.Rename.uses(rem.sat_sub(1), src, spots, i.wrap_add(1), old, more)
+    }
+}
+
+fn Db.Rename.width(b: u64, next: u64, raw: bool) -> u64 {
+    let +known = next == 48 || next == 110 || next == 116 || next == 114 || next == 92 || next == 34 || next == 39;
+    if !raw && b == 92 && known { 2 } else { 1 }
+}
+

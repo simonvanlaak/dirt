@@ -1,0 +1,51 @@
+fn Check.Signed.clash(+a: String, +b: String) -> bool {
+    (a == "i64" && b != "i64" || a != "i64" && b == "i64") && a != "IntLit" && b != "IntLit" && a != "$Never" && b != "$Never"
+}
+
+fn Check.Signed.literal(+digits: String) -> String {
+    // WHY: From 2^63 up the bits read as a negative i64, while proofs keep the number. So it is u64 only.
+    if Core.Str.str_to_u64(digits) >= 9223372036854775808 { "u64" } else { "IntLit" }
+}
+
+fn Check.Signed.range(+low: String, +high: String) -> String {
+    if !Syntax.Types.is_int_type(low) || !Syntax.Types.is_int_type(high) || Check.Signed.clash(low, high) { "" }
+    else if low == "i64" || high == "i64" { "i64" } else { "u64" }
+}
+
+fn Check.Signed.range_err(+ts: TokStream, pos: u64, +low: String, +high: String) -> String {
+    if Check.Signed.range(low, high) != "" { "" }
+    else { Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"range bounds '${low}' and '${high}' must be integers of one sign", "convert one with .to_i64() or .to_u64()") }
+}
+
+fn Check.Signed.receiver(+held: String, +operand: String, shift: bool) -> String {
+    // WHY: A bare literal takes the sign of its operand, as it does with an operator. A shift count has no say.
+    if held == "IntLit" && operand == "i64" && !shift { "i64" } else { Check.Types.resolve_concrete_ty(held) }
+}
+
+law Check.Signed.clash_spec(+ty: String) -> {
+    Check.Signed.clash("i64", "u64") && Check.Signed.clash("u8", "i64") && !Check.Signed.clash("i64", "IntLit") && !Check.Signed.clash(ty, ty)
+        && Check.Signed.clash("i64", ty) == Check.Signed.clash(ty, "i64") && !Check.Signed.clash("u32", "u64")
+}
+
+law Check.Signed.literal_spec(+digits: String) -> {
+    if Core.Str.str_to_u64(digits) >= 9223372036854775808 { Check.Signed.literal(digits) == "u64" } else { Check.Signed.literal(digits) == "IntLit" }
+} proof { opaque Core.Str.str_to_u64; {==} }
+
+law Check.Signed.range_err_spec(+high: String) -> {
+    let ts = Check.TypeNames.sample(Vec::new(), Vec::new());
+    Check.Signed.range_err(ts, 0, "i64", "IntLit") == "" && Check.Signed.range_err(ts, 0, "i64", "u64").starts_with("TypeMismatch")
+        && Check.Signed.range_err(ts, 0, "String", high).starts_with("TypeMismatch")
+}
+
+law Check.Signed.range_spec(+ty: String) -> {
+    Check.Signed.range("i64", "IntLit") == "i64" && Check.Signed.range("IntLit", "i64") == "i64" && Check.Signed.range("i64", "i64") == "i64"
+        && Check.Signed.range("i64", "u64") == "" && Check.Signed.range("u32", "i64") == "" && Check.Signed.range("String", ty) == ""
+        && Check.Signed.range("IntLit", "u8") == "u64" && Check.Signed.range("Nat", "u64") == "u64"
+}
+
+law Check.Signed.receiver_spec(+held: String, +operand: String, shift: bool) -> {
+    Check.Signed.receiver("IntLit", "i64", false) == "i64" && Check.Signed.receiver("IntLit", operand, true) == "u64"
+        && Check.Signed.receiver("i64", operand, shift) == "i64" && (held == "IntLit" || Check.Signed.receiver(held, operand, shift) == held)
+        && (operand == "i64" || Check.Signed.receiver("IntLit", operand, shift) == "u64")
+}
+

@@ -130,6 +130,48 @@ host_test Rt.TestSpace.selftest_clock_and_file_scratch() {
     } } }
 }
 
+host_test Rt.TestSpace.selftest_edit_during_a_test_run() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +script = r#"set -u
+d=$(mktemp -d "${DIRT_FS_ROOT:-/tmp}/pass-inputs-XXXXXX")
+trap 'rm -rf -- "$d"' EXIT
+q=$d/q.dirt.db
+unset DIRT_DB DIRT_BRANCH DIRT_HOST_TESTS DIRT_TEST_LOCKED
+dirt=$1
+"$dirt" init "$q" >/dev/null 2>&1
+put() { printf '%s\n' "$1" >"$d/src.dirt"; "$dirt" tee "$q" dev "$d/src.dirt" >/dev/null 2>&1; }
+put 'fn App.want() -> u64 { 7 }'
+put 'fn App.fixed() -> u64 { 7 }'
+# The first test waits until the edit is stored.
+put "fn App.wait() -> u64 needs { Process } { match Process.exec(Vec::new().push(\"/bin/sh\").push(\"-c\").push(\"touch $d/started; n=0; until [ -e $d/go ] || [ \$n -gt 600 ]; do sleep 0.1; n=\$((n+1)); done\"), Vec::new(), false, \"\", 0, \"/dev/null\", \"/dev/null\") { Result::Ok(_c) => 7, Result::Err(_e) => 1 } }"
+put 'host_test App.edited() { if provide { RealProcess } { App.wait() } == App.want() { 0 } else { 1 } }'
+put 'host_test App.steady() { if provide { RealFs } { Fs.exists("/") } && App.fixed() == 7 { 0 } else { 1 } }'
+"$dirt" test "$q" dev >"$d/one" 2>&1 & p=$!
+n=0; until [ -e "$d/started" ] || ! kill -0 $p 2>/dev/null || [ $((n += 1)) -gt 600 ]; do sleep 0.1; done
+put 'fn App.want() -> u64 { 8 }'
+touch "$d/go"
+wait $p; echo "during rc=$? $(grep -c 'host_tests: 2/2 passed' "$d/one")"
+"$dirt" test "$q" dev >"$d/two" 2>&1; echo "after rc=$? $(grep -o 'selected=[0-9]* reused=[0-9]*' "$d/two") $(grep -c 'host_test_fail: App.edited' "$d/two")"
+put 'fn App.want() -> u64 { 7 }'
+"$dirt" test "$q" dev >"$d/three" 2>&1; echo "back rc=$? $(grep -o 'selected=[0-9]* reused=[0-9]*' "$d/three")"
+"$dirt" test "$q" dev >"$d/four" 2>&1; echo "again rc=$? $(grep -o 'selected=[0-9]* reused=[0-9]*' "$d/four")"
+# A removed definition leaves nothing to compare. It must not count either when it comes back changed.
+rm -f "$d/started" "$d/go"; put 'fn App.fixed() -> u64 { 6 }'; put 'fn App.want() -> u64 { 8 }'; put 'fn App.want() -> u64 { 7 }'
+put 'host_test App.edited() { if provide { RealProcess } { App.wait() } == App.want() { 0 } else { 2 } }'; put 'fn App.fixed() -> u64 { 7 }'
+"$dirt" test "$q" dev >"$d/five" 2>&1 & p=$!
+n=0; until [ -e "$d/started" ] || ! kill -0 $p 2>/dev/null || [ $((n += 1)) -gt 600 ]; do sleep 0.1; done
+"$dirt" rm "$q" dev App.want --msg remove >/dev/null 2>&1; gone=$(sqlite3 "$q" "select count(*) from defs where branch='dev' and name='App.want'")
+touch "$d/go"
+wait $p; echo "removing rc=$? left=$gone"
+put 'fn App.want() -> u64 { 8 }'
+"$dirt" test "$q" dev >"$d/six" 2>&1; echo "returned rc=$? $(grep -c 'host_test_fail: App.edited' "$d/six")"
+echo "left $(sqlite3 "$q" 'select count(*) from test_inputs')""#;
+        let +branch_bin = Env.get("DIRT_BRANCH_BIN");
+        let +out = Core.Proc.run_out("sh", "-c", script, "pass-inputs", if branch_bin != "" { branch_bin } else { "./bin/dirt" }, "");
+        assert(out.trim() == "0\nduring rc=0 1\nafter rc=1 selected=1 reused=1 1\nback rc=0 selected=1 reused=1\nagain rc=0 selected=0 reused=2\nremoving rc=0 left=0\nreturned rc=1 1\nleft 0", f"a pass counts only for the definitions its run started with: ${out}")
+    }
+}
+
 host_test Rt.TestSpace.selftest_error_traces_survive_reset() {
     provide { RealFs, RealArena } {
         let +kept = match Fs.read_file("/nonexistent/before") {
@@ -278,6 +320,91 @@ host_test Rt.TestSpace.selftest_portable_string_reuse() {
         let _r2 = Core.Fs.rm_quiet(wasm);
         assert(a == 0, "ARM64 integer strings use linked allocator and release helpers")
             .wrap_add(assert(out.starts_with("0\nreused"), f"WebAssembly string formatting reuses both allocations without growing memory: ${out}"))
+    }
+}
+
+host_test Rt.TestSpace.selftest_run_slots() {
+    provide { RealProcess } {
+        let +probe = r#"set -eu
+root=$(mktemp -d /tmp/apparent-dev-dirt-slots-XXXXXX)
+trap 'rm -rf -- "$root"' EXIT
+# Only the fixed host folders and the suite folders move into the fixture.
+g=$(printf '%s' "$1" | sed "s#/tmp/dirt-merge-#@-#g; s#/tmp/#$root/#g; s#@-#$root/s-#g")
+r=$root
+m=$root/s-v1
+s=$root/s-small-v1
+export g m s r
+mkdir "$m.0" "$m.1" "$s.0" "$s.1"
+for n in 1 2 3; do
+    mkdir -m 700 "$root/d$n"
+    mkdir "$root/d$n/repo"
+    printf 'dirt-test-dir %s token' "$(stat -c '%u %d:%i' "$root/d$n")" >"$root/d$n/.dirt-test-dir"
+    touch "$root/d$n/x.db" "$root/x.db"
+done
+exec 4<"$s.0" 5<"$s.1" 6<"$m.0" 9<"$m.1"
+for n in 4 5 6 9; do flock -n $n; done
+# A suite records itself and stays the parent of its merges.
+suite='exec 4<&- 5<&- 6<&- 9<&- 3<"$0"; flock -n 3 || exit 9; echo "$$ 3" >"$0/.merge-suite"; "$@"; exit $?'
+in_suite() { d=$1; shift; sh -c "$suite" "$root/$d" "$@"; }
+# A blocked gate says that it waits, so a slow start never counts as blocked.
+blocked() {
+    name=$1; shift
+    setsid "$@" >"$root/out.$name" 2>&1 &
+    p=$!; n=0
+    until grep -q merge_waiting "$root/out.$name" || ! kill -0 $p 2>/dev/null || [ $((n += 1)) -gt 100 ]; do sleep 0.1; done
+    if grep -q merge_waiting "$root/out.$name" && ! grep -q RAN "$root/out.$name"; then echo "$name waits"; else echo "$name: $(cat "$root/out.$name")"; fi
+    kill -- -$p 2>/dev/null || :
+    wait $p 2>/dev/null || :
+    until flock -n "$root/d1" flock -n "$root/d2" flock -n "$root/d3" true || [ $((n += 1)) -gt 200 ]; do sleep 0.1; done
+}
+gate='exec timeout --foreground 12 sh -c "$g" "$1" echo RAN'
+here='test /proc/self/fd/7 -ef "$r/d1/.merge-slots-v1.0" && test ! /proc/self/fd/8 -ef "$m.0" && echo small'
+export here
+# The real launcher of test runs, with a script in place of the test program.
+cat >"$root/program" <<'END'
+#!/bin/sh
+run=${DIRT_HOST_TESTS%/.bin/passes|one}
+export run
+touch "$run/x.db"
+DIRT_SLOT_JOB=1 DIRT_SLOT_DB=$run/x.db timeout 20 sh -c "$g" "$s" sh -c 'test /proc/self/fd/7 -ef "$run/.merge-slots-v1.0"' || exit 1
+echo one >"$run/.bin/passes"
+echo "host_tests: 1/1 passed"
+END
+chmod 700 "$root/program"
+python3 -ISc "$(printf '%s' "$2" | sed "s#^base = '/tmp'#base = '$root'#")" "$root/program" 'DIRT_HOST_TESTS=|one' 4<&- 5<&- 6<&- 9<&- 2>&1 || echo "launcher: $?"
+in_suite d1 env DIRT_SLOT_JOB=1 DIRT_SLOT_DB=$root/d1/x.db timeout 20 sh -c "$g" "$s" sh -c "$here"
+in_suite d1 env DIRT_SLOT_DB=$root/d1/repo timeout 20 sh -c "$g" "$m" echo fixture gate
+# The nested merge keeps the very slot of its parent while a stranger holds the other one.
+(exec 3<"$root/d1/.merge-slots-v1.1"; flock -n 3
+in_suite d1 env DIRT_SLOT_JOB=1 DIRT_SLOT_DB=$root/d1/x.db timeout 20 sh -c "$g" "$s" sh -c 'DIRT_SLOT_JOB=2 DIRT_SLOT_DB=$r/d1/x.db sh -c "$g" "$s" sh -c "$here"')
+export DIRT_SLOT_JOB=1 DIRT_SLOT_DB=$root/d1/x.db
+blocked large sh -c "$suite" "$root/d1" sh -c "$gate" x "$m"
+blocked retry sh -c "$suite" "$root/d1" env DIRT_SLOT_RETRY=1 sh -c "$gate" x "$s"
+blocked foreign-database sh -c "$suite" "$root/d1" env DIRT_SLOT_DB=$root/x.db sh -c "$gate" x "$s"
+blocked other-suite sh -c "$suite" "$root/d1" env DIRT_SLOT_DB=$root/d2/x.db sh -c "$gate" x "$s"
+ln -s "$root/x.db" "$root/d1/link.db"
+blocked linked-database sh -c "$suite" "$root/d1" env DIRT_SLOT_DB=$root/d1/link.db sh -c "$gate" x "$s"
+blocked foreign-repository sh -c "$suite" "$root/d1" env -u DIRT_SLOT_JOB DIRT_SLOT_DB=$root sh -c "$gate" x "$m"
+# A shared lock, or a marker that belongs to another folder, proves nothing.
+forged='exec 4<&- 5<&- 6<&- 9<&- 3<"$0"; flock -s 3; echo "$$ 3" >"$0/.merge-suite"; "$@"; exit $?'
+blocked shared-lock env DIRT_SLOT_DB=$root/d2/x.db sh -c "$forged" "$root/d2" sh -c "$gate" x "$s"
+rm "$root/d3/.dirt-test-dir"; : >"$root/empty"; ln -s "$root/empty" "$root/d3/.dirt-test-dir"
+blocked linked-marker env DIRT_SLOT_DB=$root/d3/x.db sh -c "$suite" "$root/d3" sh -c "$gate" x "$s"
+# A child that outlives its suite has the lock, but no suite.
+late='(while kill -0 $PPID 2>/dev/null && [ "$(cat "$r/d1/.merge-suite" | cut -d" " -f1)" = "$PPID" ] && [ ! -e "$r/ended" ]; do sleep 0.1; done; exec timeout --foreground 4 sh -c "$g" "$s" echo RAN) >"$r/late" 2>&1 &'
+in_suite d1 sh -c "$late"; touch "$root/ended"
+n=0; until grep -q . "$root/late" || [ $((n += 1)) -gt 100 ]; do sleep 0.1; done
+if grep -q merge_waiting "$root/late"; then echo "late child waits"; else echo "late child was admitted"; fi
+n=0; until flock -n "$root/d1" true || [ $((n += 1)) -gt 150 ]; do sleep 0.1; done
+# With both slots of the suite taken, a host slot inherited on 8 does not admit a third small merge.
+flock -u 6
+(exec 3<"$root/d1/.merge-slots-v1.0" 7<"$root/d1/.merge-slots-v1.1"; flock -n 3; flock -n 7; exec 7<&-
+flock -n "$root/d1/.merge-slots-v1.1" true || :
+keep=$root/keep; (exec 3<"$root/d1/.merge-slots-v1.1"; flock 3; touch "$keep"; exec sleep 14) & h=$!; until [ -e "$keep" ]; do sleep 0.05; done
+blocked third sh -c 'exec 8<"$m.0"; flock -n 8 || exit 8; exec sh -c "$@"' x "$suite" "$root/d1" sh -c "$gate" x "$s"; kill $h)"#;
+        let +out = Core.Proc.run_out("sh", "-c", probe, "probe", Db.QueueRun.HOST_GATE, Db.TestDir.RUN);
+        let +waits = "large waits\nretry waits\nforeign-database waits\nother-suite waits\nlinked-database waits\nforeign-repository waits\nshared-lock waits\nlinked-marker waits\nlate child waits\nthird waits\n";
+        assert(out == f"0\nhost_tests: 1/1 passed\nsmall\nfixture gate\nsmall\n${waits}", f"a live suite has two slots for its own fixtures: ${out}")
     }
 }
 
@@ -458,15 +585,15 @@ host_test Rt.TestSpace.selftest_small_rules() {
             let _t = Db.Queue.ensure_tables(db);
             let _one = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "one").set("kind", "fn").set("hash", "h").set_int("ord", "1").set("src", "x"));
             let _job = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "b").set("status", "verifying"));
-            let +fresh = Db.QueueBudget.small(db, "1", "b", "0");
+            let +fresh = Db.QueueBudget.small(db, "1", "b");
             let +light = Db.QueueBudget.plan(db, "1", "0", true);
             let +full = Db.QueueBudget.plan(db, "1", "0", false);
             let _asks = Core.Sql.run(db, Core.Sql.insert_or_replace("merge_resources").set_int("job", "1").set_int("want", "3000"));
-            let +wants = Db.QueueBudget.small(db, "1", "b", "0");
+            let +wants = Db.QueueBudget.small(db, "1", "b");
             let _ran = Core.Sql.run(db, Core.Sql.insert_or_replace("merge_resources").set_int("job", "1").set_int("tree_mb", "9").set_int("data_mb", "1700"));
-            let +grew = Db.QueueBudget.small(db, "1", "b", "0");
+            let +grew = Db.QueueBudget.small(db, "1", "b");
             let _calm = Core.Sql.run(db, Core.Sql.delete_from("merge_resources").where_int_eq("job", "1"));
-            let +again = Db.QueueBudget.small(db, "1", "b", "0");
+            let +again = Db.QueueBudget.small(db, "1", "b");
             let _wait = Db.Queue.run_worker(db, "wait 1 held by job=7 db=/x");
             let +stage = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status || ' ' || output").where_int_eq("id", "1"));
             let +row = Core.Sql.insert_into("defs").set("kind", "fn").set("hash", "h").set_int("ord", "1").set("src", "x");
@@ -475,13 +602,13 @@ host_test Rt.TestSpace.selftest_small_rules() {
             };
             let _copy = Core.Sql.run_tx(db, copied.push(row.set("branch", "b").set("name", "P.extra")));
             let +rows = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)"));
-            let +branched = Db.QueueBudget.small(db, "1", "b", "0");
+            let +branched = Db.QueueBudget.small(db, "1", "b");
             let +added = for tx = Core.Sql.tx(); n in 0..400 { tx.push(row.set("branch", "b").set("name", f"P.g${n}")) };
             let _more = Core.Sql.run_tx(db, added);
-            let +large = Db.QueueBudget.small(db, "1", "b", "0");
+            let +large = Db.QueueBudget.small(db, "1", "b");
             let _self = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "Emit.Build.compile_dirt_source").set("kind", "fn").set("hash", "h").set_int("ord", "1").set("src", "x"));
-            let +own = Db.QueueBudget.small(db, "1", "b", "0");
-            let +gone = Db.QueueBudget.small(dir.concat("/missing.db"), "1", "b", "0");
+            let +own = Db.QueueBudget.small(db, "1", "b");
+            let +gone = Db.QueueBudget.small(dir.concat("/missing.db"), "1", "b");
             let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
             assert(fresh && again && light.mb <= 2048 && light.tests <= 2 && full.mb == 4096, "a small project starts within 2 GB")
                 .wrap_add(assert(wants == false && grew == false, "a large request or an observed large peak uses the compiler slots"))
@@ -489,6 +616,60 @@ host_test Rt.TestSpace.selftest_small_rules() {
                 .wrap_add(assert(own == false && gone == false, "the compiler and unreadable databases are never small"))
                 .wrap_add(assert(stage == "verifying waiting held by job=7 db=/x", f"a waiting job keeps its claim: ${stage}"))
         }
+    }
+}
+
+host_test Rt.TestSpace.selftest_tests_before_joining() {
+    provide { RealFs, RealProcess, RealEnv, RealIo, RealSqlite, RealArena } {
+        let +script = r#"set -u
+export DIRT_MAX_MEM_MB=2048
+d=$(mktemp -d "${DIRT_FS_ROOT:-/tmp}/tests-first-XXXXXX")
+trap 'rm -rf -- "$d"' EXIT
+q=$d/q.dirt.db
+"$1" init "$q" >/dev/null 2>&1
+tee() { printf '%s\n' "$2" >"$d/src.dirt"; "$1" tee "$q" "$3" "$d/src.dirt" >/dev/null 2>&1; }
+tee "$1" 'host_test App.reads() { if provide { RealFs } { Fs.exists("/nowhere") } { 0 } else { 1 } }' bad
+tee "$1" 'fn App.none() -> u64 { 1 }' none
+tee "$1" 'host_test App.reads() { if provide { RealFs } { Fs.exists("/") } { 0 } else { 1 } }' good
+rows() { sqlite3 "$q" "select count(*) from merge_queue where branch='$1'"; }
+# Nobody serves the queue while this lock is held, so every job stays where it is.
+exec 4>"$q.queue.lock"; flock 4
+"$1" merge "$q" bad --enqueue 4>&- >"$d/idle" 2>&1; echo "idle rc=$? jobs=$(rows bad) first=$(grep -c merge_tests_first "$d/idle")"
+sqlite3 "$q" "update merge_queue set branch='other'"
+"$1" merge "$q" bad --enqueue 4>&- >"$d/bad" 2>&1; echo "bad rc=$? jobs=$(rows bad) named=$(grep -c 'did not join.*App.reads' "$d/bad") rerun=$(grep -c '^rerun: dirt -b bad test --only App.reads$' "$d/bad") behind=$(grep -c 'behind main' "$d/bad")"
+sqlite3 "$q" "insert into defs(branch,name,kind,src,hash,ord) values('main','App.moved','fn','fn App.moved() -> u64 { 1 }','x',1)"
+"$1" merge "$q" bad --enqueue 4>&- >"$d/old" 2>&1; echo "old rc=$? behind=$(grep -c 'bad is behind main (1 definitions' "$d/old")"
+sqlite3 "$q" "delete from defs where branch='main' and name='App.moved'"
+"$1" merge "$q" good --enqueue 4>&- >"$d/good" 2>&1; echo "good rc=$? jobs=$(rows good) passed=$(grep -c 'host_tests: 1/1 passed' "$d/good")"
+"$1" merge "$q" none --enqueue 4>&- >"$d/none" 2>&1; echo "none rc=$? jobs=$(rows none) first=$(grep -c merge_tests_first "$d/none")"
+"$1" merge "$q" bad --theirs --enqueue 4>&- >"$d/theirs" 2>&1; echo "theirs rc=$? jobs=$(rows bad) skipped=$(grep -c 'merge_tests_first: skipped' "$d/theirs")"
+# A failure that talks about memory is still a failure. A test that is killed or never ends says nothing.
+tee "$1" 'host_test App.reads() { let _p = provide { RealIo } { Io.println("error: ResourceExit OutOfMemory") }; if provide { RealFs } { Fs.exists("/nowhere") } { 0 } else { 1 } }' loud
+tee "$1" 'host_test App.reads() { match provide { RealProcess } { Process.run_bin_out("sh", "-c", "kill -9 $PPID", "", "", "") } { Result::Ok(_s) => 0, Result::Err(_e) => 0 } }' killed
+tee "$1" 'host_test App.reads() { match provide { RealProcess } { Process.run_bin_out("sleep", "77", "", "", "", "") } { Result::Ok(_s) => 0, Result::Err(_e) => 0 } }' slow
+say() { name=$1; shift; echo "$name $(sh -c "slots=$1 limit=$2 mb=2048 jobs=1
+$slot" "$exe" "$q" "$3" 4>&- | head -1)"; }
+exe=$1; slot=$2
+say loud 1 60 loud; say killed 1 60 killed; say slow 1 4 slow
+flock "$q.test.0.lock" sh -c "slots=1
+$slot" "$exe" "$q" bad
+flock "$q.merge-tests.lock" sh -c "slots=1
+$slot" "$exe" "$q" bad
+exe=/bin/true; say empty 1 60 bad
+sqlite3 "$q" "delete from merge_queue""#;
+        let +branch_bin = Env.get("DIRT_BRANCH_BIN");
+        let +out = Core.Proc.run_out("sh", "-c", script, "tests-first", if branch_bin != "" { branch_bin } else { "./bin/dirt" }, Db.MergeTests.SLOT);
+        
+        let +db = "/tmp/dt_tests_first.db";
+        let _i = Db.Store.db_init(db);
+        let _b = Db.Vcs.db_branch_create(db, "bad");
+        let _h = Db.Store.db_tee_src_core(db, "bad", "App.reads", "host_test App.reads() { if provide { RealFs } { Fs.exists(\"/nowhere\") } { 0 } else { 1 } }", "bad");
+        let _q = Db.Queue.ensure_tables(db);
+        let _r = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "other").set("status", "verifying"));
+        let +joins = Db.MergeTests.first("/bin/false", db, "bad", 1, 60);
+        let _rm = Core.Fs.rm_quiet(db);
+        assert_eq(out.trim(), "0\nidle rc=0 jobs=1 first=0\nbad rc=1 jobs=0 named=1 rerun=1 behind=0\nold rc=1 behind=1\ngood rc=0 jobs=1 passed=1\nnone rc=0 jobs=1 first=0\ntheirs rc=0 jobs=1 skipped=1\nloud failed App.reads\nkilled none exit 1 without a verdict\nslow none the tests took longer than 4 s\nwait\nnone another branch runs its tests now\nempty none exit 0 without a verdict", "a busy queue takes only tested branches")
+            .wrap_add(assert_eq(joins, 0, "a broken run does not keep a branch out"))
     }
 }
 

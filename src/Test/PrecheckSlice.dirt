@@ -1,0 +1,147 @@
+fn Test.PrecheckSlice.batch(+db: String, +ops: String) -> String needs { Sqlite } {
+    let _cp = Db.Refactor.batch_copy_tmp(db, "w_tmp", "w");
+    Db.Store.batch_run_tmp(db, "w", "w_tmp", ops.split("@@").push("").push(""), "t", false, true).1
+}
+
+fn Test.PrecheckSlice.edited(+db: String, +name: String) -> String needs { Sqlite } {
+    let (errs, note) = Db.Precheck.run(db, "w", f",${name},", Db.Precheck.resigned(db, "w", "", name));
+    f"${errs}\n${note}"
+}
+
+fn Test.PrecheckSlice.store(+db: String, +name: String, +src: String) -> String needs { Sqlite } { Db.Store.db_tee_src_core(db, "w", name, src, "t") }
+
+host_test Test.PrecheckSlice.selftest_callers_and_whole_slice() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-slice-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-slice-") == false { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _br = Db.Vcs.db_branch_create(db, "w");
+            let _t1 = Test.PrecheckSlice.store(db, "callee", "fn callee(x: u64) -> u64 { x }");
+            let _users = for n = 0; i in 10..24 {
+                let _u = Test.PrecheckSlice.store(db, f"user${i.to_string()}", f"fn user${i.to_string()}(x: u64) -> u64 { callee(x) }");
+                n
+            };
+            let _law = Test.PrecheckSlice.store(db, "callee_law", "law callee_law(x: u64) -> { callee(x) == x }");
+            let _t3 = Test.PrecheckSlice.store(db, "callee", "fn callee(x: u64) -> u64 { lost(x) }");
+            let +body = Test.PrecheckSlice.edited(db, "callee");
+            let _t4 = Test.PrecheckSlice.store(db, "callee", "fn callee(x: u64, y: u64) -> u64 { x +| y }");
+            let +sign = Test.PrecheckSlice.edited(db, "callee");
+            let _t5 = Test.PrecheckSlice.store(db, "callee", "fn callee(x: u64, y: u64) -> u64 { x }");
+            let +later = Test.PrecheckSlice.edited(db, "callee");
+            let _t6 = Test.PrecheckSlice.store(db, "user10", "fn user10(x: u64) -> u64 { callee(x, 1) }");
+            let _t7 = Test.PrecheckSlice.store(db, "callee", "fn callee(x: u64) -> u64 { x }");
+            let +back = Test.PrecheckSlice.edited(db, "callee");
+            let +batch = Test.PrecheckSlice.batch(db, "tee\nfn callee(x: u64, y: u64) -> u64 { x }\n");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(body.contains("UnknownFn at callee:1:") && body.contains("user") == false && body.ends_with("\nchecked the edit only; run 'dirt check' for the rest"), f"a changed body leaves callers alone: ${body}")
+                .wrap_add(assert(sign.contains("ArityMismatch at user10:1:") && sign.contains("user21:") && sign.contains("user22") == false && sign.contains("user23") == false, f"the cap leaves two callers unchecked: ${sign}"))
+                .wrap_add(assert(sign.ends_with(" plus 12 of 14 direct callers without 1 laws or tests that use it; run 'dirt check' for the rest"), f"the last line counts them: ${sign}"))
+                .wrap_add(assert(later == "\n", f"a later body edit has nothing to say: ${later}"))
+                .wrap_add(assert(back.contains("ArityMismatch at user10:1:") && back.contains(" at user11:") == false, f"going back to the old signature checks its callers: ${back}"))
+                .wrap_add(assert(batch.contains("check_warn: ArityMismatch at user11:1:") && batch.contains("check_note: checked "), f"a batch compares with the branch: ${batch}"))
+        }
+    }
+}
+
+host_test Test.PrecheckSlice.selftest_handlers_layers_and_positions() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-slice-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-slice-") == false { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _br = Db.Vcs.db_branch_create(db, "w");
+            let _t1 = Db.Store.db_tee_src_core(db, "w", "Proof.handle", "@register(Route, \"x\")\nfn Proof.handle() -> u64 { handled() }", "t");
+            let _t2 = Db.Store.db_tee_src_core(db, "w", "handled", "fn handled() -> u64 { 33 }", "t");
+            let _t3 = Db.Store.db_tee_src_core(db, "w", "call_ok", "fn call_ok() -> u64 { dispatch Route(\"x\") else 1 }", "t");
+            let _t4 = Db.Store.db_tee_src_core(db, "w", "call_bad", "fn call_bad() -> u64 { dispatch Route(\"x\", 5) else 1 }", "t");
+            let _t5 = Db.Store.db_tee_src_core(db, "w", "help", "fn help() -> u64 { 7 }", "t");
+            let _t6 = Db.Store.db_tee_src_core(db, "w", "Time", "effect Time {\n    fn now() -> u64;\n    law fixed(x: u64) -> {\n        x +| 0 == x\n    }\n}", "t");
+            let _t7 = Db.Store.db_tee_src_core(db, "w", "Frozen", "layer Frozen : Time {\n    fn now() -> u64 { help() }\n}", "t");
+            let _t8 = Db.Store.db_tee_src_core(db, "w", "late", "@public\nfn late(\n    x: u64,\n) -> u64 needs { Time } {\n    let t = Time.now();\n    nope(x)\n}", "t");
+            let _t9 = Db.Store.db_tee_src_core(db, "w", "first", "fn first(x: Nope) -> u64 { 1 }", "t");
+            let +ok = Db.Precheck.run(db, "w", ",call_ok,help,", "").0;
+            let +bad = Db.Precheck.run(db, "w", ",call_bad,", "").0;
+            let +two = Db.Precheck.run(db, "w", ",late,first,", "").0;
+            let +evals = Db.Runner.eval_slice_src(db, "w", "call_ok()");
+            let +direct = Db.Runner.eval_slice_src(db, "w", "dispatch Route(\"x\") else 1");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(ok == "", f"handlers and layers bring what they call: ${ok}")
+                .wrap_add(assert(bad.contains("ArityMismatch at call_bad:1:"), f"a wrong dispatch is reported: ${bad}"))
+                .wrap_add(assert(evals.contains("fn Proof.handle(") && evals.contains("fn handled(") && direct.contains("fn handled("), f"eval sees the handler: ${evals}"))
+                .wrap_add(assert(evals.contains("layer Frozen") && evals.contains("fn help("), f"an unused layer stays whole: ${evals}"))
+                .wrap_add(assert(two.contains(" at late:6:5 ") && two.contains(" at first:1:13 "), f"positions survive a moved effect law: ${two}"))
+        }
+    }
+}
+
+host_test Test.PrecheckSlice.selftest_nothing_in_the_edit_is_lost() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-slice-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-slice-") == false { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _br = Db.Vcs.db_branch_create(db, "w");
+            let _t1 = Test.PrecheckSlice.store(db, "f", "fn f() -> u64 { 1 }");
+            let _users = for n = 0; i in 10..23 {
+                let _u = Test.PrecheckSlice.store(db, f"g${i.to_string()}", if i < 22 { f"fn g${i.to_string()}() -> u64 { let _x = f(); 1 }" } else { "fn g22() -> u64 { f() }" });
+                n
+            };
+            let _t2 = Test.PrecheckSlice.store(db, "f", "fn f() -> bool { true }");
+            let +quiet = Test.PrecheckSlice.edited(db, "f");
+            let _t3 = Test.PrecheckSlice.store(db, "broken", "fn broken(x: Nope) -> u64 { 1 }");
+            let _t4 = Test.PrecheckSlice.store(db, "edited", "fn edited(x: u64) -> u64 { hidden(x) +| broken(x) }");
+            let _t5 = Test.PrecheckSlice.store(db, "Clk", "effect Clk { fn now() -> u64; }");
+            let _t6 = Test.PrecheckSlice.store(db, "Bad", "layer Bad : Clk { fn now() -> u64 { missing() } }");
+            let +deep = Test.PrecheckSlice.edited(db, "edited");
+            let _many = for n = 0; i in 10..30 {
+                let _u = Test.PrecheckSlice.store(db, f"b${i.to_string()}", f"fn b${i.to_string()}() -> u64 { gone${i.to_string()}() }");
+                n
+            };
+            let +calls = for s = "hidden(1)"; i in 10..30 { f"${s} +| b${i.to_string()}()" };
+            let _t7 = Test.PrecheckSlice.store(db, "zz_edit", f"fn zz_edit() -> u64 { ${calls} }");
+            let +flood = Test.PrecheckSlice.edited(db, "zz_edit");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(quiet == "\nchecked the edit only plus 12 of 13 direct callers; run 'dirt check' for the rest", f"a skipped caller is reported without a warning: ${quiet}")
+                .wrap_add(assert(deep.contains("UnknownFn at edited:1:") && deep.contains("UnknownType at broken:1:") && deep.contains("UnknownFn at Bad:1:"), f"a broken callee and layer hide nothing in the edit: ${deep}"))
+                .wrap_add(assert(deep.contains("\nchecked the edit and everything it calls;"), f"the last line names the scope: ${deep}"))
+                .wrap_add(assert(flood.starts_with("UnknownFn at zz_edit:1:") && flood.split("@@ERR@@").len() > 10, f"more errors than the compiler reports do not hide the edit: ${flood}"))
+        }
+    }
+}
+
+host_test Test.PrecheckSlice.selftest_registry_and_owner_follow_tokens() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-slice-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-slice-") == false { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _br = Db.Vcs.db_branch_create(db, "w");
+            let _t1 = Db.Store.db_tee_src_core(db, "w", "handle", "@register(Route, \"x\")\nfn handle() -> u64 { 33 }", "t");
+            let _t2 = Db.Store.db_tee_src_core(db, "w", "part", "@register(Parts, \"y\")\nfn part() -> u64 { 4 }", "t");
+            let _t3 = Db.Store.db_tee_src_core(db, "w", "wide", "fn wide() -> u64 { dispatch  Route(\"x\", 5) else 1 }", "t");
+            let _t4 = Db.Store.db_tee_src_core(db, "w", "apart", "fn apart() -> u64 { dispatch Route (\"x\", 5) else 1 }", "t");
+            let _t5 = Db.Store.db_tee_src_core(db, "w", "lines", "fn lines() -> u64 { (collect\n    Parts ()).len() }", "t");
+            let _t6 = Db.Store.db_tee_src_core(db, "w", "quoted", "fn quoted() -> String { \"dispatch Route(\" }", "t");
+            let _t7 = Db.Store.db_tee_src_core(db, "w", "noted", "fn noted() -> u64 {\n    // dispatch Route(\"x\") and collect Parts()\n    1\n}", "t");
+            let _t8 = Db.Store.db_tee_src_core(db, "w", "bait", "fn bait() -> String { \"fn odd(\" }", "t");
+            let _t9 = Db.Store.db_tee_src_core(db, "w", "odd", "@public\nfn odd (x:u64) -> u64 {\n missing(x)\n}", "t");
+            let _ta = Db.Store.db_tee_src_core(db, "w", "P", "struct P { a: u64 }", "t");
+            let _tb = Db.Store.db_tee_src_core(db, "w", "P__Show", "impl Show for P {\n    fn show(self) -> String { lost(self) }\n}", "t");
+            let +inner = Db.Precheck.run(db, "w", ",P__Show,", "").0;
+            let +wide = Db.Precheck.run(db, "w", ",wide,", "").0;
+            let +apart = Db.Precheck.run(db, "w", ",apart,", "").0;
+            let +odd = Db.Precheck.run(db, "w", ",odd,bait,", "").0;
+            let +lines = Db.PrecheckSlice.source(db, "w", ",lines,");
+            let +words = Db.PrecheckSlice.source(db, "w", ",quoted,noted,");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(wide.contains("ArityMismatch at wide:1:"), f"two spaces after dispatch: ${wide}")
+                .wrap_add(assert(apart.contains("ArityMismatch at apart:1:"), f"a space before the arguments: ${apart}"))
+                .wrap_add(assert(lines.contains("fn part(") && lines.contains("fn handle(") == false, f"collect across lines: ${lines}"))
+                .wrap_add(assert(words.contains("fn quoted(") && words.contains("fn handle(") == false && words.contains("fn part(") == false, f"strings and comments register nothing: ${words}"))
+                .wrap_add(assert(odd.contains("UnknownFn at odd:3:2 "), f"the owner is the declaration, not a string: ${odd}"))
+                .wrap_add(assert(inner.contains("UnknownFn at P__Show:2:"), f"an implementation is found by its declaration: ${inner}"))
+        }
+    }
+}
+

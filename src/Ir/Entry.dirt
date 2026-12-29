@@ -1,0 +1,264 @@
+fn Ir.Entry.add(+acc: Map<String, String>, +name: String, +text: String) -> Map<String, String> {
+    acc.insert(name, text).insert(Core.Fmt.c_ident(name), text)
+}
+
+fn Ir.Entry.callee(op: u64, +name: String, +cname: String, direct: u64) -> String {
+    if op == 30 { name } else if op == 35 && direct != 0 { cname } else { "" }
+}
+
+fn Ir.Entry.diag(+ts: TokStream, +im: IrMod) -> String {
+    // WHY: a new arena holds one sentinel node, so a single node means nothing was lowered.
+    if im.arena.op.len() == 1 { "" } else { Ir.Origin.scan(ts, im, Ir.Entry.entries(im.arena, im.decls)) }
+}
+
+fn Ir.Entry.entries(+ar: IrArena, +ds: IrDecls) -> Map<String, String> {
+    let +own = Ir.Entry.hosts(ds.names.len(), ds, Ir.Entry.grants(ar.op.len(), ar, ds, Core.Str.empty_str_map()));
+    Ir.Entry.with_main(own, Ir.Entry.find(ar.op.len(), ar, ds, own, true))
+}
+
+fn Ir.Entry.find(top: u64, +ar: IrArena, +ds: IrDecls, +entries: Map<String, String>, relay: bool) -> u64 {
+    if top == 0 {
+        0
+    } else if Ir.Entry.flagged(top.sat_sub(1), ar, ds, entries, relay) {
+        top.sat_sub(1)
+    } else {
+        Ir.Entry.find(top.sat_sub(1), ar, ds, entries, relay)
+    }
+}
+
+fn Ir.Entry.flagged(i: u64, +ar: IrArena, +ds: IrDecls, +entries: Map<String, String>, relay: bool) -> bool {
+    let +callee = Ir.Entry.callee(ar.op.get_u64(i), ar.s1.get_str(i), ar.s2.get_str(i), ar.d.get_u64(i));
+    if entries.contains(callee) {
+        let +o = Ir.Owner.find(ds.roots.len(), ds, 0, i);
+        let +name = ds.names.get_str(o);
+        if relay { name == "main" } else { Ir.Entry.may_call(ds.kinds.get_str(o), name, entries.contains(name), entries.contains(Ir.Origin.stub(callee))) == false }
+    } else {
+        false
+    }
+}
+
+fn Ir.Entry.grants(top: u64, +ar: IrArena, +ds: IrDecls, +acc: Map<String, String>) -> Map<String, String> {
+    if top == 0 {
+        acc
+    } else {
+        let +i = top.sat_sub(1);
+        if Ir.Entry.is_grant(ar.op.get_u64(i), ar.d.get_u64(i)) {
+            let +name = ds.names.get_str(Ir.Owner.find(ds.roots.len(), ds, 0, i));
+            Ir.Entry.grants(top.sat_sub(1), ar, ds, Ir.Entry.add(acc, name, Ir.Entry.text(name, ar.s2.get_str(i), ar.s1.get_str(i))))
+        } else {
+            Ir.Entry.grants(top.sat_sub(1), ar, ds, acc)
+        }
+    }
+}
+
+fn Ir.Entry.hosts(rem: u64, +ds: IrDecls, +acc: Map<String, String>) -> Map<String, String> {
+    if rem == 0 {
+        acc
+    } else {
+        let +i = rem.sat_sub(1);
+        let +name = ds.names.get_str(i);
+        Ir.Entry.hosts(rem.sat_sub(1), ds, if ds.kinds.get_str(i) == "host_test" { Ir.Entry.add(acc, name, f"host_test '${name}' | hint: move the shared logic into a function that both can call") } else { acc })
+    }
+}
+
+fn Ir.Entry.is_decl_kw(+txt: String) -> bool {
+    txt == "fn" || txt == "law" || txt == "const" || txt == "host_test"
+}
+
+fn Ir.Entry.is_grant(op: u64, external: u64) -> bool {
+    op == 32 && external != 0
+}
+
+fn Ir.Entry.may_call(+kind: String, +name: String, own: bool, stub: bool) -> bool {
+    kind == "host_test" || (kind == "fn" && (name == "main" || own)) || (kind == "dispatcher" && stub)
+}
+
+fn Ir.Entry.message(+ts: TokStream, +ar: IrArena, +ds: IrDecls, +entries: Map<String, String>, hit: u64) -> String {
+    let +name = ds.names.get_str(Ir.Owner.find(ds.roots.len(), ds, 0, hit));
+    let +callee = Ir.Entry.callee(ar.op.get_u64(hit), ar.s1.get_str(hit), ar.s2.get_str(hit), ar.d.get_u64(hit));
+    Core.Fmt.fmt_diag("EntrypointCall", ts, Ir.Entry.place(ts, name, callee), f"'${name}' is not an entry point with its own extern layer, so it cannot call ${entries.get_str(callee)}", "")
+}
+
+fn Ir.Entry.place(+ts: TokStream, +name: String, +callee: String) -> u64 {
+    let +n = ts.kinds.len();
+    let +start = Ir.Entry.token(n, ts, 0, name, true, 0);
+    // WHY: The user cannot see generated code, so its message points at the callee's declaration.
+    let +typed = ts.lines.len() == 0 || ts.lines.get_u64(start) != 0;
+    Ir.Entry.token(n, ts, if typed { start } else { 0 }, callee, typed == false, start)
+}
+
+fn Ir.Entry.scan(rem: u64, +ts: TokStream, +im: IrMod, +entries: Map<String, String>) -> String {
+    if rem == 0 {
+        ""
+    } else {
+        let +i = rem.sat_sub(1);
+        if Ir.Entry.flagged(i, im.arena, im.decls, entries, false) {
+            Ir.Entry.message(ts, im.arena, im.decls, entries, i)
+        } else {
+            Ir.Entry.scan(rem.sat_sub(1), ts, im, entries)
+        }
+    }
+}
+
+fn Ir.Entry.text(+name: String, +layer: String, +eff: String) -> String {
+    f"entry point '${name}', which provides extern layer '${layer}' | hint: move the logic into a function with 'needs { ${eff} }', call that instead, and keep '${name}' as a thin wrapper that provides ${layer}"
+}
+
+fn Ir.Entry.token(rem: u64, +ts: TokStream, pos: u64, +word: String, declared: bool, fallback: u64) -> u64 {
+    if rem == 0 {
+        fallback
+    } else if ts.texts.get_str(pos.wrap_add(1)) == word && Ir.Entry.is_decl_kw(ts.texts.get_str(pos)) == declared {
+        pos.wrap_add(1)
+    } else {
+        Ir.Entry.token(rem.sat_sub(1), ts, pos.wrap_add(1), word, declared, fallback)
+    }
+}
+
+fn Ir.Entry.with_main(+own: Map<String, String>, relay: u64) -> Map<String, String> {
+    // WHY: main may call entry points, so pure code must not reach them through main.
+    if relay == 0 { own } else { Ir.Entry.add(own, "main", "entry point 'main', which calls other entry points | hint: move the shared logic into a function that main can call") }
+}
+
+law Ir.Entry.callee_spec(+op: u64, +n: String, +c: String, +d: u64) -> {
+    Ir.Entry.callee(op, n, c, d) == (if op == 30 { n } else if op == 35 && d != 0 { c } else { "" })
+}
+
+law Ir.Entry.entries_relay_main(d: u64) -> {
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 32, "u64", "Fs", "RealFs", "", 0, 0, 0, 1);
+    let (a2, x2) = Ir.Arena.push(a1, 30, "u64", "Out.leak", "Out_leak", "", 0, 0, 0, d);
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Out.leak", "", "", "", "", "", "", x1, 0), "fn", "main", "", "", "", "", "", "", x2, 0);
+    Ir.Entry.entries(a2, ds).contains("main")
+}
+
+law Ir.Entry.find_allows_entry(d: u64) -> {
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 32, "u64", "Fs", "RealFs", "", 0, 0, 0, 1);
+    let (a2, x2) = Ir.Arena.push(a1, 30, "u64", "Out.leak", "Out_leak", "", 0, 0, 0, d);
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Out.leak", "", "", "", "", "", "", x1, 0), "fn", "Ab.w", "", "", "", "", "", "", x2, 0);
+    let +es = Map::new().insert("Out.leak", "x").insert("Ab.w", "x");
+    Ir.Entry.find(3, a2, ds, es, false) == 0
+}
+
+law Ir.Entry.find_allows_host(d: u64) -> {
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 32, "u64", "Fs", "RealFs", "", 0, 0, 0, 1);
+    let (a2, x2) = Ir.Arena.push(a1, 30, "u64", "Out.leak", "Out_leak", "", 0, 0, 0, d);
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Out.leak", "", "", "", "", "", "", x1, 0), "host_test", "Ab.w", "", "", "", "", "", "", x2, 0);
+    let +es = Map::new().insert("Out.leak", "x");
+    Ir.Entry.find(3, a2, ds, es, false) == 0
+}
+
+law Ir.Entry.find_flags_fn(d: u64) -> {
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 32, "u64", "Fs", "RealFs", "", 0, 0, 0, 1);
+    let (a2, x2) = Ir.Arena.push(a1, 30, "u64", "Out.leak", "Out_leak", "", 0, 0, 0, d);
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Out.leak", "", "", "", "", "", "", x1, 0), "fn", "Ab.w", "", "", "", "", "", "", x2, 0);
+    let +es = Map::new().insert("Out.leak", "x");
+    Ir.Entry.find(3, a2, ds, es, false) == x2
+}
+
+law Ir.Entry.find_flags_law(d: u64) -> {
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 32, "u64", "Fs", "RealFs", "", 0, 0, 0, 1);
+    let (a2, x2) = Ir.Arena.push(a1, 30, "u64", "Out.leak", "Out_leak", "", 0, 0, 0, d);
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Out.leak", "", "", "", "", "", "", x1, 0), "law", "Out.leak", "", "", "", "", "", "", x2, 0);
+    let +es = Map::new().insert("Out.leak", "x");
+    Ir.Entry.find(3, a2, ds, es, false) == x2
+}
+
+law Ir.Entry.find_relay_main(d: u64) -> {
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 32, "u64", "Fs", "RealFs", "", 0, 0, 0, 1);
+    let (a2, x2) = Ir.Arena.push(a1, 30, "u64", "Out.leak", "Out_leak", "", 0, 0, 0, d);
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Out.leak", "", "", "", "", "", "", x1, 0), "fn", "main", "", "", "", "", "", "", x2, 0);
+    let +es = Map::new().insert("Out.leak", "x");
+    Ir.Entry.find(3, a2, ds, es, true) == x2
+}
+
+law Ir.Entry.find_relay_other(d: u64) -> {
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 32, "u64", "Fs", "RealFs", "", 0, 0, 0, 1);
+    let (a2, x2) = Ir.Arena.push(a1, 30, "u64", "Out.leak", "Out_leak", "", 0, 0, 0, d);
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Out.leak", "", "", "", "", "", "", x1, 0), "fn", "Ab.w", "", "", "", "", "", "", x2, 0);
+    let +es = Map::new().insert("Out.leak", "x");
+    Ir.Entry.find(3, a2, ds, es, true) == 0
+}
+
+law Ir.Entry.flags_dispatcher(stub: bool) -> {
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 30, "u64", "Echo.put", "Echo__put", "", 0, 0, 0, 0);
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_new(), "dispatcher", "Rpc.run", "", "", "", "", "", "", x1, 0);
+    Ir.Entry.flagged(x1, a1, ds, Map::new().insert("Echo.put", "x").insert(if stub { "$stub:Echo.put" } else { "Ab.w" }, ""), false) == (stub == false)
+}
+
+law Ir.Entry.grants_spec(external: u64) -> {
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 32, "u64", "Fs", "RealFs", "", 0, 0, 0, external);
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Out.leak", "", "", "", "", "", "", x1, 0);
+    Ir.Entry.grants(2, a1, ds, Map::new()).contains("Out.leak") == (external != 0)
+}
+
+law Ir.Entry.hosts_spec(+kind: String) -> {
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_new(), kind, "Out.t", "", "", "", "", "", "", 1, 0);
+    Ir.Entry.hosts(1, ds, Map::new()).contains("Out.t") == (kind == "host_test")
+}
+
+law Ir.Entry.is_decl_kw_spec(+t: String) -> {
+    Ir.Entry.is_decl_kw(t) == (t == "fn" || t == "law" || t == "const" || t == "host_test")
+}
+
+law Ir.Entry.is_grant_spec(+op: u64, +d: u64) -> {
+    Ir.Entry.is_grant(op, d) == (op == 32 && d != 0)
+}
+
+law Ir.Entry.may_call_spec(+kind: String, +name: String, own: bool, stub: bool) -> {
+    Ir.Entry.may_call(kind, name, own, stub) == (kind == "host_test" || (kind == "fn" && (name == "main" || own)) || (kind == "dispatcher" && stub))
+}
+
+law Ir.Entry.message_names_owner(d: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1), texts: Vec::new().push("fn").push("Ab.w").push("{").push("Out.leak"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 32, "u64", "Fs", "RealFs", "", 0, 0, 0, 1);
+    let (a2, x2) = Ir.Arena.push(a1, 30, "u64", "Out.leak", "Out_leak", "", 0, 0, 0, d);
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Out.leak", "", "", "", "", "", "", x1, 0), "fn", "Ab.w", "", "", "", "", "", "", x2, 0);
+    Ir.Entry.message(ts, a2, ds, Map::new().insert("Out.leak", "x"), 2).contains("'Ab.w' is not")
+}
+
+law Ir.Entry.message_points_at_call(d: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1), texts: Vec::new().push("fn").push("Ab.w").push("{").push("Out.leak"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 32, "u64", "Fs", "RealFs", "", 0, 0, 0, 1);
+    let (a2, x2) = Ir.Arena.push(a1, 30, "u64", "Out.leak", "Out_leak", "", 0, 0, 0, d);
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Out.leak", "", "", "", "", "", "", x1, 0), "fn", "Ab.w", "", "", "", "", "", "", x2, 0);
+    Ir.Entry.message(ts, a2, ds, Map::new().insert("Out.leak", "x"), 2).contains("(token 'Out.leak')")
+}
+
+law Ir.Entry.place_spec(line: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(1).push(1).push(1), texts: Vec::new().push("fn").push("Out.leak").push("fn").push("Ab.w").push("Out.leak"), lines: Vec::new().push(7).push(7).push(9).push(line).push(9), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.Entry.place(ts, "Ab.w", "Out.leak") == (if line == 0 { 1 } else { 4 })
+}
+
+law Ir.Entry.scan_accepts_host(d: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1), texts: Vec::new().push("fn").push("Ab.w").push("{").push("Out.leak"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 32, "u64", "Fs", "RealFs", "", 0, 0, 0, 1);
+    let (a2, x2) = Ir.Arena.push(a1, 30, "u64", "Out.leak", "Out_leak", "", 0, 0, 0, d);
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Out.leak", "", "", "", "", "", "", x1, 0), "host_test", "Ab.w", "", "", "", "", "", "", x2, 0);
+    Ir.Entry.scan(3, ts, IrMod { arena: a2, decls: ds, used_rt: Map::new(), err: "" }, Map::new().insert("Out.leak", "x")) == ""
+}
+
+law Ir.Entry.scan_finds_call(d: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1), texts: Vec::new().push("fn").push("Ab.w").push("{").push("Out.leak"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 32, "u64", "Fs", "RealFs", "", 0, 0, 0, 1);
+    let (a2, x2) = Ir.Arena.push(a1, 30, "u64", "Out.leak", "Out_leak", "", 0, 0, 0, d);
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Out.leak", "", "", "", "", "", "", x1, 0), "fn", "Ab.w", "", "", "", "", "", "", x2, 0);
+    Ir.Entry.scan(3, ts, IrMod { arena: a2, decls: ds, used_rt: Map::new(), err: "" }, Map::new().insert("Out.leak", "x")).starts_with("EntrypointCall")
+}
+
+law Ir.Entry.scan_trusts_entries(d: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1), texts: Vec::new().push("fn").push("Ab.w").push("{").push("Out.leak"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 32, "u64", "Fs", "RealFs", "", 0, 0, 0, 1);
+    let (a2, x2) = Ir.Arena.push(a1, 30, "u64", "Out.leak", "Out_leak", "", d, 0, 0, 0);
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Out.leak", "", "", "", "", "", "", x1, 0), "fn", "Ab.w", "", "", "", "", "", "", x2, 0);
+    Ir.Entry.scan(3, ts, IrMod { arena: a2, decls: ds, used_rt: Map::new(), err: "" }, Map::new()) == ""
+}
+
+law Ir.Entry.token_spec(+word: String, fallback: u64) -> {
+    let +ts = TokStream { kinds: Vec::new(), texts: Vec::new().push("x").push("Ab.r").push("fn").push("Ab.r"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.Entry.token(3, ts, 0, "Ab.r", true, fallback) == 3 && Ir.Entry.token(3, ts, 0, "Ab.r", false, fallback) == 1
+        && Ir.Entry.token(0, ts, 0, word, true, fallback) == fallback
+}
+
+law Ir.Entry.with_main_spec(relay: u64) -> {
+    Ir.Entry.with_main(Map::new(), relay).contains("main") == (relay != 0)
+}
+

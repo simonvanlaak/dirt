@@ -1,0 +1,51 @@
+fn Db.TopologyRead.calls(+db: String, +branch: String) -> (Vec<String>, bool) needs { Sqlite } {
+    let +raw = Core.Sql.run(db, Core.Sql.from_as("def_deps", "d").select("d.def_name || '\t' || d.dep_name || '\t' || s.kind").join("defs", "s", "s.branch = d.branch AND s.name = d.def_name").where_eq("d.branch", branch).order_by("d.def_name", "").order_by("d.dep_name", ""));
+    let +rows = if raw == "" || raw == "OK" || raw.starts_with("ERROR") { Core.Str.empty_strs() } else { raw.split("\n") };
+    let +bound = for acc = Core.Str.empty_strs(); row in rows { if Db.Topology.binds(row.split("\t").get_str(2)) { acc.push(row) } else { acc } };
+    (bound, raw.starts_with("ERROR") == false)
+}
+
+fn Db.TopologyRead.decls(+db: String, +branch: String) -> (Vec<String>, bool) needs { Sqlite } {
+    let +raw = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", branch).where_eq("kind", "topology").order_by("name", ""));
+    let +failed = raw.starts_with("ERROR");
+    if failed || raw == "" || raw == "OK" { (Core.Str.empty_strs(), failed == false) } else {
+        let (ts, sr) = Db.TopologyRead.split(raw);
+        (sr.srcs, ts.err.concat(sr.err) == "")
+    }
+}
+
+fn Db.TopologyRead.judge(+db: String, +branch: String, +roles: Map<String, String>, +has_ch: Map<String, String>, +found: Vec<String>) -> (Vec<String>, bool) needs { Sqlite } {
+    let +attrs = Db.Store.ensure_def_attrs(db, branch);
+    let (entries, entries_ok) = Db.TopologyRead.marked(db, branch, "register export");
+    let (open, open_ok) = Db.TopologyRead.marked(db, branch, "public export");
+    let (calls, calls_ok) = Db.TopologyRead.calls(db, branch);
+    let +bad = Db.Topology.check_ep_db_loop(entries.len().wrap_add(1), db, branch, entries, 0, roles, found);
+    let +public = Db.Topology.load_pubs_loop(open.len().wrap_add(1), db, branch, open, 0, Core.Str.empty_str_map());
+    (Db.Topology.scan_edges_loop(calls.len().wrap_add(1), calls, 0, roles, has_ch, public, Core.Str.empty_str_map(), Vec::new(), Core.Str.empty_str_map(), bad), attrs == 0 && entries_ok && open_ok && calls_ok)
+}
+
+fn Db.TopologyRead.marked(+db: String, +branch: String, +attrs: String) -> (Vec<String>, bool) needs { Sqlite } {
+    let +raw = Core.Sql.run(db, Core.Sql.from("def_attrs").distinct().select("def_name").where_eq("branch", branch).where_in("attr", attrs.split(" ")).order_by("def_name", ""));
+    (if raw == "" || raw == "OK" || raw.starts_with("ERROR") { Core.Str.empty_strs() } else { raw.split("\n") }, raw.starts_with("ERROR") == false)
+}
+
+fn Db.TopologyRead.program(+src: String) -> String {
+    if src.contains("topology") == false { "" } else {
+        let (ts, sr) = Db.TopologyRead.split(src);
+        if ts.err != "" || sr.err != "" { f"error: TopologyUnread (${ts.err}${sr.err}) | hint: fix the declaration, its calls could not be checked" } else {
+            Db.Topology.src_topology_report(ts, sr, Db.Policy.src_defined_map_loop(sr.names.len().wrap_add(1), sr.names, 0, Core.Util.empty_u64_map()))
+        }
+    }
+}
+
+fn Db.TopologyRead.split(+src: String) -> (TokStream, SplitRes) {
+    // WHY: The database indexes calls from this reading, which also sees calls inside interpolated strings.
+    let +ts = Syntax.Lex.lex_source(src);
+    let +sr = Ir.Split.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+    (ts, sr)
+}
+
+law Db.TopologyRead.program_without_roles(src: String) -> {
+    src.contains("topology") || Db.TopologyRead.program(src) == ""
+}
+

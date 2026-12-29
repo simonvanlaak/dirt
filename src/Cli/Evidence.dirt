@@ -2,6 +2,7 @@
 fn Cli.Evidence.explain(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlite, Arena } {
     let +db = c.db;
     let +nm = c.operands.get_str(0);
+    if Core.Sql.run_ro(db, Core.Sql.from("defs").select("kind").where_eq("branch", c.branch).where_eq("name", nm)) == "law" { Cli.Explain.law(db, c.branch, nm) } else {
     let +row = Core.Sql.from("example_obligations").where_eq("id", nm);
     let +stored = nm.contains("@");
     let +portable = nm.starts_with("DirtObligation.");
@@ -10,21 +11,22 @@ fn Cli.Evidence.explain(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Sq
     let +data = if portable && decl.starts_with(prefix) && decl.ends_with("\";") { Core.Fmt.dirt_unescape(decl.slice(prefix.len(), decl.len() -| 2)) } else { "" };
     let +cut = Core.Str.find_sub_loop(data.len() +% 1, data, "\n", 0);
     let +valid = portable && cut < data.len() && Db.Portable.name(data) == nm;
-    let +goal = if stored { Core.Sql.run_ro(db, row.select("goal")) }
+    let +found = if stored { Core.Sql.run_ro(db, row.select("goal")) }
         else if valid { data.slice(cut +% 1, data.len()) }
         else if portable { "" }
         else if Cli.Query.absent(decl) { "" }
         else { Db.Obligations.extract(db, "main", nm) };
-    let +deps = if stored { Core.Sql.run_ro(db, row.select("deps")) }
+    let +uses = if stored { Core.Sql.run_ro(db, row.select("deps")) }
         else if valid { data.slice(0, cut).replace(",", "\n") }
         else if portable { "" }
         else { Core.Sql.run_ro(db, Core.Sql.from("def_deps").select("dep_name").where_eq("branch", "main").where_eq("def_name", nm).order_by("dep_name", "")) };
+    let (deps, goal) = if portable || Cli.Query.absent(found) { (uses, found) } else { Db.Moves.carry(db, c.branch, uses, found) };
     if portable && Cli.Query.absent(decl) {
         Cli.Result.text(3, "MissingObligation", f"error: MissingObligation (${nm}) | hint: compare the selected branch with main and restore the missing declaration")
     } else if portable && valid == false {
         Cli.Result.text(6, "InvalidObligation", f"error: InvalidObligation (${nm}) | hint: restore the original declaration, its name must match the complete proof payload")
     } else if Cli.Query.absent(goal) {
-        Cli.Result.text(3, "GoalUnavailable", f"error: GoalUnavailable (${nm}) | hint: check the exact obligation ID or the original host_test on main")
+        Cli.Result.text(3, "GoalUnavailable", f"error: GoalUnavailable (${nm}) | hint: no law on ${c.branch}, host_test on main or obligation has this name | next: dirt find ${nm}")
     } else {
         let +host = goal == "$host";
         let +ok = host == false && Db.Obligations.prove(db, c.branch, deps, goal);
@@ -47,6 +49,7 @@ fn Cli.Evidence.explain(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Sq
         let +text = f"${nm}  ${state}${summary}\ngoal: ${goal}\ndependencies: ${deps.replace("\n", ", ")}\n${next}";
         let +detail = f"{\"name\":\"${nm.json_escape()}\",\"state\":\"${state}\",\"clauses\":${clauses.len()},\"unproved\":${missed.len()},\"unresolved\":\"${failed.json_escape()}\",\"goal\":\"${goal.json_escape()}\",\"dependencies\":\"${deps.json_escape()}\",\"next\":\"${next.json_escape()}\"}";
         Cli.Result.rows(Core.Str.empty_strs().push(text), Core.Str.empty_strs().push(detail), "{}")
+    }
     }
 }
 

@@ -107,9 +107,9 @@ host_test Cli.ScriptTests.selftest_python_queries() {
             let +clean_ok = cc == 0 && clean == "2" && kept.norm_count == 0 && kept.src == "len(xs)";
             let +report_ok = Cli.Telemetry.should_record("script") && notes == "list comprehension, len(x)->x.len()";
             let +private_ok = fc == 0 && fake.contains("private") && clean_notes == "";
-            let +query_ok = pc == 0 && picked.ends_with("\n[Query.size]") && picked.contains(".filter(|n| n.ends_with");
-            let +glob_ok = gc == 0 && glob == "[Query.size]" && sc == 0 && total == "[2]";
-            let +size_ok = bc == 0 && sizes.ends_with(f"\n[(Query.size, ${stored.len()})]");
+            let +query_ok = pc == 0 && picked.ends_with("\n\"Query.size\"\n(1 row)") && picked.contains(".filter(|n| n.ends_with");
+            let +glob_ok = gc == 0 && glob == "\"Query.size\"\n(1 row)" && sc == 0 && total == "\"2\"\n(1 row)";
+            let +size_ok = bc == 0 && sizes.ends_with(f"\n(\"Query.size\", ${stored.len()})\n(1 row)");
             if size_ok && query_ok && glob_ok && report_ok && private_ok && stored_ok && count_ok && names_ok && clean_ok { 0 } else {
                 let _log = Io.println(f"${sizes}\n${picked}\n${glob}\n${total}\n${notes}\n${fake}\n${clean_notes}\n${seed}\n${stored}\n${out}\n${names}\n${clean}\n${shadow}\n${kept.src}");
                 1
@@ -246,6 +246,126 @@ host_test Cli.ScriptTests.selftest_script_read_tx_and_verbs() {
                 let _details = Io.println(f"read=${o1} protected=${o2} dry=${o3} abort=${o4} commit=${o5} remove=${o6} fuel=${o7} nested=${nested_out} invalid=${bad_out} absent=${absent.to_string()}");
                 1
             }
+        }
+    }
+}
+
+host_test Cli.ScriptTests.selftest_script_rows() {
+    provide { RealFs, RealProcess, RealSqlite } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-rows-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-rows-") == false { assert(dir.starts_with("/tmp/apparent-dev-dirt-rows-"), dir) } else {
+            let +db = dir.concat("/test.db");
+            let _init = Db.Repo.db_init_quiet(db);
+            let +types = r#"
+enum Sh { Dot, Circle { r: u64, tag: String } }
+struct Row { a: Sh, b: Sh, o: Option<u64>, z: Option<u64>, n: Map<String, u64>, i: i64, t: (u64, String) }
+fn none() -> Option<u64> { None }
+fn row() -> Row { Row { a: Sh::Dot, b: Sh::Circle { r: 2, tag: "x: {" }, o: Some(1), z: none(), n: Map::new(), i: -3, t: (1, "a, \"b") } }
+fn many(n: u64) -> Vec<u64> { for v = Vec::new(); i in 0..n { v.push(i) } }
+"#;
+            let +own = types.concat("fn main() -> Vec<Row> { Vec::new().push(row()).push(row()) }");
+            let +line = r#"Row { a: Sh::Dot, b: Sh::Circle { r: 2, tag: "x: {" }, o: Some(1), z: None, n: Map(len: 0), i: -3, t: (1, "a, \"b") }"#;
+            let +cell = r#"{"a":"Dot","b":{"Circle":{"r":2,"tag":"x: {"}},"o":1,"z":null,"n":{"len":0},"i":-3,"t":[1,"a, \"b"]}"#;
+            let +rows = Cli.Script.report(db, "main", own, "", false, true, 100000, false, false);
+            let +typed = Cli.Script.report(db, "main", own, "", false, true, 100000, true, true);
+            let +long = types.concat("fn main() -> Vec<u64> { many(41) }");
+            let +capped = Cli.Script.report(db, "main", long, "", false, true, 100000, false, false);
+            let +whole = Cli.Script.report(db, "main", long, "", false, true, 100000, true, false);
+            let +items = Cli.Script.report(db, "main", long, "", false, true, 100000, true, true);
+            let +text = Cli.Script.report(db, "main", "\"[1, 2]\\n\\\"q\\\\n\\\"\"", "", false, true, 100000, false, true);
+            let +empty = Cli.Script.report(db, "main", "Dirt.ls(\"Nope.\")", "", false, true, 100000, false, false);
+            let +failed = Cli.Script.report(db, "main", "nope()", "", false, true, 100000, true, true);
+            let +units = Cli.Script.report(db, "main", "Vec::new().push(())", "", false, true, 100000, true, true);
+            let +spaced = Cli.Script.report(db, "main", "\"  ()  \"", "", false, true, 100000, false, false);
+            let +named = Cli.Script.report(db, "main", "\"()\"", "", false, true, 100000, false, false);
+            let +bufs = Cli.Script.report(db, "main", "Vec::new().push(StrBuf::new().push(\"a), b\")).push(StrBuf::new())", "", false, true, 100000, false, false);
+            let +helper = Cli.Script.report(db, "main", "fn _script() -> u64 { 7 }\nfn main() -> u64 needs { Diverge } { _script() }", "", false, true, 100000, false, false);
+            let _rm = Fs.remove_file(db).is_ok();
+            let _dir = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+            assert(rows.out == f"${line}\n${line}\n(2 rows)", rows.out)
+                .wrap_add(assert(typed.out == f"${line}\n${line}" && typed.value == f"[${cell},${cell}]", typed.value))
+                .wrap_add(assert(capped.out.ends_with("\n39\n(40 of 41 rows; --full shows all)"), capped.out))
+                .wrap_add(assert(whole.out.ends_with("\n40\n(41 rows)") && items.out.ends_with("\n39\n40"), whole.out))
+                .wrap_add(assert(text.out == "[1, 2]\n\"q\\n\"" && text.value == r#""[1, 2]\n\"q\\n\"""#, text.out))
+                .wrap_add(assert(units.out == "()" && units.value == "[null]" && spaced.out == "  ()  " && named.out == "()", spaced.out))
+                .wrap_add(assert(bufs.out == "StrBuf(len: 5)\nStrBuf(len: 0)\n(2 rows)" && helper.out == "7", bufs.out.concat(helper.out)))
+                .wrap_add(assert(empty.out == "(0 rows)" && failed.status == 5 && failed.value == "", empty.out))
+        }
+    }
+}
+
+host_test Cli.ScriptTests.selftest_show_parity() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +types = r#"
+error Oops : NotFound { why: String }
+struct Item { name: String, n: u64 }
+struct Row { item: Item, xs: Vec<Item>, o: Option<Item>, m: Map<String, u64>, t: (u64, String), ok: bool, f: f64, i: i64 }
+struct Pair<T> { v: T, n: u64 }
+type Port = u64 where self >= 1;
+enum Gen<T> { V { x: T }, Z }
+enum Shape { Dot, Circle { r: u64, tag: String } }
+fn none() -> Option<Item> { None }
+fn oops() -> Result<u64, Oops> { Err(Oops { why: "w" }) }
+fn row() -> Row { Row { item: Item { name: "a, \"b\n", n: 1 }, xs: Vec::new().push(Item { name: "c", n: 2 }), o: none(), m: Map::new().insert("k", 7), t: (1, "z"), ok: true, f: 1.5, i: -3 } }
+fn pair() -> Pair<String> { Pair<String> { v: "s", n: 1 } }
+fn keep<T>(+x: T) -> String { x.to_dbg() }
+fn gen() -> (Gen<String>, Gen<Vec<u64>>) { (Gen<String>::V { x: "hey" }, Gen<Vec<u64>>::V { x: Vec::new().push(4) }) }
+fn unit() -> Unit { () }
+fn text() -> String { more().concat( ((row(), Some("a"), oops()), Vec::new().push(Shape::Circle { r: 3, tag: "t" }).push(Shape::Dot), (pair(), Vec::new().push("g"))).to_dbg()) }
+fn more() -> String { gen().to_dbg().concat(unit().to_dbg()).concat((1.500, 2.0).to_dbg()) }
+"#;
+        let +expected = r#"(Gen::V { x: "hey" }, Gen::V { x: [4] })()(1.5, 2.0)((Row { item: Item { name: "a, \"b\n", n: 1 }, xs: [Item { name: "c", n: 2 }], o: None, m: Map(len: 1), t: (1, "z"), ok: true, f: 1.5, i: -3 }, Some("a"), Err(Oops { why: "w" })), [Shape::Circle { r: 3, tag: "t" }, Shape::Dot], (Pair { v: "s", n: 1 }, ["g"]))"#;
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-show-XXXXXX", "", "", "");
+        let +dir = Core.Text.first_out_line(mk);
+        if mk.starts_with("0\n") == false || dir == "" { assert(mk.starts_with("0\n") && dir != "", mk) } else {
+            let +db = dir.concat("/test.db");
+            let +bin = dir.concat("/show");
+            let _init = Db.Repo.db_init_quiet(db);
+            let +built = Emit.Build.compile_direct_bin(types.concat("fn main() -> String { text().concat(keep<Vec<u64>>(Vec::new().push(6))).concat(Port::new(80).to_dbg()).concat(match Port::new(81) { Some(p) => p.to_dbg(), None => \"none\" }) }"), bin);
+            let +compiled = if built == 0 { Core.Text.first_out_line(Core.Proc.run_out(bin, "", "", "", "", "")) } else { "compile failed" };
+            let (code, script) = Cli.Script.run_src(db, "main", types.concat("fn main() -> String needs { Dirt, Io } { text() }"), "", false, true, 100000);
+            let _rm = Fs.remove_file(db).is_ok();
+            let _bin = Core.Fs.rm_quiet(bin);
+            let _dir = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+            assert(code == 0 && compiled == expected.concat("[6]Some(80)81") && script == expected, f"to_dbg is the same compiled and interpreted\n${compiled}\n${script}")
+        }
+    }
+}
+
+host_test Cli.ScriptTests.selftest_to_string_needs_one_value() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +types = r#"
+error A : NotFound { why: String }
+error B : NotFound { why: String }
+struct Row { n: u64 }
+struct Marker {}
+struct Own { n: u64 }
+trait Shown { fn to_string(self) -> String; }
+impl Shown for Own { fn to_string(self) -> String { "own" } }
+enum Sh { Dot, Line }
+type Port = u64 where self >= 1;
+type Low = Port where self.value() <= 1024;
+type ValidRow = Row where self.n >= 1;
+fn either() -> Result<u64, A|B> { Err(A { why: "x" }) }
+fn low() -> Option<Low> { match Port::new(80) { Some(p) => Low::new(p), None => None } }
+fn valid(r: ValidRow) -> String { r.to_dbg() }
+"#;
+        let +cases = "Vec::new().push(1).to_string()\nMap::new().insert(\"a\", 1).to_string()\nSet::new().insert(\"a\").to_string()\nRow { n: 1 }.to_string()\nMarker {}.to_string()\n{ let s = Sh::Dot; s.to_string() }\nSome(1).to_string()\neither().to_string()\n(1, 2).to_string()\nBox::new(1).to_string()\nBytes::from_str(\"a\").to_string()\n().to_string()\nmatch either() { Ok(_) => \"\", Err(e) => e.to_string() }\nmatch ValidRow::new(Row { n: 2 }) { Some(v) => v.to_string(), None => \"\" }\n{ let r = Row { n: 1 }; f\"got ${r}\" }";
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-text-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-text-") == false { assert(dir.starts_with("/tmp/apparent-dev-dirt-text-"), dir) } else {
+            let +db = dir.concat("/test.db");
+            let _init = Db.Repo.db_init_quiet(db);
+            let +missed = for acc = ""; body in cases.split("\n") {
+                let (rc, err) = Cli.Script.run_src(db, "main", types.concat("fn main() -> String { ").concat(body).concat(" }"), "", false, true, 100000);
+                if rc != 0 && err.contains("has no '.to_string()'") && err.contains("'.to_dbg()'") { acc } else { f"${acc}\n${body} => ${err}" }
+            };
+            let _rm = Fs.remove_file(db).is_ok();
+            let +bin = dir.concat("/kept");
+            let +built = Emit.Build.compile_direct_bin(types.concat("fn main() -> String { let +n = 7; let +s = \"a\"; f\"${n}${s}${Row { n: 1 }.n}|\".concat(1.5.to_string()).concat(match low() { Some(p) => p.to_string(), None => \"\" }).concat(Own { n: 1 }.to_string()) }"), bin);
+            let +kept = if built == 0 { Core.Text.first_out_line(Core.Proc.run_out(bin, "", "", "", "", "")) } else { "compile failed" };
+            let _bin = Core.Fs.rm_quiet(bin);
+            let _dir = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+            assert(missed == "", "to_string is refused on ".concat(missed)).wrap_add(assert(kept == "7a1|1.580own", kept))
         }
     }
 }

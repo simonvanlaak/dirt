@@ -10,6 +10,45 @@ fn Db.Space.bench(+args: Vec<String>) -> u64 needs { Fs, Process, Sqlite, Io } {
     }
 }
 
+fn Db.Space.branch_tables() -> DbQuery {
+    let +snap1 = Core.Query.create_table("check_snap");
+    let +snap2 = Core.Query.with_ddl_col(snap1, "branch", "TEXT", "NOT NULL");
+    let +snap3 = Core.Query.with_ddl_col(snap2, "name", "TEXT", "NOT NULL");
+    let +snap4 = Core.Query.with_ddl_col(snap3, "kind", "TEXT", "NOT NULL");
+    let +snap5 = Core.Query.with_ddl_col(snap4, "hash", "TEXT", "NOT NULL");
+    let +snap6 = Core.Query.with_ddl_col(snap5, "iface_hash", "TEXT", "NOT NULL");
+    let +snap = Core.Query.with_ddl_pk(snap6, "branch, name");
+    let +iface1 = Core.Query.create_table("def_iface");
+    let +iface2 = Core.Query.with_ddl_col(iface1, "branch", "TEXT", "NOT NULL");
+    let +iface3 = Core.Query.with_ddl_col(iface2, "name", "TEXT", "NOT NULL");
+    let +iface4 = Core.Query.with_ddl_col(iface3, "iface_hash", "TEXT", "NOT NULL");
+    let +iface5 = Core.Query.with_ddl_col(iface4, "impl_hash", "TEXT", "NOT NULL");
+    let +iface = Core.Query.with_ddl_pk(iface5, "branch, name");
+    let +attrs1 = Core.Query.create_table("def_attrs");
+    let +attrs2 = Core.Query.with_ddl_col(attrs1, "branch", "TEXT", "NOT NULL");
+    let +attrs3 = Core.Query.with_ddl_col(attrs2, "def_name", "TEXT", "NOT NULL");
+    let +attrs4 = Core.Query.with_ddl_col(attrs3, "attr", "TEXT", "NOT NULL");
+    let +attrs5 = Core.Query.with_ddl_col(attrs4, "arg", "TEXT", "NOT NULL DEFAULT ''");
+    let +attrs = Core.Query.with_ddl_pk(attrs5, "branch, def_name, attr, arg");
+    let +two = Core.Query.tx_push(Core.Query.tx_push(Core.Query.tx(), snap), iface);
+    Core.Query.tx_push(two, attrs)
+}
+
+fn Db.Space.branches_in(+tbl: String, +col: String) -> DbQuery {
+    // WHY: These tables hold every branch. Jump from one name to the next in the index instead of reading all rows.
+    let +first = Core.Query.with_select(Core.Query.from(tbl), f"min(${col})");
+    let +above = Core.Query.with_where(first, "AND", col, ">", "C", "span.v");
+    let +inner = Core.QueryCompile.compile_sqlite_inline(above);
+    let +next = Core.Query.with_where(Core.Query.with_select(Core.Query.from("span"), f"(${inner})"), "AND", "span.v", "IS NOT", "C", "NULL");
+    Core.Query.with_recursive(Core.Query.with_select(Core.Query.from("span"), "v"), "span", "v", first, next)
+}
+
+fn Db.Space.dead_tests(+live: DbQuery) -> DbQuery {
+    let +dead = Core.QueryCompile.where_not_in_sub(Core.Query.with_select(Core.Query.from("cov_syms"), "id"), "AND", "val", live);
+    let +old = Core.Query.where_in_sub(Core.Query.delete_from("cov_edges"), "AND", "branch_id", Db.Space.branches_in("cov_edges", "branch_id"));
+    Core.Query.where_in_sub(old, "AND", "test_id", dead)
+}
+
 fn Db.Space.execute(+db: String, +branch: String, +fn_name: String, +it_s: String, +wrap: String, max_rss: u64, max_allocs: u64, min_drops: u64) -> u64 needs { Fs, Process, Sqlite, Io } {
     let +cr = Emit.Build.compile_dirt_source(wrap);
     if cr.err != "" {
@@ -45,6 +84,24 @@ fn Db.Space.limit(+args: Vec<String>, +key: String, fallback: u64) -> String {
     }
 }
 
+fn Db.Space.lost(+names: DbQuery, +col: String, include_merge_scratch: bool) -> DbQuery {
+    Core.QueryCompile.where_not_in_sub(names, "AND", Db.Space.owner(col, include_merge_scratch), Core.Query.with_select(Core.Query.from("branches"), "name"))
+}
+
+fn Db.Space.lost_coverage(use_edges: bool, include_merge_scratch: bool) -> DbQuery {
+    if use_edges {
+        let +ids = Core.Query.with_select(Core.Query.from("cov_syms"), "id");
+        Core.Query.where_in_sub(Core.Query.delete_from("cov_edges"), "AND", "branch_id", Db.Space.lost(ids, "val", include_merge_scratch))
+    } else {
+        Db.CovCompact.orphan_branch_del("test_cov_b", "branch", include_merge_scratch)
+    }
+}
+
+fn Db.Space.lost_tests() -> DbQuery {
+    // WHY: An edge whose test text is gone can never be read again.
+    Core.QueryCompile.where_not_in_sub(Core.Query.delete_from("cov_edges"), "AND", "test_id", Core.Query.with_select(Core.Query.from("cov_syms"), "id"))
+}
+
 fn Db.Space.measure(+db: String, +branch: String, +target: String, +iters_s: String, max_rss: u64, max_allocs: u64, min_drops: u64) -> u64 needs { Fs, Process, Sqlite, Io } {
     let +raw_iters = if iters_s == "" { 1000 } else { Core.Str.str_to_u64(iters_s) };
     let +iters = if raw_iters == 0 { 1 } else { raw_iters };
@@ -66,6 +123,14 @@ fn Db.Space.measure(+db: String, +branch: String, +target: String, +iters_s: Str
             Db.Space.execute(db, branch, fn_name, it_s, wrap, max_rss, max_allocs, min_drops)
         }
     }
+}
+
+fn Db.Space.owner(+col: String, include_merge_scratch: bool) -> String {
+    // WHY: Internal names belong to a live branch or a saved checkpoint. NULL keeps a row, so an unknown one is never lost.
+    let head = f"CASE WHEN ${col} = 'main' OR ${col} IN (SELECT name FROM branches) THEN NULL";
+    let saved = f" WHEN substr(${col}, 1, 12) = '$checkpoint.' THEN CASE WHEN ${col} IN (SELECT key FROM meta) THEN NULL ELSE '' END";
+    let rest = f" WHEN substr(${col}, 1, 1) IN ('_', '$') THEN NULL ELSE ${col} END";
+    head.concat(saved).concat(Db.Space.temporary(col, include_merge_scratch)).concat(rest)
 }
 
 fn Db.Space.rc(+wrap: String, +name: String) -> (bool, Vec<u64>) {
@@ -108,6 +173,12 @@ fn Db.Space.record(+db: String, +br: String, +name: String, +iters: String, +wra
     }
 }
 
+fn Db.Space.row_count(+db: String) -> String needs { Sqlite } {
+    let +syms = Core.Sql.run_ro(db, Core.Sql.from("cov_syms").select("COUNT(*)"));
+    let +blobs = Core.Sql.run_ro(db, Core.Sql.from("blobs").select("COUNT(*)"));
+    Core.Str.str_to_u64(syms).wrap_add(Core.Str.str_to_u64(blobs)).to_string()
+}
+
 fn Db.Space.save(+db: String, +branch: String, +fn_name: String, +it_s: String, +wrap: String, max_rss: u64, max_allocs: u64, min_drops: u64, +line: String) -> u64 needs { Sqlite, Io } {
     let +p50 = Db.Stats.tab_u64(line, 0);
     let _ct = Core.Sql.run(db, Core.Sql.create_table("bench_history").col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT").col("branch", "TEXT", "NOT NULL").col("fn_name", "TEXT", "NOT NULL").col("iters", "INTEGER", "NOT NULL").col("p50_ns", "INTEGER", "NOT NULL").col("p95_ns", "INTEGER", "NOT NULL").col("p99_ns", "INTEGER", "NOT NULL").col("ts", "TEXT", "NOT NULL DEFAULT CURRENT_TIMESTAMP"));
@@ -131,6 +202,27 @@ fn Db.Space.schema() -> DbQuery {
         .col("passed", "INTEGER", "NOT NULL").col("ts", "TEXT", "NOT NULL DEFAULT CURRENT_TIMESTAMP")
 }
 
+fn Db.Space.sweep_due(first: bool, seen: u64, grown: u64) -> bool { first || grown < seen || grown -| seen >= 2048 }
+
+fn Db.Space.temporary(+col: String, include_merge_scratch: bool) -> String {
+    let live = "(SELECT name FROM branches)";
+    let merging = if include_merge_scratch { "''" } else { f"substr(${col}, 4)" };
+    let base = if include_merge_scratch { "''" } else { f"substr(${col}, 5)" };
+    let merges = f" WHEN substr(${col}, 1, 3) = '_m_' THEN ${merging} WHEN substr(${col}, 1, 4) = '_m0_' THEN ${base}";
+    let trials = f" WHEN substr(${col}, 1, 3) = '_c_' THEN substr(${col}, 4) WHEN substr(${col}, 1, 4) = '_c0_' THEN substr(${col}, 5)";
+    let batch = f" WHEN substr(${col}, 1, 7) = '_batch_' AND substr(${col}, 8, length(${col}) - 40) IN ${live} THEN NULL";
+    let patch = f" WHEN substr(${col}, 1, 13) = '_batch_patch_' THEN substr(${col}, 14) WHEN substr(${col}, 1, 7) = '_batch_' THEN ''";
+    merges.concat(trials).concat(batch).concat(patch)
+}
+
+fn Db.Space.unused_syms() -> DbQuery {
+    let +e = Core.Query.from("cov_edges");
+    let +a = Core.Query.with_union(Core.Query.with_select(e, "branch_id"), Core.Query.with_select(e, "test_id"));
+    let +b = Core.Query.with_union(a, Core.Query.with_select(e, "def_id"));
+    let +used = Core.Query.with_union(b, Core.Query.with_select(e, "hash_id"));
+    Core.QueryCompile.where_not_in_sub(Core.Query.delete_from("cov_syms"), "AND", "id", used)
+}
+
 fn Db.Space.valid_sample(+line: String) -> bool {
     let +fields = line.split("\t");
     fields.len() == 10 && (for ok = true; i in 0..fields.len() {
@@ -142,6 +234,61 @@ fn Db.Space.valid_sample(+line: String) -> bool {
 fn Db.Space.within(peak: u64, allocs: u64, drops: u64, max_rss: u64, ceiling: u64, floor: u64) -> bool {
     peak <= max_rss && allocs <= ceiling && drops >= floor
 }
+
+law Db.Space.branches_in_spec(+t: String, +c: String) -> {
+    Db.Space.branches_in(t, c).op == "SELECT" && Db.Space.branches_in(t, c).table == "span" && Db.Space.branches_in(t, c).cols == "v"
+} proof { opaque Core.QueryCompile.compile_sqlite_inline; {==} }
+
+law Db.Space.dead_tests_spec(+live: DbQuery) -> {
+    Db.Space.dead_tests(live) == Core.Query.where_in_sub(Core.Query.where_in_sub(Core.Query.delete_from("cov_edges"), "AND", "branch_id", Db.Space.branches_in("cov_edges", "branch_id")), "AND", "test_id", Core.QueryCompile.where_not_in_sub(Core.Query.with_select(Core.Query.from("cov_syms"), "id"), "AND", "val", live))
+} proof { opaque Db.Space.branches_in, Core.QueryCompile.compile_sqlite_inline; {==} }
+
+law Db.Space.full_prune_adds_syms(+blobs: bool) -> {
+    Db.CovCompact.prune_cov_tx(blobs, true, true) == Core.Query.tx_push(Core.Query.tx_push(Db.CovCompact.prune_cov_tx(blobs, true, false), Db.Space.lost_tests()), Db.Space.unused_syms())
+        && Db.CovCompact.prune_cov_tx(blobs, false, true) == Db.CovCompact.prune_cov_tx(blobs, false, false)
+} proof { opaque Core.Query.tx_push, Db.Space.dead_tests, Db.Space.lost_tests, Db.Space.unused_syms, Core.QueryCompile.compile_sqlite_inline; {==} }
+
+law Db.Space.full_prune_spec(blobs: bool, edges: bool, scratch: bool) -> {
+    let s1 = Core.Query.tx_push(Db.Space.branch_tables(), Db.CovCompact.orphan_branch_del(if blobs { "defs_rows" } else { "defs" }, "branch", scratch));
+    let s2 = Core.Query.tx_push(s1, Db.CovCompact.orphan_branch_del("def_deps", "branch", scratch));
+    let s3 = Core.Query.tx_push(s2, Db.CovCompact.orphan_branch_del("verdicts", "branch", scratch));
+    let s4 = Core.Query.tx_push(s3, Db.CovCompact.orphan_branch_del("check_snap", "branch", scratch));
+    let s5 = Core.Query.tx_push(s4, Db.CovCompact.orphan_branch_del("def_iface", "branch", scratch));
+    let s6 = Core.Query.tx_push(s5, Db.CovCompact.orphan_branch_del("def_attrs", "branch", scratch));
+    let s7 = Core.Query.tx_push(s6, Db.CovCompact.orphan_branch_del("base_defs", "branch", scratch));
+    let s8 = Core.Query.tx_push(s7, Db.CovCompact.orphan_branch_del("rationale", "branch", scratch));
+    Db.CovCompact.prune_orphans_full_tx(blobs, edges, scratch) == Core.Query.tx_push(s8, Db.Space.lost_coverage(edges, scratch))
+} proof { opaque Core.Query.tx_push, Db.Space.branch_tables, Db.CovCompact.orphan_branch_del, Db.Space.lost_coverage; {==} }
+
+law Db.Space.lost_coverage_spec(edges: bool, scratch: bool) -> {
+    Db.Space.lost_coverage(edges, scratch) == (if edges { Core.Query.where_in_sub(Core.Query.delete_from("cov_edges"), "AND", "branch_id", Db.Space.lost(Core.Query.with_select(Core.Query.from("cov_syms"), "id"), "val", scratch)) } else { Db.CovCompact.orphan_branch_del("test_cov_b", "branch", scratch) })
+} proof { opaque Db.CovCompact.orphan_branch_del, Db.Space.lost, Core.QueryCompile.compile_sqlite_inline; {==} }
+
+law Db.Space.lost_spec(+names: DbQuery, +col: String, scratch: bool) -> {
+    Db.Space.lost(names, col, scratch) == Core.QueryCompile.where_not_in_sub(names, "AND", Db.Space.owner(col, scratch), Core.Query.with_select(Core.Query.from("branches"), "name"))
+} proof { opaque Db.Space.owner, Core.QueryCompile.compile_sqlite_inline; {==} }
+
+law Db.Space.orphan_del_spec(+t: String, +c: String, scratch: bool) -> {
+    Db.CovCompact.orphan_branch_del(t, c, scratch) == Core.Query.where_in_sub(Core.Query.delete_from(t), "AND", c, Db.Space.lost(Db.Space.branches_in(t, c), "v", scratch))
+} proof { opaque Db.Space.branches_in, Db.Space.lost, Core.QueryCompile.compile_sqlite_inline; {==} }
+
+law Db.Space.owner_spec(+col: String, scratch: bool) -> {
+    let known = f"CASE WHEN ${col} = 'main' OR ${col} IN (SELECT name FROM branches) THEN NULL".concat(f" WHEN substr(${col}, 1, 12) = '$checkpoint.' THEN CASE WHEN ${col} IN (SELECT key FROM meta) THEN NULL ELSE '' END");
+    Db.Space.owner(col, scratch) == known.concat(Db.Space.temporary(col, scratch)).concat(f" WHEN substr(${col}, 1, 1) IN ('_', '$') THEN NULL ELSE ${col} END")
+} proof { opaque Db.Space.temporary; {==} }
+
+law Db.Space.sweep_due_spec(first: bool, seen: u64, grown: u64) -> {
+    Db.Space.sweep_due(first, seen, grown) == (first || grown < seen || grown -| seen >= 2048)
+} proof { {==} }
+
+law Db.Space.temporary_spec(+col: String, scratch: bool) -> {
+    let merge = if scratch { "''" } else { f"substr(${col}, 4)" };
+    let base = if scratch { "''" } else { f"substr(${col}, 5)" };
+    Db.Space.temporary(col, scratch) == f" WHEN substr(${col}, 1, 3) = '_m_' THEN ${merge} WHEN substr(${col}, 1, 4) = '_m0_' THEN ${base}"
+        .concat(f" WHEN substr(${col}, 1, 3) = '_c_' THEN substr(${col}, 4) WHEN substr(${col}, 1, 4) = '_c0_' THEN substr(${col}, 5)")
+        .concat(f" WHEN substr(${col}, 1, 7) = '_batch_' AND substr(${col}, 8, length(${col}) - 40) IN (SELECT name FROM branches) THEN NULL")
+        .concat(f" WHEN substr(${col}, 1, 13) = '_batch_patch_' THEN substr(${col}, 14) WHEN substr(${col}, 1, 7) = '_batch_' THEN ''")
+} proof { {==} }
 
 law Db.Space.thresholds(x: u64, y: u64, z: u64) -> {
     Db.Space.within(x, y, z, x, y, z)

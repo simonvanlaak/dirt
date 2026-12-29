@@ -14,3 +14,41 @@ host_test Test.Resources.cli_limits() {
     }
 }
 
+host_test Test.Resources.selftest_killed_check_shows_what_it_knew() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, CapIo, RealIoCap, RealHttp, RealArena } {
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-killed-XXXXXX", "", "", ""));
+        let +exe = job.concat("/dies");
+        // WHY: The fake helper dies by a real signal at a known point, so the report does not depend on memory use.
+        let _w = Core.Fs.write_ok(exe, "#!/bin/sh\necho 'laws: 7/7 passed'\n[ \"$4\" = --coverage ] && exit 137\nkill -9 $$\n");
+        let _t = Core.Fs.write_ok(job.concat("/told"), "exit 113\n");
+        let _u = Core.Fs.write_ok(job.concat("/usr1"), "kill -USR1 $$\n");
+        let _s = Core.Fs.write_ok(job.concat("/segv"), "#!/bin/sh\necho early\nkill -SEGV $$\n");
+        let _y = Core.Proc.run_out("chmod", "+x", job.concat("/usr1"), job.concat("/segv"), "", "");
+        let _x = Core.Proc.run_out("chmod", "+x", exe, job.concat("/told"), "", "");
+        let _c1 = IoCap.clear();
+        let +signal = Cli.Execute.check_child(exe, "db", "dev", "");
+        let +gates = IoCap.drain();
+        let _c2 = IoCap.clear();
+        let +memory = Cli.Execute.check_child(exe, "db", "dev", "--coverage");
+        let +cov = IoCap.drain();
+        let _c3 = IoCap.clear();
+        let +crash = Cli.Execute.check_child(job.concat("/segv"), "db", "dev", "");
+        let +crashed = IoCap.drain();
+        let +args = "dirt check".split(" ");
+        let +p = Cli.Parse.global(args);
+        let +spec = Cli.Registry.resolve(p.args);
+        let +empty = Core.Str.empty_strs();
+        let +request = Cli.Parse.request(spec, Cli.Parse.call(spec, "", "", empty, empty), p.args, empty.push("--json"), "", "");
+        let +told = Cli.Resources.execute(args, empty, request, job.concat("/told"));
+        let +usr1 = Cli.Resources.execute(args, empty, request, job.concat("/usr1"));
+        let +nine = Cli.Resources.execute(args, empty, request, exe);
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", job, "", "");
+        assert(signal == 137 && gates == "laws: 7/7 passed\nerror: OutOfMemory (the check died in phase=gates)\n", f"signal: ${gates}")
+            .wrap_add(assert(memory == 137 && cov.contains("laws: 7/7 passed\n") && cov.contains("phase=coverage)"), f"exit: ${cov}"))
+            .wrap_add(assert(told.0 == 137 && told.1 == "", f"told: ${told.1}"))
+            .wrap_add(assert(crash == 139 && crashed == "early\nerror: CheckCrashed (signal 11 in phase=compile or laws)\n", f"crash: ${crashed}"))
+            .wrap_add(assert(usr1.0 == 138 && Cli.Render.valid(usr1.1) && usr1.1.contains("CheckCrashed"), f"usr1: ${usr1.1}"))
+            .wrap_add(assert(nine.0 == 137 && Cli.Render.valid(nine.1) && nine.1.contains("ResourceExit"), f"kill: ${nine.1}"))
+    }
+}
+

@@ -1,0 +1,66 @@
+fn Ir.ClosureLaws.scoped(+outer: String, +inner: String) -> Map<String, String> {
+    let +before = Map::new().insert("n", outer).insert("$env:7", "n");
+    Ir.Closure.save(before, "7", "n").insert("n", inner).insert("$cvar:n", "later").insert("$closure_env:f", "7")
+}
+
+law Ir.ClosureLaws.carry_takes_only_closures(+ty: String) -> {
+    ty == "Closure" || Ir.Closure.carry(2, Map::new().insert("n", ty), Vec::new().push("n"), 0, Map::new()).contains("n") == false
+}
+
+law Ir.ClosureLaws.copy_moves_one_key(+value: String) -> {
+    Ir.Closure.copy(Map::new(), Map::new().insert("a", value), "b", "a").get_str("b") == value && Ir.Closure.copy(Map::new().insert("b", value), Map::new(), "b", "a").get_str("b") == value
+}
+
+law Ir.ClosureLaws.entry_keeps_type(+outer: String) -> {
+    Ir.Closure.entry(Map::new().insert("k", outer), "k", Map::new()).get_str("k") == outer
+}
+
+law Ir.ClosureLaws.later_name_is_hidden(+inner: String) -> {
+    let +vt = Ir.Closure.save(Map::new(), "7", "n").insert("n", inner);
+    let +seen = Ir.Closure.load(vt, "7", "n");
+    seen.get_str("n") == "$Unbound" && Ir.Closure.is_value(seen, "n") == false && vt.get_str("n") == inner
+}
+
+law Ir.ClosureLaws.load_all_reads_each_name(+outer: String, +inner: String) -> {
+    let +vt = Map::new().insert("n", inner).insert("$env:7:n", outer);
+    Ir.Closure.load_all(1, vt, "7", Vec::new().push("n"), 0).get_str("n") == Ir.Closure.load(vt, "7", "n").get_str("n")
+}
+
+law Ir.ClosureLaws.load_all_stops(+vt: Map<String, String>, +id: String, i: u64) -> {
+    Ir.Closure.load_all(3, vt.insert("n", id), id, Vec::new(), i).get_str("n") == id && Ir.Closure.load_all(0, vt.insert("n", id), id, Vec::new().push("n"), i).get_str("n") == id
+}
+
+law Ir.ClosureLaws.names_skip_members(prev: u64) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1).push(prev).push(1), Vec::new().push("p").push(".").push("n"));
+    Ir.Closure.names(1, ts, 2, 3, Vec::new()).len() == (if prev == 14 || prev == 12 { 0 } else { 1 })
+}
+
+law Ir.ClosureLaws.names_stay_in_the_body(pos: u64, end: u64) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1), Vec::new().push("p"));
+    pos < end || Ir.Closure.names(3, ts, pos, end, Vec::new()).len() == 0
+}
+
+law Ir.ClosureLaws.scope_restores_type(+outer: String, +inner: String) -> {
+    let +seen = Ir.Closure.load(Ir.ClosureLaws.scoped(outer, inner), "7", "n");
+    if outer == "Closure" || outer == "$Unbound" { seen.get_str("n") == outer && seen.get_str("$cvar:n") == "later" } else { seen.get_str("n") == outer && seen.get_str("$cvar:n") == "$c7_n" }
+}
+
+law Ir.ClosureLaws.secret_stays_secret(+mark: String) -> {
+    let +vt = Ir.Closure.save(Map::new().insert("n", "String").insert("$secret:n", mark), "7", "n").insert("$public:n", mark).insert("$secret:n", "");
+    let +seen = Ir.Closure.load(vt, "7", "n");
+    seen.get_str("$secret:n") == mark && seen.get_str("$public:n") == ""
+}
+
+law Ir.ClosureLaws.tables_keep_names(+names: String) -> {
+    Ir.Closure.tables(0, Map::new().insert("$env:7", names), "7", Vec::new(), 0, Map::new()).get_str("$env:7") == names
+}
+
+law Ir.ClosureLaws.values_have_a_type(+ty: String) -> {
+    Ir.Closure.is_value(Map::new().insert("n", ty), "n") == (ty != "Closure" && ty != "$Unbound") && Ir.Closure.is_value(Map::new().insert("n", ty), "m") == false
+}
+
+law Ir.ClosureLaws.worker_reads_the_copy(+copy: String) -> {
+    let +vt = Map::new().insert("$env:7:n", "u64").insert("$env:7:n:cvar", copy);
+    Ir.Closure.copies(1, vt, "7", Vec::new().push("n"), 0, Vec::new()).len() == (if copy == "" { 0 } else { 1 })
+}
+

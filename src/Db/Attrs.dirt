@@ -1,0 +1,108 @@
+fn Db.Attrs.after(rem: u64, +ts: TokStream, pos: u64) -> u64 {
+    if rem == 0 || ts.texts.get_str(pos) != "@" { pos } else { Db.Attrs.after(rem.sat_sub(1), ts, Syntax.Token.skip_attr(ts, pos)) }
+}
+
+fn Db.Attrs.cells(+raw: String, +sep: String) -> Vec<String> {
+    if raw == "" || raw == "OK" { Vec::new() } else { raw.split(sep) }
+}
+
+fn Db.Attrs.first_arg(rem: u64, +ts: TokStream, i: u64, stop: u64, +acc: String) -> String {
+    if rem == 0 || i >= stop || (ts.texts.get_str(i) == "," && ts.kinds.get_u64(i) != 3) { acc } else {
+        Db.Attrs.first_arg(rem.sat_sub(1), ts, i.wrap_add(1), stop, acc.concat(ts.texts.get_str(i)))
+    }
+}
+
+fn Db.Attrs.mark(+attr: String, +arg: String) -> String {
+    // WHY: The name of a mark has no space, so the first space ends it.
+    attr.concat(" ").concat(arg.replace("\n", " ").replace("\t", " ").replace("\r", " ").trim())
+}
+
+fn Db.Attrs.read(rem: u64, +ts: TokStream, pos: u64, +acc: Vec<String>) -> Vec<String> {
+    // WHY: The compiler finds the end of a mark with skip_attr, so a mark means the same to the gates and to the build.
+    if rem == 0 || ts.texts.get_str(pos) != "@" || ts.kinds.get_u64(pos) == 3 { acc } else {
+        let +open = pos.wrap_add(2);
+        let +stop = Syntax.Token.skip_attr(ts, pos);
+        let +arg = if ts.kinds.get_u64(open) == 4 { Db.Attrs.first_arg(ts.texts.len(), ts, open.wrap_add(1), stop.sat_sub(1), "") } else { "" };
+        Db.Attrs.read(rem.sat_sub(1), ts, stop, acc.push(Db.Attrs.mark(ts.texts.get_str(pos.wrap_add(1)), arg)))
+    }
+}
+
+fn Db.Attrs.sync(rem: u64, +db: String, +branch: String, +only: String) -> String needs { Sqlite } {
+    // WHY: One query reads source and marks, and each write holds only while that source stands. Then it looks again.
+    let +flat = "replace(replace(d.src, char(13), ' '), char(10), char(13))";
+    let +first = Core.Str.empty_strs().push("@").push("/");
+    let +held = Core.Sql.from_as("defs", "d").select("1").where_eq("d.branch", branch).where_ne("d.kind", "module").where_col("instr(d.src, '@')", ">", "0").where_in("substr(ltrim(d.src, char(9, 10, 13, 32)), 1, 1)", first);
+    let +all = held.select(f"d.name || char(9) || COALESCE(GROUP_CONCAT(a.attr || ' ' || a.arg, char(13)), '') || char(9) || ${flat}")
+        .left_join("def_attrs", "a", "a.branch = d.branch AND a.def_name = d.name").group_by("d.name");
+    let +raw = Core.Sql.run_ro(db, if only == "" { all } else { all.where_eq("d.name", only) });
+    let +mine = Core.Sql.delete_from("def_attrs").where_eq("branch", branch).where_not_exists(held.where_col("d.name", "=", "def_attrs.def_name"));
+    let +stray = Core.Sql.run_ro(db, Core.Sql.from("def_attrs").select("1").where_eq("branch", branch).where_not_exists(held.where_col("d.name", "=", "def_attrs.def_name")).limit(1));
+    if rem == 0 || raw.starts_with("ERROR") || stray.starts_with("ERROR") { "ERROR: attribute rows are unreadable" } else {
+        let (tx, fixes) = for (q, n) = (Core.Sql.tx(), 0); item in Db.Attrs.cells(raw, "\n") {
+            let +c1 = Core.Str.find_sub_loop(item.len().wrap_add(1), item, "\t", 0);
+            let +c2 = Core.Str.find_sub_loop(item.len().wrap_add(1), item, "\t", c1.wrap_add(1));
+            let +name = item.slice(0, c1);
+            let +line = item.slice(c2.wrap_add(1), item.len());
+            let +ts = Db.Attrs.tokens(line.replace("\r", "\n"));
+            let +have = Db.Attrs.cells(item.slice(c1.wrap_add(1), c2), "\r");
+            let (want, known) = for (out, seen) = (Core.Str.empty_strs(), Core.Util.empty_u64_map()); mark in Db.Attrs.read(ts.texts.len(), ts, 0, Core.Str.empty_strs()) {
+                let +keys = seen;
+                if keys.contains(mark) { (out, keys) } else { (out.push(mark), keys.insert(mark, 1)) }
+            };
+            if (for ok = have.len() == want.len(); mark in have { ok && known.contains(mark) }) { (q, n) } else {
+                let +still = Core.Sql.from_as("defs", "d").select("1").where_eq("d.branch", branch).where_eq("d.name", name).where_eq(flat, line);
+                let +clear = q.push(Core.Sql.delete_from("def_attrs").where_eq("branch", branch).where_eq("def_name", name).where_exists(still));
+                let +next = for t = clear; mark in want {
+                    let +sp = Core.Str.find_sub_loop(mark.len().wrap_add(1), mark, " ", 0);
+                    let +vals = f"${Core.Query.sql_quote(branch)}, ${Core.Query.sql_quote(name)}, ${Core.Query.sql_quote(mark.slice(0, sp))}, ${Core.Query.sql_quote(mark.slice(sp.wrap_add(1), mark.len()))}";
+                    t.push(Core.Sql.insert_or_ignore("def_attrs").from_select("branch, def_name, attr, arg", still.select(vals)))
+                };
+                (next, n.wrap_add(1))
+            }
+        };
+        if fixes == 0 && stray != "1" { "OK" } else {
+            let _w = Core.Sql.run_tx(db, tx.push(mine));
+            Db.Attrs.sync(rem.sat_sub(1), db, branch, only)
+        }
+    }
+}
+
+fn Db.Attrs.tokens(+src: String) -> TokStream needs { Sqlite } {
+    // WHY: The text before the first brace is enough if the declaration starts in it. Else a string held the brace.
+    let +cut = Core.Str.find_sub_loop(src.len().wrap_add(1), src, "{", 0);
+    let +head = Syntax.Lex.lex_source_unexpanded(src.slice(0, if cut < src.len() { cut } else { src.len() }));
+    let +end = Db.Attrs.after(head.texts.len(), head, 0);
+    if head.err == "" && end < head.texts.len() && head.texts.get_str(end) != "" { head } else { Syntax.Lex.lex_source_unexpanded(src) }
+}
+
+law Db.Attrs.after_plain(+ts: TokStream, rem: u64, pos: u64) -> {
+    ts.texts.get_str(pos) == "@" || Db.Attrs.after(rem, ts, pos) == pos
+} proof { opaque Syntax.Token.skip_attr; match rem { 0 => {==}, _ => {==} } }
+
+law Db.Attrs.cells_spec(+row: String) -> {
+    Db.Attrs.cells("", "x").len() == 0 && Db.Attrs.cells("OK", "x").len() == 0 && (row == "" || row == "OK" || Db.Attrs.cells(row, "x") == row.split("x"))
+}
+
+law Db.Attrs.group_is_first_arg(+tail: String) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(9).push(3), texts: Vec::new().push("Group").push(",").push(tail), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Db.Attrs.first_arg(3, ts, 0, 3, "") == "Group" && Db.Attrs.first_arg(3, ts, 0, 0, tail) == tail
+}
+
+law Db.Attrs.mark_spec(+attr: String) -> { Db.Attrs.mark(attr, "") == attr.concat(" ") }
+
+law Db.Attrs.no_mark_no_row(+ts: TokStream, rem: u64, pos: u64, +acc: Vec<String>) -> {
+    ts.texts.get_str(pos) == "@" || Db.Attrs.read(rem, ts, pos, acc) == acc
+} proof { opaque Syntax.Token.skip_attr, Db.Attrs.first_arg, Db.Attrs.mark; match rem { 0 => {==}, _ => {==} } }
+
+law Db.Attrs.plain_marks_count(+g: String) -> {
+    let +ts = TokStream { kinds: Vec::new().push(9).push(1).push(9).push(1).push(1).push(1), texts: Vec::new().push("@").push("public").push("@").push("export").push("fn").push(g), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let +got = Db.Attrs.read(2, ts, 0, Vec::new());
+    got.len() == 2 && got.get_str(1) == "export "
+}
+
+law Db.Attrs.quoted_mark_is_no_mark(+g: String) -> {
+    let +ts = TokStream { kinds: Vec::new().push(9).push(1).push(4).push(1).push(9).push(3).push(5).push(1).push(1), texts: Vec::new().push("@").push("register").push("(").push("Group").push(",").push(")@runtime").push(")").push("fn").push(g), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let +got = Db.Attrs.read(1, ts, 0, Vec::new());
+    Syntax.Token.skip_attr(ts, 0) == 7 && got.len() == 1
+}
+

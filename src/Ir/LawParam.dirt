@@ -1,0 +1,60 @@
+fn Ir.LawParam.assumption(+m: IrMod, +syms: SymTables, +name: String, +ty: String) -> String {
+    let at = Ir.Arena.find_decl_idx(m.decls.names.len() +| 1, m.decls, 0, "ref", ty);
+    let known = Ir.EmitSmt.expr(m.arena.op.len() +| 64, m, m.decls.roots.get_u64(at), syms, Core.Str.empty_str_map());
+    // WHY: Omitting an assumption only weakens a proof. Mark it so a failure can name the refinement.
+    if at < m.decls.names.len() && known.err == "" { f"(assert (let ((v__self v__${name})) ${known.expr}))\n" } else { f";OMITTED:${ty}\n" }
+}
+
+fn Ir.LawParam.declare(+m: IrMod, +syms: SymTables, +item: String) -> String {
+    let name = item.split(":").get_str(0);
+    let ty = item.split(":").get_str(1);
+    let refined = syms.struct_fields.contains("$ref_base:".concat(ty));
+    let base = if refined { syms.struct_fields.get_str("$ref_base:".concat(ty)) } else { ty };
+    let known = if refined { Ir.LawParam.assumption(m, syms, name, ty) } else { "" };
+    let sort = Smt.smt_sort_of(base, syms.enum_set);
+    if item == "" { "" }
+    else if sort == "" {
+        let parts = Ir.EmitSmtAdt.decl_param(32, f"sf__${name}", base, syms);
+        f"${parts.stmts}(define-fun v__${name} () ${Smt.Adt.sort_full(32, base, syms)} ${parts.expr})\n${known}"
+    } else { f"(declare-const v__${name} ${sort})\n${Smt.smt_range_assert(name, base)}${known}" }
+}
+
+fn Ir.LawParam.sample(op: u64) -> IrMod {
+    let word = Vec::new().push("").push("");
+    let zero = Vec::new().push(0).push(0);
+    let one = Vec::new().push(0).push(1);
+    let arena = IrArena { op: Vec::new().push(0).push(op), ty: word, s1: word, s2: word, s3: word, a: one, b: zero, c: zero, d: zero, list_val: zero, list_nxt: zero };
+    let port = Vec::new().push("Port");
+    let decls = IrDecls { kinds: Vec::new().push("ref"), names: port, ret_tys: port, c_params: port, smt_params: port, smt_decls: port, extra: port, extra2: port, roots: Vec::new().push(1), flags: Vec::new().push(0), mono_names: Map::new() };
+    IrMod { arena: arena, decls: decls, used_rt: Map::new(), err: "" }
+}
+
+law Ir.LawParam.assumption_kept(+rest: String) -> {
+    Ir.LawParam.assumption(Ir.LawParam.sample(3), Ir.Payload.sample(Map::new()), "x", "Port").concat(rest) == "(assert (let ((v__self v__x)) true))\n".concat(rest)
+}
+
+law Ir.LawParam.assumption_omitted(+rest: String) -> {
+    let syms = Ir.Payload.sample(Map::new());
+    Ir.LawParam.assumption(Ir.LawParam.sample(99), syms, "x", "Port").concat(rest) == ";OMITTED:Port\n".concat(rest)
+        && Ir.LawParam.assumption(Ir.LawParam.sample(3), syms, "x", "Dock").concat(rest) == ";OMITTED:Dock\n".concat(rest)
+}
+
+law Ir.LawParam.declare_plain(+rest: String) -> {
+    let syms = Ir.Payload.sample(Map::new());
+    Ir.LawParam.declare(Ir.LawParam.sample(3), syms, "").concat(rest) == rest
+        && Ir.LawParam.declare(Ir.LawParam.sample(3), syms, "x:bool").concat(rest) == "(declare-const v__x Bool)\n".concat(rest)
+}
+
+law Ir.LawParam.declare_refined(+rest: String) -> {
+    let syms = Ir.Payload.sample(Map::new().insert("$ref_base:Dock", "bool"));
+    Ir.LawParam.declare(Ir.LawParam.sample(3), syms, "x:Dock").concat(rest) == "(declare-const v__x Bool)\n;OMITTED:Dock\n".concat(rest)
+}
+
+law Ir.LawParam.declares_each(+acc: String) -> {
+    let syms = Ir.Payload.sample(Map::new());
+    let items = Vec::new().push("x:bool").push("y:bool");
+    let both = Ir.EmitSmt.law_decls(2, Ir.LawParam.sample(3), items, 0, syms, acc);
+    both == acc.concat("(declare-const v__x Bool)\n").concat("(declare-const v__y Bool)\n")
+        && Ir.EmitSmt.law_decls(0, Ir.LawParam.sample(3), items, 0, syms, acc) == acc
+}
+

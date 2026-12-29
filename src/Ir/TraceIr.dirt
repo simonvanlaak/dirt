@@ -1,0 +1,210 @@
+struct Ir.TraceIr.Defs { order:Vec<String>, defs:Map<String,String> }
+
+fn Ir.TraceIr.add_def(+acc:Ir.TraceIr.Defs,+row:String) -> Ir.TraceIr.Defs {
+    let +sym = Ir.TraceIr.symbol(row);
+    if sym == "" || acc.defs.contains(sym) { acc }
+    else { Ir.TraceIr.Defs { order:acc.order.push(sym),defs:acc.defs.insert(sym,row.concat("\n")) } }
+}
+
+fn Ir.TraceIr.all_params_used(rem:u64,idx:u64,+parts:Vec<String>,+used:String) -> bool {
+    if idx >= parts.len() { true }
+    else if rem == 0 { false }
+    else {
+        let +v = parts.get_str(idx).split(":").get_str(0);
+        (v == "" || used.contains(f"|${v}|")) && Ir.TraceIr.all_params_used(rem.sat_sub(1),idx.wrap_add(1),parts,used)
+    }
+}
+
+fn Ir.TraceIr.arg_loop(rem:u64,idx:u64,+ar:IrArena,at:u64,+items:Vec<String>,+params:String,+used:String) -> String {
+    if rem == 0 || idx >= items.len() {
+        if at == 0 { used } else { f"${used}!" }
+    } else {
+        let +node = ar.list_val.get_u64(at);
+        let +v = ar.s1.get_str(node);
+        let +ok = at != 0 && Ir.TraceIr.bound(v,items.get_str(idx),params,used,ar.op.get_u64(node));
+        Ir.TraceIr.arg_loop(rem.sat_sub(1),idx.wrap_add(1),ar,ar.list_nxt.get_u64(at),items,params,if ok { f"${used}|${v}|" } else { f"${used}!" })
+    }
+}
+
+fn Ir.TraceIr.arguments(+ar:IrArena,head:u64,+types:String,+params:String,+prior:String) -> String {
+    let +items = if types == "" { Core.Str.empty_strs() } else { types.split(";") };
+    Ir.TraceIr.arg_loop(items.len().wrap_add(1),0,ar,head,items,params,prior)
+}
+
+fn Ir.TraceIr.bound(+variable:String,+ty:String,+params:String,+seen:String,op:u64) -> bool {
+    op == 6 && !variable.is_empty() && !ty.is_empty()
+    && !seen.contains(f"|${variable}|")
+    && f";${params};".contains(f";${variable}:${ty};")
+    && f";${params};".split(f";${variable}:").len() == 2
+}
+
+fn Ir.TraceIr.captures(+seen:String,+pcsv:String) -> bool {
+    if seen == "" || pcsv == "" { false } else {
+        let +parts = pcsv.split(",");
+        Ir.TraceIr.captures_loop(parts.len().wrap_add(1),0,seen,parts)
+    }
+}
+
+fn Ir.TraceIr.captures_loop(rem:u64,idx:u64,+seen:String,+parts:Vec<String>) -> bool {
+    if rem == 0 || idx >= parts.len() { false } else {
+        let +p = parts.get_str(idx);
+        (!p.is_empty() && seen.contains(f"|${p}|")) || Ir.TraceIr.captures_loop(rem.sat_sub(1),idx.wrap_add(1),seen,parts)
+    }
+}
+
+fn Ir.TraceIr.collect_defs(+rows:Vec<String>) -> Ir.TraceIr.Defs {
+    for acc = Ir.TraceIr.Defs { order:Core.Str.empty_strs(),defs:Core.Str.empty_str_map() }; i in 0..rows.len() {
+        Ir.TraceIr.add_def(acc,rows.get_str(i))
+    }
+}
+
+fn Ir.TraceIr.direct(root:u64,body:u64,+owner:String,+provider:String) -> bool {
+    root == 32 && body == 30 && owner == provider
+}
+
+fn Ir.TraceIr.layer(idx:u64,+effect:String,+digest:String,+syms:SymTables,+m:IrMod) -> String {
+    if idx >= m.decls.names.len() { "" } else {
+        let +params = m.decls.smt_decls.get_str(idx);
+        let +ar = m.arena;
+        let (node,seen,provider,chain) = for (at,vars,owner,path) = (m.decls.roots.get_u64(idx),"","",""); i in 0..ar.op.len() {
+            if ar.op.get_u64(at) != 32 { break (at,vars,owner,path) } else {
+                let +layer = ar.s2.get_str(at);
+                let +cfg = syms.struct_fields.get_str("$lptys:".concat(layer));
+                let +next = Ir.TraceIr.arguments(ar,ar.b.get_u64(at),cfg,params,vars);
+                let +selected = if ar.s1.get_str(at) == effect.split(".").get_str(0) { layer } else { owner };
+                (ar.a.get_u64(at),next,selected,if path == "" { layer } else { path.concat(",").concat(layer) })
+            }
+        };
+        let +call = ar.s1.get_str(node);
+        let +args = syms.struct_fields.get_str("$fn_ptys:".concat(effect));
+        let +used = Ir.TraceIr.arguments(ar,ar.a.get_u64(node),args,params,seen);
+        let +direct = Ir.TraceIr.direct(ar.op.get_u64(m.decls.roots.get_u64(idx)),ar.op.get_u64(node),effect.split(".").get_str(0),syms.layer_eff.get_str(provider));
+        if direct && call == effect && provider != "" {
+            let +fidx = Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1),m.decls,0,"fn",effect);
+            let +pcsv = if fidx < m.decls.names.len() { m.decls.extra2.get_str(fidx) } else { "" };
+            let +plist = if params == "" { Core.Str.empty_strs() } else { params.split(";") };
+            let +all_used = Ir.TraceIr.all_params_used(plist.len().wrap_add(1),0,plist,used);
+            let +safe = !used.contains("!") && all_used && !Ir.TraceIr.captures(seen,pcsv) && Ir.TraceIr.wrapper_ok(effect,syms,m);
+            match Ir.Guarantee.encode(effect,digest,chain,if safe { "unverified" } else { "restricted" }) { Some(line) => line, None => "" }
+        } else { "" }
+    }
+}
+
+fn Ir.TraceIr.match_vars(rem:u64,idx:u64,+ar:IrArena,at:u64,+pnames:Vec<String>) -> u64 {
+    if idx >= pnames.len() { at }
+    else if rem == 0 || at == 0 { 0 }
+    else {
+        let +node = ar.list_val.get_u64(at);
+        if ar.op.get_u64(node) == 6 && ar.s1.get_str(node) == pnames.get_str(idx) {
+            Ir.TraceIr.match_vars(rem.sat_sub(1),idx.wrap_add(1),ar,ar.list_nxt.get_u64(at),pnames)
+        } else { 0 }
+    }
+}
+
+fn Ir.TraceIr.only_params(rem:u64,+ar:IrArena,at:u64,+pcsv:String) -> bool {
+    if at == 0 { true }
+    else if rem == 0 { false }
+    else {
+        let +node = ar.list_val.get_u64(at);
+        let +v = ar.s1.get_str(node);
+        ar.op.get_u64(node) == 6 && !v.is_empty() && f",${pcsv},".contains(f",${v},")
+        && Ir.TraceIr.only_params(rem.sat_sub(1),ar,ar.list_nxt.get_u64(at),pcsv)
+    }
+}
+
+fn Ir.TraceIr.symbol(+row:String) -> String {
+    if row.starts_with("(define-fun ") || row.starts_with("(define-fun-rec ") { row.split(" ").get_str(1) } else { "" }
+}
+
+fn Ir.TraceIr.wrapper_ok(+effect:String,+syms:SymTables,+m:IrMod) -> bool {
+    let +fidx = Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1),m.decls,0,"fn",effect);
+    if fidx >= m.decls.names.len() { false } else {
+        let +ar = m.arena;
+        let +root = m.decls.roots.get_u64(fidx);
+        let +owner = effect.split(".").get_str(0);
+        if ar.op.get_u64(root) != 30 || ar.s1.get_str(root) != effect.concat("_holds") { false } else {
+            let +pcsv = m.decls.extra2.get_str(fidx);
+            let +pnames = if pcsv == "" { Core.Str.empty_strs() } else { pcsv.split(",") };
+            let +tail = Ir.TraceIr.match_vars(pnames.len().wrap_add(1),0,ar,ar.a.get_u64(root),pnames);
+            if tail == 0 || ar.list_nxt.get_u64(tail) != 0 { false } else {
+                let +op_node = ar.list_val.get_u64(tail);
+                let +rty = syms.eff_ret.get_str(f"${owner}.${ar.s2.get_str(op_node)}");
+                let +wptys = syms.struct_fields.get_str("$fn_ptys:".concat(effect));
+                let +hptys = syms.struct_fields.get_str("$fn_ptys:".concat(effect).concat("_holds"));
+                let +expected = if wptys == "" { rty } else { f"${wptys};${rty}" };
+                ar.op.get_u64(op_node) == 31 && ar.s1.get_str(op_node) == owner && rty != "" && hptys == expected
+                && Ir.TraceIr.only_params(64,ar,ar.a.get_u64(op_node),pcsv)
+            }
+        }
+    }
+}
+
+law Ir.TraceIr.add_def_spec(ok:bool) -> {
+    let +empty = Ir.TraceIr.Defs { order:Core.Str.empty_strs(),defs:Core.Str.empty_str_map() };
+    let +row = if ok { "(define-fun fn__a () Bool true)" } else { "(define-fun-rec fn__b () Bool true)" };
+    let +sym = if ok { "fn__a" } else { "fn__b" };
+    let +d1 = Ir.TraceIr.add_def(empty,row);
+    let +d2 = Ir.TraceIr.add_def(d1,row);
+    let +d3 = Ir.TraceIr.add_def(empty,";comment");
+    d1.order.len() == 1 && d1.order.get_str(0) == sym && d1.defs.contains(sym) && !d1.defs.contains("fn__c")
+    && d2.order.len() == 1 && d3.order.len() == 0
+}
+
+law Ir.TraceIr.all_params_used_spec(+used:String) -> {
+    Ir.TraceIr.all_params_used(0,0,Core.Str.empty_strs(),used)
+    && Ir.TraceIr.all_params_used(2,0,"x:u64".split(";"),"|x|")
+    && !Ir.TraceIr.all_params_used(3,0,"x:u64;z:Empty".split(";"),"|x|")
+}
+
+law Ir.TraceIr.arg_loop_spec(+ar:IrArena,+params:String,+prior:String) -> {
+    Ir.TraceIr.arg_loop(0,0,ar,0,Core.Str.empty_strs(),params,prior) == prior
+    && Ir.TraceIr.arg_loop(0,0,ar,1,Core.Str.empty_strs(),params,prior) == f"${prior}!"
+}
+
+law Ir.TraceIr.arguments_spec(+ar:IrArena,+params:String,+prior:String) -> {
+    Ir.TraceIr.arguments(ar,0,"",params,prior) == prior
+    && Ir.TraceIr.arguments(ar,1,"",params,prior) == f"${prior}!"
+}
+
+law Ir.TraceIr.bound_spec(v:String,p:String) -> {
+    !Ir.TraceIr.bound(v,"u64",p,"",0) && !Ir.TraceIr.bound("","u64",p,"",6)
+    && !Ir.TraceIr.bound(v,"",p,"",6)
+    && !Ir.TraceIr.bound(v,"u64",p,f"|${v}|",6)
+    && Ir.TraceIr.bound("x","u64","x:u64;y:u64","|y|",6)
+    && !Ir.TraceIr.bound("x","u64","x:OnlyZero","",6)
+    && !Ir.TraceIr.bound("x","u64","x:OnlyZero;x:u64","",6)
+    && !Ir.TraceIr.bound("x","u64","xx:u64","",6)
+}
+
+law Ir.TraceIr.captures_spec(s:String) -> {
+    !Ir.TraceIr.captures("",s) && !Ir.TraceIr.captures(s,"")
+    && Ir.TraceIr.captures("|x|","x,y") && !Ir.TraceIr.captures("|k|","x,y")
+}
+
+law Ir.TraceIr.collect_defs_spec(ok:bool) -> {
+    let +row = if ok { "(define-fun fn__a () Bool true)" } else { "(define-fun-rec fn__b () Bool true)" };
+    let +sym = if ok { "fn__a" } else { "fn__b" };
+    let +one = Ir.TraceIr.collect_defs(Vec::new().push(row));
+    Ir.TraceIr.collect_defs(Core.Str.empty_strs()).order.len() == 0
+    && one.order.len() == 1 && one.order.get_str(0) == sym
+    && one.defs.contains(sym) && !one.defs.contains("fn__c")
+}
+
+law Ir.TraceIr.direct_spec(a:u64,b:u64,o:String,p:String) -> {
+    Ir.TraceIr.direct(a,b,o,p) == (a == 32 && b == 30 && o == p)
+}
+
+law Ir.TraceIr.match_vars_zero(+ar:IrArena,at:u64) -> {
+    Ir.TraceIr.match_vars(0,0,ar,at,Core.Str.empty_strs()) == at
+    && Ir.TraceIr.match_vars(1,0,ar,0,Vec::new().push("x")) == 0
+}
+
+law Ir.TraceIr.only_params_zero(+ar:IrArena,+pcsv:String) -> {
+    Ir.TraceIr.only_params(0,ar,0,pcsv)
+    && !Ir.TraceIr.only_params(0,ar,1,pcsv)
+}
+
+law Ir.TraceIr.symbol_spec(s:String) -> {
+    Ir.TraceIr.symbol(s) == (if s.starts_with("(define-fun ") || s.starts_with("(define-fun-rec ") { s.split(" ").get_str(1) } else { "" })
+}
+

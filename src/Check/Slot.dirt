@@ -1,0 +1,65 @@
+fn Check.Slot.err(+ts: TokStream, pos: u64, +what: String, +want: String, +got: String) -> String {
+    if Check.Types.types_compat(want, got) { "" } else {
+        Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"${what} has type '${got}', expected '${want}'", "convert the value first. Build a checked type only with its ::new")
+    }
+}
+
+fn Check.Slot.method_err(+ts: TokStream, pos: u64, +syms: SymTables, +key: String, +params: String, +ret: String) -> String {
+    // WHY: Callers trust the effect signature, so a layer with other types would relabel an unchecked value.
+    let +takes = syms.struct_fields.get_str("$eff_ptys:".concat(key));
+    let +gives = syms.eff_ret.get_str(key);
+    if !syms.eff_ret.contains(key) || (takes == params && gives == ret) { "" } else {
+        Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"layer method '${key}' has type '(${params}) -> ${ret}', but its effect declares '(${takes}) -> ${gives}'", "use the parameter and return types of the effect")
+    }
+}
+
+fn Check.Slot.stored(+method: String, +holder: String) -> String {
+    // WHY: The type a method promises for the value it stores or falls back to, or "" when it takes none.
+    if method == "unwrap_or" {
+        if holder.starts_with("Option<") { Core.Ast.opt_inner(holder) } else if holder.starts_with("Result<") { Core.Util.res_ok_ty(holder) } else { "" }
+    }
+    else if method == "set" && holder.starts_with("Vec<") { Check.Types.arr_inner(holder) }
+    else if method == "insert" && holder.starts_with("Map<") { Check.Types.map_val_ty(holder) }
+    else { "" }
+}
+
+fn Check.Slot.value_err(+ts: TokStream, pos: u64, +method: String, +holder: String, +first: String, +second: String) -> String {
+    let +want = Check.Slot.stored(method, holder);
+    if want == "" { "" } else { Check.Slot.err(ts, pos, f"${method} value", want, if method == "unwrap_or" { first } else { second }) }
+}
+
+law Check.Slot.err_spec(+what: String, +want: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new(), Vec::new());
+    Check.Slot.err(ts, 0, what, want, want) == "" && Check.Slot.err(ts, 0, what, "Port", "IntLit").starts_with("TypeMismatch") && Check.Slot.err(ts, 0, what, "u64", "IntLit") == ""
+}
+
+law Check.Slot.method_spec(+ret: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new(), Vec::new());
+    let +none = SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new().insert("$eff_ptys:Px.port", "u64"), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    let +syms = SymTables { eff_ret: Map::new().insert("Px.port", ret), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new().insert("$eff_ptys:Px.port", "u64"), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    Check.Slot.method_err(ts, 0, none, "Px.port", "u64", ret) == ""
+        && Check.Slot.method_err(ts, 0, syms, "Px.port", "u64", ret) == ""
+        && Check.Slot.method_err(ts, 0, syms, "Px.port", "Port", ret).starts_with("TypeMismatch")
+        && (ret == "Port" || Check.Slot.method_err(ts, 0, syms, "Px.port", "u64", "Port").starts_with("TypeMismatch"))
+}
+
+law Check.Slot.stored_pairs(+other: String) -> {
+    // WHY: The shortest names keep the shared type parsers out of this proof.
+    Check.Slot.stored("unwrap_or", "Result<>") == "u64" && Check.Slot.stored("insert", "Map<>") == "u64"
+        && (other == "unwrap_or" || Check.Slot.stored(other, "Result<>") == "") && (other == "insert" || Check.Slot.stored(other, "Map<>") == "")
+}
+
+law Check.Slot.stored_spec(+other: String) -> {
+    Check.Slot.stored("unwrap_or", "Option<Port>") == "Port" && Check.Slot.stored("set", "Vec<Port>") == "Port"
+        && (other == "unwrap_or" || Check.Slot.stored(other, "Option<Port>") == "")
+        && (other == "set" || Check.Slot.stored(other, "Vec<Port>") == "")
+        && Check.Slot.stored(other, "Set<u64>") == ""
+}
+
+law Check.Slot.value_spec(+any: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new(), Vec::new());
+    Check.Slot.value_err(ts, 0, "len", "Vec<Port>", any, any) == ""
+        && Check.Slot.value_err(ts, 0, "unwrap_or", "Option<Port>", "Port", any) == "" && Check.Slot.value_err(ts, 0, "unwrap_or", "Option<Port>", "IntLit", any).starts_with("TypeMismatch")
+        && Check.Slot.value_err(ts, 0, "set", "Vec<Port>", any, "Port") == "" && Check.Slot.value_err(ts, 0, "set", "Vec<Port>", any, "IntLit").starts_with("TypeMismatch")
+}
+

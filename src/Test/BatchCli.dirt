@@ -95,3 +95,52 @@ host_test Test.BatchCli.selftest_batch_rejects_unknown_input() {
     }
 }
 
+host_test Test.BatchCli.selftest_removal_names_the_users_left_behind() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-batch-XXXXXX", "", "", ""));
+        let +db = dir.concat("/fixture.db");
+        let _init = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "dev");
+        let +many = for out = ""; i in 10..24 { f"${out}fn Demo.u${i.to_string()}() -> u64 { Demo.many() }\n" };
+        let _t0 = Db.Store.batch_tee(db, "dev", f"fn Demo.a(x: u64) -> u64 { x }\nfn Demo.b(x: u64) -> u64 { Demo.a(x) }\nfn Demo.c(x: u64) -> u64 { Demo.a(x) }\nfn Demo.many() -> u64 { 1 }\n${many}", "seed");
+        let +dry = Db.Store.db_batch_core(db, "dev", "@@rm Demo.a\n", "dry", true, true);
+        let +fixed = Db.Store.db_batch_core(db, "dev", "@@rm Demo.a\n@@rm Demo.b\n@@tee\nfn Demo.c(x: u64) -> u64 { x }\n", "fixed", true, true);
+        let +moved = Db.Store.db_batch_core(db, "dev", "@@mv Demo.a Demo.z\n", "moved", true, true);
+        let +capped = Db.Store.db_batch_core(db, "dev", "@@rm Demo.many\n", "capped", true, true);
+        let +real = Db.Store.db_batch_core(db, "dev", "@@rm Demo.a\n@@rm Demo.b\n", "real", false, true);
+        let +cmd = Core.Str.empty_strs().push("dirt").push("rm").push(db).push("dev").push("Demo.many").push("Demo.u10").push("--msg").push("Demo.u11");
+        let +cli = Db.Batch.broken_by_rm(db, "dev", cmd);
+        let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        assert(dry.contains("removed_note: Demo.a is still used by at least Demo.b, Demo.c; change or remove them"), f"dry: ${dry}");
+        assert(fixed.starts_with("batch: dry-run ok") && moved.contains("removed_note") == false, f"adapted: ${fixed} / ${moved}");
+        assert(capped.contains("Demo.u10, Demo.u11") && capped.contains("Demo.u21 and others;"), f"capped: ${capped}");
+        assert(real.contains("removed_note: Demo.a is still used by at least Demo.c;") && real.contains("batch: applied"), f"real: ${real}");
+        assert(cli.contains("Demo.many is still used by at least Demo.u11,") && cli.contains("Demo.u10 ") == false && cli.contains("Demo.u22 and others;"), f"cli: ${cli}")
+    }
+}
+
+host_test Test.BatchCli.selftest_removal_reads_users_like_a_rename() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-batch-XXXXXX", "", "", ""));
+        let +db = dir.concat("/fixture.db");
+        let _init = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "dev");
+        let _t0 = Db.Store.batch_tee(db, "dev", "fn Demo.call() -> u64 needs { ReadNum } { ReadNum.read() }\nfn Demo.a(x: u64) -> u64 { x }\nfn Demo.b(x: u64) -> u64 { Demo.a(x) }\nfn Demo.RawSqlForbidden(x: u64) -> u64 { Demo.b(x) }\nfn Solo() -> u64 { 1 }\nfn ERRORuser() -> u64 { Solo() }\nfn Demo.shadow(solo: u64) -> u64 { solo }\nfn Demo.text() -> String { \"Demo.a\" }\n", "seed");
+        let _t1 = Db.Store.batch_tee(db, "dev", "effect ReadNum { read() -> u64; }\n", "late");
+        let +edited = Db.Batch.outcome(db, "dev", "@@rm Demo.a\n@@tee\nfn Demo.b(x: u64) -> u64 { Demo.a(x).sat_add(1) }\n", "edited", true, true);
+        let +moved = Db.Batch.outcome(db, "dev", "@@rm Demo.a\n@@mv Demo.b Demo.z\n", "renamed", true, true);
+        let +effect = Db.Batch.outcome(db, "dev", "@@rm ReadNum\n", "effect", true, true);
+        let +solo = Db.Batch.outcome(db, "dev", "@@rm Solo\n", "solo", true, true);
+        let +named = Db.Batch.outcome(db, "dev", "@@rm Demo.b\n", "named like an error", true, true);
+        let +failed = Db.Batch.outcome(db, "dev", "@@rm Demo.ProtectedBranch\n", "missing", true, true);
+        let +main = Db.Batch.outcome(db, "main", "@@rm Demo.b\n", "main", true, true);
+        let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        assert(edited.1.contains("Demo.a is still used by at least Demo.b;"), f"edited: ${edited.1}");
+        assert(moved.1.contains("Demo.a is still used by at least Demo.z;"), f"renamed: ${moved.1}");
+        assert(effect.1.contains("ReadNum is still used by at least Demo.call;"), f"effect: ${effect.1}");
+        assert(solo.1.contains("Solo is still used by at least ERRORuser;"), f"solo: ${solo.1}");
+        assert(named.1.contains("used by at least Demo.RawSqlForbidden;") && failed.1.contains("DefNotFound"), f"named: ${named.1} / ${failed.1}");
+        assert(edited.0 == 0 && moved.0 == 0 && effect.0 == 0 && solo.0 == 0 && named.0 == 0 && failed.0 == 5 && main.0 == 7, f"codes: ${edited.0} ${moved.0} ${effect.0} ${solo.0} ${named.0} ${failed.0} ${main.0}")
+    }
+}
+

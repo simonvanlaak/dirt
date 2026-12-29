@@ -68,22 +68,24 @@ fn Db.Obligations.plan(+db: String, +st: String, +base: String, +tx: DbQuery, re
     else {
         let +ddl = Core.Sql.create_table("example_obligations").col("id", "TEXT", "PRIMARY KEY").col("deps", "TEXT", "NOT NULL").col("goal", "TEXT", "NOT NULL");
         for (err, batch) = ("", tx); nm in names.split("\n") {
-            // WHY: Extraction lowers the whole program. Keep it only when a merge records the goal.
-            let mark = if record { 0 } else { Arena.mark() };
-            let +goal = Db.Obligations.extract(db, base, nm);
-            let +skip = goal == "$host" || Db.Obligations.retained(db, st, base, nm);
-            let +query = Core.Sql.from("def_deps").select("dep_name").where_eq("branch", base).where_eq("def_name", nm).order_by("dep_name", "");
-            if record == false {
-                let ok = skip || Db.Obligations.prove(db, st, Core.Sql.run_ro(db, query), goal);
-                let _drop = Arena.reset(mark);
-                if ok { (err, batch) } else { break (nm, batch) }
-            } else if skip { (err, batch) } else {
-                let +deps = Core.Sql.run_ro(db, query);
-                if Db.Obligations.prove(db, st, deps, goal) {
-                    let +key = nm.concat("@").concat(Core.Hash.content_hash(goal));
-                    let +save = Core.Sql.insert_or_ignore("example_obligations").set("id", key).set("deps", deps).set("goal", goal);
-                    (err, batch.push(ddl).push(save))
-                } else { break (nm, batch) }
+            // WHY: Extraction lowers the whole program. Keep it only when a merge records the goal it found.
+            if record && Db.Obligations.skipped(db, st, base, nm) { (err, batch) } else {
+                let mark = if record { 0 } else { Arena.mark() };
+                let +found = if Db.HostEdit.accepts(db, st, base, nm) { "$host" } else { Db.Obligations.extract(db, base, nm) };
+                let +skip = found == "$host" || Db.Obligations.retained(db, st, base, nm);
+                let +query = Core.Sql.from("def_deps").select("dep_name").where_eq("branch", base).where_eq("def_name", nm).order_by("dep_name", "");
+                let (deps, goal) = if skip { ("", "") } else { Db.Moves.carry(db, st, Core.Sql.run_ro(db, query), found) };
+                if record == false {
+                    let ok = skip || Db.Obligations.prove(db, st, deps, goal);
+                    let _drop = Arena.reset(mark);
+                    if ok { (err, batch) } else { break (nm, batch) }
+                } else if skip { (err, batch) } else {
+                    if Db.Obligations.prove(db, st, deps, goal) {
+                        let +key = nm.concat("@").concat(Core.Hash.content_hash(goal));
+                        let +save = Core.Sql.insert_or_ignore("example_obligations").set("id", key).set("deps", deps).set("goal", goal);
+                        (err, batch.push(ddl).push(save))
+                    } else { break (nm, batch) }
+                }
             }
         }
     }
@@ -91,7 +93,7 @@ fn Db.Obligations.plan(+db: String, +st: String, +base: String, +tx: DbQuery, re
 
 fn Db.Obligations.promote(+db: String, +st: String, +tx: DbQuery) -> String needs { Sqlite, Arena } {
     let +prior = Db.Obligations.replay(db, st);
-    let (missing, batch) = Db.Obligations.plan(db, st, "main", tx, true);
+    let (missing, batch) = Db.Obligations.plan(db, st, "main", Db.Moves.settle(db, st, tx), true);
     if prior != "" || missing != "" { "ERROR: UnprovedExample" } else { Core.Sql.run_tx(db, batch) }
 }
 
@@ -111,13 +113,24 @@ fn Db.Obligations.prove(+db: String, +st: String, +deps: String, +goal: String) 
 }
 
 fn Db.Obligations.prove_cached(+db: String, +st: String, +src: String, +goal: String) -> bool needs { Sqlite } {
-    let +pk = Db.Identity.prover_hash(db, st);
-    let +key = Core.Hash.content_hash(f"oblig-v1|${pk}\n${goal}\n${src}");
-    let +hit = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$oblig").where_eq("hash", key).where_eq("status", "pass").limit(1)) == "pass";
-    if hit { true } else if Db.ExampleProof.verify(src, goal) {
-        let _save = Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set_str_lit("branch", "$shared").set_str_lit("law_name", "$oblig").set("hash", key).set_str_lit("status", "pass"));
-        true
-    } else { false }
+    let +build = Core.Identity.build();
+    let +info = build.split("|");
+    if Core.Identity.stamped(info.len(), info.get_str(0).len(), info.get_str(1).len()) == false { Db.ExampleProof.verify(src, goal) } else {
+        let +key = Core.Hash.content_hash(f"oblig-v3|${build}|${Db.Identity.prover_hash(db, st)}|${goal.len()}\n${goal}\n${src}");
+        let +name = "$oblig:".concat(Core.Hash.content_hash(goal));
+        let +places = Core.Str.empty_strs().push(st).push("main").push("$shared");
+        let +row = Core.Sql.from("verdicts").select("status").where_in("branch", places).where_eq("law_name", name).where_eq("hash", key).where_eq("status", "pass").limit(1);
+        if Core.Sql.run_ro(db, row) == "pass" { true } else if Db.ExampleProof.verify(src, goal) {
+            let _save = Core.Sql.run_tx(db, Smt.verdict_tx(Core.Sql.tx(), st, name, key, "pass"));
+            true
+        } else { false }
+    }
+}
+
+fn Db.Obligations.recheck(+db: String, +st: String, reuse: bool) -> String needs { Sqlite, Arena } {
+    let +places = Core.Str.empty_strs().push(st).push("main").push("$shared");
+    let +stored = Core.Sql.delete_from("verdicts").where_in("branch", places).where("law_name", "LIKE", "$oblig:%");
+    if reuse || Core.Sql.run(db, stored).starts_with("ERROR") == false { Db.ExampleProof.check(db, st) } else { "stored verdicts could not be dropped" }
 }
 
 fn Db.Obligations.replay(+db: String, +st: String) -> String needs { Sqlite, Arena } {
@@ -131,8 +144,7 @@ fn Db.Obligations.replay(+db: String, +st: String) -> String needs { Sqlite, Are
         else if keys == "" || keys == "OK" { "" } else {
             for err = ""; key in keys.split("\n") {
                 let +row = Core.Sql.from("example_obligations").where_eq("id", key);
-                let +deps = Core.Sql.run_ro(db, row.select("deps"));
-                let +goal = Core.Sql.run_ro(db, row.select("goal"));
+                let (deps, goal) = Db.Moves.carry(db, st, Core.Sql.run_ro(db, row.select("deps")), Core.Sql.run_ro(db, row.select("goal")));
                 if Db.Obligations.prove(db, st, deps, goal) { err } else { break key }
             }
         }
@@ -165,6 +177,13 @@ fn Db.Obligations.retained(+db: String, +st: String, +base: String, +nm: String)
             ok && changed
         }
     }
+}
+
+fn Db.Obligations.skipped(+db: String, +st: String, +base: String, +nm: String) -> bool needs { Sqlite, Arena } {
+    let mark = Arena.mark();
+    let skip = Db.HostEdit.accepts(db, st, base, nm) || Db.Obligations.extract(db, base, nm) == "$host" || Db.Obligations.retained(db, st, base, nm);
+    let _drop = Arena.reset(mark);
+    skip
 }
 
 law Db.Obligations.preserves_assertions(+left: String, +right: String) -> {

@@ -1,0 +1,92 @@
+fn Ir.SmtNames.distinct(+params: String) -> bool {
+    let (_, ok) = for (seen, good) = (Core.Str.empty_strs(), true); p in Core.Util.sexp_args(f"(${params})") {
+        let +name = Core.Util.sexp_args(p).get_str(0);
+        let +fresh = Ir.SmtNames.still_new(good, seen, name);
+        (seen.push(name), fresh)
+    };
+    ok
+}
+
+fn Ir.SmtNames.free(fuel: u64, +text: String, +bound: Map<String, u64>, +seen: Vec<String>) -> Vec<String> {
+    let +t = Core.Sexp.trim(text);
+    if fuel == 0 { seen.push("$deep") }
+    else if t.starts_with("(") == false {
+        if t.starts_with("v__") && bound.contains(t) == false && Core.Args.has_flag(seen, t) == false { seen.push(t) } else { seen }
+    } else {
+        let +ps = Core.Util.sexp_args(t);
+        if ps.len() == 3 && ps.get_str(0) == "let" {
+            let (names, scope) = for (out, m) = (seen, bound); bind in Core.Util.sexp_args(ps.get_str(1)) {
+                let +pair = Core.Util.sexp_args(bind);
+                (Ir.SmtNames.free(fuel.sat_sub(1), pair.get_str(1), bound, out), m.insert(pair.get_str(0), 1))
+            };
+            Ir.SmtNames.free(fuel.sat_sub(1), ps.get_str(2), scope, names)
+        } else {
+            for out = seen; p in ps { Ir.SmtNames.free(fuel.sat_sub(1), p, bound, out) }
+        }
+    }
+}
+
+fn Ir.SmtNames.hide(+params: String, +name: String) -> String {
+    // WHY: A later parameter shadows an earlier one, whose assumptions must not reach the new value.
+    let +all = f";${params}";
+    let +old = f";${name}:";
+    if all.contains(old) == false { params } else {
+        let +fresh = ";$".concat(params.split(";").len().to_string()).concat("_").concat(name).concat(":");
+        let +next = all.replace(old, fresh);
+        next.slice(1, next.len())
+    }
+}
+
+fn Ir.SmtNames.layer_scope(+args: String, +depth: String) -> (String, String) {
+    // WHY: A method may run below a binder that shadows a layer argument. A generated name keeps the outer value.
+    if args.contains("v__") == false { ("", args) } else {
+        let +items = Core.Util.sexp_args(f"(a ${args})");
+        for (binds, names) = ("", ""); i in 1..items.len() {
+            let +name = f"v__$layer${depth}_${i}";
+            (f"${binds}(${name} ${items.get_str(i)})", if i == 1 { name } else { f"${names} ${name}" })
+        }
+    }
+}
+
+fn Ir.SmtNames.loop_rest(+span: String, +acc: String, +idx: String, +body: String) -> String {
+    // WHY: Two loops are equal only if their bodies and every outer value they read are equal.
+    let +bound = Core.Util.empty_u64_map().insert("v__".concat(acc), 1).insert("v__".concat(idx), 1);
+    let +names = Ir.SmtNames.free(body.len() +% 1, body, bound, Core.Str.empty_strs());
+    let +mark = Core.Hash.content_hash(f"${acc}\n${idx}\n${Ir.TraceDigest.norm_temps(body)}");
+    let +reads = for s = span; n in names { f"${s} ${n}" };
+    Ir.SmtNames.loop_term(mark, reads, Core.Args.has_flag(names, "$deep"))
+}
+
+fn Ir.SmtNames.loop_term(mark: String, reads: String, unread: bool) -> String {
+    if unread { "" } else { f"(for__range_${mark} ${reads})" }
+}
+
+fn Ir.SmtNames.still_new(good: bool, seen: Vec<String>, name: String) -> bool {
+    good && Core.Args.has_flag(seen, name) == false
+}
+
+fn Ir.SmtNames.temp(nid: u64) -> String {
+    // WHY: Source names never contain "$", so no parameter or binder can be captured by a generated name.
+    "v__$tup_".concat(nid.to_string())
+}
+
+law Ir.SmtNames.closed_layer_args_stay(args: String, depth: String) -> {
+    args.contains("v__") || Ir.SmtNames.layer_scope(args, depth).1 == args
+}
+
+law Ir.SmtNames.hide_keeps_others(params: String, name: String) -> {
+    f";${params}".contains(f";${name}:") || Ir.SmtNames.hide(params, name) == params
+}
+
+law Ir.SmtNames.repeat_is_refused(good: bool, seen: Vec<String>, name: String) -> {
+    (good && Core.Args.has_flag(seen, name) == false) || Ir.SmtNames.still_new(good, seen, name) == false
+}
+
+law Ir.SmtNames.temp_is_reserved(nid: u64) -> {
+    Ir.SmtNames.temp(nid).starts_with("v__$")
+}
+
+law Ir.SmtNames.unread_body_has_no_term(mark: String, reads: String, unread: bool) -> {
+    unread == false || Ir.SmtNames.loop_term(mark, reads, unread) == ""
+}
+

@@ -65,12 +65,13 @@ fn Ir.EmitSmtSlice.collect_defs_loop(
             } else {
                 Ir.EmitSmtSlice.collect_defs_loop(rem.sat_sub(1), m, i1, syms, order, def_map)
             }
+        // WHY: Compiled code reads the layer value when a method parameter has its name, so such a method stays unknown.
         } else if kd == "const" || kd == "layer_method" {
             let +rsort = Smt.Adt.sort_full(32, ds.ret_tys.get_str(idx), syms);
-            if rsort != "" && (kd == "const" || sp != "SKIP") {
+            if rsort != "" && (kd == "const" || (sp != "SKIP" && Ir.SmtNames.distinct(sp))) {
                 let +sf = Ir.EmitSmt.expr(fuel, m, root, syms, em);
                 if sf.err == "" {
-                    let +sym = if kd == "const" { f"const__${nm}" } else { f"lm__${ex}__${nm}" };
+                    let +sym = if kd == "const" { f"const__${nm}" } else { "lm__".concat(ex).concat("$").concat(nm) };
                     let +line = if kd == "const" { f"(define-fun ${sym} () ${rsort} ${sf.expr})\n" } else { f"(define-fun ${sym} (${sp}) ${rsort} ${sf.expr})\n" };
                     let +nord = if def_map.contains(sym) { order } else { order.push(sym) };
                     Ir.EmitSmtSlice.collect_defs_loop(rem.sat_sub(1), m, i1, syms, nord, def_map.insert(sym, line))
@@ -144,7 +145,8 @@ fn Ir.EmitSmtSlice.emit_law(
         let +tail = Smt.Proof.split_top(psrc.len() +% 1, psrc, 59, 0, 0, 0, Core.Str.empty_strs());
         let +last = tail.get_str(tail.len() -| 1);
         let +steps = if !stacked { psrc } else if last.starts_with("match ") { last } else { "{==}" };
-        let +sf_txt = Ir.ProofGraph.slice(f"${sr.expr}\n${cites}", psrc, Ir.Cite.hide(graph, psrc), lnames, llines);
+        let +param_conditions = if ldecls.contains("fn__") { ldecls } else { "" };
+        let +sf_txt = Ir.ProofGraph.slice(f"${sr.expr}\n${cites}${param_conditions}", psrc, Ir.Cite.hide(graph, psrc), lnames, llines);
         let ctx = syms.struct_fields.get_str("$proof_context");
         let +raw_script = f"(set-logic ALL)\n;DIRT:${nm}|${sd}|${ex}|${ctx}\n${dt_hdr}${sf_txt}${cites}${ldecls}(assert (not ${sr.expr}))\n(check-sat)\n";
         let +script = if has_manual { f"Z3H:;PROOF:${steps}\n${raw_script}" } else { raw_script };

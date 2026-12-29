@@ -1,13 +1,66 @@
+fn Core.Docs.contracts_example() -> String {
+    r#"effect Identity {
+    fn id(x:u64) -> u64;
+    law same(x:u64) -> { let observed = Identity.id(x); observed == x }
+}
+layer Local : Identity { fn id(x:u64) -> u64 { x } }
+law client(x:u64,y:u64) -> { if Identity.same_holds(x,y) { y == x } else { true } }
+fn main() -> u64 { provide { Local } { Identity.id(42) } }"#
+}
+
+@public fn Core.Docs.contracts_page() -> String {
+    let +intro = r#"guide/contracts
+A direct effect call in a scoped law creates a predicate for every pure layer.
+An explicit provide checks that binding only.
+"#;
+    let +usage = r#"
+Dirt generates Identity.same__Local. A leading let observed = E.op(x); with
+variable arguments exposes E.lawName_holds. The client proves an implication
+for every result y. The premise remains an assumption about external behavior.
+After dirt check, inspect dependencies, affected laws and missing evidence with
+  dirt proof deps client
+  dirt proof deps Identity.same --reverse
+  dirt proof unverified
+Proof traces report proved (replayed universal provider proof), restricted
+(guarded, specialized, or indirect), assumed (premise only), or unverified.
+
+State transitions
+  type Step = Transition<bool,u64,bool>;
+  fn flip(s:bool,k:u64) -> Step { Step.observe(s,k,!s,s) }
+  law flipped(s:bool,k:u64) -> { let t = flip(s,k);
+      Step.requires(t,s,k,true) && Step.ensures(t,!s,s,true) }
+Step.observe(before,input,after,output) checks types. requires and ensures match
+the given fields and require the final Boolean. Step.follows(next,previous)
+joins states. Step.sequence(a,b,c) checks both joins. Other Step predicates:
+  failed_as(t,failed,expected) and rolled_back(t,failed) constrain failed steps.
+  atomic(t,committed,intended) requires the intended state on commit and the
+  original otherwise. all_or_none(t,intended) accepts either.
+  recovered(t,acknowledged,restarted) requires t.after, or t.before if unacknowledged.
+  serial(a,b,start,end) checks a then b. interleaved(a,b,start,end,a_first,b_first)
+  checks either permitted order. These checks cover only supplied observations.
+
+External conformance
+Run dirt test. Isolated fixtures accept parameterless RealClock, MemFs, MemHttp,
+MemKv or MemTestCtl and one or more bool or u64 law inputs. FFI and sleep_ms
+are excluded. Unsupported fixtures fail. Seeded checks give evidence=tested
+(current-run only, never proof); dirt proof unverified lists them as
+evidence=no-current-fixture-receipt.
+For an effect E, add a parameterless EModel and define EObservation.lawName
+with the same inputs for differential checks. Prove the observer separately, e.g.
+law observer(x:u64) -> { provide { ClockModel } { ClockObservation.check(x) } == (x > 0) }"#;
+    intro.concat(Core.Docs.contracts_example()).concat(usage)
+}
+
 fn Core.Docs.dirt_ebnf_text() -> String {
     r#"# Dirt EBNF
 program   := decl*
 decl      := fn | law | host_test | struct | enum | error | effect | layer | const | type
 fn        := fn QIdent generics? (params) -> type (needs { Ident,* })? block
 law       := law QIdent (params) -> { expr } (proof block)?
-effect    := effect Ident { (@infallible? fn Ident (params) -> type;)* }
+effect    := effect Ident { (@infallible? fn Ident (params) -> type; | law Ident (params) -> { expr })* }
 layer     := extern? layer Ident (params)? : Ident { fn* }
 type      := u8|u32|u64|i64|f64|bool|String|Unit|Bytes|StrBuf|Vec<T>|Map<K,V>|Option<T>|Result<T,E>|(A,B)|Ident
-expr      := let +? Ident = e; e | if e block else (block | if) | match e { Enum::V => e, _ => e } | provide { Ident args?,* } block | for (a,b)|acc = e; i in e..e|arr block | break e? | while e block | ?Ident | e? | e.Ident args? | e op e | Lit | r"..." | f"...${e}..." | QIdent args?
+expr      := let +? Ident = e; e | if e block else (block | if) | match e { Enum::V => e, _ => e } | provide { Ident args?,* } block | for (a,b)|acc = e; i in e..e|arr block | break e? | while e block | ?Ident | e? | e.Ident args? | e op e | Lit | [e, ...] | r"..." | f"...${e}..." | QIdent args?
 "#
 }
 
@@ -25,19 +78,18 @@ or Dirt versions. If the command fails, report the error before proceeding."#
 
 fn Core.Docs.dirt_skill_text() -> String {
     let +intro = r#"# Efficient reads
-Run dirt directly. -b selects a branch.
+Run dirt directly; -b selects branch.
 dirt find 'App.*' [--kind fn] [--ns Ns] [--names --full|--count]
 dirt status --short | dirt diff --names | dirt cat 'Foo.*' --signatures
 dirt find --changed --names | dirt cat --changed --kind fn
-dirt reset --changed --kind host_test --dry-run  Preview restore
-dirt grep PATTERN --context 2 --limit 4  Source (-l names only)
-dirt context NAME --for debug  Dependencies
+dirt reset --changed --kind host_test --dry-run
+dirt grep PATTERN -C 2 --limit 4 (-l names)
+dirt context NAME --for debug
 Dirt.defs → name, kind, hash, bytes (source size)
 dirt script -e 'len(Dirt.defs("App."))'
 dirt script -e '[d.name for d in Dirt.defs("App.") if d.kind == "fn"].filter(lambda n: n.ends_with("_test"))'
 Python-style len, lambda or simple list comprehensions echo normalized Dirt. See dirt guide script.
-Batch reads
-`dirt cat Foo.a Foo.b:1..12 Bar.c:1..8`
+Batch: `dirt cat Foo.a Foo.b:1..12 Bar.c:1..8`
 
 "#;
     let +ebnf = intro.concat(Core.Docs.dirt_ebnf_text());
@@ -55,21 +107,19 @@ fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
 - NO bare +-*/ on fixed ints: +% -% *% wrap, +| -| sat, or wrap_* sat_* checked_*.
 - NO macros pub impl trait mod use async await null: dot namespaces; Io.println(f"${x}"); .is_empty() .ends_with() .get()->Option<T>; StrBuf::new().push(s).finish(); host_test: assert assert_eq.
 - Termination: bounded for (a,b) = init; x in arr { ... break e }, or rem -| 1, or needs { Diverge }.
-- Effects: needs { .. } or provide { A, B(x) } { .. } per-fiber; extern ops return Result or @infallible.
+- Effects: needs { .. } or provide { A, B(x) } { .. } per-fiber; extern ops return Result or @infallible. See dirt guide contracts.
 - Topology: topology Ns = stream platform subsystem enabling (+ @public).
 
 # Workflow
 1. dirt status | dirt log | dirt switch [--create] BRANCH
-   dirt toolchain status | dirt toolchain pin  Pin per workspace.
-   dirt toolchain upgrade --from PATH --sha256 DIGEST --dry-run.
-2. dirt tee | patch | mv | rm | batch --msg "why"
+   dirt toolchain status | dirt toolchain pin | upgrade --from PATH --sha256 DIGEST --dry-run.
+2. dirt tee | cp a.png Ui.PIC | patch | mv | rm | batch --msg "why"
    dirt checkpoint NAME | dirt restore NAME (same base)
 3. dirt batch --dry-run | dirt reset A B C (atomic)
-4. dirt check | dirt test --only T | dirt build
-   Limit memory with --jobs 1 --memory-mb N.
-   Compare dirt -b main check --no-tests and versions before editing unrelated tests.
-   For UnprovedExample use dirt proof explain NAME or the full obligation ID.
-5. dirt merge (control 0=all-pr 1=contract 2=yolo). For auto_pr_opened with llm reviewers, use a DIFFERENT-model agent for dirt pr approve/reject N --model M.
+4. dirt check | dirt test --only T | dirt build (--jobs 1 --memory-mb N).
+   Compare dirt -b main check --no-tests before editing unrelated tests.
+   UnprovedExample: dirt proof explain NAME (or obligation ID).
+5. dirt merge (0=all-pr 1=contract 2=yolo). auto_pr_opened: different-model dirt pr approve/reject N --model M.
 
 # Effects
 - RealIo Io.println(s: String) -> bool
@@ -82,6 +132,12 @@ fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
 0=ok 1=usage 2=syntax 3=io/db 4=compile 5=type/cap 6=law/test 7=budget/protected 9=conflict
 "#;
     ebnf.concat(body).concat("\n").concat("dirt schema [verb] --json | capabilities | VERB --help\n").concat(Core.Commands.options()).concat("\n")
+}
+
+law Core.Docs.contracts_page_spec(after: String) -> {
+    Core.Docs.contracts_page().concat(after).starts_with("guide/contracts\n")
+    && Core.Docs.contracts_page().contains(Core.Docs.contracts_example())
+    && Core.Docs.contracts_page().contains("dirt proof unverified")
 }
 
 law Core.Docs.ebnf_match_is_qualified(+prefix: String) -> {

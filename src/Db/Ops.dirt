@@ -12,35 +12,25 @@ fn Db.Ops.branch_check_or_cached(+db: String, +branch: String, +label: String) -
         let _e = Io.println("error: DbReadFailed");
         3
     } else {
-        let +ck_h = Db.Ops.branch_check_verdict_hash(db, src);
-        if Db.Ops.branch_check_is_cached(db, ck_h) {
-            let _p = Io.println(f"check_cached: ${label} (pass)");
-            0
+        let +exe = Db.Runner.self_exe_path();
+        if exe == "" || Db.Runner.is_test_bin(exe) {
+            Db.Query.check_mode(db, branch, false, true)
         } else {
-            let +exe = Db.Runner.self_exe_path();
-            let +r = if exe == "" || Db.Runner.is_test_bin(exe) {
-                Db.Query.check_mode(db, branch, false, true)
-            } else {
-                let +av = Core.Str.empty_strs().push("env").push("DIRT_HOST_TESTS=").push(exe).push("check").push(db).push(branch).push("--no-gates");
-                let +ck_key = f"${db}|${branch}|${ck_h}";
-                let +out_f = f"/tmp/dirt_chk_${Core.Hash.content_hash(ck_key).slice(0, 16)}.out";
-                let _rm0 = Core.Fs.rm_quiet(out_f);
-                match Process.exec(av, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
-                    Result::Ok(code) => {
-                        let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
-                        let _rm1 = Core.Fs.rm_quiet(out_f);
-                        let _p = if body != "" { Io.println(body) } else { true };
-                        if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) }
-                    },
-                    Result::Err(_e) => {
-                        let _rm1 = Core.Fs.rm_quiet(out_f);
-                        Db.Query.check_mode(db, branch, false, true)
-                    },
-                }
-            };
-            if r != 0 { r } else {
-                let _rc = Db.Ops.branch_check_record(db, branch, ck_h);
-                0
+            let +av = Core.Str.empty_strs().push("env").push("DIRT_HOST_TESTS=").push(exe).push("check").push(db).push(branch).push("--no-gates");
+            let +ck_key = f"${db}|${branch}|${label}|${Core.Hash.content_hash(src)}";
+            let +out_f = f"/tmp/dirt_chk_${Core.Hash.content_hash(ck_key).slice(0, 16)}.out";
+            let _rm0 = Core.Fs.rm_quiet(out_f);
+            match Process.exec(av, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
+                Result::Ok(code) => {
+                    let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
+                    let _rm1 = Core.Fs.rm_quiet(out_f);
+                    let _p = if body != "" { Io.println(body) } else { true };
+                    if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) }
+                },
+                Result::Err(_e) => {
+                    let _rm1 = Core.Fs.rm_quiet(out_f);
+                    Db.Query.check_mode(db, branch, false, true)
+                },
             }
         }
     }
@@ -558,7 +548,7 @@ fn Db.Ops.promote_finish(+db_arg: String, from_db: bool, +src: String, +s2: Stri
             let +mv_r = if cp_r.starts_with("0\n") { Core.Proc.run_out("mv", "-f", f"${dest}.tmp", dest, "", "") } else { "1\n" };
             if mv_r.starts_with("0\n") {
                 // WHY: Publish the seed identities only after the verified executable was installed.
-                let +saved = if from_db { Core.Sql.run(db_arg, Core.Sql.tx().push(Core.Sql.insert_or_replace("meta").set("key", "seed_hash").set("value", sh_v)).push(Core.Sql.insert_or_replace("meta").set("key", "seed_manifest").set("value", f"${sh_v}:${mh_v}")).push(Core.Sql.insert_or_replace("meta").set("key", "seed_executable").set("value", f"${sh_v}:${exec_id}")).push(Core.Sql.insert_or_replace("meta").set("key", "seed_engine").set("value", engine)).push(Core.Sql.insert_or_replace("meta").set("key", "seed_search").set("value", search))) } else { "OK" };
+                let +saved = if from_db { Core.Sql.run(db_arg, Core.Sql.tx().push(Core.Sql.insert_or_replace("meta").set("key", "seed_hash").set("value", sh_v)).push(Core.Sql.insert_or_replace("meta").set("key", "seed_manifest").set("value", f"${sh_v}:${mh_v}")).push(Core.Sql.insert_or_replace("meta").set("key", "seed_executable").set("value", f"${sh_v}:${exec_id}")).push(Core.Sql.insert_or_replace("meta").set("key", "seed_prover").set("value", Db.ProverKey.row(Core.Hash.probe_file_hash(dest), engine, search))).push(Core.Sql.insert_or_replace("meta").set("key", "seed_search").set("value", search))) } else { "OK" };
                 let +tag = if reused { " (reused merge stage-2)" } else { "" };
                 let +base = if from_db { "SEED PROMOTED FROM DB AND VERIFIED BIT-IDENTICAL" } else { "SEED PROMOTED AND VERIFIED BIT-IDENTICAL" };
                 let +skill_p = if from_db { Core.Util.resolve_rel_to_db(db_arg, ".agents/skills/dirt/SKILL.md") } else { "" };

@@ -11,7 +11,7 @@ gate() {
   if git clone -q --shared --no-checkout "$COMMON" "$STAGE/gate" >"$GATE_LOG" 2>&1 \
     && git -C "$STAGE/gate" checkout -q --detach "$1" >>"$GATE_LOG" 2>&1 \
     && git -C "$STAGE/gate" remote remove origin >>"$GATE_LOG" 2>&1 \
-    && (cd "$STAGE/gate" && ulimit -S -d "$(ulimit -H -d)" && sh -c "$HOST_GATE" /tmp/dirt-merge-v1 env -i HOME="$HOME" PATH="$PATH" bash "$GATE_REL") </dev/null >>"$GATE_LOG" 2>&1; then
+    && (cd "$STAGE/gate" && ulimit -S -d "$(ulimit -H -d)" && DIRT_SLOT_DB="$REPO" sh -c "$HOST_GATE" /tmp/dirt-merge-v1 env -i HOME="$HOME" PATH="$PATH" bash "$GATE_REL") </dev/null >>"$GATE_LOG" 2>&1; then
     rm -rf "$STAGE/gate"
     printf '%s\n' "$GATE_TREE" > "$COMMON/dirt-gate.ok"
     return 0
@@ -137,7 +137,7 @@ fn Db.Mirror.branch_added_shift_loop(rem: u64, +db: String, +br: String, +names:
             true
         } else if ok1 == false {
             false
-        } else if Db.Mirror.is_boundary_cap_src(kd, s1) {
+        } else if Db.Grants.opens_boundary(kd, nm, s1) {
             true
         } else {
             Db.Mirror.added_needs_shift(db, "main", nm, s1)
@@ -156,7 +156,7 @@ fn Db.Mirror.branch_contract_shift_loop(rem: u64, +db: String, +br: String, +nam
         let +ok1 = s1 != "" && s1 != "OK" && s1.starts_with("ERROR") == false;
         let +ok2 = s2 != "" && s2 != "OK" && s2.starts_with("ERROR") == false;
         let +tcb = (ok1 && Db.Policy.is_tcb_def(nm, s1, self_hosting)) || (ok2 && Db.Policy.is_tcb_def(nm, s2, self_hosting));
-        if tcb || s1.starts_with("ERROR") || s2.starts_with("ERROR") || Db.SqlPolicy.is_sql_protected_def(nm) || (ok2 && Db.Store.iface_hash_of(s1) != Db.Store.iface_hash_of(s2)) {
+        if tcb || s1.starts_with("ERROR") || s2.starts_with("ERROR") || Db.SqlPolicy.is_sql_protected_def(nm) || (ok2 && Db.Layers.same_contract(db, br, "main", nm, s1, s2) == false) {
             true
         } else {
             Db.Mirror.branch_contract_shift_loop(rem.sat_sub(1), db, br, names, idx.wrap_add(1), self_hosting)
@@ -276,7 +276,7 @@ fn Db.Mirror.db_diff_contracts_collect(
             let +tcb2 = Db.Policy.is_tcb_def(nm, s2r, self_hosting);
             if tcb2 || k2 == "law" || (k2 != "host_test" && nm.starts_with("_") == false) {
                 let +tag = if tcb2 { "tcb_modified" } else { "deleted" };
-                let +next_s = shift_lines.push(f"contract_shifted\t${nm}\t${tag}\t${Db.Canon.extract_contract_sig(s2r).replace("\n", " ")}");
+                let +next_s = shift_lines.push(f"contract_shifted\t${nm}\t${tag}\t${Db.Layers.contract(s2r).replace("\n", " ")}");
                 Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1), next_s, cutoff_lines, self_hosting)
             } else {
                 let +next_c = cutoff_lines.push(f"early_cutoff\t${nm}");
@@ -285,23 +285,23 @@ fn Db.Mirror.db_diff_contracts_collect(
         } else if in1 && in2 == false {
             let +k1 = Core.Sql.run(db, Core.Sql.from("defs").select("kind").where_eq("branch", br1).where_eq("name", nm));
             let +tcb1 = Db.Policy.is_tcb_def(nm, s1, self_hosting);
-            let +is_shift = tcb1 || Db.SqlPolicy.is_sql_protected_def(nm) || Db.Mirror.is_boundary_cap_src(k1, s1) || Db.Mirror.added_needs_shift(db, br2, nm, s1);
+            let +is_shift = tcb1 || Db.SqlPolicy.is_sql_protected_def(nm) || Db.Grants.opens_boundary(k1, nm, s1) || Db.Mirror.added_needs_shift(db, br2, nm, s1);
             if is_shift {
                 let +tag = if tcb1 { "tcb_modified" } else { "added_boundary" };
-                let +next_s = shift_lines.push(f"contract_shifted\t${nm}\t${tag}\t${Db.Canon.extract_contract_sig(s1).replace("\n", " ")}");
+                let +next_s = shift_lines.push(f"contract_shifted\t${nm}\t${tag}\t${Db.Layers.contract(s1).replace("\n", " ")}");
                 Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1), next_s, cutoff_lines, self_hosting)
             } else {
                 let +next_c = cutoff_lines.push(f"early_cutoff\t${nm}");
                 Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs.wrap_add(1), shifts, shift_lines, next_c, self_hosting)
             }
         } else if Db.Policy.is_tcb_def(nm, s1, self_hosting) || Db.Policy.is_tcb_def(nm, s2r, self_hosting) {
-            let +next_s = shift_lines.push(f"contract_shifted\t${nm}\ttcb_modified\t${Db.Canon.extract_contract_sig(s1).replace("\n", " ")}");
+            let +next_s = shift_lines.push(f"contract_shifted\t${nm}\ttcb_modified\t${Db.Layers.contract(s1).replace("\n", " ")}");
             Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1), next_s, cutoff_lines, self_hosting)
-        } else if Db.Store.iface_hash_of(s1) == Db.Store.iface_hash_of(s2r) {
+        } else if Db.Layers.same_contract(db, br1, br2, nm, s1, s2r) {
             let +next_c = cutoff_lines.push(f"early_cutoff\t${nm}");
             Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs.wrap_add(1), shifts, shift_lines, next_c, self_hosting)
         } else {
-            let +next_s = shift_lines.push(f"contract_shifted\t${nm}\tmodified\t${Db.Canon.extract_contract_sig(s1).replace("\n", " ")}");
+            let +next_s = shift_lines.push(f"contract_shifted\t${nm}\tmodified\t${Db.Layers.contract(s1).replace("\n", " ")}");
             Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1), next_s, cutoff_lines, self_hosting)
         }
     }

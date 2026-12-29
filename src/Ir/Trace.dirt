@@ -1,0 +1,335 @@
+struct Ir.Trace.ScanRes { holds:bool, provs:String }
+
+fn Ir.Trace.abstract(+sym:String,+name:String,+script:String,+mod_defs:Ir.TraceIr.Defs,+scan_defs:Map<String,String>,+syms:SymTables,+m:IrMod) -> String {
+    let +effect = Ir.Trace.relation(sym);
+    if effect == "" || !Ir.Trace.has_predicate(effect,syms) { "" } else {
+        let +digest = Ir.TraceDigest.slice_digest(effect,sym,mod_defs,scan_defs,syms);
+        let +idx = Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1),m.decls,0,"law",name);
+        let +skip = if Ir.TraceIr.wrapper_ok(effect,syms,m) { effect } else { "" };
+        let +res = Ir.Trace.scan_aux(Ir.Trace.aux_roots(idx,name,script,syms,m),effect,skip,syms,m);
+        let +concrete = Ir.TraceIr.layer(idx,effect,digest,syms,m);
+        if concrete != "" {
+            let +primary = concrete.split("|").get_str(3);
+            let +extra = if res.provs == "" { "" } else {
+                for out = ""; prov in res.provs.split("|") {
+                    if f",${primary},".contains(f",${prov},") { out } else { out.concat(Ir.Trace.record(effect,prov,digest,"restricted",true)) }
+                }
+            };
+            Ir.Trace.record(effect,"abstract",digest,"assumed",res.holds).concat(concrete).concat(extra)
+        } else {
+            let +has_concrete = res.provs != "";
+            let +has_abstract = !has_concrete || res.holds;
+            let +guarded = if !has_concrete { "" } else {
+                for out = ""; prov in res.provs.split("|") { out.concat(Ir.Trace.record(effect,prov,digest,"restricted",true)) }
+            };
+            Ir.Trace.record(effect,"abstract",digest,"assumed",has_abstract).concat(guarded)
+        }
+    }
+}
+
+fn Ir.Trace.attach(+cr:CompileRes,+syms:SymTables,+m:IrMod) -> CompileRes {
+    CompileRes { c_code:cr.c_code,wasm_code:cr.wasm_code,law_names:cr.law_names,law_smts:Ir.Trace.attach_scripts(cr,syms,m),law_labels:cr.law_labels,err:cr.err }
+}
+
+fn Ir.Trace.attach_scripts(+cr:CompileRes,+syms:SymTables,+m:IrMod) -> Vec<String> {
+    let +any = for hit = false; i in 0..m.decls.names.len() { hit || m.decls.names.get_str(i).ends_with("_holds") };
+    if !any { cr.law_smts } else {
+        let (ord,dmap) = Ir.EmitSmtSlice.collect_defs_loop(m.decls.names.len().wrap_add(1),m,0,syms,Core.Str.empty_strs(),Core.Str.empty_str_map());
+        let +mod_defs = Ir.TraceIr.Defs { order:ord,defs:dmap };
+        let +scan_defs = Ir.TraceDigest.strip_defs(mod_defs);
+        for acc = Core.Str.empty_strs(); i in 0..cr.law_smts.len() {
+            acc.push(Ir.Trace.render(cr.law_names.get_str(i),cr.law_smts.get_str(i),mod_defs,scan_defs,syms,m))
+        }
+    }
+}
+
+fn Ir.Trace.aux_roots(idx:u64,+name:String,+script:String,+syms:SymTables,+m:IrMod) -> Vec<u64> {
+    let +r0 = if idx < m.decls.names.len() {
+        Ir.Trace.ref_roots(idx,syms,m,Core.Util.empty_u64s().push(m.decls.roots.get_u64(idx)))
+    } else { Ir.Trace.while_roots(name,syms,m) };
+    if !script.contains(";LEMMA:") && !script.contains(";CITE:") { r0 } else {
+        let +rows = script.split("\n");
+        for acc = r0; i in 0..rows.len() {
+            let +row = rows.get_str(i);
+            if row.starts_with(";LEMMA:") {
+                let +lnm = row.slice(7,row.len()).split("|").get_str(0);
+                let +is_post = i.wrap_add(2) < rows.len()
+                    && rows.get_str(i.wrap_add(1)).starts_with(";ENTRY:")
+                    && rows.get_str(i.wrap_add(2)).starts_with(";STEP:");
+                if is_post { Ir.Trace.post_roots(lnm,syms,m,acc) } else {
+                    let +li = Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1),m.decls,0,"law",lnm);
+                    if li < m.decls.names.len() { Ir.Trace.ref_roots(li,syms,m,acc.push(m.decls.roots.get_u64(li))) }
+                    else { Ir.Trace.post_roots(lnm,syms,m,acc) }
+                }
+            } else if row.starts_with(";CITE:") {
+                let +lnm = row.slice(6,row.len()).strip_prefix("<- ").split("(").get_str(0).trim();
+                let +li = Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1),m.decls,0,"law",lnm);
+                if li < m.decls.names.len() { Ir.Trace.ref_roots(li,syms,m,acc.push(m.decls.roots.get_u64(li))) } else { acc }
+            } else { acc }
+        }
+    }
+}
+
+fn Ir.Trace.description(+r:Ir.Guarantee.Entry,verified:bool) -> String {
+    let +status = if r.evidence == "unverified" || r.evidence == "proved" { if verified { "proved" } else { "unverified" } } else { r.evidence };
+    f"guarantee ${r.name} layer=${r.layer} evidence=${status} slice=${r.digest}\n"
+}
+
+fn Ir.Trace.entry(+line:String,verified:bool) -> String {
+    match Ir.Guarantee.decode(line) {
+        None => "",
+        Some(r) => Ir.Trace.description(r,verified),
+    }
+}
+
+fn Ir.Trace.has_predicate(+name:String,+syms:SymTables) -> bool {
+    let +owner = name.split(".").get_str(0);
+    Ir.Trace.paired(owner,syms.fn_needs.get_str(name),syms.fn_ret.get_str(name),syms.eff_methods.contains(owner))
+}
+
+fn Ir.Trace.host_line(+name:String) -> String {
+    if name.starts_with("Conformance.") { f"host_test=${name} evidence=no-current-fixture-receipt\n" } else { "" }
+}
+
+@public fn Ir.Trace.hosts(+names:Vec<String>) -> String {
+    for out = ""; i in 0..names.len() { out.concat(Ir.Trace.host_line(names.get_str(i))) }
+}
+
+fn Ir.Trace.lemma_ref_seed(+script:String,+mod_defs:Ir.TraceIr.Defs,+syms:SymTables,+m:IrMod) -> String {
+    if !script.contains(";LEMMA:") && !script.contains(";CITE:") { "" } else {
+        let +rows = script.split("\n");
+        let +rroots = for acc = Core.Util.empty_u64s(); i in 0..rows.len() {
+            let +row = rows.get_str(i);
+            if row.starts_with(";LEMMA:") {
+                let +lnm = row.slice(7,row.len()).split("|").get_str(0);
+                let +is_post = i.wrap_add(2) < rows.len()
+                    && rows.get_str(i.wrap_add(1)).starts_with(";ENTRY:")
+                    && rows.get_str(i.wrap_add(2)).starts_with(";STEP:");
+                if is_post { Ir.Trace.post_roots(lnm,syms,m,acc) } else {
+                    let +li = Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1),m.decls,0,"law",lnm);
+                    if li < m.decls.names.len() { Ir.Trace.ref_roots(li,syms,m,acc) }
+                    else { Ir.Trace.post_roots(lnm,syms,m,acc) }
+                }
+            } else if row.starts_with(";CITE:") {
+                let +lnm = row.slice(6,row.len()).strip_prefix("<- ").split("(").get_str(0).trim();
+                let +li = Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1),m.decls,0,"law",lnm);
+                if li < m.decls.names.len() { Ir.Trace.ref_roots(li,syms,m,acc.push(m.decls.roots.get_u64(li))) } else { acc }
+            } else { acc }
+        };
+        if rroots.len() == 0 { "" } else {
+            let +out = for sb = StrBuf::new(); i in 0..mod_defs.order.len() {
+                let +sym = mod_defs.order.get_str(i);
+                let +eff = Ir.Trace.relation(sym);
+                if eff != "" && Ir.Trace.has_predicate(eff,syms) {
+                    let +res = Ir.Trace.scan_aux(rroots,eff,"",syms,m);
+                    if res.holds || res.provs != "" { sb.push(sym).push("\n") } else { sb }
+                } else { sb }
+            };
+            out.finish()
+        }
+    }
+}
+
+fn Ir.Trace.outstanding(+kind:String,verified:bool) -> bool {
+    kind == "assumed" || kind == "restricted" || ((kind == "unverified" || kind == "proved") && !verified)
+}
+
+fn Ir.Trace.paired(+owner:String,+need:String,+ty:String,known:bool) -> bool {
+    known && f",${need},".contains(f",${owner},") && ty == "bool"
+}
+
+@public fn Ir.Trace.pending(+name:String,+rows:Vec<String>,replayed:bool) -> String {
+    for out = ""; i in 0..rows.len() { out.concat(Ir.Trace.pending_row(name,rows.get_str(i),replayed)) }
+}
+
+fn Ir.Trace.pending_row(+name:String,+row:String,replayed:bool) -> String {
+    match Ir.Guarantee.decode(row) {
+        None => "",
+        Some(r) => if Ir.Trace.outstanding(r.evidence,replayed) {
+            f"law=${name} ${Ir.Trace.description(r,replayed)}"
+        } else { "" },
+    }
+}
+
+fn Ir.Trace.post_roots(+lnm:String,+syms:SymTables,+m:IrMod,+acc:Vec<u64>) -> Vec<u64> {
+    if !lnm.ends_with("__post") { acc } else {
+        let +fn_nm = lnm.slice(0,lnm.len().sat_sub(6));
+        let +a1 = Ir.Trace.push_u64s(acc,Ir.Trace.while_roots(f"${fn_nm}$while_entry",syms,m));
+        Ir.Trace.push_u64s(a1,Ir.Trace.while_roots(f"${fn_nm}$while_step",syms,m))
+    }
+}
+
+fn Ir.Trace.push_u64s(+dst:Vec<u64>,+src:Vec<u64>) -> Vec<u64> {
+    for acc = dst; i in 0..src.len() { acc.push(src.get_u64(i)) }
+}
+
+fn Ir.Trace.record(+name:String,+layer:String,+digest:String,+status:String,include:bool) -> String {
+    if !include { "" } else {
+        match Ir.Guarantee.encode(name,digest,layer,status) {
+            Some(line) => line,
+            None => "",
+        }
+    }
+}
+
+fn Ir.Trace.ref_roots(idx:u64,+syms:SymTables,+m:IrMod,+init:Vec<u64>) -> Vec<u64> {
+    if idx >= m.decls.names.len() { init } else {
+        let +sd = m.decls.smt_decls.get_str(idx);
+        let +ps = if sd == "" { Core.Str.empty_strs() } else { sd.split(";") };
+        for acc = init; i in 0..ps.len() {
+            let +bty = ps.get_str(i).split(":").get_str(1);
+            if bty != "" && syms.struct_fields.contains("$ref_base:".concat(bty)) {
+                let +ri = Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1),m.decls,0,"ref",bty);
+                if ri < m.decls.names.len() { acc.push(m.decls.roots.get_u64(ri)) } else { acc }
+            } else { acc }
+        }
+    }
+}
+
+fn Ir.Trace.relation(+sym:String) -> String {
+    if sym.len() > 10 && sym.starts_with("fn__") && sym.ends_with("_holds") { sym.slice(4,sym.len().sat_sub(6)) } else { "" }
+}
+
+fn Ir.Trace.render(+name:String,+script:String,+mod_defs:Ir.TraceIr.Defs,+scan_defs:Map<String,String>,+syms:SymTables,+m:IrMod) -> String {
+    let +seed = Ir.TraceDigest.goal_seed(script).concat("\n").concat(Ir.Trace.lemma_ref_seed(script,mod_defs,syms,m));
+    let +reach = Ir.EmitSmtSlice.slice_for_law(seed,"",mod_defs.order,scan_defs,Core.Str.empty_strs(),Core.Str.empty_strs());
+    let +d = Ir.TraceIr.collect_defs(reach.split("\n"));
+    let +items = for out = StrBuf::new(); i in 0..d.order.len() { out.push(Ir.Trace.abstract(d.order.get_str(i),name,script,mod_defs,scan_defs,syms,m)) };
+    let +txt = items.finish();
+    if txt == "" { script } else { script.replace("\n(assert (not ",f"\n${txt}(assert (not ") }
+}
+
+@public fn Ir.Trace.report(+rows:Vec<String>,verified:bool) -> String {
+    let +lines = for acc = ""; i in 0..rows.len() { acc.concat(Ir.Trace.entry(rows.get_str(i),verified)) };
+    Ir.Trace.summary(lines,verified)
+}
+
+fn Ir.Trace.scan_aux(+roots:Vec<u64>,+effect:String,+skip:String,+syms:SymTables,+m:IrMod) -> Ir.Trace.ScanRes {
+    let +env = Ir.TraceWalk.Env { lmap:Core.Str.empty_str_map(),tag:"" };
+    let +sm = for s = Ir.TraceWalk.ScanMemo { hit:false,done:Core.Str.empty_str_map() }; i in 0..roots.len() {
+        if s.hit { s } else { Ir.TraceWalk.has_holds_call(1024,m,syms,roots.get_u64(i),effect,skip,env,"",s) }
+    };
+    let +pm = for p = Ir.TraceWalk.ProvMemo { acc:"",done:Core.Str.empty_str_map() }; i in 0..roots.len() {
+        Ir.TraceWalk.providers_for(1024,m,syms,roots.get_u64(i),effect,env,"",p)
+    };
+    Ir.Trace.ScanRes { holds:sm.hit,provs:pm.acc }
+}
+
+fn Ir.Trace.summary(+lines:String,verified:bool) -> String {
+    if lines == "" { "" } else if verified { "proof=replayed\n".concat(lines) } else { "proof=missing-stale-or-invalid\n".concat(lines) }
+}
+
+fn Ir.Trace.while_roots(+name:String,+syms:SymTables,+m:IrMod) -> Vec<u64> {
+    let +is_entry = name.ends_with("$while_entry");
+    let +is_step = name.ends_with("$while_step");
+    if !is_entry && !is_step { Core.Util.empty_u64s() } else {
+        let +fn_nm = name.slice(0,name.len().sat_sub(if is_entry { 12 } else { 11 }));
+        let +wroot = Ir.TraceWalk.find_fn_root(m,fn_nm);
+        let +ar = m.arena;
+        let +r0 = if wroot == 0 { Core.Util.empty_u64s() }
+                  else if is_entry {
+                      let +d = ar.d.get_u64(wroot);
+                      let +c = ar.c.get_u64(wroot);
+                      let +v0 = if d != 0 { Core.Util.empty_u64s().push(d) } else { Core.Util.empty_u64s() };
+                      if c != 0 { v0.push(c) } else { v0 }
+                  } else {
+                      let +a = ar.a.get_u64(wroot);
+                      let +b = ar.b.get_u64(wroot);
+                      let +c = ar.c.get_u64(wroot);
+                      let +v0 = if a != 0 { Core.Util.empty_u64s().push(a) } else { Core.Util.empty_u64s() };
+                      let +v1 = if b != 0 { v0.push(b) } else { v0 };
+                      if c != 0 { v1.push(c) } else { v1 }
+                  };
+        let +ptys = syms.struct_fields.get_str("$fn_ptys:".concat(fn_nm));
+        if ptys == "" { r0 } else {
+            let +ps = ptys.split(";");
+            for acc = r0; i in 0..ps.len() {
+                let +bty = ps.get_str(i);
+                if bty != "" && syms.struct_fields.contains("$ref_base:".concat(bty)) {
+                    let +ri = Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1),m.decls,0,"ref",bty);
+                    if ri < m.decls.names.len() { acc.push(m.decls.roots.get_u64(ri)) } else { acc }
+                } else { acc }
+            }
+        }
+    }
+}
+
+law Ir.Trace.description_spec(n:String,d:String,l:String) -> {
+    let +r = Ir.Guarantee.Entry { name:n,digest:d,layer:l,evidence:"unverified" };
+    let +stored = Ir.Guarantee.Entry { name:n,digest:d,layer:l,evidence:"proved" };
+    Ir.Trace.description(stored,false) == Ir.Trace.description(r,false)
+    && Ir.Trace.description(stored,true) == Ir.Trace.description(r,true)
+    && Ir.Trace.description(r,true) == f"guarantee ${n} layer=${l} evidence=proved slice=${d}\n"
+    && Ir.Trace.description(r,false) == f"guarantee ${n} layer=${l} evidence=unverified slice=${d}\n"
+}
+
+law Ir.Trace.entry_spec(line:String,verified:bool) -> {
+    let +expected = match Ir.Guarantee.decode(line) { None => "", Some(r) => Ir.Trace.description(r,verified) };
+    Ir.Trace.entry(line,verified) == expected
+}
+
+law Ir.Trace.host_line_spec(n:String) -> {
+    Ir.Trace.host_line(n) == (if n.starts_with("Conformance.") { f"host_test=${n} evidence=no-current-fixture-receipt\n" } else { "" })
+}
+
+law Ir.Trace.no_metadata(verified:bool) -> {
+    Ir.Trace.report(Core.Str.empty_strs(),verified) == ""
+}
+
+law Ir.Trace.no_outstanding(name:String,replayed:bool) -> {
+    Ir.Trace.pending(name,Core.Str.empty_strs(),replayed) == ""
+}
+
+law Ir.Trace.nonempty(v:bool) -> {
+    let +row = ";GUARANTEE:1|E.id|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|First|unverified";
+    let +head = if v { "proof=replayed\n" } else { "proof=missing-stale-or-invalid\n" };
+    let +status = if v { "proved" } else { "unverified" };
+    Ir.Trace.report(Vec::new().push(row),v) == f"${head}guarantee E.id layer=First evidence=${status} slice=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+}
+
+law Ir.Trace.outstanding_spec(k:String,v:bool) -> {
+    Ir.Trace.outstanding(k,v) == (k == "assumed" || k == "restricted" || ((k == "unverified" || k == "proved") && !v))
+}
+
+law Ir.Trace.paired_spec(o:String,n:String,t:String,k:bool) -> {
+    Ir.Trace.paired(o,n,t,k) == (k && f",${n},".contains(f",${o},") && t == "bool")
+}
+
+law Ir.Trace.pending_one(v:bool) -> {
+    let +row = ";GUARANTEE:1|E.id|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|First|unverified";
+    Ir.Trace.pending("m",Vec::new().push(row),v) == (if v { "" } else { "law=m guarantee E.id layer=First evidence=unverified slice=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n" })
+}
+
+law Ir.Trace.pending_spec(name:String,row:String,replayed:bool) -> {
+    let +expected = match Ir.Guarantee.decode(row) {
+        None => "",
+        Some(r) => if Ir.Trace.outstanding(r.evidence,replayed) {
+            f"law=${name} ${Ir.Trace.description(r,replayed)}"
+        } else { "" },
+    };
+    Ir.Trace.pending_row(name,row,replayed) == expected
+}
+
+law Ir.Trace.push_u64s_empty(+dst:Vec<u64>) -> {
+    Ir.Trace.push_u64s(dst,Core.Util.empty_u64s()) == dst
+}
+
+law Ir.Trace.record_spec(n:String,l:String,d:String,k:String) -> {
+    let +expected = match Ir.Guarantee.encode(n,d,l,k) { Some(line) => line, None => "" };
+    Ir.Trace.record(n,l,d,k,true) == expected && Ir.Trace.record(n,l,d,k,false) == ""
+}
+
+law Ir.Trace.relation_spec(s:String) -> {
+    Ir.Trace.relation(s) == (if s.len() > 10 && s.starts_with("fn__") && s.ends_with("_holds") { s.slice(4,s.len().sat_sub(6)) } else { "" })
+}
+
+law Ir.Trace.summary_spec(s:String,v:bool) -> {
+    Ir.Trace.summary(s,v) == (if s == "" { "" } else if v { "proof=replayed\n".concat(s) } else { "proof=missing-stale-or-invalid\n".concat(s) })
+}
+
+law Ir.Trace.unlisted(ok:bool) -> {
+    let +ns = Core.Str.empty_strs().push(if ok { "Conformance.Real.E.id" } else { "Test.Other" });
+    Ir.Trace.hosts(Core.Str.empty_strs()) == ""
+    && Ir.Trace.hosts(ns) == (if ok { "host_test=Conformance.Real.E.id evidence=no-current-fixture-receipt\n" } else { "" })
+}
+

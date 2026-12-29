@@ -1,0 +1,56 @@
+law Db.AssetLaws.bad_routes_are_refused(name: String) -> { Db.Asset.fault(name, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "png", "/../a").starts_with("error: InvalidAssetRoute") }
+
+law Db.AssetLaws.chosen_routes_survive(old: String, auto: String, next: String) -> {
+    Db.Asset.route(old, auto, next) == (if old == "" || old == auto { next } else { old })
+}
+
+law Db.AssetLaws.edited_digests_are_refused(name: String, ext: String, route: String) -> { Db.Asset.fault(name, "ab", ext, route).starts_with("error: InvalidAsset (") }
+
+law Db.AssetLaws.every_part_is_checked(n: u64) -> { n != 2 || (Db.Asset.is_space(n, Core.Str.empty_strs().push("B").push("A")) && Db.Asset.is_space(n, Core.Str.empty_strs().push("").push("A")) == false && Db.Asset.is_space(n, Core.Str.empty_strs().push("B").push("A/B")) == false && Db.Asset.is_space(n, Core.Str.empty_strs().push("B-C").push("A")) == false) }
+
+law Db.AssetLaws.failed_commands_have_no_output(n: u64) -> { n != 2 || (Db.Asset.output("0\nok\n").len() == n && Db.Asset.output("1\nok\n") == "") }
+
+law Db.AssetLaws.failures_are_errors(text: String) -> { Db.Asset.fail(text).0 == 3 && Db.Asset.fail(text).1 == "error: ".concat(text) }
+
+law Db.AssetLaws.generated_routes_follow_bytes(ext: String) -> { Db.Asset.auto_route("0123456789abcdef99", ext) == "/assets/0123456789abcdef.".concat(ext) }
+
+law Db.AssetLaws.good_assets_pass(name: String) -> { Db.Asset.fault(name, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "png", "/a.png") == "" }
+
+law Db.AssetLaws.good_routes_pass(n: u64) -> { n != 1 || (Db.Asset.route_ok("/a/b-c.png") && Db.Asset.route_ok("/") == false && Db.Asset.route_ok("/a/") == false && Db.Asset.route_ok("/a//b") == false) }
+
+law Db.AssetLaws.hashes_are_hex(n: u64) -> {
+    n != 1 || (Db.Asset.is_hash("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") && Db.Asset.is_hash("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeg") == false && Db.Asset.is_hash("ab") == false && Db.Asset.is_hash("") == false)
+}
+
+law Db.AssetLaws.hashes_have_one_length(hash: String) -> { hash.len() == 64 || Db.Asset.is_hash(hash) == false }
+
+law Db.AssetLaws.main_is_protected(name: String, named: bool, ty: String, state: String, taken: String, ours: bool) -> { Db.Asset.refusal("main", name, named, ty, state, taken, ours).starts_with("ProtectedBranch") }
+
+law Db.AssetLaws.names_end_in_capitals(n: u64) -> { n != 1 || Db.Asset.is_name("B.a") == false }
+
+law Db.AssetLaws.names_have_two_parts(n: u64) -> { n != 1 || (Db.Asset.is_name("B.A") && Db.Asset.is_name("A") == false) }
+
+law Db.AssetLaws.other_code_is_not_replaced(n: u64) -> {
+    n != 1 || (Db.Asset.refusal("w", "B.A", true, "Asset", "ours", "B.A", false).starts_with("NameTaken") && Db.Asset.refusal("w", "B.A", true, "Asset", "foreign", "", false).starts_with("TypeTaken") && Db.Asset.refusal("w", "B.A", true, "Asset", "unreadable", "", false) == "DbReadFailed" && Db.Asset.refusal("w", "B.A", true, "Asset", "ours", "ERROR", true) == "DbReadFailed" && Db.Asset.refusal("w", "b", false, "Asset", "ours", "", false).starts_with("InvalidAssetName"))
+}
+
+law Db.AssetLaws.own_files_are_replaced(name: String) -> { Db.Asset.refusal("w", name, true, "Asset", "ours", "B.A", true) == "" && Db.Asset.refusal("w", name, true, "Asset", "absent", "", false) == "" && Db.Asset.refusal("w", name, true, "Asset", "ours", "OK", false) == "" }
+
+law Db.AssetLaws.plain_routes_exist(n: u64) -> { n != 1 || Db.Asset.plain("/a") }
+
+law Db.AssetLaws.routes_are_plain(route: String) -> {
+    Db.Asset.plain(route) == false || (route.contains(" ") || route.contains("\n") || route.contains("\t") || route.contains("\\") || route.contains("\"") || route.contains("'") || route.contains("(") || route.contains(")") || route.contains("?") || route.contains("#")) == false
+}
+
+law Db.AssetLaws.routes_have_one_file(n: u64) -> { n != 1 || (Db.Asset.clash("\n/a x\n", "/a", "y") && Db.Asset.clash("\n/a x\n", "/a", "x") == false && Db.Asset.clash("\n/a x\n", "/b", "y") == false) }
+
+law Db.AssetLaws.routes_need_plain_paths(n: u64) -> { n != 0 || (Db.Asset.route_ok("/../a") || Db.Asset.route_ok("a/b") || Db.Asset.route_ok("/a b")) == false }
+
+law Db.AssetLaws.routes_stay_inside(route: String) -> { route.contains("..") == false || Db.Asset.route_ok(route) == false }
+
+law Db.AssetLaws.source_declares_asset(name: String) -> {
+    Db.Asset.source(name, "ab", "image/png", 1, 2, 3, "/x.png") == "const ".concat(name).concat(": Asset = Asset { sha256: \"ab\", mime: \"image/png\", size: 1, width: 2, height: 3, route: \"/x.png\" };")
+}
+
+law Db.AssetLaws.unknown_kinds_are_refused(name: String) -> { Db.Asset.fault(name, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "", "/a.png").starts_with("error: InvalidAsset (") }
+

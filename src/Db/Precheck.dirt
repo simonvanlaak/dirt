@@ -1,3 +1,23 @@
+fn Db.Precheck.caller_rows(+db: String, +branch: String, +names_csv: String, +changed: String) -> String needs { Sqlite } {
+    let +rows = Core.Sql.run(db, Core.Sql.from_as("def_deps", "d").select("DISTINCT x.kind || char(9) || x.name")
+        .join("defs", "x", "x.branch = d.branch AND x.name = d.def_name").where_eq("d.branch", branch).where_in("x.kind", "fn law host_test".split(" "))
+        .where_col(f"INSTR(${Core.Query.sql_quote(changed)}, ',' || d.dep_name || ',')", ">", "0")
+        .where_col(f"INSTR(${Core.Query.sql_quote(names_csv)}, ',' || x.name || ',')", "=", "0").order_by("x.kind", "").order_by("x.name", ""));
+    if rows == "OK" || rows.starts_with("ERROR") { "" } else { rows }
+}
+
+fn Db.Precheck.callers(+db: String, +branch: String, +names_csv: String, +resigned: String) -> (String, u64, u64) needs { Sqlite } {
+    // WHY: Only a changed signature can break a caller. The cap keeps an edit to a popular function cheap.
+    let +rows = if resigned == "" || resigned == "," { "" } else { Db.Precheck.caller_rows(db, branch, names_csv, resigned) };
+    for state = ("", 0.to_u64(), 0.to_u64()); row in rows.split("\n") {
+        let (csv, left, uses) = state;
+        if row == "" { (csv, left, uses) }
+        else if row.starts_with("fn\t") == false { (csv, left, uses +| 1) }
+        else if csv.split(",").len() <= 12 { (f"${csv}${row.strip_prefix("fn\t")},", left, uses) }
+        else { (csv, left +| 1, uses) }
+    }
+}
+
 fn Db.Precheck.check_slice(+db: String, +branch: String, +sl: String) -> String needs { Sqlite } {
     let +err = Emit.Build.typecheck_dirt_source(sl);
     if err.contains("UnknownVar") && sl.contains("needs") {
@@ -9,5 +29,155 @@ fn Db.Precheck.check_slice(+db: String, +branch: String, +sl: String) -> String 
             if retry.is_empty() { "" } else { err }
         }
     } else { err }
+}
+
+fn Db.Precheck.compile(+db: String, +branch: String, +sl: String, +names: String, +focus: String) -> (String, String) needs { Sqlite } {
+    let +memo = for m = Core.Str.empty_str_map(); row in names.split("\n") {
+        let +name = row.strip_prefix("fn ");
+        if name == row || focus.contains(f",${name},") { m } else { m.insert(f"$lower:${name}", f"\t${name}\tfn\t\t\t\t\t") }
+    };
+    let +extra = if sl.contains("needs") { Db.PrecheckSlice.effects(db, branch) } else { "" };
+    let (src, ts) = Emit.Remote.parsed(f"${sl}\n${extra}", false);
+    let +err = Ir.LowExplain.errors(ts, Emit.Build.lower_selected(src, ts, false, true, memo).im.err);
+    if err == "" { ("", "") } else { Db.Precheck.locate(db, branch, ts, err) }
+}
+
+fn Db.Precheck.declared(+db: String, +branch: String, +names: DbQuery, +ts: TokStream, kw: u64) -> String needs { Sqlite } {
+    let +rows = Core.Sql.run(db, names.order_by("name", "")).split("\n");
+    // WHY: Only tokens tell a declaration from the same words in a string. The last pass finds copies in ts itself.
+    let (count, place) = for state = (0, ""); r in 0..rows.len() +| 1 {
+        let +name = rows.get_str(r);
+        let +src = if r == rows.len() { ts } else { Syntax.Lex.lex_source(Db.Schema.get_def_src(db, branch, name)) };
+        let (n, at, _depth) = for acc = (state.0, state.1, 0); i in 0..src.kinds.len() {
+            let (n, at, depth) = acc;
+            let +k = src.kinds.get_u64(i);
+            if k == 4 || k == 6 { (n, at, depth +| 1) } else if k == 5 || k == 7 { (n, at, depth -| 1) }
+            else if depth > 0 || src.texts.get_str(i) != ts.texts.get_str(kw) || src.texts.get_str(i +| 1) != ts.texts.get_str(kw +| 1) { (n, at, depth) }
+            else {
+                let +same = for ok = true; j in 2..12 {
+                    let +end = ts.kinds.get_u64(kw +| j -| 1);
+                    if end == 4 || end == 6 { break ok } else { ok && src.texts.get_str(i +| j) == ts.texts.get_str(kw +| j) }
+                };
+                if same == false { (n, at, depth) } else { (n +| 1, if r == rows.len() { at } else { f"${name}:${src.lines.get_u64(i).to_string()}" }, depth) }
+            }
+        };
+        (n, at)
+    };
+    if count == 2 && rows.len() < 200 { place } else { "" }
+}
+
+fn Db.Precheck.full(+db: String, +branch: String, +names_csv: String) -> (String, String) needs { Sqlite } {
+    let +sl = Db.PrecheckSlice.source(db, branch, names_csv);
+    let +err = if sl == "" { "" } else { Db.Precheck.check_slice(db, branch, sl) };
+    if err == "" { ("", "") } else {
+        let (_src, ts) = Emit.Remote.parsed(sl, false);
+        Db.Precheck.locate(db, branch, ts, Ir.LowExplain.errors(ts, err))
+    }
+}
+
+fn Db.Precheck.locate(+db: String, +branch: String, +ts: TokStream, +errs: String) -> (String, String) needs { Sqlite } {
+    // WHY: The compiler counts lines in expanded source, where declarations can move. Its tokens name the right one.
+    let +parts = errs.split("\n@@ERR@@\n");
+    for state = ("", ""); i in 0..parts.len() {
+        let (text, owners) = state;
+        let +err = parts.get_str(i);
+        let +line = err.extract_between(" at ", ":");
+        let +n = Core.Str.str_to_u64(line);
+        let +col = ":".concat(err.extract_between(f" at ${line}:", " ").split(":").get_str(0));
+        let +at = if n == 0 || n.to_string() != line { "" } else { Db.Precheck.owner(db, branch, ts, n) };
+        let +old = f" at ${line}".concat(if at == "" { col } else { "" });
+        let +new = if at == "" { "" } else { " at ".concat(at) };
+        let +sep = if i == 0 { "" } else { "\n@@ERR@@\n" };
+        let +shown = if n == 0 { err } else { Core.Locate.place(err, old, new) };
+        (f"${text}${sep}${shown}", f"${owners}${at.split(":").get_str(0)}\n")
+    }
+}
+
+fn Db.Precheck.near(+db: String, +branch: String, +edited: String, +focus: String) -> (bool, String) needs { Sqlite } {
+    let +loops = Db.PrecheckSlice.loops(db, branch, focus);
+    let +sl = Db.PrecheckSlice.near(db, branch, edited, focus, loops, "src || char(10)");
+    if sl.starts_with("ERROR") || loops.starts_with("ERROR") { (false, "") } else {
+        let +names = Db.PrecheckSlice.near(db, branch, edited, focus, loops, "kind || ' ' || name");
+        let (errs, owners) = if sl == "" || sl == "OK" { ("", "") } else { Db.Precheck.compile(db, branch, sl, names, focus) };
+        // WHY: The whole slice can stop before it reaches the edit, so what this pass found there must stay.
+        let (whole, own) = Db.Precheck.sorted(errs, owners, focus, "");
+        (whole == own && errs.contains("UnknownVar") == false, own)
+    }
+}
+
+fn Db.Precheck.owner(+db: String, +branch: String, +ts: TokStream, line: u64) -> String needs { Sqlite } {
+    let (found, _first, _depth) = for state = (0, 0, 0); i in 0..ts.kinds.len() {
+        let (best, first, depth) = state;
+        let +k = ts.kinds.get_u64(i);
+        let +at = if first == 0 { ts.lines.get_u64(i) } else { first };
+        if k == 4 || k == 6 { (best, first, depth +| 1) } else if k == 5 || k == 7 { (best, first, depth -| 1) }
+        else if depth > 0 || Core.Ast.is_top_decl_kw(ts, i) == false { state }
+        else if ts.texts.get_str(i) == "@" { (best, at, depth) }
+        else if at > line { break state } else { (i +| 1, 0, depth) }
+    };
+    let +kw = found -| 1;
+    if found == 0 { "" } else {
+        let +name = ts.texts.get_str(kw +| (if ts.texts.get_str(kw) == "extern" { 2 } else { 1 }));
+        let +named = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("name", name);
+        let +exact = Db.Precheck.declared(db, branch, named, ts, kw);
+        // WHY: One stored definition can hold several declarations. A wrong place is worse than none, so take a sole match.
+        let +holding = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_contains("src", name).limit(200);
+        let +place = if exact != "" { exact } else { Db.Precheck.declared(db, branch, holding, ts, kw) };
+        let +owner = place.split(":").get_str(0);
+        let +start = place.split(":").get_str(1);
+        let +at = line +| Core.Str.str_to_u64(start);
+        if owner == "" || at <= ts.lines.get_u64(kw) { "" } else { f"${owner}:${(at -| ts.lines.get_u64(kw)).to_string()}" }
+    }
+}
+
+fn Db.Precheck.report(+db: String, +branch: String, +names_csv: String, +resigned: String) -> String needs { Sqlite } {
+    let (errs, note) = Db.Precheck.run(db, branch, names_csv, resigned);
+    let +warn = if errs == "" { "" } else { f"check_warn: ${Db.Diag.actionable(errs).replace("\n@@ERR@@\n", "\ncheck_warn: ")}\n" };
+    if note == "" { warn } else { f"${warn}check_note: ${note}\n" }
+}
+
+fn Db.Precheck.resigned(+db: String, +branch: String, +before: String, +names_csv: String) -> String needs { Sqlite } {
+    for acc = ","; name in names_csv.split(",") {
+        let +changed = if name == "" { false } else if before != "" { Db.Precheck.signature_changed(db, branch, before, name) } else {
+            let +last = Core.Sql.from("provenance").select("contract_changed").where_eq("branch", branch).where_eq("def_name", name).order_by("id", "DESC").limit(1);
+            Core.Sql.run(db, last) == "1"
+        };
+        if changed { f"${acc}${name}," } else { acc }
+    }
+}
+
+fn Db.Precheck.run(+db: String, +branch: String, +names_csv: String, +resigned: String) -> (String, String) needs { Sqlite } {
+    let (callers, left, uses) = Db.Precheck.callers(db, branch, names_csv, resigned);
+    let +focus = names_csv.concat(callers);
+    let (enough, first) = Db.Precheck.near(db, branch, names_csv, focus);
+    let (errs, owners) = if enough { ("", "") } else { Db.Precheck.full(db, branch, focus) };
+    let (all, _own) = Db.Precheck.sorted(errs, owners, focus, first);
+    let +n = callers.split(",").len() -| 1;
+    let +who = if n +| left == 0 { "" } else { f" plus ${n.to_string()} of ${(n +| left).to_string()} direct callers" };
+    let +used = if uses == 0 { "" } else { f" without ${uses.to_string()} laws or tests that use it" };
+    let +scope = if enough { "the edit only" } else { "the edit and everything it calls" };
+    let +note = if all == "" && left +| uses == 0 { "" } else { f"checked ${scope}${who}${used}; run 'dirt check' for the rest" };
+    (all.strip_suffix("\n@@ERR@@\n"), note)
+}
+
+fn Db.Precheck.signature_changed(+db: String, +branch: String, +old: String, +name: String) -> bool needs { Sqlite } {
+    let +now = Db.Schema.get_def_src(db, branch, name);
+    let +before = Db.Schema.get_def_src(db, old, name);
+    let +kind = Core.Sql.run(db, Core.Sql.from("defs").select("kind").where_eq("branch", branch).where_eq("name", name));
+    now != before && (kind != "fn" || Db.Store.iface_hash_of(now) != Db.Store.iface_hash_of(before))
+}
+
+fn Db.Precheck.sorted(+errs: String, +owners: String, +focus: String, +first: String) -> (String, String) needs { Sqlite } {
+    let +parts = errs.split("\n@@ERR@@\n");
+    let +names = owners.split("\n");
+    let (own, rest) = for state = (first, ""); i in 0..parts.len() {
+        let (own, rest) = state;
+        let +err = parts.get_str(i);
+        let +line = err.concat("\n@@ERR@@\n");
+        if err == "" || own.contains(line) { (own, rest) }
+        else if focus.contains(f",${names.get_str(i)},") || names.get_str(i) == "" { (own.concat(line), rest) }
+        else { (own, rest.concat(line)) }
+    };
+    (own.concat(rest), own)
 }
 

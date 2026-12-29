@@ -1,0 +1,71 @@
+fn Test.Lists.said(+db: String, +body: String, +want: String, +what: String) -> u64 needs { Sqlite, Io } {
+    let +out = Db.Store.db_batch_core(db, "work", "@@tee\nfn Bad.list(+xs: Vec<u64>) -> Vec<u64> ".concat(body).concat("\n"), "try a list", false, true);
+    assert(out.contains(want), f"${what}, got: ${out}")
+}
+
+host_test Test.Lists.selftest_errors() {
+    provide { RealArena, RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-list-test-XXXXXX", "", "", "")).trim();
+        let +db = f"${base}/l.db";
+        let _i = Db.Store.db_init(db);
+        let _b = Db.Vcs.db_branch_create(db, "work");
+        let +bad = Test.Lists.said(db, "{ xs.push(xs[0]) }", "xs.get(i)", "indexing")
+            .wrap_add(Test.Lists.said(db, "{ f(xs)[0] }", "xs.get(i)", "indexing a call"))
+            .wrap_add(Test.Lists.said(db, "{ [1 }", "unclosed list literal", "closed by a brace"))
+            .wrap_add(Test.Lists.said(db, "{ f([1) }", "unclosed list literal", "closed by a parenthesis"))
+            .wrap_add(Test.Lists.said(db, "{ 1] }", "unexpected ']'", "stray bracket"))
+            .wrap_add(Test.Lists.said(db, "{ [1,,2] }", "missing list element", "doubled comma"))
+            .wrap_add(Test.Lists.said(db, "{ [,1] }", "missing list element", "leading comma"))
+            .wrap_add(Test.Lists.said(db, "{ [0; 3] }", "separate elements", "Rust repeat syntax"))
+            .wrap_add(Test.Lists.said(db, "{ [f(x) for x in xs] }", ".map(|x| ...)", "comprehension"))
+            .wrap_add(Test.Lists.said(db, "{ match xs { [a] => 1 } }", "list patterns", "pattern"))
+            .wrap_add(Test.Lists.said(db, "{ [[1], [2]]; 0 }", "this list is never used", "discarded list"))
+            .wrap_add(Test.Lists.said(db, "{\n    [1];\n    0\n}", "SyntaxError at 2:7:", "position of a discarded list"))
+            .wrap_add(Test.Lists.said(db, "{\n    xs[0]\n}", "SyntaxError at 2:7:", "position"))
+            .wrap_add(Test.Lists.said(db, "{ [1, \"two\"] }", "TypeMismatch", "mixed element types"));
+        let _r = Core.Proc.run_out("rm", "-rf", "--", base, "", "");
+        bad
+    } } } }
+}
+
+host_test Test.Lists.selftest_remote() {
+    provide { RealArena, RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-list-test-XXXXXX", "", "", "")).trim();
+        let +built = Db.Build.compile_file(r#"struct Msg { body: String }
+struct Failure { code: u64, message: String }
+@remote effect Echo { fn list() -> Result<Vec<Msg>,Failure>; }
+fn Echo.list() -> Result<Vec<Msg>,Failure> { Ok([Msg { body: "a" }, Msg { body: "b" }]) }
+fn main() -> u64 { provide { RealIo, RealCrypto } { let _p = Io.println(Rpc.dispatch("", "/rpc/Echo.list", "GET", "").1); 0 } }"#, f"${base}/run");
+        let +out = Core.Proc.run_out(f"${base}/run", "", "", "", "", "");
+        let _r = Core.Proc.run_out("rm", "-rf", "--", base, "", "");
+        assert_eq(built, 0, "a remote handler can return a list")
+            .wrap_add(assert(out.contains("{\"body\":\"a\"}") && out.contains("{\"body\":\"b\"}"), f"both items are sent: ${out}"))
+    } } } }
+}
+
+host_test Test.Lists.selftest_run() {
+    provide { RealArena, RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-list-test-XXXXXX", "", "", "")).trim();
+        let +built = Db.Build.compile_file(r#"struct Node { tag: String, kids: Vec<Node> }
+fn el(+tag: String, +kids: Vec<Node>) -> Node { Node { tag: tag, kids: kids } }
+fn show(rem: u64, +n: Node) -> String { if rem == 0 { "" } else { let +in = for acc = ""; k in n.kids { acc.concat(show(rem -| 1, k)) }; f"<${n.tag}>${in}</${n.tag}>" } }
+fn add(a: u64, b: u64) -> u64 { a +% b }
+fn none() -> Vec<u64> { [] }
+fn tail() -> Vec<u64> { [7, 8] }
+fn sum(+xs: Vec<u64>) -> u64 { for s = 0; x in xs { s +% x } }
+fn main() -> u64 { provide { RealIo } {
+    let +calls = [1, add(2, 3), 4,];
+    let +loops = [for s = 0; x in [1, 2, 3] { s +% x }, 10];
+    let _a = Io.println(show(4, el("ul", [el("li", []), el("li", [el("b", [])])])));
+    let _b = Io.println(f"${none().len()} ${calls.len()} ${sum(calls)} ${sum(loops)} ${sum(tail())} ${[1, 2].len()}");
+    let _c = Io.println("[1, 2]");
+    0
+} }"#, f"${base}/run");
+        let +out = Core.Proc.run_out(f"${base}/run", "", "", "", "", "");
+        let _r = Core.Proc.run_out("rm", "-rf", "--", base, "", "");
+        // WHY: The second line counts: empty, calls, sum, loops, block result, f-string.
+        assert_eq(built, 0, "every list form compiles")
+            .wrap_add(assert_eq(out, "0\n<ul><li></li><li><b></b></li></ul>\n0 3 10 16 15 2\n[1, 2]\n", "lists hold their values in order"))
+    } } } }
+}
+

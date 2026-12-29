@@ -1,0 +1,148 @@
+fn Ir.Closure.bind(+syms: SymTables, +vt: Map<String, String>, +id: String, +names: Vec<String>, start: u64, br: IrLowRes) -> IrLowRes {
+    for r = br; n in names {
+        let +copy = f"$c${id}_${n}";
+        let +nodes = r.arena.op.len();
+        if Ir.Closure.is_value(vt, n) == false || Ir.Closure.reads(nodes, r.arena, start, copy) == false { r } else {
+            let +uses = Ir.Opt.count_uses(nodes +| 16, r.arena, r.node, copy, 0);
+            let +ty = vt.get_str(n);
+            let +rc = Ir.Arena.is_rc_or_box_ty(syms.struct_fields.contains(f"$fields:${ty}") || syms.struct_fields.contains(f"$fields:${Ir.Layout.base_type(ty)}"), ty);
+            let +old = if vt.contains(f"$cvar:${n}") { vt.get_str(f"$cvar:${n}") } else { n };
+            let (ar1, value) = Ir.Arena.push(r.arena, 6, ty, n, old, "", 0, 0, 0, 0);
+            let (ar2, nid) = Ir.Arena.push(ar1, 10, r.ty, n, copy, ty, value, r.node, 0, if rc { if uses > 1 { 3 } else { 2 } } else { 0 });
+            Ir.Arena.low_ok(ar2, r.decls, nid, r.pos, r.ty, r.counter)
+        }
+    }
+}
+
+fn Ir.Closure.carry(rem: u64, +from: Map<String, String>, +names: Vec<String>, i: u64, +out: Map<String, String>) -> Map<String, String> {
+    // WHY: A pure worker starts without the caller's effects. It still needs the closures that its body calls.
+    let +name = names.get_str(i);
+    if rem == 0 || i >= names.len() {
+        out
+    } else if from.get_str(name) != "Closure" {
+        Ir.Closure.carry(rem.sat_sub(1), from, names, i +| 1, out)
+    } else {
+        let +id = from.get_str(f"$closure_env:${name}");
+        let +own = out.insert(name, "Closure").insert(f"$closure_params:${name}", from.get_str(f"$closure_params:${name}"))
+            .insert(f"$closure_pos:${name}", from.get_str(f"$closure_pos:${name}")).insert(f"$closure_env:${name}", id);
+        Ir.Closure.carry(rem.sat_sub(1), from, names, i +| 1, Ir.Closure.tables(4096, from, id, from.get_str(f"$env:${id}").split(","), 0, own))
+    }
+}
+
+fn Ir.Closure.copies(rem: u64, +vt: Map<String, String>, +id: String, +names: Vec<String>, i: u64, +out: Vec<String>) -> Vec<String> {
+    let +key = f"$env:${id}:${names.get_str(i)}";
+    let +copy = vt.get_str(f"${key}:cvar");
+    if rem == 0 || i >= names.len() {
+        out
+    } else if vt.get_str(key) == "Closure" {
+        let +env = vt.get_str(f"${key}:env");
+        Ir.Closure.copies(rem.sat_sub(1), vt, id, names, i +| 1, Ir.Closure.copies(rem.sat_sub(1), vt, env, vt.get_str(f"$env:${env}").split(","), 0, out))
+    } else {
+        Ir.Closure.copies(rem.sat_sub(1), vt, id, names, i +| 1, if copy == "" || Core.Args.has_flag(out, copy) { out } else { out.push(copy) })
+    }
+}
+
+fn Ir.Closure.copy(+out: Map<String, String>, +from: Map<String, String>, +to: String, +key: String) -> Map<String, String> {
+    if from.contains(key) { out.insert(to, from.get_str(key)) } else { out }
+}
+
+fn Ir.Closure.define(fuel: u64, +ts: TokStream, +name: String, +params: String, body: u64, +syms: SymTables, +vt: Map<String, String>, ar: IrArena, ds: IrDecls, counter: u64) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, body, counter, "FuelExhausted")
+    } else {
+        let +end = Core.Scan.find_semi_balanced(ts.kinds.len() +| 1, ts, body, 0);
+        let +next = if ts.kinds.get_u64(end) == 13 { end +| 1 } else { end };
+        let +id = counter.to_string();
+        let +names = Ir.Closure.names(ts.kinds.len(), ts, body, end, Core.Str.empty_strs());
+        let +saved = for m = vt.insert(f"$env:${id}", for csv = ""; n in names { if csv == "" { n } else { f"${csv},${n}" } }); n in names { Ir.Closure.save(m, id, n) };
+        let +env = saved.insert(name, "Closure").insert(f"$closure_params:${name}", params).insert(f"$closure_pos:${name}", body.to_string())
+            .insert(f"$closure_env:${name}", id).insert(f"$reuse:${name}", "1");
+        let +start = ar.op.len();
+        let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, next, syms, env, ar, ds, counter +| 1, 0, "", 1);
+        if br.err != "" { br } else { Ir.Closure.bind(syms, vt, id, names, start, br) }
+    }
+}
+
+fn Ir.Closure.entry(+from: Map<String, String>, +key: String, +out: Map<String, String>) -> Map<String, String> {
+    let +m1 = Ir.Closure.copy(Ir.Closure.copy(Ir.Closure.copy(out, from, key, key), from, f"${key}:cvar", f"${key}:cvar"), from, f"${key}:nonzero", f"${key}:nonzero");
+    let +m2 = Ir.Closure.copy(Ir.Closure.copy(Ir.Closure.copy(m1, from, f"${key}:subterm", f"${key}:subterm"), from, f"${key}:secret", f"${key}:secret"), from, f"${key}:public", f"${key}:public");
+    Ir.Closure.copy(Ir.Closure.copy(Ir.Closure.copy(m2, from, f"${key}:params", f"${key}:params"), from, f"${key}:pos", f"${key}:pos"), from, f"${key}:env", f"${key}:env")
+}
+
+fn Ir.Closure.is_value(+vt: Map<String, String>, +name: String) -> bool {
+    let +ty = vt.get_str(name);
+    vt.contains(name) && ty != "Closure" && ty != "$Unbound"
+}
+
+fn Ir.Closure.load(+vt: Map<String, String>, +id: String, +name: String) -> Map<String, String> {
+    let +key = f"$env:${id}:${name}";
+    let +m = vt.insert(name, vt.get_str(key));
+    if vt.get_str(key) == "Closure" {
+        m.insert(f"$closure_params:${name}", vt.get_str(f"${key}:params")).insert(f"$closure_pos:${name}", vt.get_str(f"${key}:pos"))
+            .insert(f"$closure_env:${name}", vt.get_str(f"${key}:env"))
+    } else if vt.contains(f"${key}:cvar") {
+        let +m1 = m.insert(f"$cvar:${name}", vt.get_str(f"${key}:cvar")).insert(f"$reuse:${name}", "1").insert(f"$nonzero:${name}", vt.get_str(f"${key}:nonzero"))
+            .insert(f"$subterm:${name}", vt.get_str(f"${key}:subterm"));
+        m1.insert(f"$secret:${name}", vt.get_str(f"${key}:secret")).insert(f"$public:${name}", vt.get_str(f"${key}:public"))
+    } else {
+        m
+    }
+}
+
+fn Ir.Closure.load_all(rem: u64, +vt: Map<String, String>, +id: String, +names: Vec<String>, i: u64) -> Map<String, String> {
+    if rem == 0 || i >= names.len() { vt } else { Ir.Closure.load_all(rem.sat_sub(1), Ir.Closure.load(vt, id, names.get_str(i)), id, names, i +| 1) }
+}
+
+fn Ir.Closure.names(rem: u64, +ts: TokStream, pos: u64, end: u64, +out: Vec<String>) -> Vec<String> {
+    let +name = ts.texts.get_str(pos);
+    let +prev = ts.kinds.get_u64(pos -| 1);
+    if rem == 0 || pos >= end {
+        out
+    } else if ts.kinds.get_u64(pos) != 1 || prev == 14 || prev == 12 || Core.Args.has_flag(out, name) {
+        Ir.Closure.names(rem.sat_sub(1), ts, pos +| 1, end, out)
+    } else {
+        Ir.Closure.names(rem.sat_sub(1), ts, pos +| 1, end, out.push(name))
+    }
+}
+
+fn Ir.Closure.reads(rem: u64, +ar: IrArena, nid: u64, +name: String) -> bool {
+    if rem == 0 || nid >= ar.op.len() { false } else if ar.op.get_u64(nid) == 6 && ar.s2.get_str(nid) == name { true } else { Ir.Closure.reads(rem.sat_sub(1), ar, nid +| 1, name) }
+}
+
+fn Ir.Closure.save(+vt: Map<String, String>, +id: String, +name: String) -> Map<String, String> {
+    // WHY: Source names never contain "$", so a later binding cannot hide the copy.
+    let +key = f"$env:${id}:${name}";
+    if Ir.Closure.is_value(vt, name) {
+        let +copy = f"$c${id}_${name}";
+        let +m = vt.insert(key, vt.get_str(name)).insert(copy, vt.get_str(name)).insert(f"${key}:cvar", copy);
+        let +m1 = Ir.Closure.copy(m, vt, f"${key}:nonzero", f"$nonzero:${name}");
+        let +m0 = Ir.Closure.copy(m1, vt, f"${key}:subterm", f"$subterm:${name}");
+        let +m2 = Ir.Closure.copy(m0, vt, f"${key}:secret", f"$secret:${name}");
+        Ir.Closure.copy(m2, vt, f"${key}:public", f"$public:${name}")
+    } else if vt.get_str(name) == "Closure" {
+        vt.insert(key, "Closure").insert(f"${key}:params", vt.get_str(f"$closure_params:${name}"))
+            .insert(f"${key}:pos", vt.get_str(f"$closure_pos:${name}")).insert(f"${key}:env", vt.get_str(f"$closure_env:${name}"))
+    } else {
+        vt.insert(key, "$Unbound")
+    }
+}
+
+fn Ir.Closure.scope(+vt: Map<String, String>, +name: String) -> Map<String, String> {
+    // WHY: The body sees the names from where the closure is written, not those at the call.
+    let +id = vt.get_str(f"$closure_env:${name}");
+    let +names = vt.get_str(f"$env:${id}").split(",");
+    Ir.Closure.load_all(names.len(), vt, id, names, 0)
+}
+
+fn Ir.Closure.tables(rem: u64, +from: Map<String, String>, +id: String, +names: Vec<String>, i: u64, +out: Map<String, String>) -> Map<String, String> {
+    let +key = f"$env:${id}:${names.get_str(i)}";
+    if rem == 0 || i >= names.len() {
+        Ir.Closure.copy(out, from, f"$env:${id}", f"$env:${id}")
+    } else if from.get_str(key) == "Closure" {
+        let +env = from.get_str(f"${key}:env");
+        Ir.Closure.tables(rem.sat_sub(1), from, id, names, i +| 1, Ir.Closure.tables(rem.sat_sub(1), from, env, from.get_str(f"$env:${env}").split(","), 0, Ir.Closure.entry(from, key, out)))
+    } else {
+        Ir.Closure.tables(rem.sat_sub(1), from, id, names, i +| 1, Ir.Closure.entry(from, key, out))
+    }
+}
+

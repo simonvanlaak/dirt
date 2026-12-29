@@ -107,28 +107,7 @@ fn Db.Runner.eval_run_bin_caps(+out_bin: String, +fs_root: String, fs_ro: bool) 
 fn Db.Runner.eval_slice_src(+db: String, +branch: String, +expr_str: String) -> String needs { Sqlite } {
     let +ts = Syntax.Lex.lex_source(expr_str);
     let +seeds = Db.Runner.eval_collect_seeds_loop(ts.kinds.len().wrap_add(1), ts, 0, StrBuf::new());
-    let +keep = Core.Sql.pred().where_in("kind", Core.Query.decl_kinds()).where_in_sub("name", Core.Sql.from("need").select("name"));
-    // WHY: LIMIT materializes impls once, and CROSS JOIN keeps need outermost, so every step is an index or tiny scan.
-    let +impls = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("kind", "impl").limit(9223372036854775807);
-    let +base = Core.Query.with_where(Core.Sql.from("defs").select("name").where_eq("branch", branch).where_ne("name", "main"), "AND", "',' || name || ','", "", "INSTR", seeds);
-    let +deps = Core.QueryDdl.join_on(Core.Sql.from_as("need", "n").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", Core.Sql.pred().where_eq("d.branch", branch).where_col("d.def_name", "=", "n.name"));
-    let +rec = deps.union(Core.Query.with_join(Core.Sql.from_as("need", "n").select("i.name"), "CROSS JOIN", "impls", "i", "i.name LIKE ('%' || n.name || '__%')"));
-    let +res = Core.Sql.run(
-        db,
-        Core.Sql.from("defs")
-            .with_cte("impls", "name", impls)
-            .with_recursive("need", "name", base, rec)
-            .select("src || char(10)")
-            .where_eq("branch", branch)
-            .where_ne("name", "main")
-            .where_ne("kind", "host_test")
-            .where_ne("kind", "law")
-            .where_or(keep)
-            .order_by(Core.Query.decl_kind_order(), "")
-            .order_by("ord", "")
-            .order_by("name", "")
-    );
-    if res == "OK" { "" } else { res }
+    Db.PrecheckSlice.rows(db, branch, seeds.replace(",main,", ","), "src || char(10)", true)
 }
 
 fn Db.Runner.executable_manifest(+db: String, +branch: String) -> String needs { Sqlite } {
@@ -196,7 +175,7 @@ fn Db.Runner.pick_test_slot_loop(rem: u64, +db: String, idx: u64, slots: u64, fa
 
 fn Db.Runner.prune_passes(+db: String, +keep: String) -> bool needs { Process } {
     // WHY: Recheck the locked inode and age before deleting a different run's checkpoint.
-    let +cmd = "for p in \"$1\".passes.*; do [ \"$p\" != \"$2\" ] && [ -f \"$p\" ] && [ ! -L \"$p\" ] || continue; k=${p##*.}; [ ${#k} = 64 ] || continue; case $k in *[!0123456789abcdef]*) continue;; esac; case $p in /*) ;; *) p=./$p;; esac; (flock -n 9 && [ \"$p\" -ef /proc/self/fd/9 ] && find \"$p\" -maxdepth 0 -type f -mtime +0 -delete) 9<\"$p\"; done; exit 0";
+    let +cmd = "for p in \"$1\".passes.*; do [ \"$p\" != \"$2\" ] && [ -f \"$p\" ] && [ ! -L \"$p\" ] || continue; k=${p#\"$1\".passes.}; k=${k%%.*}; [ ${#k} = 64 ] || continue; case $k in *[!0123456789abcdef]*) continue;; esac; case $p in /*) ;; *) p=./$p;; esac; (flock -n 9 && [ \"$p\" -ef /proc/self/fd/9 ] && find \"$p\" -maxdepth 0 -type f -mtime +0 -delete) 9<\"$p\"; done; exit 0";
     Core.Proc.run_out("sh", "-c", cmd, "prune-passes", db, keep).starts_with("0\n")
 }
 
@@ -212,7 +191,7 @@ fn Db.Runner.prune_tmp_artifacts(+dir: String, min_age_m: u64, keep_sh: u64) -> 
 fn Db.Runner.prune_tmp_cmd(+dir: String, min_age_m: u64, keep_sh: u64) -> String {
     let +age = if min_age_m > 0 { f"-mmin +${min_age_m.to_string()} " } else { "" };
     let +kp = keep_sh.wrap_add(1).to_string();
-    f"d='${dir}'; [ -d \"$d\" ] || exit 0; for p in 'dirt_sh1_*' 'dirt_sh2_*' 'dirt_sh_*'; do find \"$d\" -maxdepth 1 ${age}-name \"$p\" -printf '%T@ %p\\n' 2>/dev/null | sort -rn | tail -n +${kp} | cut -d' ' -f2- | xargs -r rm -rf -- 2>/dev/null; done; find \"$d\" -maxdepth 1 ${age}\\( -name 'dirt_dp_*' -o -name 'dirt_test_*' -o -name 'dirt_eval_*' -o -name 'dirt_bin_*' -o -name 'dirt_bench_*' -o -name 'dirt_bb_*' -o -name 'dirt_tv_*' -o -name 'dirt_mlk_*' -o -name 'dirt_vlk_*' -o -name 'dirt_mirror_*' \\) -exec rm -rf -- {} + 2>/dev/null; exit 0"
+    f"d='${dir}'; [ -d \"$d\" ] || exit 0; for p in 'dirt_sh1_*' 'dirt_sh2_*' 'dirt_sh_*'; do find \"$d\" -maxdepth 1 ${age}-name \"$p\" -printf '%T@ %p\\n' 2>/dev/null | sort -rn | tail -n +${kp} | cut -d' ' -f2- | xargs -r rm -rf -- 2>/dev/null; done; find \"$d\" -maxdepth 1 ${age}\\( -name 'dirt_dp_*' -o -name 'dirt_test_*' -o -name 'dirt_eval_*' -o -name 'dirt_bin_*' -o -name 'dirt_bench_*' -o -name 'dirt_bb_*' -o -name 'dirt_tv_*' -o -name 'dirt_tlk_*' -o -name 'dirt_mlk_*' -o -name 'dirt_vlk_*' -o -name 'dirt_mirror_*' \\) -exec rm -rf -- {} + 2>/dev/null; exit 0"
 }
 
 fn Db.Runner.record_or_replay(+db: String, +branch: String, +trace_path: String, is_record: bool) -> u64 needs { Fs, Process, Sqlite, Io } {
@@ -380,8 +359,8 @@ fn Db.Runner.run_self_cmd(+a1: String, +a2: String, +a3: String) -> u64 needs { 
 fn Db.Runner.run_test_db_env(+db: String, +branch: String, +src: String, +ek: String, +ev: String, sliced: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let +out_bin = "/tmp/dirt_bin_".concat(Db.Identity.artifact_key(db, src));
     let +crc = if Db.Identity.cached(out_bin) { 0 } else {
-        let +rc = Db.Runner.compile_tests(src, out_bin, db, branch, sliced);
-        if rc != 0 { rc } else if Db.Identity.seal(out_bin) { 0 } else { 3 }
+        let +tmp = Db.Capture.temp(out_bin);
+        Db.Capture.publish(Db.Runner.compile_tests(src, tmp, db, branch, sliced), tmp, out_bin)
     };
     Db.Runner.finish_test_bin(out_bin, crc, ek, ev)
 }
@@ -401,7 +380,9 @@ fn Db.Runner.run_test_dispatch(+db: String, +branch: String, +sel: String, +ht_t
     let _mode = Io.println(f"verify_dispatch: reason=${reason} plan_ms=${ms}");
     let +spec = f"${covout}|${sel}";
     let _p = Io.println(if sl_ok { f"host_tests: running ${nsel.to_string()}/${ht_total} affected by this change (sliced)" } else { f"host_tests: running ${nsel.to_string()}/${ht_total} affected by this change" });
-    let +s_rc = if sl_ok && selfhost {
+    let +s_rc = if sl_ok && !Db.TestInputs.same(db, branch, covout) {
+        Db.TestInputs.changed(branch)
+    } else if sl_ok && selfhost {
         Db.Runner.run_test_slice_cov(sl, spec, false)
     } else if sl_ok {
         Db.Runner.run_test_db_env(db, branch, sl, "DIRT_HOST_TESTS", spec, true)
@@ -415,6 +396,8 @@ fn Db.Runner.run_test_dispatch(+db: String, +branch: String, +sel: String, +ht_t
         if full.starts_with("ERROR") {
             let _e = Io.println("error: DbReadFailed");
             3
+        } else if !Db.TestInputs.same(db, branch, covout) {
+            Db.TestInputs.changed(branch)
         } else if selfhost && comp_chg == false {
             Db.Runner.run_test_full_direct(full, spec)
         } else if selfhost {
@@ -427,13 +410,13 @@ fn Db.Runner.run_test_dispatch(+db: String, +branch: String, +sel: String, +ht_t
 
 fn Db.Runner.run_test_full_direct(+full: String, +spec: String) -> u64 needs { Fs, Process, Sqlite, Io } {
     let +h = Db.Runner.compiler_input(full);
-    let +sp = f"/tmp/dirt_sh_${h}.dirt";
     let +s2 = f"/tmp/dirt_sht1_${h}";
     let +have_s2 = Db.Identity.cached(s2);
     let +build_rc = if have_s2 {
         0
     } else {
-        let +s2_tmp = f"/tmp/dirt_sht1_${h}.${Core.Hash.content_hash(spec).slice(0, 12)}.tmp";
+        let +s2_tmp = Db.Capture.temp(s2);
+        let +sp = s2_tmp.concat(".dirt");
         let _w = Core.Fs.write_ok(sp, full);
         let +exe = Db.Runner.self_exe_path();
         let +c1 = if exe != "" && Db.Runner.is_test_bin(exe) == false {
@@ -445,12 +428,8 @@ fn Db.Runner.run_test_full_direct(+full: String, +spec: String) -> u64 needs { F
         } else {
             Db.Build.compile_file_opts(full, s2_tmp, false)
         };
-        if c1 != 0 {
-            let _rm = Core.Fs.rm_quiet(s2_tmp);
-            c1
-        } else {
-            if Core.Fs.rename_ok(s2_tmp, s2) && Db.Identity.seal(s2) { 0 } else { 3 }
-        }
+        let _rm = Core.Fs.rm_quiet(sp);
+        Db.Capture.publish(c1, s2_tmp, s2)
     };
     if build_rc != 0 {
         build_rc
@@ -480,21 +459,7 @@ fn Db.Runner.run_test_locked(+db: String, +branch: String, reuse: bool) -> u64 n
         let +slot_p = f"${db}.test.${slot.to_string()}.lock";
         let +base = Core.Str.empty_strs().push("flock").push("-w").push("900").push(slot_p).push("env").push("DIRT_HOST_TESTS=").push(f"DIRT_TEST_LOCKED=${db}").push(exe).push("test").push(db).push(branch);
         let +av = if reuse { base } else { base.push("--no-cache") };
-        let +lk_k = f"${slot_p}|${branch}";
-        let +out_f = f"/tmp/dirt_tlk_${Core.Hash.content_hash(lk_k)}.out";
-        let _rm0 = Core.Fs.rm_quiet(out_f);
-        match Process.exec(av, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
-            Result::Ok(code) => {
-                let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
-                let _rm1 = Core.Fs.rm_quiet(out_f);
-                let _p = if body != "" { Io.println(body) } else { true };
-                if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) }
-            },
-            Result::Err(_e) => {
-                let _rm1 = Core.Fs.rm_quiet(out_f);
-                999
-            },
-        }
+        Db.Capture.run(av)
     } else {
         999
     }
@@ -522,7 +487,8 @@ fn Db.Runner.run_test_slice(+slice: String, +only: String, selfhost: bool) -> u6
     let +ready = if Db.Identity.cached(out_bin) {
         true
     } else {
-        Emit.Build.compile_direct_bin(slice, out_bin) == 0 && Db.Identity.seal(out_bin)
+        let +tmp = Db.Capture.temp(out_bin);
+        Db.Capture.publish(Emit.Build.compile_direct_bin(slice, tmp), tmp, out_bin) == 0
     };
     if ready == false {
         999
@@ -547,13 +513,8 @@ fn Db.Runner.run_test_slice_cov(+slice: String, +spec: String, use_self_bin: boo
     let +ready = if Db.Identity.cached(out_bin) {
         true
     } else {
-        let +tmp_bin = f"${out_bin}.${Core.Hash.content_hash(spec).slice(0, 12)}.tmp";
-        if Emit.Build.compile_direct_bin(slice, tmp_bin) == 0 {
-            Core.Fs.rename_ok(tmp_bin, out_bin) && Db.Identity.seal(out_bin)
-        } else {
-            let _rm = Core.Fs.rm_quiet(tmp_bin);
-            false
-        }
+        let +tmp = Db.Capture.temp(out_bin);
+        Db.Capture.publish(Emit.Build.compile_direct_bin(slice, tmp), tmp, out_bin) == 0
     };
     if ready == false {
         999
@@ -584,21 +545,7 @@ fn Db.Runner.run_test_slotted(+exe: String, +db: String, +av: Vec<String>, slots
     let +slot_p = f"${db}.test.${slot.to_string()}.lock";
     let +av0 = Core.Str.empty_strs().push("flock").push("-w").push("900").push(slot_p).push("env").push(f"DIRT_TEST_LOCKED=${db}").push(exe);
     let +av1 = Db.Runner.copy_tail_args(av.len().wrap_add(1), av, 1, av0);
-    let +lk_key = f"${slot_p}|${br}|${av.len().to_string()}";
-    let +out_f = f"/tmp/dirt_tlk_${Core.Hash.content_hash(lk_key)}.out";
-    let _rm0 = Core.Fs.rm_quiet(out_f);
-    match Process.exec(av1, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
-        Result::Ok(code) => {
-            let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
-            let _rm1 = Core.Fs.rm_quiet(out_f);
-            let _p = if body != "" { Io.println(body) } else { true };
-            if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) }
-        },
-        Result::Err(_e) => {
-            let _rm1 = Core.Fs.rm_quiet(out_f);
-            999
-        },
-    }
+    Db.Capture.run(av1)
 }
 
 fn Db.Runner.run_test_src(+src: String) -> u64 needs { Fs, Process, Sqlite, Io } {
@@ -607,8 +554,8 @@ fn Db.Runner.run_test_src(+src: String) -> u64 needs { Fs, Process, Sqlite, Io }
 
 fn Db.Runner.run_test_src_env(+src: String, +ek: String, +ev: String) -> u64 needs { Fs, Process, Sqlite, Io } {
     let +out_bin = "/tmp/dirt_test_".concat(Core.Hash.content_hash(Db.Runner.compiler_id().concat("\n").concat(src)));
-    let +crc = Db.Build.compile_file(src, out_bin);
-    Db.Runner.finish_test_bin(out_bin, crc, ek, ev)
+    let +tmp = Db.Capture.temp(out_bin);
+    Db.Runner.finish_test_bin(out_bin, Db.Capture.publish(Db.Build.compile_file(src, tmp), tmp, out_bin), ek, ev)
 }
 
 fn Db.Runner.select_test_slice(+db: String, +branch: String, +only_csv: String, probe_first: bool) -> String needs { Sqlite } {

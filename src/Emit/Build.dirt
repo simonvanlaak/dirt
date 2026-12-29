@@ -379,6 +379,11 @@ fn Emit.Build.finish_verified(+im: IrMod, +syms: SymTables, +out_path: String, v
     }
 }
 
+fn Emit.Build.lower_checked(+src: String, +ts: TokStream, run_opt: bool, multi_err: bool, +memo: Map<String, String>) -> Emit.Build.LowerResult {
+    let +out = Emit.Build.lower_selected(src, Syntax.Names.checked(ts), run_opt, multi_err, memo);
+    Emit.Build.LowerResult { im: Smt.Hole.check(ts, Ir.LawSeen.check(ts, out.im)), syms: out.syms }
+}
+
 fn Emit.Build.lower_dirt_ir(+src0: String) -> IrMod {
     let (im, _s) = Emit.Build.lower_dirt_ir_with_syms(src0);
     im
@@ -405,8 +410,9 @@ fn Emit.Build.lower_dirt_ir_arena(+src0: String) -> (IrMod, SymTables) needs { A
         main_ret: "",
         err: "",
     };
-    if ts.err != "" {
-        (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: ts.err }, init_syms)
+    let +src_err = Syntax.Names.source_err(ts);
+    if src_err != "" {
+        (IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: src_err }, init_syms)
     } else {
         let +syms = Ir.Decls.collect_decls_loop(ts.kinds.len().wrap_add(2), ts, 0, init_syms, 0);
         let +eff_res_err = if syms.err == "" { Check.Types.check_extern_effect_results(syms) } else { "" };
@@ -429,8 +435,8 @@ fn Emit.Build.lower_dirt_ir_arena(+src0: String) -> (IrMod, SymTables) needs { A
                 } else {
                     let +syms2 = SymTables { eff_ret: syms.eff_ret, eff_methods: syms.eff_methods, layer_eff: syms.layer_eff, layer_extern: syms.layer_extern, fn_ret: syms.fn_ret, fn_needs: syms.fn_needs, fn_export: syms.fn_export, struct_fields: gt.struct_fields, enum_set: syms.enum_set, c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd, smt_sorts: syms.smt_sorts, smt_ctors: syms.smt_ctors, main_ret: syms.main_ret, err: "" };
                     let +syms3 = Ir.RtBundle.collect_bundles(src, ts, syms2);
-                    let +raw = Ir.LowExplain.check(ts, Ir.LowMod.mod(ts, syms3));
-                    if raw.err != "" { (raw, syms3) } else { (Ir.Opt.run(raw), syms3) }
+                    let +raw = Smt.Hole.check(ts, Ir.LawSeen.check(ts, Ir.LowExplain.check(ts, Ir.LowMod.mod(ts, syms3))));
+                    if raw.err != "" { (raw, syms3) } else { (Ir.Opt.shared(raw, syms3.struct_fields), syms3) }
                 }
             }
         }
@@ -438,7 +444,7 @@ fn Emit.Build.lower_dirt_ir_arena(+src0: String) -> (IrMod, SymTables) needs { A
 }
 
 fn Emit.Build.lower_dirt_ir_opts(+src0: String, run_opt: bool, multi_err: bool) -> (IrMod, SymTables) {
-    let (src,ts) = Emit.Remote.input(src0,false);
+    let (src,ts) = Emit.Remote.parsed(src0,false);
     let +out = Emit.Build.lower_tokens(src, ts, run_opt, multi_err);
     (out.im, out.syms)
 }
@@ -517,7 +523,7 @@ fn Emit.Build.lower_selected(+src: String, +ts: TokStream, run_opt: bool, multi_
                     if raw.err != "" || run_opt == false {
                         Emit.Build.LowerResult { im: raw, syms: syms3 }
                     } else {
-                        Emit.Build.LowerResult { im: Ir.Opt.run(raw), syms: syms3 }
+                        Emit.Build.LowerResult { im: Ir.Opt.shared(raw, syms3.struct_fields), syms: syms3 }
                     }
                 }
             }
@@ -526,7 +532,7 @@ fn Emit.Build.lower_selected(+src: String, +ts: TokStream, run_opt: bool, multi_
 }
 
 fn Emit.Build.lower_tokens(+src: String, +ts: TokStream, run_opt: bool, multi_err: bool) -> Emit.Build.LowerResult {
-    Emit.Build.lower_selected(src, ts, run_opt, multi_err, Core.Str.empty_str_map())
+    Emit.Build.lower_checked(src, ts, run_opt, multi_err, Core.Str.empty_str_map())
 }
 
 fn Emit.Build.sleb128_i32_loop(rem: u64, v: u64, acc: StrBuf) -> String {

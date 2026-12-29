@@ -28,7 +28,7 @@ fn Db.Patch.db_patch_cli_impl(+db: String, +branch: String, +name: String, +old_
                 let _p = Io.println(res);
                 let _hn = if res.starts_with("patched:") { Db.History.print_edit_notes(db, branch, f",${name},", Core.Str.empty_strs().push(name)) } else { 0 };
                 let _pc = if run_check && res.starts_with("patched:") { Db.Inspect.db_fast_precheck(db, branch, f",${name},") } else { 0 };
-                if res.starts_with("patched:") { 0 } else if res.contains("ProtectedBranch") { 7 } else { 5 }
+                if res.starts_with("patched:") { 0 } else { Core.Batch.exit_code(res) }
             }
         }
     }
@@ -40,62 +40,14 @@ fn Db.Patch.db_patch_multi_cli(+db: String, +branch: String, +msg: String, dry: 
         7
     } else {
         let +raw = Core.Util.read_stdin_all();
-        let +out = Db.Patch.db_patch_multi_core(db, branch, raw, msg, dry, run_check);
+        let (code, out) = Db.Patch.multi_outcome(db, branch, raw, msg, dry, run_check);
         let _p = Io.println(out);
-        if out.contains("ProtectedBranch") || out.contains("RawSqlForbidden") {
-            7
-        } else if out.starts_with("error:") || out.contains("patch: nothing applied") {
-            5
-        } else {
-            0
-        }
+        code
     }
 }
 
 fn Db.Patch.db_patch_multi_core(+db: String, +branch: String, +raw: String, +msg: String, dry: bool, run_check: bool) -> String needs { Sqlite } {
-    if branch == "main" {
-        "error: ProtectedBranch"
-    } else {
-        let (perr, pair) = Core.Patch.split_multi_diff(raw);
-        let (names, diffs) = pair;
-        if perr != "" {
-            perr
-        } else {
-            let +tmp = f"_batch_patch_${branch}";
-            let +cp = Db.Refactor.batch_copy_tmp(db, tmp, branch);
-            let +res = if cp.starts_with("ERROR") {
-                "error: DbWriteFailed"
-            } else {
-                Db.Patch.multi_apply_loop(names.len().wrap_add(1), db, tmp, names, diffs, 0, msg, dry, StrBuf::new())
-            };
-            let +ok = res.starts_with("ok\n");
-            let +changed = if ok && run_check {
-                Core.Sql.run(db, Core.Sql.from_as("defs", "t").select("COALESCE(GROUP_CONCAT(t.name, ','), '')").left_join("defs", "o", f"o.branch = ${Core.Query.sql_quote(branch)} AND o.name = t.name").where_eq("t.branch", tmp).where_col("t.hash", "!=", "COALESCE(o.hash, '')"))
-            } else {
-                ""
-            };
-            let _sw = if ok && dry == false { Db.Refactor.batch_commit_tmp(db, branch, tmp) } else { "OK" };
-            let +pc_err = if ok && run_check && changed != "" && changed != "OK" && changed.starts_with("ERROR") == false {
-                let +sl = Core.Scan.precheck_slice_src(db, if dry { tmp } else { branch }, f",${changed},");
-                if sl != "" { Db.Precheck.check_slice(db, if dry { tmp } else { branch }, sl) } else { "" }
-            } else {
-                ""
-            };
-            let _cl = Db.Refactor.batch_clean_tmp(db, tmp);
-            let +pc_fmt = Db.Diag.actionable(pc_err).replace("\n@@ERR@@\n", "\ncheck_warn: ");
-            let +warn_s = if pc_fmt != "" { f"check_warn: ${pc_fmt}\n" } else { "" };
-            if ok {
-                let +body = res.slice(3, res.len()).trim();
-                if dry {
-                    f"${warn_s}${body}\ndry-run: nothing written"
-                } else {
-                    f"${warn_s}${body}"
-                }
-            } else {
-                f"${res}\npatch: nothing applied (rolled back)"
-            }
-        }
-    }
+    Db.Patch.multi_outcome(db, branch, raw, msg, dry, run_check).1
 }
 
 fn Db.Patch.db_patch_unified_batch_op(+db: String, +tmp: String, +name: String, +body: String, +msg: String) -> String needs { Sqlite } {
@@ -140,29 +92,29 @@ fn Db.Patch.db_patch_unified_single(+db: String, +branch: String, +name: String,
                 let _p = Io.println(res);
                 let _hn = if res.starts_with("patched:") { Db.History.print_edit_notes(db, branch, f",${name},", Core.Str.empty_strs().push(name)) } else { 0 };
                 let _pc = if run_check && res.starts_with("patched:") { Db.Inspect.db_fast_precheck(db, branch, f",${name},") } else { 0 };
-                if res.starts_with("patched:") { 0 } else if res.contains("ProtectedBranch") || res.contains("RawSqlForbidden") { 7 } else { 5 }
+                if res.starts_with("patched:") { 0 } else { Core.Batch.exit_code(res) }
             }
         }
     }
 }
 
-fn Db.Patch.multi_apply_loop(rem: u64, +db: String, +tmp: String, +names: Vec<String>, +diffs: Vec<String>, i: u64, +msg: String, dry: bool, +log: StrBuf) -> String needs { Sqlite } {
+fn Db.Patch.multi_apply_loop(rem: u64, +db: String, +tmp: String, +names: Vec<String>, +diffs: Vec<String>, i: u64, +msg: String, dry: bool, +log: StrBuf) -> (u64, String) needs { Sqlite } {
     if rem == 0 || i >= names.len() {
-        f"ok\n${log.finish()}"
+        (0, log.finish())
     } else {
         let +dname = names.get_str(i);
         let +cur = Db.Schema.get_def_src(db, tmp, dname);
         if cur == "" || cur == "OK" || cur.starts_with("ERROR") {
-            f"error: DefNotFound (${dname})"
+            (5, f"error: DefNotFound (${dname})")
         } else {
             let +bad = Core.Patch.stray(dname, diffs.get_str(i));
             let (herr, next_src) = if bad != "" { (bad, "") } else { Core.Patch.apply_unified_single(dname, cur, diffs.get_str(i)) };
             if herr != "" {
-                herr
+                (5, herr)
             } else {
                 let +tres = Db.Store.db_tee_src_core(db, tmp, dname, next_src, msg);
                 if tres.starts_with("stored: ") == false {
-                    f"error: PatchApplyFailed (${dname}): ${tres}"
+                    (Core.Batch.exit_code(tres), f"error: PatchApplyFailed (${dname}): ${tres}")
                 } else {
                     let +entry = if dry {
                         Core.Text.line_diff(dname, cur, Db.Ingest.normalize(db, tmp, next_src, msg).src).concat("\n")
@@ -171,6 +123,50 @@ fn Db.Patch.multi_apply_loop(rem: u64, +db: String, +tmp: String, +names: Vec<St
                     };
                     Db.Patch.multi_apply_loop(rem.sat_sub(1), db, tmp, names, diffs, i.wrap_add(1), msg, dry, log.push(entry))
                 }
+            }
+        }
+    }
+}
+
+fn Db.Patch.multi_outcome(+db: String, +branch: String, +raw: String, +msg: String, dry: bool, run_check: bool) -> (u64, String) needs { Sqlite } {
+    if branch == "main" {
+        (7, "error: ProtectedBranch")
+    } else {
+        let (perr, pair) = Core.Patch.split_multi_diff(raw);
+        let (names, diffs) = pair;
+        if perr != "" {
+            (5, perr)
+        } else {
+            let +tmp = f"_batch_patch_${branch}";
+            let +cp = Db.Refactor.batch_copy_tmp(db, tmp, branch);
+            let (code, res) = if cp.starts_with("ERROR") {
+                (5, "error: DbWriteFailed")
+            } else {
+                Db.Patch.multi_apply_loop(names.len().wrap_add(1), db, tmp, names, diffs, 0, msg, dry, StrBuf::new())
+            };
+            let ok = code == 0;
+            let +changed = if ok && run_check {
+                Core.Sql.run(db, Core.Sql.from_as("defs", "t").select("COALESCE(GROUP_CONCAT(t.name, ','), '')").left_join("defs", "o", f"o.branch = ${Core.Query.sql_quote(branch)} AND o.name = t.name").where_eq("t.branch", tmp).where_col("t.hash", "!=", "COALESCE(o.hash, '')"))
+            } else {
+                ""
+            };
+            let +resigned = if changed == "" || changed == "OK" || changed.starts_with("ERROR") { "" } else { Db.Precheck.resigned(db, tmp, branch, changed) };
+            let _sw = if ok && dry == false { Db.Refactor.batch_commit_tmp(db, branch, tmp) } else { "OK" };
+            let +warn_s = if ok && run_check && changed != "" && changed != "OK" && changed.starts_with("ERROR") == false {
+                Db.Precheck.report(db, if dry { tmp } else { branch }, f",${changed},", resigned)
+            } else {
+                ""
+            };
+            let _cl = Db.Refactor.batch_clean_tmp(db, tmp);
+            if ok {
+                let +body = res.trim();
+                if dry {
+                    (0, f"${warn_s}${body}\ndry-run: nothing written")
+                } else {
+                    (0, f"${warn_s}${body}")
+                }
+            } else {
+                (code, f"${res}\npatch: nothing applied (rolled back)")
             }
         }
     }

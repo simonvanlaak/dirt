@@ -52,7 +52,7 @@ fn Db.Inspect.db_build_coro_wasm(+db: String, +branch: String, +out_path: String
     if src.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
-    } else {
+    } else if Db.Topology.src_check_topology(src) != 0 { 7 } else {
         let (whex, werr) = Emit.Build.compile_coro_wasm(src);
         if werr != "" {
             let _e = Io.println(f"error: DirectWasmUnsupported (${werr})");
@@ -77,7 +77,7 @@ fn Db.Inspect.db_build_web(+db: String, +branch: String, +out_path: String) -> u
     if src.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
-    } else {
+    } else if Db.Topology.src_check_topology(src) != 0 { 7 } else {
         let (im, syms) = Emit.Remote.lower_web(Ir.RtBundle.tier_src(16).concat("\n").concat(src));
         if im.err != "" {
             let _e = Io.println(Db.Query.db_explain_err(db, branch, im.err));
@@ -90,7 +90,8 @@ fn Db.Inspect.db_build_web(+db: String, +branch: String, +out_path: String) -> u
             } else if Smt.verify_laws_loop(sr.law_names.len().wrap_add(1), 0, sr.law_names, sr.law_smts, sr.law_labels, db, branch) != 0 {
                 5
             } else {
-                let (whex, werr) = Ir.WasmMod.compile_target(im, syms, true);
+                let ready = Ir.Compiled.checked(im, syms, "wasm");
+                let (whex, werr) = if ready.err != "" { ("", ready.err) } else { Ir.WasmMod.compile_target(im, syms, true) };
                 if werr != "" {
                     let _e = Io.println(f"error: DirectWasmUnsupported (${werr})");
                     4
@@ -167,7 +168,7 @@ fn Db.Inspect.db_context_loop(rem: u64, +db: String, +branch: String, +names: Ve
         let +src = Db.Schema.get_def_src(db, branch, nm);
         let _p = if contracts_only {
             let +docs = Core.Doc.extract_leading_docs(src);
-            Io.println(docs.concat(Db.Canon.extract_contract_sig(src)))
+            Io.println(docs.concat(Db.Layers.contract(src)))
         } else {
             Io.println(src)
         };
@@ -244,11 +245,14 @@ fn Db.Inspect.db_eval_opts(+db: String, +branch: String, +expr_str: String, +fs_
             if cr.err != "" {
                 let _e = Io.println(Db.Query.db_explain_err(db, branch, cr.err));
                 5
-            } else if Emit.Build.compile_direct_bin(wrap, out_bin) == 0 && Db.Identity.seal(out_bin) {
-                Db.Runner.eval_run_bin_caps(out_bin, fs_root, fs_ro)
             } else {
-                let _e = Io.println("error: CompileError");
-                4
+                let +tmp = Db.Capture.temp(out_bin);
+                if Db.Capture.publish(Emit.Build.compile_direct_bin(wrap, tmp), tmp, out_bin) == 0 {
+                    Db.Runner.eval_run_bin_caps(out_bin, fs_root, fs_ro)
+                } else {
+                    let _e = Io.println("error: CompileError");
+                    4
+                }
             }
         }
     }
@@ -286,20 +290,11 @@ fn Db.Inspect.db_eval_repl_loop(rem: u64, +db: String, +branch: String, +fs_root
 }
 
 fn Db.Inspect.db_fast_precheck(+db: String, +branch: String, +names_csv: String) -> u64 needs { Sqlite, Io } {
-    let +sl = Core.Scan.precheck_slice_src(db, branch, names_csv);
-    if sl == "" {
-        0
-    } else {
-        let +err = Db.Precheck.check_slice(db, branch, sl);
-        if err != "" {
-            let (_src, ts) = Emit.Remote.input(sl, false);
-            let +errs = Ir.LowExplain.errors(ts, err).split("\n@@ERR@@\n");
-            let _pr = Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "check_warn: ", false);
-            1
-        } else {
-            0
-        }
-    }
+    let (err, note) = Db.Precheck.run(db, branch, names_csv, Db.Precheck.resigned(db, branch, "", names_csv));
+    let +errs = err.split("\n@@ERR@@\n");
+    let _pr = if err == "" { 0 } else { Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "check_warn: ", false) };
+    let _nt = if note == "" { true } else { Io.println("check_note: ".concat(note)) };
+    if err == "" { 0 } else { 1 }
 }
 
 fn Db.Inspect.db_fuzz(+db: String, +branch: String, +target: String, +iters_s: String, +seed_s: String) -> u64 needs { Fs, Process, Sqlite, Io } {
@@ -476,12 +471,12 @@ fn Db.Inspect.fuzz_u64_cast(+ty: String, +var_name: String) -> String {
 
 fn Db.Inspect.incr_snap_branch(+db: String, +branch: String) -> String needs { Process, Sqlite } {
     let _t1 = Db.Schema.ensure_check_snap(db);
-    let _t2 = Db.Schema.ensure_def_iface(db);
+    let +synced = Db.Inspect.sync_ifaces(db, branch).starts_with("ERROR") == false;
     let +has_br = Core.Sql.run(db, Core.Sql.from("check_snap").select("COUNT(*)").where_eq("branch", branch));
     let +has_m = if has_br == "0" && branch != "main" { Core.Sql.run(db, Core.Sql.from("check_snap").select("COUNT(*)").where_eq("branch", "main")) } else { "0" };
     let +snap_br = if has_br != "0" && has_br.is_empty() == false && has_br != "OK" { branch } else if has_m != "0" && has_m.is_empty() == false && has_m != "OK" { "main" } else { "" };
     let +saved_fp = if snap_br.is_empty() { "" } else { Db.Schema.get_meta(db, f"check-snap:${snap_br}") };
-    let +fp_ok = saved_fp.is_empty() == false && (saved_fp == Db.Identity.snap_key(db, branch) || saved_fp == Db.Identity.fingerprint(db));
+    let +fp_ok = synced && saved_fp.is_empty() == false && saved_fp == Db.Identity.snap_key(db, branch);
     if fp_ok { snap_br } else { "" }
 }
 
@@ -501,12 +496,34 @@ fn Db.Inspect.print_errs_loop(rem: u64, +db: String, +branch: String, +errs: Vec
 
 fn Db.Inspect.save_verified_snap(+db: String, +branch: String, +fingerprint: String) -> String needs { Sqlite } {
     let +key = f"check-snap:${branch}";
+    let +synced = Db.Inspect.sync_ifaces(db, branch).starts_with("ERROR") == false;
     let +tx = Core.Sql.tx()
         .push(Core.Sql.create_table("check_snap").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
         .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
-        .push(Core.Sql.insert_or_replace("meta").set("key", key).set("value", fingerprint))
+        .push(Core.Sql.insert_or_replace("meta").set("key", key).set("value", if synced { fingerprint } else { "" }))
         .push(Core.Sql.delete_from("check_snap").where_eq("branch", branch))
         .push(Core.Sql.insert_into("check_snap").from_select("branch, name, kind, hash, iface_hash", Core.Sql.from_as("defs", "d").select("d.branch, d.name, d.kind, d.hash, COALESCE(i.iface_hash, '')").left_join("def_iface", "i", "i.branch = d.branch AND i.name = d.name").where_eq("d.branch", branch)));
     Core.Sql.run(db, tx)
+}
+
+fn Db.Inspect.sync_ifaces(+db: String, +branch: String) -> String needs { Sqlite } {
+    let _table = Db.Schema.ensure_def_iface(db);
+    // WHY: Writers may leave rows of removed, renamed or replaced definitions. Only a row bound to today's hash counts.
+    let +current = Core.Sql.from_as("def_iface", "i").select("i.name").join("defs", "d", "d.branch = i.branch AND d.name = i.name AND d.hash = i.impl_hash").where_eq("i.branch", branch).where_int_eq("length(i.iface_hash)", "64");
+    let +stale = Core.Sql.run_ro(db, Core.QueryCompile.where_not_in_sub(Core.Sql.from("def_iface").select("COUNT(*)").where_eq("branch", branch), "AND", "name", current));
+    let +rows = Core.Sql.run_ro(db, Core.QueryCompile.where_not_in_sub(Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("kind", "fn").where_ne("hash", ""), "AND", "name", current));
+    if rows.starts_with("ERROR") || stale.starts_with("ERROR") { "ERROR: interface rows are unreadable" } else {
+        let +names = if rows == "" || rows == "OK" { Core.Str.empty_strs() } else { rows.split("\n") };
+        let +prune = Core.Sql.tx().push(Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from("def_iface").where_eq("branch", branch), "AND", "name", current));
+        let (tx, ok) = for (batch, good) = (prune, true); name in names {
+            // WHY: One read binds the source to its hash. A failed read must not be hashed as if it were source.
+            let +found = Core.Sql.run_ro(db, Core.Sql.from("defs").select("hash || char(10) || src").where_eq("branch", branch).where_eq("name", name));
+            let +hash = found.split("\n").get_str(0);
+            if hash.is_empty() || found.len() <= hash.len() +% 1 || hash.starts_with("ERROR") { break (batch, false) } else {
+                (batch.push(Core.Sql.insert_or_replace("def_iface").set("branch", branch).set("name", name).set("iface_hash", Db.Store.iface_hash_of(found.slice(hash.len() +% 1, found.len()))).set("impl_hash", hash)), good)
+            }
+        };
+        if ok == false { "ERROR: a definition is unreadable" } else if names.len() == 0 && stale == "0" { "OK" } else { Core.Sql.run_tx(db, tx) }
+    }
 }
 

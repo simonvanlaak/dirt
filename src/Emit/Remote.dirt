@@ -202,7 +202,8 @@ fn Emit.Remote.input(+src0:String,web:bool) -> (String,TokStream) {
             Err(e) => Emit.Remote.failure(base,raw,e.message),
             Ok(expanded) => {
                 let +input = expanded.concat(Emit.Core.std_prelude_for(expanded));
-                (input,Syntax.Lex.lex_source(input))
+                // WHY: Projection keeps the user source at its byte offsets and appends its own code after it.
+                (input,Ir.Origin.stamp(Syntax.Lex.lex_source(input),base.len(),expanded.len()))
             },
         } }
     }
@@ -239,7 +240,7 @@ fn Emit.Remote.links(+service:String,+decl:TokStream,+refs:Map<String,u64>) -> V
 }
 
 fn Emit.Remote.lower_web(+source:String) -> (IrMod,SymTables) {
-    let (src,ts) = Emit.Remote.input(source,true);
+    let (src,ts) = Emit.Remote.parsed(source,true);
     let +out = Emit.Build.lower_tokens(src,ts,true,false);
     (out.im,out.syms)
 }
@@ -312,6 +313,12 @@ fn Emit.Remote.operation(+ts:TokStream,p:u64,+service:String,+idx:Emit.Remote.In
     else { Ok(Emit.Remote.Op { service:service,name:name,input:input,output:out,failure:fail,record:rec,rich_in:!input.is_empty() && !Emit.Remote.plain(idx.records.get_str(input)),rich_out:!Emit.Remote.plain(idx.records.get_str(rec)),many:many,pos:p,next:ret.pos.wrap_add(1) }) }
 }
 
+// WHY: Remote code is generated from source text, so lists are expanded once, after that step.
+fn Emit.Remote.parsed(+src:String,web:bool) -> (String,TokStream) {
+    let (text,ts) = Emit.Remote.input(src,web);
+    (text,Syntax.List.expand_in(text,ts))
+}
+
 fn Emit.Remote.plain(+fields:String) -> bool {
     fields != "" && for ok = true; f in fields.split(",") {
         ok && (f.ends_with(":String") || f.ends_with(":u64"))
@@ -369,15 +376,15 @@ fn Emit.Remote.require(+ts:TokStream,p:u64,ok:bool,+reason:String) -> Result<boo
 
 fn Emit.Remote.scoped_input(+raw: String) -> (String, TokStream) needs { Arena } {
     // WHY: Expansion can tokenize the entire program. Only a boolean may escape this scratch region.
-    if !raw.contains("effect") || !raw.contains("law") { Emit.Remote.input(raw, false) } else {
+    if !raw.contains("effect") || !raw.contains("law") { Emit.Remote.parsed(raw, false) } else {
         let mark = Arena.mark();
         let same = Ir.LawPattern.expand(Ir.Coro.expand_source(raw)) == raw;
         let _reset = Arena.reset(mark);
-        if !same { Emit.Remote.input(raw, false) } else {
+        if !same { Emit.Remote.parsed(raw, false) } else {
             let src = raw.concat(Emit.Core.std_prelude_for(raw));
-            let ts = Syntax.Lex.lex_source(src);
+            let ts = Syntax.List.lex(src);
             if ts.err == "" && raw.contains("remote") && Emit.Remote.marked(ts) {
-                Emit.Remote.input(raw, false)
+                Emit.Remote.parsed(raw, false)
             } else { (src, ts) }
         }
     }

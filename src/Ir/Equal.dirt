@@ -1,0 +1,160 @@
+struct Ir.Equal.Shape { text: String, seen: Map<String, String>, err: String }
+
+fn Ir.Equal.binop(+syms: SymTables, +ts: TokStream, pos: u64, k: u64, +rr: IrLowRes, lhs: u64, +lty: String) -> IrLowRes {
+    let +rty = if k == 24 { "Nat" } else { "bool" };
+    let +plain = (k != 18 && k != 19) || (Ir.Equal.leaf(lty) == "w" && Ir.Equal.leaf(rr.ty) == "w");
+    let +how = if plain { Ir.Equal.Shape { text: "", seen: Core.Str.empty_str_map(), err: "" } } else { Ir.Equal.pick(syms.struct_fields, lty, rr.ty) };
+    if how.err != "" { Ir.Arena.low_err(rr.arena, rr.decls, pos, rr.counter, Ir.Equal.denied(ts, pos, how.err)) } else {
+        let (ar1, nid) = Ir.Arena.push(rr.arena, 21, rty, lty, rr.ty, how.text, lhs, rr.node, k, if plain { 0 } else { Ir.Equal.mode(syms.struct_fields, lty, how.text) });
+        Ir.Arena.low_ok(ar1, rr.decls, nid, rr.pos, rty, rr.counter)
+    }
+}
+
+fn Ir.Equal.call(ctx: DirectCtx, +text: String, ls: u64, rs: u64) -> DirectCtx {
+    let +c1 = Ir.Amd64Meth.emit_ro_lit(ctx, text);
+    let (c2, ss) = Ir.Bin.alloc_slot(c1);
+    Ir.Amd64Ext.call_rt3(Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, ss)), ls, rs, ss, "rt__eq")
+}
+
+fn Ir.Equal.columns(+sf: Map<String, String>, +owner: String) -> String {
+    let +own = "$fields:".concat(owner);
+    sf.get_str(if sf.contains(own) { own } else { "$fields:".concat(Ir.Layout.base_type(owner)) })
+}
+
+fn Ir.Equal.denied(+ts: TokStream, pos: u64, +name: String) -> String {
+    Core.Fmt.fmt_diag("EqUnsupported", ts, pos, f"'==' cannot compare '${name}' by content", "compare the parts that matter, such as fields, .len() or elements")
+}
+
+fn Ir.Equal.fields(rem: u64, +sf: Map<String, String>, +owner: String, +cols: Vec<String>, i: u64, at: Ir.Equal.Shape) -> Ir.Equal.Shape {
+    if rem == 0 { Ir.Equal.large(at, owner) } else if i >= cols.len() || cols.get_str(0) == "" { Ir.Equal.put(at, ")") } else {
+        let +col = cols.get_str(i);
+        // WHY: Record layout counts every comma, so a type such as Map<String,u64> leaves an unused word behind it.
+        let +next = if col.contains(":") { Ir.Equal.visit(rem.sat_sub(1), sf, Ir.Generic.field_type(sf, owner, col.split(":").get_str(0)), at) } else { Ir.Equal.put(at, "_") };
+        Ir.Equal.fields(rem.sat_sub(1), sf, owner, cols, i.wrap_add(1), next)
+    }
+}
+
+fn Ir.Equal.flat(+text: String) -> bool { text.starts_with("(") && text.ends_with(")") && Ir.Equal.flat_from(text.len().sat_sub(2), text, 1) }
+
+fn Ir.Equal.flat_from(rem: u64, +text: String, at: u64) -> bool {
+    let +c = text.byte_at(at);
+    if rem == 0 { true } else if c == 119 || c == 115 || c == 101 { Ir.Equal.flat_from(rem.sat_sub(1), text, at.wrap_add(1)) } else { false }
+}
+
+fn Ir.Equal.items(rem: u64, +sf: Map<String, String>, +ty: String, i: u64, at: Ir.Equal.Shape) -> Ir.Equal.Shape {
+    if rem == 0 { Ir.Equal.large(at, ty) } else {
+        let +one = Ir.Loaded.arg(ty, i);
+        if one == "" { Ir.Equal.put(at, ")") } else { Ir.Equal.items(rem.sat_sub(1), sf, ty, i.wrap_add(1), Ir.Equal.visit(rem.sat_sub(1), sf, one, at)) }
+    }
+}
+
+fn Ir.Equal.large(at: Ir.Equal.Shape, +ty: String) -> Ir.Equal.Shape {
+    // WHY: A shape that was cut off would send the comparison past its end, so it must never reach the program.
+    if at.err != "" { at } else { Ir.Equal.Shape { text: "", seen: at.seen, err: ty.concat(" (too large)") } }
+}
+
+fn Ir.Equal.leaf(+ty: String) -> String {
+    if "|u64|u32|u8|i64|bool|f64|Nat|Unit|IntLit|".contains(f"|${ty}|") { "w" }
+    else if ty == "String" { "s" } else if ty == "StrBuf" { "b" } else if ty == "Bytes" { "y" }
+    else if ty == "Set" || ty.starts_with("Set<") { "k" }
+    else { "" }
+}
+
+fn Ir.Equal.mode(+sf: Map<String, String>, +lty: String, +text: String) -> u64 {
+    // WHY: 0 compares words, 1 text, 2 plain enum tags, 3 a record field by field and 4 follows the shape at run time.
+    if text == "w" { 0 } else if text == "s" { 1 } else if text == "e" { 2 }
+    else if Ir.Equal.flat(text) && sf.contains("$has_eq:".concat(lty)) { 3 } else { 4 }
+}
+
+fn Ir.Equal.named(rem: u64, +sf: Map<String, String>, +ty: String, at: Ir.Equal.Shape) -> Ir.Equal.Shape {
+    if rem == 0 { Ir.Equal.large(at, ty) } else {
+        let +csv = sf.get_str("$enum_variants:".concat(ty));
+        let +tags = csv.split(",");
+        if csv != "" {
+            if Ir.Equal.pays(tags.len(), sf, ty, tags, 0) == false { Ir.Equal.put(at, "e") } else { Ir.Equal.variants(rem.sat_sub(1), sf, ty, tags, 0, Ir.Equal.put(at, "[")) }
+        } else if sf.contains("$fields:".concat(ty)) || sf.contains("$err_root:".concat(ty)) || sf.contains("$has_eq:".concat(ty)) || sf.contains("$fields:".concat(Ir.Layout.base_type(ty))) {
+            Ir.Equal.fields(rem.sat_sub(1), sf, ty, Ir.Equal.columns(sf, ty).split(","), 0, Ir.Equal.put(at, "("))
+        } else { Ir.Equal.Shape { text: at.text, seen: at.seen, err: ty } }
+    }
+}
+
+fn Ir.Equal.pays(rem: u64, +sf: Map<String, String>, +ty: String, +tags: Vec<String>, i: u64) -> bool {
+    if rem == 0 { false } else { Ir.Equal.columns(sf, f"${ty}::${tags.get_str(i)}") != "" || Ir.Equal.pays(rem.sat_sub(1), sf, ty, tags, i.wrap_add(1)) }
+}
+
+fn Ir.Equal.pick(+sf: Map<String, String>, +lty: String, +rty: String) -> Ir.Equal.Shape {
+    // WHY: One side can lack type arguments, such as a new empty Vec. The other side then names the elements.
+    let +left = Ir.Equal.shape(sf, lty);
+    if left.err == "" || lty == rty { left } else {
+        let +right = Ir.Equal.shape(sf, rty);
+        if right.err == "" { right } else { left }
+    }
+}
+
+fn Ir.Equal.prefix(+ty: String) -> String {
+    if ty.starts_with("Vec<") { "v" } else if ty.starts_with("Map<String") { "m" }
+    else if ty.starts_with("Option<") { "o" } else if ty.starts_with("Result<") { "r" }
+    else if ty.starts_with("Box<") { "x" } else if ty.starts_with("Tuple<") { "(" } else { "" }
+}
+
+fn Ir.Equal.put(at: Ir.Equal.Shape, +text: String) -> Ir.Equal.Shape {
+    Ir.Equal.Shape { text: at.text.concat(text), seen: at.seen, err: at.err }
+}
+
+fn Ir.Equal.shape(+sf: Map<String, String>, +ty: String) -> Ir.Equal.Shape {
+    let +leaf = Ir.Equal.leaf(ty);
+    let +empty = Ir.Equal.Shape { text: leaf, seen: Core.Str.empty_str_map(), err: "" };
+    if leaf != "" { empty } else {
+        let +got = Ir.Equal.visit(sf.len() +| 4096, sf, ty, empty);
+        if got.err != "" && ty != got.err { Ir.Equal.Shape { text: got.text, seen: got.seen, err: f"${got.err} inside ${ty}" } } else { got }
+    }
+}
+
+fn Ir.Equal.variants(rem: u64, +sf: Map<String, String>, +ty: String, +tags: Vec<String>, i: u64, at: Ir.Equal.Shape) -> Ir.Equal.Shape {
+    if rem == 0 { Ir.Equal.large(at, ty) } else if i >= tags.len() { Ir.Equal.put(at, "]") } else {
+        let +owner = f"${ty}::${tags.get_str(i)}";
+        let +one = Ir.Equal.fields(rem.sat_sub(1), sf, owner, Ir.Equal.columns(sf, owner).split(","), 0, Ir.Equal.put(at, "("));
+        Ir.Equal.variants(rem.sat_sub(1), sf, ty, tags, i.wrap_add(1), one)
+    }
+}
+
+fn Ir.Equal.visit(rem: u64, +sf: Map<String, String>, +ty: String, at: Ir.Equal.Shape) -> Ir.Equal.Shape {
+    if rem == 0 || at.text.len() > 65536 { Ir.Equal.large(at, ty) } else if at.err != "" { at } else {
+        let +leaf = Ir.Equal.leaf(ty);
+        let +pre = Ir.Equal.prefix(ty);
+        if leaf != "" { Ir.Equal.put(at, leaf) }
+        else if sf.contains("$ref_base:".concat(ty)) { Ir.Equal.visit(rem.sat_sub(1), sf, sf.get_str("$ref_base:".concat(ty)), at) }
+        else if pre == "(" { Ir.Equal.items(rem.sat_sub(1), sf, ty, 0, Ir.Equal.put(at, pre)) }
+        else if pre != "" {
+            let +one = Ir.Equal.visit(rem.sat_sub(1), sf, Ir.Loaded.arg(ty, if pre == "m" { 1 } else { 0 }), Ir.Equal.put(at, pre));
+            if pre == "r" { Ir.Equal.visit(rem.sat_sub(1), sf, Ir.Loaded.arg(ty, 1), one) } else { one }
+        } else if at.seen.contains(ty) { Ir.Equal.put(at, f"@${at.seen.get_str(ty)};") }
+        else { Ir.Equal.named(rem.sat_sub(1), sf, ty, Ir.Equal.Shape { text: at.text, seen: at.seen.insert(ty, at.text.len().to_string()), err: "" }) }
+    }
+}
+
+law Ir.Equal.end_spec(+ty: String) -> {
+    let +at = Ir.Equal.Shape { text: ty, seen: Core.Str.empty_str_map(), err: "" };
+    let +sf = Core.Str.empty_str_map();
+    let +cut = ty.concat(" (too large)");
+    Ir.Equal.visit(0, sf, ty, at).err == cut && Ir.Equal.fields(0, sf, ty, Vec::new(), 0, at).err == cut && Ir.Equal.items(0, sf, ty, 0, at).err == cut
+        && Ir.Equal.named(0, sf, ty, at).err == cut && Ir.Equal.variants(0, sf, ty, Vec::new(), 0, at).err == cut && Ir.Equal.pays(0, sf, ty, Vec::new(), 0) == false
+        && Ir.Equal.fields(1, sf, ty, Vec::new(), 0, at).text == ty.concat(")")
+}
+
+law Ir.Equal.leaf_spec(+ty: String) -> {
+    Ir.Equal.leaf("u64") == "w" && Ir.Equal.leaf("String") == "s" && Ir.Equal.leaf("StrBuf") == "b" && Ir.Equal.leaf("Vec<u64>") == ""
+        && Ir.Equal.put(Ir.Equal.Shape { text: ty, seen: Core.Str.empty_str_map(), err: "" }, "w").text == ty.concat("w")
+}
+
+law Ir.Equal.mode_spec(+ty: String) -> {
+    let +sf = Map::new().insert("$has_eq:".concat(ty), "1");
+    Ir.Equal.mode(sf, ty, "w") == 0 && Ir.Equal.mode(sf, ty, "s") == 1 && Ir.Equal.mode(sf, ty, "e") == 2 && Ir.Equal.mode(sf, ty, "(ws)") == 3
+        && Ir.Equal.mode(sf, ty, "(wvw)") == 4 && Ir.Equal.mode(Core.Str.empty_str_map(), ty, "(ws)") == 4 && Ir.Equal.flat("vw") == false
+}
+
+law Ir.Equal.shape_spec(+n: String) -> {
+    let +sf = Map::new().insert("$note", n);
+    Ir.Equal.shape(sf, "u64").text == "w" && Ir.Equal.shape(sf, "String").text == "s" && Ir.Equal.pick(sf, "Bytes", "Bytes").text == "y"
+}
+

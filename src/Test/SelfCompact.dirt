@@ -28,6 +28,15 @@ fn Test.SelfCompact.check_ddl_and_hygiene(+db: String) -> u64 needs { Fs, Proces
         .wrap_add(assert_eq(q_dt, "DROP TRIGGER IF EXISTS tr1", "drop_trigger sql"))
 }
 
+fn Test.SelfCompact.held(+db: String, +name: String) -> String needs { Sqlite } {
+    Core.Sql.run(db, Core.Sql.from("defs_rows").select("branch").where_eq("name", name).order_by("branch", ""))
+}
+
+fn Test.SelfCompact.point(+db: String, restore: bool) -> String needs { Sqlite } {
+    let (code, said) = Db.Restore.checkpoint(db, "dev", "one", restore);
+    f"${code} ${said}"
+}
+
 fn Test.SelfCompact.seed_legacy_fixture(+db: String) -> String needs { Sqlite } {
     let _t0 = Test.SelfCompact.seed_legacy_schema(db);
     Core.Sql.run_tx(db, Core.Sql.tx()
@@ -61,6 +70,16 @@ fn Test.SelfCompact.seed_legacy_schema(+db: String) -> String needs { Sqlite } {
         .push(Core.Sql.create_table("trunk_defs").col("snap_id", "INTEGER", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("ord", "INTEGER", "NOT NULL").col("src", "TEXT", "NOT NULL").primary_key("snap_id, name"))
         .push(Core.Sql.create_table("test_cov").col("test", "TEXT", "NOT NULL").col("def", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("test, def"))
         .push(Core.Sql.create_table("test_cov_b").col("branch", "TEXT", "NOT NULL").col("test", "TEXT", "NOT NULL").col("def", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("branch, test, def")))
+}
+
+fn Test.SelfCompact.sweep_job(+body: String) -> String needs { Process, Fs, Env, Sqlite, Io } {
+    let made = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-sweep-XXXXXX", "", "", "");
+    let job = Core.Text.first_out_line(made).trim();
+    let db = job.concat("/dirt.db");
+    let _init = Db.Store.db_init(db);
+    let _dev = Db.Vcs.db_branch_create(db, "dev");
+    let _saved = Db.Store.db_tee_src_core(db, "dev", "App.f", body, "saved work");
+    job
 }
 
 host_test Test.SelfCompact.selftest_compact_fresh_db_blobs_cov_and_rollback() {
@@ -165,6 +184,115 @@ host_test Test.SelfCompact.selftest_legacy_db_migration_gc_and_orphan_prune() {
             .wrap_add(assert_eq(rc_rb, 0, "rollback after migration ok"))
             .wrap_add(assert_eq(rb_src, "fn App.a() -> u64 { 0 }", "rollback restored snapshot 1"))
     } } } } }
+}
+
+host_test Test.SelfCompact.selftest_merge_sweep() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let made = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-sweep-XXXXXX", "", "", "");
+        let job = Core.Text.first_out_line(made).trim();
+        let db = job.concat("/dirt.db");
+        let _init = Db.Store.db_init(db);
+        let _dev = Db.Vcs.db_branch_create(db, "dev");
+        let _live = Db.Store.db_tee_src_core(db, "dev", "App.t", "host_test App.t() { 0 }", "live test");
+        let rows = for n = 0; branch in "ghost _m_dev _m_gone main $shared".split(" ") {
+            let _def = Core.Sql.run(db, Core.Sql.insert_into("defs_rows").set("branch", branch).set("name", "App.f").set("kind", "fn").set("hash", "h").set_int("ord", "1").set("blob_hash", "").set("src_inline", "fn App.f() -> u64 { 1 }"));
+            let _cov = Db.Query.record_cov_entry(db, branch, "App.t\tApp.f,", true);
+            let _dead = Db.Query.record_cov_entry(db, branch, "App.dead\tApp.f,", true);
+            n +% 1
+        };
+        let _stray = Core.Sql.run(db, Core.Sql.insert_into("blobs").set("hash", "stray").set("src", "unused"));
+        let _mark = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "swept_rows").set("value", Db.Space.row_count(db)));
+        let light = Db.Compact.merge_sweep(db);
+        let left = Core.Sql.run(db, Core.Sql.from("defs_rows").select("branch").where_eq("name", "App.f").order_by("branch", ""));
+        let tests = Core.Sql.run(db, Core.Sql.from("test_cov_b").select("branch || ' ' || test").distinct().order_by("branch", "").order_by("test", ""));
+        let stray = Core.Sql.run(db, Core.Sql.from("blobs").select("COUNT(*)").where_eq("hash", "stray"));
+        let _due = Core.Sql.run(db, Core.Sql.delete_from("meta").where_eq("key", "swept_rows"));
+        let full = Db.Compact.merge_sweep(db);
+        let gone = Core.Sql.run(db, Core.Sql.from("blobs").select("COUNT(*)").where_eq("hash", "stray"));
+        let mark = Db.Schema.get_meta(db, "swept_rows") == Db.Space.row_count(db);
+        let query = Core.QueryCompile.compile_sqlite_inline(Db.CovCompact.orphan_branch_del("defs_rows", "branch", false));
+        let plan = Core.Proc.run_out("sqlite3", db, "EXPLAIN QUERY PLAN ".concat(query), "", "", "");
+        let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+        assert(rows == 5 && light && full, "both sweeps finish")
+            .wrap_add(assert_eq(left, "$shared\n_m_dev\nmain", "only rows of lost branches go"))
+            .wrap_add(assert_eq(tests, "$shared App.t\n_m_dev App.t", "dead tests go, main moves to the shared rows, a running merge keeps its rows"))
+            .wrap_add(assert_eq(stray, "1", "a merge leaves unused texts until enough are new"))
+            .wrap_add(assert(gone == "0" && mark, f"the due sweep removes them and remembers the count ${gone}"))
+            .wrap_add(assert(plan.contains("SEARCH defs_rows") && !plan.contains("SCAN defs_rows"), f"finding lost branches must not read every row ${plan}"))
+    }
+}
+
+host_test Test.SelfCompact.selftest_sweep_keeps_owned_rows() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let job = Test.SelfCompact.sweep_job("fn App.f() -> u64 { 1 }");
+        let db = job.concat("/dirt.db");
+        let _side = Db.Vcs.db_branch_create(db, "side");
+        let saved = Test.SelfCompact.point(db, false);
+        let _later = Db.Store.db_tee_src_core(db, "dev", "App.f", "fn App.f() -> u64 { 2 }", "later work");
+        let tmp = Db.Batch.batch_tmp_name(db, "dev");
+        let _copy = Db.Refactor.batch_copy_tmp(db, tmp, "dev");
+        let hex = "0123456789abcdef0123456789abcdef";
+        let names = f"ghost _m_dev _m0_dev _c_dev _c0_dev _batch_patch_dev _next_kind $next.kind _m_gone _m0_gone _c_gone _c0_gone _batch_patch_gone _batch_gone_${hex} $checkpoint.lost.one xmydev";
+        let rows = for n = 0; branch in names.split(" ") {
+            let _row = Core.Sql.run(db, Core.Sql.insert_into("defs_rows").set("branch", branch).set("name", "App.mark").set("kind", "fn").set("hash", "h").set_int("ord", "1").set("blob_hash", "").set("src_inline", "fn App.mark() -> u64 { 1 }"));
+            n +% 1
+        };
+        let _light = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "swept_rows").set("value", Db.Space.row_count(db)));
+        let light = Db.Compact.merge_sweep(db);
+        let kept = Test.SelfCompact.held(db, "App.mark");
+        let _rm = Db.Vcs.db_branch_rm(db, "side");
+        let kept_again = Test.SelfCompact.held(db, "App.mark");
+        let _apply = Db.Refactor.batch_commit_tmp(db, "dev", tmp);
+        let batch = Db.Store.db_load_branch_src(db, "dev");
+        let back = Test.SelfCompact.point(db, true);
+        let restored = Db.Store.db_load_branch_src(db, "dev");
+        let _gone = Db.Vcs.db_branch_rm(db, "dev");
+        let after = Core.Sql.run(db, Core.Sql.from("defs_rows").select("COUNT(*)").where_in("name", "App.f App.mark".split(" ")).where_not_in("branch", "_next_kind $next.kind".split(" ")));
+        let _clean = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+        assert(rows == 16 && light, "the sweep of a merge finishes")
+            .wrap_add(assert_eq(kept, "$next.kind\n_batch_patch_dev\n_c0_dev\n_c_dev\n_m0_dev\n_m_dev\n_next_kind", "rows with a living owner or of an unknown kind stay, all others go"))
+            .wrap_add(assert_eq(kept_again, kept, "removing another branch keeps the same rows"))
+            .wrap_add(assert(batch.contains("{ 2 }"), f"an edit in progress survives a sweep ${batch}"))
+            .wrap_add(assert(saved == "0 checkpoint: dev/one" && back == "0 restore: dev/one", f"a checkpoint survives every sweep ${back}"))
+            .wrap_add(assert(restored.contains("{ 1 }"), f"and restores the saved work ${restored}"))
+            .wrap_add(assert_eq(after, "0", "removing the branch also removes its checkpoints and copies"))
+    }
+}
+
+host_test Test.SelfCompact.selftest_sweep_mark() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let job = Test.SelfCompact.sweep_job("fn App.f() -> u64 { 1 }");
+        let db = job.concat("/dirt.db");
+        let _side = Db.Vcs.db_branch_create(db, "side");
+        let fill = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2047) INSERT INTO blobs(hash, src) SELECT 'new' || i, 'unused' FROM n;";
+        let stray = Core.Sql.from("blobs").select("COUNT(*)").where("hash", "LIKE", "new%");
+        let _first = Db.Compact.hygiene_sweep(db);
+        let base = Db.Schema.get_meta(db, "swept_rows");
+        let _some = Core.Proc.run_out("sqlite3", db, fill, "", "", "");
+        let _below = Db.Compact.merge_sweep(db);
+        let below = Core.Sql.run(db, stray);
+        let _one = Core.Sql.run(db, Core.Sql.insert_into("blobs").set("hash", "new0").set("src", "unused"));
+        let _stop = Core.Proc.run_out("sqlite3", db, "CREATE TRIGGER stuck BEFORE DELETE ON blobs BEGIN SELECT RAISE(ABORT, 'stuck'); END;", "", "", "");
+        let failed = Db.Compact.merge_sweep(db);
+        let mark = Db.Schema.get_meta(db, "swept_rows");
+        let _go = Core.Proc.run_out("sqlite3", db, "DROP TRIGGER stuck;", "", "", "");
+        let again = Db.Compact.merge_sweep(db);
+        let left = Core.Sql.run(db, stray);
+        let settled = Db.Schema.get_meta(db, "swept_rows") == Db.Space.row_count(db);
+        let _high = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "swept_rows").set("value", "5000"));
+        let _more = Core.Proc.run_out("sqlite3", db, fill, "", "", "");
+        let _shrunk = Db.Compact.merge_sweep(db);
+        let shrunk = Core.Sql.run(db, stray);
+        let _over = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "swept_rows").set("value", "5000"));
+        let _rm = Db.Vcs.db_branch_rm(db, "side");
+        let renewed = Db.Schema.get_meta(db, "swept_rows") == Db.Space.row_count(db);
+        let _clean = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+        assert(base != "" && below == "2047", f"2047 new rows are not enough ${base} ${below}")
+            .wrap_add(assert(!failed && mark == base, f"a failed cleanup says so and keeps the old mark ${mark}"))
+            .wrap_add(assert(again && left == "0" && settled, f"the next one cleans up and moves the mark ${left}"))
+            .wrap_add(assert_eq(shrunk, "0", "a count below the mark cleans up at once"))
+            .wrap_add(assert(renewed, "removing a branch cleans up and moves the mark"))
+    }
 }
 
 host_test Test.SelfCompact.selftest_wal_writer_progress() {

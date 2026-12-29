@@ -46,9 +46,7 @@ fn Db.Identity.check_inputs(+db: String, +branch: String) -> String needs { Sqli
 fn Db.Identity.closure(+db: String, +branch: String) -> String needs { Sqlite } {
     let +edges = Core.Sql.run_ro(db, Core.Sql.from("def_deps").select("def_name, dep_name").where_eq("branch", branch).order_by("def_name", "").order_by("dep_name", ""));
     let +defs = Core.Sql.run_ro(db, Core.Sql.from("defs").select("name, kind, hash").where_eq("branch", branch).order_by("name", ""));
-    let +packages = if Db.Compact.has_table(db, "packages") {
-        Core.Sql.run_ro(db, Core.Sql.from("packages").select("pkg_name, version, namespace, needs_csv, root_hash, ffi_libs").order_by("pkg_name", "").order_by("version", "").order_by("namespace", "").order_by("root_hash", ""))
-    } else { "" };
+    let +packages = Db.Compact.rows_of(db, "packages", Core.Sql.from("packages").select("pkg_name, version, namespace, needs_csv, root_hash, ffi_libs").order_by("pkg_name", "").order_by("version", "").order_by("namespace", "").order_by("root_hash", ""));
     if edges.starts_with("ERROR") || defs.starts_with("ERROR") || packages.starts_with("ERROR") { "" } else { Core.Hash.content_hash(f"dirt-closure-v1\n${defs}\n${edges}\n${packages}") }
 }
 
@@ -56,8 +54,8 @@ fn Db.Identity.compile_cached(+src: String, +bin: String, +db: String, +branch: 
     if Db.Identity.cached(bin) {
         0
     } else {
-        let +rc = Emit.Build.compile_file_db(src, bin, db, branch, "-O0");
-        if rc != 0 { rc } else if Db.Identity.seal(bin) { 0 } else { 3 }
+        let +tmp = Db.Capture.temp(bin);
+        Db.Capture.publish(Emit.Build.compile_file_db(src, tmp, db, branch, "-O0"), tmp, bin)
     }
 }
 
@@ -126,6 +124,7 @@ fn Db.Identity.drift(+pinned: String, +current: String) -> String {
 
 fn Db.Identity.engine_hash(+db: String, +branch: String, +entries: String) -> String needs { Sqlite } {
     // WHY: Everything the entry points run, read from the dependency graph. Empty means unknown.
+    let +attrs = Db.Store.ensure_def_attrs(db, branch);
     let +roots = entries.split(" ");
     let +br = Core.Query.sql_quote(branch);
     let +r1 = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_or(Core.Sql.pred().where_in("name", roots).where_in("kind", Core.Str.empty_strs().push("extern").push("impl")));
@@ -136,14 +135,13 @@ fn Db.Identity.engine_hash(+db: String, +branch: String, +entries: String) -> St
     let +defs = Core.Sql.from("defs").select("name, kind, hash").where_eq("branch", branch).where_in_sub("name", Core.Sql.from("comp").select("name")).order_by("name", "");
     let +raw = Core.Sql.run_ro(db, Core.Sql.from_sub(defs).with_cte("comp", "name", r1.union(r2).union(calls).union(handlers)).select("COALESCE(GROUP_CONCAT(name || ':' || kind || ':' || hash, ','), '')"));
     let +found = for ok = raw.starts_with("ERROR") == false; r in roots { ok && raw.contains(r.concat(":fn:")) };
-    if found { Core.Hash.content_hash(f"engine-v1 ${entries}\n${raw}") } else { "" }
+    if found && attrs == 0 { Core.Hash.content_hash(f"engine-v1 ${entries}\n${raw}") } else { "" }
 }
 
-fn Db.Identity.engine_installed(+db: String, +branch: String) -> bool needs { Sqlite } {
+fn Db.Identity.engine_installed(+db: String, +branch: String) -> bool needs { Process, Sqlite } {
     // WHY: The running compiler checked the laws. Its verdict covers the branch only if both share one engine.
-    let +seed = Db.Schema.get_meta(db, "seed_hash");
     let (engine, _search) = Db.Identity.engines(db, branch);
-    seed.len() == 64 && engine != "" && Core.Identity.build().ends_with("|".concat(seed)) && Db.Schema.get_meta(db, "seed_engine") == engine
+    engine != "" && Db.ProverKey.installed(db, 1) == engine
 }
 
 fn Db.Identity.engines(+db: String, +branch: String) -> (String, String) needs { Sqlite } {
@@ -185,7 +183,7 @@ fn Db.Identity.manifest(+inputs: String, +verdict: String, +output: String) -> S
 }
 
 fn Db.Identity.native(+db: String) -> (String, String) needs { Sqlite, Process } {
-    let +rows = if Db.Compact.has_table(db, "native_libs") { Core.Sql.run_ro(db, Core.Sql.from("native_libs").select("soname || char(9) || lib_hash || char(9) || resolved_path").order_by("soname", "")) } else { "" };
+    let +rows = Db.Compact.rows_of(db, "native_libs", Core.Sql.from("native_libs").select("soname || char(9) || lib_hash || char(9) || resolved_path").order_by("soname", ""));
     if rows == "" || rows == "OK" {
         ("none", "none")
     } else if rows.starts_with("ERROR") {
@@ -219,8 +217,9 @@ fn Db.Identity.prover_hash(+db: String, +branch: String) -> String needs { Sqlit
 }
 
 fn Db.Identity.prover_key(+db: String, +branch: String) -> String needs { Process, Sqlite } {
-    let +h = Db.Identity.prover_hash(db, branch);
-    if h != "" { h } else { Core.Hash.compiler_id() }
+    let +own = Db.Identity.prover_hash(db, branch);
+    let +shared = if branch == "main" { own } else { Db.Identity.prover_hash(db, "main") };
+    Db.ProverKey.bind(own, shared, Db.ProverKey.running(db))
 }
 
 fn Db.Identity.record_check(+db: String, +branch: String, +key: String) -> String needs { Process, Sqlite } {
@@ -245,7 +244,9 @@ fn Db.Identity.seal(+path: String) -> bool needs { Process, Fs } {
 }
 
 fn Db.Identity.snap_key(+db: String, +branch: String) -> String needs { Process, Sqlite } {
-    f"${Db.Identity.host_env_fp(db)}:${Db.Identity.prover_key(db, branch)}"
+    // WHY: A snapshot vouches for lowering, emission and gates too, so it stays with the executable that checked it.
+    let +exe = Core.Identity.process();
+    if exe == "" { "" } else { f"iface-v3:${Db.Identity.host_env_fp(db)}:${Db.Identity.prover_key(db, branch)}:${exe}" }
 }
 
 fn Db.Identity.source(+db: String, +branch: String) -> String needs { Sqlite } {

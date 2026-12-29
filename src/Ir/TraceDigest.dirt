@@ -1,0 +1,234 @@
+struct Ir.TraceDigest.Work { pending:Vec<String>, seen:Map<String,String>, out:String }
+
+fn Ir.TraceDigest.all_digits(rem:u64,+s:String,pos:u64,en:u64) -> bool {
+    if pos >= en { true }
+    else if rem == 0 { false }
+    else {
+        let +b = s.byte_at(pos);
+        b >= 48 && b <= 57 && Ir.TraceDigest.all_digits(rem.sat_sub(1),s,pos.wrap_add(1),en)
+    }
+}
+
+fn Ir.TraceDigest.close_schemas(rem:u64,idx:u64,+sf:Map<String,String>,+w:Ir.TraceDigest.Work) -> String {
+    if rem == 0 || idx >= w.pending.len() { w.out } else {
+        let +item = w.pending.get_str(idx);
+        let +nw = Ir.TraceDigest.scan_tokens(item.len().wrap_add(1),item,0,sf,w);
+        Ir.TraceDigest.close_schemas(rem.sat_sub(1),idx.wrap_add(1),sf,nw)
+    }
+}
+
+fn Ir.TraceDigest.goal_seed(+script:String) -> String {
+    let +parts = script.split("\n(assert (not ");
+    let +goal = if parts.len() > 1 { parts.get_str(1) } else { "" };
+    let +lems = if script.contains(";LEMMA:") || script.contains(";CITE:") || script.contains("\n(assert ") {
+        let +rows = script.split("\n");
+        Ir.TraceDigest.lemma_lines(rows.len().wrap_add(1),0,rows,StrBuf::new())
+    } else { "" };
+    Ir.TraceDigest.strip_quoted(lems.concat(goal))
+}
+
+fn Ir.TraceDigest.lemma_lines(rem:u64,idx:u64,+rows:Vec<String>,+out:StrBuf) -> String {
+    if rem == 0 || idx >= rows.len() { out.finish() } else {
+        let +r = rows.get_str(idx);
+        let +keep = r.starts_with(";LEMMA:") || (r.starts_with("(assert ") && !r.starts_with("(assert (not "));
+        let +nout = if r.starts_with(";CITE:") {
+            for sb = out; k in 0..5 {
+                let +j = idx.wrap_add(k);
+                if j < rows.len() { sb.push(rows.get_str(j)).push("\n") } else { sb }
+            }
+        } else if keep { out.push(r).push("\n") } else { out };
+        Ir.TraceDigest.lemma_lines(rem.sat_sub(1),idx.wrap_add(1),rows,nout)
+    }
+}
+
+fn Ir.TraceDigest.norm_loop(rem:u64,+s:String,pos:u64,next_id:u64,+seen:Map<String,String>,+out:StrBuf) -> String {
+    if rem == 0 || pos >= s.len() { out.finish() } else {
+        let +q = Core.Str.find_sub_loop(s.len().sat_sub(pos).wrap_add(1),s,"\"",pos);
+        let +hit = Core.Str.find_sub_loop(s.len().sat_sub(pos).wrap_add(1),s,"v__$tup_",pos);
+        if q < hit && q < s.len() {
+            let +en = Ir.TraceDigest.skip_str(s.len().sat_sub(q).wrap_add(1),s,q.wrap_add(1),false);
+            Ir.TraceDigest.norm_loop(rem.sat_sub(1),s,en,next_id,seen,out.push(s.slice(pos,en)))
+        } else if hit >= s.len() {
+            out.push(s.slice(pos,s.len())).finish()
+        } else {
+            let +en = Ir.EmitSmtSlice.scan_sym_end(s.len().sat_sub(hit).wrap_add(1),s,hit.wrap_add(8));
+            let +prev = if hit == 0 { 0 } else { s.byte_at(hit.sat_sub(1)) };
+            let +is_gen = Ir.TraceDigest.sep_byte(prev) && en > hit.wrap_add(8) && Ir.TraceDigest.all_digits(en.sat_sub(hit),s,hit.wrap_add(8),en);
+            if !is_gen {
+                Ir.TraceDigest.norm_loop(rem.sat_sub(1),s,en,next_id,seen,out.push(s.slice(pos,en)))
+            } else {
+                let +tok = s.slice(hit,en);
+                let +has = seen.contains(tok);
+                let +rep = if has { seen.get_str(tok) } else { f"v__tup#${next_id.to_string()}" };
+                let +nseen = if has { seen } else { seen.insert(tok,rep) };
+                let +nid = if has { next_id } else { next_id.wrap_add(1) };
+                Ir.TraceDigest.norm_loop(rem.sat_sub(1),s,en,nid,nseen,out.push(s.slice(pos,hit)).push(rep))
+            }
+        }
+    }
+}
+
+fn Ir.TraceDigest.norm_temps(+s:String) -> String {
+    if s.contains("v__$tup_") { Ir.TraceDigest.norm_loop(s.len().wrap_add(1),s,0,0,Core.Str.empty_str_map(),StrBuf::new()) } else { s }
+}
+
+fn Ir.TraceDigest.scan_tokens(rem:u64,+s:String,pos:u64,+sf:Map<String,String>,+w:Ir.TraceDigest.Work) -> Ir.TraceDigest.Work {
+    if rem == 0 || pos >= s.len() { w } else {
+        let +st = Ir.TraceDigest.skip_seps(s.len().sat_sub(pos).wrap_add(1),s,pos);
+        if st >= s.len() { w } else {
+            let +en = Ir.TraceDigest.scan_word(s.len().sat_sub(st).wrap_add(1),s,st);
+            let +nm = Ir.TraceDigest.token_name(s.slice(st,en));
+            let +nw = if nm == "" || w.seen.contains(nm) { w } else {
+                let +ns = w.seen.insert(nm,"1");
+                if sf.contains(f"$fields:${nm}") {
+                    let +fl = sf.get_str(f"$fields:${nm}");
+                    Ir.TraceDigest.Work { pending:w.pending.push(fl),seen:ns,out:w.out.concat(f"struct:${nm}=${fl}\n") }
+                } else if sf.contains(f"$enum_variants:${nm}") {
+                    let +vs = sf.get_str(f"$enum_variants:${nm}");
+                    let +vp = Ir.TraceDigest.variant_schemas(nm,vs,sf);
+                    Ir.TraceDigest.Work { pending:if vp == "" { w.pending } else { w.pending.push(vp) },seen:ns,out:w.out.concat(f"enum:${nm}=${vs}${vp}\n") }
+                } else if sf.contains(f"$ref_base:${nm}") {
+                    let +rb = sf.get_str(f"$ref_base:${nm}");
+                    Ir.TraceDigest.Work { pending:w.pending.push(rb),seen:ns,out:w.out.concat(f"ref:${nm}=${rb}\n") }
+                } else { Ir.TraceDigest.Work { pending:w.pending,seen:ns,out:w.out } }
+            };
+            Ir.TraceDigest.scan_tokens(rem.sat_sub(1),s,en,sf,nw)
+        }
+    }
+}
+
+fn Ir.TraceDigest.scan_word(rem:u64,+s:String,pos:u64) -> u64 {
+    if rem == 0 || pos >= s.len() || Ir.TraceDigest.sep_byte(s.byte_at(pos)) { pos }
+    else { Ir.TraceDigest.scan_word(rem.sat_sub(1),s,pos.wrap_add(1)) }
+}
+
+fn Ir.TraceDigest.sep_byte(b:u64) -> bool {
+    b == 0 || b == 32 || b == 40 || b == 41 || b == 58 || b == 59 || b == 44 || b == 10 || b == 9 || b == 13 || b == 60 || b == 62
+}
+
+fn Ir.TraceDigest.skip_seps(rem:u64,+s:String,pos:u64) -> u64 {
+    if rem == 0 || pos >= s.len() || !Ir.TraceDigest.sep_byte(s.byte_at(pos)) { pos }
+    else { Ir.TraceDigest.skip_seps(rem.sat_sub(1),s,pos.wrap_add(1)) }
+}
+
+fn Ir.TraceDigest.skip_str(rem:u64,+s:String,pos:u64,escaped:bool) -> u64 {
+    if rem == 0 || pos >= s.len() { s.len() } else {
+        let +b = s.byte_at(pos);
+        if escaped { Ir.TraceDigest.skip_str(rem.sat_sub(1),s,pos.wrap_add(1),false) }
+        else if b == 92 { Ir.TraceDigest.skip_str(rem.sat_sub(1),s,pos.wrap_add(1),true) }
+        else if b == 34 {
+            if s.byte_at(pos.wrap_add(1)) == 34 { Ir.TraceDigest.skip_str(rem.sat_sub(1),s,pos.wrap_add(2),false) }
+            else { pos.wrap_add(1) }
+        } else { Ir.TraceDigest.skip_str(rem.sat_sub(1),s,pos.wrap_add(1),false) }
+    }
+}
+
+fn Ir.TraceDigest.slice_digest(+effect:String,+sym:String,+mod_defs:Ir.TraceIr.Defs,+scan_defs:Map<String,String>,+syms:SymTables) -> String {
+    let (s0,q0) = Ir.EmitSmtSlice.scan_refs(sym,scan_defs,Core.Util.empty_u64_map(),Core.Str.empty_strs());
+    let +needed = Ir.EmitSmtSlice.close_refs_loop(mod_defs.order.len().wrap_add(4),0,scan_defs,s0,q0);
+    let +raw = Ir.EmitSmtSlice.emit_order_loop(mod_defs.order.len().wrap_add(1),0,mod_defs.order,mod_defs.defs,needed,StrBuf::new()).finish();
+    let +body = Ir.TraceDigest.norm_temps(raw);
+    let +ptys = syms.struct_fields.get_str("$fn_ptys:".concat(effect).concat("_holds"));
+    let +seed = Ir.TraceDigest.strip_quoted(f"${ptys}\n${body}");
+    let +init = Ir.TraceDigest.Work { pending:Core.Str.empty_strs().push(seed),seen:Core.Str.empty_str_map(),out:"" };
+    let +dt = Ir.TraceDigest.close_schemas(syms.struct_fields.len().wrap_add(2),0,syms.struct_fields,init);
+    f"ptys:${ptys}\n${dt}${body}".blake3()
+}
+
+fn Ir.TraceDigest.strip_defs(+d:Ir.TraceIr.Defs) -> Map<String,String> {
+    Ir.TraceDigest.strip_defs_loop(d.order.len().wrap_add(1),0,d,Core.Str.empty_str_map())
+}
+
+fn Ir.TraceDigest.strip_defs_loop(rem:u64,idx:u64,+d:Ir.TraceIr.Defs,+acc:Map<String,String>) -> Map<String,String> {
+    if rem == 0 || idx >= d.order.len() { acc } else {
+        let +sym = d.order.get_str(idx);
+        Ir.TraceDigest.strip_defs_loop(rem.sat_sub(1),idx.wrap_add(1),d,acc.insert(sym,Ir.TraceDigest.strip_quoted(d.defs.get_str(sym))))
+    }
+}
+
+fn Ir.TraceDigest.strip_loop(rem:u64,+s:String,pos:u64,+out:StrBuf) -> String {
+    if rem == 0 || pos >= s.len() { out.finish() } else {
+        let +q = Core.Str.find_sub_loop(s.len().sat_sub(pos).wrap_add(1),s,"\"",pos);
+        if q >= s.len() { out.push(s.slice(pos,s.len())).finish() } else {
+            let +en = Ir.TraceDigest.skip_str(s.len().sat_sub(q).wrap_add(1),s,q.wrap_add(1),false);
+            Ir.TraceDigest.strip_loop(rem.sat_sub(1),s,en,out.push(s.slice(pos,q)).push("\"\""))
+        }
+    }
+}
+
+fn Ir.TraceDigest.strip_quoted(+s:String) -> String {
+    if s.contains("\"") { Ir.TraceDigest.strip_loop(s.len().wrap_add(1),s,0,StrBuf::new()) } else { s }
+}
+
+fn Ir.TraceDigest.token_name(+tok:String) -> String {
+    if tok.starts_with("mk__") { tok.slice(4,tok.len()) }
+    else if tok.starts_with("dt__") { tok.slice(4,tok.len()).split("__").get_str(0) }
+    else { tok }
+}
+
+fn Ir.TraceDigest.variant_schemas(+ename:String,+vs:String,+sf:Map<String,String>) -> String {
+    let +parts = vs.split(",");
+    let +out = for sb = StrBuf::new(); i in 0..parts.len() {
+        let +v = parts.get_str(i);
+        let +k = f"$fields:${ename}::${v}";
+        if sf.contains(k) { sb.push(f" ${ename}::${v}=${sf.get_str(k)}") } else { sb }
+    };
+    out.finish()
+}
+
+law Ir.TraceDigest.all_digits_spec(s:String) -> {
+    Ir.TraceDigest.all_digits(0,s,0,0)
+    && !Ir.TraceDigest.all_digits(0,s,0,1)
+    && Ir.TraceDigest.all_digits(3,"09",0,2)
+    && !Ir.TraceDigest.all_digits(3,"9a",0,2)
+}
+
+law Ir.TraceDigest.close_schemas_zero(+s:String,+o:String) -> {
+    let +w = Ir.TraceDigest.Work { pending:Core.Str.empty_strs(),seen:Core.Str.empty_str_map(),out:o };
+    Ir.TraceDigest.scan_tokens(0,s,0,Core.Str.empty_str_map(),w).out == o
+    && Ir.TraceDigest.close_schemas(0,0,Core.Str.empty_str_map(),w) == o
+}
+
+law Ir.TraceDigest.goal_seed_empty(ok:bool) -> {
+    Ir.TraceDigest.lemma_lines(0,0,Core.Str.empty_strs(),StrBuf::new()) == ""
+    && Ir.TraceDigest.goal_seed(if ok { "" } else { "(set-logic ALL)\n" }) == ""
+}
+
+law Ir.TraceDigest.norm_temps_spec(s:String) -> {
+    Ir.TraceDigest.norm_loop(0,s,0,0,Core.Str.empty_str_map(),StrBuf::new()) == ""
+    && (if s.contains("v__$tup_") { true } else { Ir.TraceDigest.norm_temps(s) == s })
+}
+
+law Ir.TraceDigest.scan_zero(+s:String,pos:u64) -> {
+    Ir.TraceDigest.skip_seps(0,s,pos) == pos && Ir.TraceDigest.scan_word(0,s,pos) == pos
+}
+
+law Ir.TraceDigest.sep_byte_spec(b:u64) -> {
+    Ir.TraceDigest.sep_byte(b) == (b == 0 || b == 32 || b == 40 || b == 41 || b == 58 || b == 59 || b == 44 || b == 10 || b == 9 || b == 13 || b == 60 || b == 62)
+}
+
+law Ir.TraceDigest.skip_str_spec(s:String) -> {
+    Ir.TraceDigest.skip_str(0,s,0,false) == s.len()
+    && Ir.TraceDigest.skip_str(8,"a\\\"b\"",0,false) == 5
+    && Ir.TraceDigest.skip_str(8,"a\"\"b\"",0,false) == 5
+}
+
+law Ir.TraceDigest.strip_defs_empty(k:String) -> {
+    !Ir.TraceDigest.strip_defs(Ir.TraceIr.Defs { order:Core.Str.empty_strs(),defs:Core.Str.empty_str_map() }).contains(k)
+}
+
+law Ir.TraceDigest.strip_quoted_spec(s:String) -> {
+    Ir.TraceDigest.strip_loop(0,s,0,StrBuf::new()) == ""
+    && (if s.contains("\"") { true } else { Ir.TraceDigest.strip_quoted(s) == s })
+}
+
+law Ir.TraceDigest.token_name_spec(t:String) -> {
+    Ir.TraceDigest.token_name("mk__Box") == "Box"
+    && Ir.TraceDigest.token_name("dt__Color__Red") == "Color"
+    && (if t.starts_with("mk__") || t.starts_with("dt__") { true } else { Ir.TraceDigest.token_name(t) == t })
+}
+
+law Ir.TraceDigest.variant_schemas_empty(e:String) -> {
+    Ir.TraceDigest.variant_schemas(e,"A",Core.Str.empty_str_map()) == ""
+}
+

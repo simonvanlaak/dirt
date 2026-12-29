@@ -6,8 +6,10 @@ fn Ir.LowMulti.checked_decl(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables
         Ir.LowMod.mod_loop_p1(rem, ts, pos, syms, ar, ds)
     } else {
         let +fields = record.split("\t");
-        let +open = Syntax.Token.find_tok_kind(rem, ts, pos, ts.kinds.len(), 6);
-        let +next = Core.Ast.skip_braced(rem, ts, open +| 1, 1);
+        // WHY: Declaring a function recorded where its body starts. Its first brace can belong to `needs`.
+        let +body = Core.Str.str_to_u64(syms.struct_fields.get_str("$fn_bpos:".concat(name)));
+        let +start = Syntax.Token.find_tok_kind(rem, ts, pos +| (body -| 1 -| pos), ts.kinds.len(), 6) +| 1;
+        let +next = Core.Ast.skip_braced(rem, ts, start, 1);
         // WHY: Check-only declarations carry an expression, never a native IR root.
         let +prior = Ir.Arena.decls_push(ds, "cached_".concat(kw), name, fields.get_str(3), "", fields.get_str(4), fields.get_str(5), fields.get_str(6), fields.get_str(7), 0, 0);
         Ir.Arena.low_ok(ar, prior, 0, next, "", 0)
@@ -43,7 +45,9 @@ fn Ir.LowMulti.lower_type(+ts: TokStream, pos: u64, +btr: TypeRes, p_semi: u64, 
         pr.err
     } else if pr.ty != "bool" {
         Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"refinement '${tname}' predicate must be bool, got '${pr.ty}'", "return a bool expression from 'where'")
-    } else { "" };
+    } else {
+        Check.TypeEnd.exact(ts, pos.wrap_add(1), if pstart > 0 { pr.pos } else { btr.pos }, p_semi)
+    };
     let +decls = if err == "" {
         Ir.Arena.decls_push(pr.decls, "ref", tname, btr.cty, "", "", "", btr.bty, "", pr.node, 0)
     } else { pr.decls };

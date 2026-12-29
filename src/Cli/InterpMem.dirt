@@ -208,6 +208,47 @@ fn Cli.InterpMem.print_line(mem: Cli.InterpMem.Mem, +s: String) -> Cli.InterpMem
     }
 }
 
+fn Cli.InterpMem.same(rem: u64, +mem: Cli.InterpMem.Mem, a: u64, b: u64) -> bool {
+    if rem == 0 { false } else {
+        let +ta = Cli.InterpMem.val_tag(mem, a);
+        if a == b { true } else if ta != Cli.InterpMem.val_tag(mem, b) { false }
+        else if ta == 0 || ta == 12 { true }
+        else if ta == 1 || ta == 2 { Cli.InterpMem.val_int(mem, a) == Cli.InterpMem.val_int(mem, b) }
+        else if ta == 3 || ta == 4 || ta == 7 { Cli.InterpMem.val_str(mem, a) == Cli.InterpMem.val_str(mem, b) }
+        else if ta == 11 || ta == 13 || ta == 14 { Cli.InterpMem.same(rem.sat_sub(1), mem, Cli.InterpMem.val_int(mem, a), Cli.InterpMem.val_int(mem, b)) }
+        else if ta == 5 || ta == 10 { Cli.InterpMem.same_items(rem.sat_sub(1), mem, a, b) }
+        else if ta == 6 || ta == 8 || ta == 9 { Cli.InterpMem.same_keys(rem.sat_sub(1), mem, a, b) }
+        else { false }
+    }
+}
+
+fn Cli.InterpMem.same_items(rem: u64, +mem: Cli.InterpMem.Mem, a: u64, b: u64) -> bool {
+    if rem == 0 { false } else {
+        let +xs = Cli.InterpMem.arr_elems(mem, a);
+        let +ys = Cli.InterpMem.arr_elems(mem, b);
+        if xs.len() != ys.len() { false } else {
+            for ok = true; i in 0..xs.len() {
+                if Cli.InterpMem.same(rem.sat_sub(1), mem, xs.get_u64(i), ys.get_u64(i)) { ok } else { break false }
+            }
+        }
+    }
+}
+
+fn Cli.InterpMem.same_keys(rem: u64, +mem: Cli.InterpMem.Mem, a: u64, b: u64) -> bool {
+    // WHY: A newer entry hides an older one with the same key, so both sides look the key up again.
+    if rem == 0 || Cli.InterpMem.val_str(mem, a) != Cli.InterpMem.val_str(mem, b) || mem.lens.get_u64(a) != mem.lens.get_u64(b) { false } else {
+        let (ok, _at) = for (good, at) = (true, mem.ints.get_u64(a)); _i in 0..mem.list_v.len() {
+            if at == 0 { break (good, at) } else {
+                let +key = mem.list_k.get_str(at);
+                let (_in_a, x) = Cli.InterpMem.kv_get(mem, a, key);
+                let (in_b, y) = Cli.InterpMem.kv_get(mem, b, key);
+                if in_b && Cli.InterpMem.same(rem.sat_sub(1), mem, x, y) { (good, mem.list_n.get_u64(at)) } else { break (false, at) }
+            }
+        };
+        ok
+    }
+}
+
 fn Cli.InterpMem.set_tx(mem: Cli.InterpMem.Mem, +tmp: String) -> Cli.InterpMem.Mem {
     Cli.InterpMem.Mem {
         tags: mem.tags,
@@ -246,21 +287,7 @@ fn Cli.InterpMem.val_bool(+mem: Cli.InterpMem.Mem, vid: u64) -> bool {
 }
 
 fn Cli.InterpMem.val_eq(+mem: Cli.InterpMem.Mem, a: u64, b: u64) -> bool {
-    let +ta = Cli.InterpMem.val_tag(mem, a);
-    let +tb = Cli.InterpMem.val_tag(mem, b);
-    if ta != tb {
-        false
-    } else if ta == 0 || ta == 12 {
-        true
-    } else if ta == 1 || ta == 2 {
-        Cli.InterpMem.val_int(mem, a) == Cli.InterpMem.val_int(mem, b)
-    } else if ta == 3 || ta == 4 || ta == 7 {
-        Cli.InterpMem.val_str(mem, a) == Cli.InterpMem.val_str(mem, b)
-    } else if ta == 9 {
-        Cli.InterpMem.val_str(mem, a) == Cli.InterpMem.val_str(mem, b) && Cli.InterpMem.val_int(mem, a) == Cli.InterpMem.val_int(mem, b)
-    } else {
-        a == b
-    }
+    Cli.InterpMem.same(mem.tags.len() +| mem.list_v.len() +| 2, mem, a, b)
 }
 
 fn Cli.InterpMem.val_int(+mem: Cli.InterpMem.Mem, vid: u64) -> u64 {
@@ -353,4 +380,10 @@ fn Cli.InterpMem.with_fuel(mem: Cli.InterpMem.Mem, left: u64) -> Cli.InterpMem.M
         remaining: left,
     }
 }
+
+law Cli.InterpMem.same_spec(mem: Cli.InterpMem.Mem, +a: u64, +b: u64) -> {
+    Cli.InterpMem.same(0, mem, a, b) == false && Cli.InterpMem.same(1, mem, a, a)
+}
+
+law Cli.InterpMem.self_spec(mem: Cli.InterpMem.Mem, +a: u64) -> { Cli.InterpMem.val_eq(mem, a, a) }
 

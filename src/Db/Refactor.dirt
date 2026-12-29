@@ -6,17 +6,26 @@ fn Db.Refactor.batch_clean_tmp(+db: String, +tmp: String) -> String needs { Sqli
         .push(Core.Sql.delete_from("def_iface").where_eq("branch", tmp))
         .push(Core.Sql.delete_from("def_attrs").where_eq("branch", tmp))
         .push(Core.Sql.delete_from("rationale").where_eq("branch", tmp));
-    Core.Sql.run_tx(db, tx)
+    Core.Sql.run_tx(db, Db.Moves.forget(db, tx, tmp))
 }
 
 fn Db.Refactor.batch_commit_tmp(+db: String, +branch: String, +tmp: String) -> String needs { Sqlite } {
-    Core.Sql.run(db, Db.Schema.copy_branch_tx_ex(branch, tmp, true, Db.Compact.has_defs_blobs(db)).push(Core.Sql.insert_into("snapshots").set("branch", branch).set_str_lit("action", "batch").set_str_lit("detail", "applied")))
+    // WHY: Nobody else writes to the work copy, so marks read from its sources now are the committed marks.
+    let +attrs = Db.Store.ensure_def_attrs(db, tmp);
+    let +all = Db.Schema.copy_branch_tx_ex(branch, tmp, true, Db.Compact.has_defs_blobs(db))
+        .push(Core.Sql.delete_from("def_attrs").where_eq("branch", branch))
+        .push(Core.Sql.insert_into("def_attrs").from_select("branch, def_name, attr, arg", Core.Sql.from("def_attrs").select(f"${Core.Query.sql_quote(branch)}, def_name, attr, arg").where_eq("branch", tmp)));
+    let +tx = Db.Moves.copy(db, all, tmp, branch);
+    if attrs != 0 { "ERROR: attribute rows are unreadable" } else { Core.Sql.run(db, tx.push(Core.Sql.insert_into("snapshots").set("branch", branch).set_str_lit("action", "batch").set_str_lit("detail", "applied"))) }
 }
 
 fn Db.Refactor.batch_copy_tmp(+db: String, +tmp: String, +branch: String) -> String needs { Sqlite } {
     let _ti = Db.Schema.ensure_def_iface(db);
-    let _ta = Db.Store.ensure_def_attrs(db, branch);
-    Core.Sql.run(db, Db.Schema.copy_branch_tx_ex(tmp, branch, false, Db.Compact.has_defs_blobs(db)))
+    let +attrs = Db.Store.ensure_def_attrs(db, branch);
+    let +tx = Db.Schema.copy_branch_tx_ex(tmp, branch, false, Db.Compact.has_defs_blobs(db))
+        .push(Core.Sql.delete_from("def_attrs").where_eq("branch", tmp))
+        .push(Core.Sql.insert_into("def_attrs").from_select("branch, def_name, attr, arg", Core.Sql.from("def_attrs").select(f"${Core.Query.sql_quote(tmp)}, def_name, attr, arg").where_eq("branch", branch)));
+    if attrs != 0 { "ERROR: attribute rows are unreadable" } else { Core.Sql.run(db, Db.Moves.copy(db, tx, branch, tmp)) }
 }
 
 fn Db.Refactor.batch_mv(+db: String, +branch: String, +header: String, +msg: String) -> String needs { Sqlite } {
@@ -177,36 +186,31 @@ fn Db.Refactor.mv_many_core_loop(
 }
 
 fn Db.Refactor.mv_one_core(+db: String, +branch: String, +old_name: String, +new_name: String, +msg: String) -> String needs { Sqlite } {
+    let +osrc = Db.Schema.get_def_src(db, branch, old_name);
+    let +exists = Core.Sql.run(db, Core.Sql.from("defs").select("1").where_eq("branch", branch).where_eq("name", new_name).limit(1));
     if old_name == "" || new_name == "" || old_name == new_name {
         f"error: InvalidMove (${old_name} -> ${new_name})"
+    } else if Db.Moves.none(osrc) {
+        f"error: DefNotFound (${old_name})"
+    } else if exists == "1" {
+        f"error: DefExists (${new_name})"
     } else {
-        let +osrc = Db.Schema.get_def_src(db, branch, old_name);
-        let +has_src = osrc != "" && osrc != "OK" && osrc.starts_with("ERROR") == false;
-        if has_src == false {
-            f"error: DefNotFound (${old_name})"
+        let +nsrc = Db.Canon.rewrite_ident_in_src(osrc, old_name, new_name);
+        let +callers = Core.Sql.run(db, Core.Sql.from("def_deps").select("def_name").where_eq("branch", branch).where_eq("dep_name", old_name));
+        let +unclear = if Db.Moves.none(nsrc) { old_name } else { Db.Refactor.mv_unclear(db, branch, callers, old_name, new_name) };
+        if unclear != "" {
+            f"error: RenameUnclear (${unclear} may bind ${old_name} locally) | hint: rename that local first, nothing was changed"
+        } else if Core.Sql.run(db, Core.Sql.update("defs").set("name", new_name).where_eq("branch", branch).where_eq("name", old_name)).starts_with("ERROR") {
+            "error: DbWriteFailed"
         } else {
-            let +exists = Core.Sql.run(db, Core.Sql.from("defs").select("1").where_eq("branch", branch).where_eq("name", new_name).limit(1));
-            if exists == "1" {
-                f"error: DefExists (${new_name})"
-            } else {
-                let +nsrc = Db.Canon.rewrite_ident_in_src(osrc, old_name, new_name);
-                let +callers = Core.Sql.run(db, Core.Sql.from("def_deps").select("def_name").where_eq("branch", branch).where_eq("dep_name", old_name));
-                let +r = Core.Sql.run(db, Core.Sql.update("defs").set("name", new_name).where_eq("branch", branch).where_eq("name", old_name));
-                if r.starts_with("ERROR") {
-                    "error: DbWriteFailed"
-                } else {
-                    let _rs = Core.Sql.run(db, Core.Sql.update("defs").set("src", nsrc).where_eq("branch", branch).where_eq("name", new_name));
-                    let _sm = Db.History.mv_sync_meta(db, branch, old_name, new_name, nsrc, msg);
-                    let _rc = if callers != "" && callers != "OK" && callers.starts_with("ERROR") == false {
-                        Db.Vcs.db_mv_callers_loop(callers.len().wrap_add(1), db, branch, callers, 0, old_name, new_name)
-                    } else {
-                        0
-                    };
-                    let _d1 = Core.Sql.run(db, Core.Sql.update("def_deps").set("def_name", new_name).where_eq("branch", branch).where_eq("def_name", old_name));
-                    let _d2 = Core.Sql.run(db, Core.Sql.update("def_deps").set("dep_name", new_name).where_eq("branch", branch).where_eq("dep_name", old_name));
-                    f"renamed: ${old_name} -> ${new_name}"
-                }
-            }
+            let _rs = Core.Sql.run(db, Core.Sql.update("defs").set("src", nsrc).where_eq("branch", branch).where_eq("name", new_name));
+            let _sm = Db.History.mv_sync_meta(db, branch, old_name, new_name, nsrc, msg);
+            let _rc = if Db.Moves.none(callers) { 0 } else {
+                Db.Vcs.db_mv_callers_loop(callers.len().wrap_add(1), db, branch, callers, 0, old_name, new_name)
+            };
+            let _d1 = Core.Sql.run(db, Core.Sql.update("def_deps").set("def_name", new_name).where_eq("branch", branch).where_eq("def_name", old_name));
+            let _d2 = Core.Sql.run(db, Core.Sql.update("def_deps").set("dep_name", new_name).where_eq("branch", branch).where_eq("dep_name", old_name));
+            if Db.Moves.record(db, branch, old_name, new_name) && Db.Portable.rename(db, branch, old_name, new_name) { f"renamed: ${old_name} -> ${new_name}" } else { "error: DbWriteFailed" }
         }
     }
 }
@@ -237,6 +241,14 @@ fn Db.Refactor.mv_prefix_core_loop(
                 Db.Refactor.mv_prefix_core_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), oldp, newp, msg, count.wrap_add(1))
             }
         }
+    }
+}
+
+fn Db.Refactor.mv_unclear(+db: String, +branch: String, +names: String, +old_name: String, +new_name: String) -> String needs { Sqlite } {
+    for bad = ""; name in names.split("\n") {
+        let +src = Db.Schema.get_def_src(db, branch, name);
+        let +known = src != "" && src != "OK" && !src.starts_with("ERROR");
+        if known && Db.Canon.rewrite_ident_in_src(src, old_name, new_name) == "" { break name } else { bad }
     }
 }
 
@@ -279,7 +291,7 @@ fn Db.Refactor.patch_propagate_cli(
                     0
                 } else {
                     let _p = Io.println(res);
-                    if res.contains("ProtectedBranch") || res.contains("RawSqlForbidden") { 7 } else { 5 }
+                    { Core.Batch.exit_code(res) }
                 }
             }
         }
@@ -428,7 +440,7 @@ fn Db.Refactor.tee_batch_propagate_src(+db: String, +branch: String, +src: Strin
         7
     } else {
         let +cs = Db.Ingest.normalize(db, branch, src, msg);
-        let +ts = Syntax.Lex.lex_source(cs.src);
+        let +ts = Syntax.List.checked(cs.src, Syntax.Lex.lex_source(cs.src));
         if ts.err != "" {
             let _e = Io.println("error: ".concat(ts.err));
             if ts.err.starts_with("CommentsForbidden") { 2 } else { 5 }
@@ -445,7 +457,6 @@ fn Db.Refactor.tee_batch_propagate_src(+db: String, +branch: String, +src: Strin
                 } else {
                     let +prev_map = Db.History.snapshot_needs_map(db, branch, sr.names);
                     let +res = Db.Store.batch_tee(db, branch, src, msg);
-                    let _pv = Db.History.record_batch_prov_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, cs.lifted_msg);
                     let _p = Io.println(Db.Refactor.strip_ripple_block(res));
                     let _pr = for cnt = 0; i in 0..sr.names.len() {
                         if sr.kinds.get_str(i) != "fn" {
@@ -488,20 +499,19 @@ fn Db.Refactor.tee_propagate_src(+db: String, +branch: String, +name: String, +s
             0
         } else {
             let _p = Io.println(res);
-            if res.contains("ProtectedBranch") || res.contains("RawSqlForbidden") { 7 } else if res.contains("CommentsForbidden") { 2 } else if res.contains("DbWriteFailed") { 3 } else { 5 }
+            if Core.Batch.exit_code(res) == 7 { 7 } else if res.contains("CommentsForbidden") { 2 } else if res.contains("DbWriteFailed") { 3 } else { 5 }
         }
     }
 }
 
 fn Db.Refactor.topology_cycles(+db: String, +branch: String, +ns: String) -> u64 needs { Sqlite, Io } {
     let +br = if branch == "" { "main" } else { branch };
-    let +edges_raw = Core.Sql.run(db, Core.Sql.from_as("def_deps", "d").select("d.def_name || '\t' || d.dep_name").join("defs", "s", "s.branch = d.branch AND s.name = d.def_name").where_eq("d.branch", br).where_not_in("s.kind", Core.Str.empty_strs().push("host_test").push("law")).order_by("d.def_name", "").order_by("d.dep_name", ""));
-    let +edges = if edges_raw == "" || edges_raw == "OK" || edges_raw.starts_with("ERROR") { Vec::new() } else { edges_raw.split("\n") };
+    let (edges, edges_ok) = Db.TopologyRead.calls(db, br);
     let (adj, indeg, nodes) = Db.Refactor.build_sub_graph_loop(edges.len().wrap_add(1), edges, 0, ns, Core.Str.empty_str_map(), Core.Str.empty_str_map(), Vec::new(), Core.Str.empty_str_map());
     let +cycs = Db.Refactor.cycles_print_loop(nodes.len().wrap_add(1), nodes, 0, adj, indeg, 0);
     let +scope = if ns == "" { "(top-level)" } else { ns };
-    let _p = Io.println(f"cycles[${scope}]: ${nodes.len().to_string()} units, ${cycs.to_string()} cyclic");
-    0
+    let _p = Io.println(if edges_ok == false { "error: DbReadFailed (topology lookup)" } else { f"cycles[${scope}]: ${nodes.len().to_string()} units, ${cycs.to_string()} cyclic" });
+    if edges_ok { 0 } else { 3 }
 }
 
 fn Db.Refactor.topology_whatif(+db: String, +branch: String, +ns: String, +role: String) -> u64 needs { Sqlite, Io } {
@@ -510,22 +520,15 @@ fn Db.Refactor.topology_whatif(+db: String, +branch: String, +ns: String, +role:
         let _e = Io.println("usage: dirt topology whatif [db] <branch> <Ns> <stream|platform|subsystem|enabling>");
         1
     } else {
-        let +raw = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", branch).where_eq("kind", "topology").order_by("name", ""));
-        let +srcs = if raw == "" || raw == "OK" || raw.starts_with("ERROR") { Vec::new() } else { raw.split("\n") };
-        let (r0, h0) = Db.Topology.load_roles_loop(srcs.len().wrap_add(1), srcs, 0, Core.Str.empty_str_map(), Core.Str.empty_str_map());
+        let (decls, decls_ok) = Db.TopologyRead.decls(db, branch);
+        let (r0, h0) = Db.Topology.load_roles_loop(decls.len().wrap_add(1), decls, 0, Core.Str.empty_str_map(), Core.Str.empty_str_map());
         let +roles = r0.insert(ns, role);
         let +has_ch = h0.insert(Db.Vcs.ns_of(ns), "1");
-        let _ea = Db.Store.ensure_def_attrs(db, branch);
-        let +ep_raw = Core.Sql.run(db, Core.Sql.from("def_attrs").distinct().select("def_name").where_eq("branch", branch).where_in("attr", Core.Str.empty_strs().push("register").push("export")).order_by("def_name", ""));
-        let +ep_names = if ep_raw == "" || ep_raw == "OK" || ep_raw.starts_with("ERROR") { Vec::new() } else { ep_raw.split("\n") };
-        let +epv = Db.Topology.check_ep_db_loop(ep_names.len().wrap_add(1), db, branch, ep_names, 0, roles, Vec::new());
-        let +pnames_raw = Core.Sql.run(db, Core.Sql.from("def_attrs").distinct().select("def_name").where_eq("branch", branch).where_in("attr", Core.Str.empty_strs().push("public").push("export")).order_by("def_name", ""));
-        let +pnames = if pnames_raw == "" || pnames_raw == "OK" || pnames_raw.starts_with("ERROR") { Vec::new() } else { pnames_raw.split("\n") };
-        let +pub_map = Db.Topology.load_pubs_loop(pnames.len().wrap_add(1), db, branch, pnames, 0, Core.Str.empty_str_map());
-        let +edges_raw = Core.Sql.run(db, Core.Sql.from_as("def_deps", "d").select("d.def_name || '\t' || d.dep_name").join("defs", "s", "s.branch = d.branch AND s.name = d.def_name").where_eq("d.branch", branch).where_not_in("s.kind", Core.Str.empty_strs().push("host_test").push("law")).order_by("d.def_name", "").order_by("d.dep_name", ""));
-        let +edges = if edges_raw == "" || edges_raw == "OK" || edges_raw.starts_with("ERROR") { Vec::new() } else { edges_raw.split("\n") };
-        let +viols = Db.Topology.scan_edges_loop(edges.len().wrap_add(1), edges, 0, roles, has_ch, pub_map, Core.Str.empty_str_map(), Vec::new(), Core.Str.empty_str_map(), epv);
-        if viols.len() == 0 {
+        let (viols, read_ok) = Db.TopologyRead.judge(db, branch, roles, has_ch, Vec::new());
+        if decls_ok == false || read_ok == false {
+            let _e = Io.println("error: DbReadFailed (topology lookup)");
+            3
+        } else if viols.len() == 0 {
             let _p = Io.println(f"whatif ok: ${ns} = ${role} (0 violations)");
             0
         } else {

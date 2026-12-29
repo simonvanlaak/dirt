@@ -1,0 +1,62 @@
+fn Db.ProvedLaws.digest(+inputs: String, +state: String, scoped: bool) -> String {
+    if inputs == "" || state == "" { "" } else { Core.Hash.content_hash(f"laws-proved-v2\n${scoped}\n${inputs.len()}\n${inputs}\n${state}") }
+}
+
+fn Db.ProvedLaws.key(+db: String, +branch: String, +inputs: String) -> String needs { Sqlite } {
+    // WHY: The law and example gates compare against main, so its state is an input of every branch verdict.
+    if db.starts_with("postgres") { "" } else { Db.ProvedLaws.digest(inputs, Db.ProvedLaws.state(db, branch), branch != "main") }
+}
+
+fn Db.ProvedLaws.laws(+db: String, +branch: String) -> String needs { Sqlite } {
+    Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", branch).where_eq("kind", "law"))
+}
+
+fn Db.ProvedLaws.reuse(+db: String, +branch: String, +key: String, as_json: bool, profile: bool) -> bool needs { Fs, Process, Sqlite, Io } {
+    let +laws = Db.ProvedLaws.laws(db, branch);
+    // WHY: Small programs keep certificate receipts, which also recheck every stored proof.
+    let +wanted = key != "" && laws.starts_with("ERROR") == false && (branch.starts_with("_m_") || Core.Str.str_to_u64(laws) > 32);
+    if wanted == false || Db.Ops.branch_check_is_cached(db, key) == false { false } else {
+        // WHY: Another writer may have changed an input. Read everything again before accepting.
+        let +inputs = Db.Identity.check_inputs(db, branch);
+        if Db.ProvedLaws.key(db, branch, inputs) != key || Db.Identity.record_check(db, branch, Core.Hash.content_hash(inputs)) != "" || Db.Ops.branch_check_record(db, branch, key).starts_with("ERROR") { false } else {
+            let _cache = if profile { Db.Stats.proof_sample("-", "receipt", 0, 4) } else { true };
+            let _p = Io.println(if as_json { f"{\"ok\":true,\"cached\":true,\"branch\":\"${branch.json_escape()}\",\"laws_reused\":${laws},\"error_count\":0,\"errors\":[]}" } else { f"laws proved earlier for identical inputs: ${laws}/${laws} reused\ncheck: ok" });
+            true
+        }
+    }
+}
+
+fn Db.ProvedLaws.seal(+db: String, +branch: String, +key: String, +covered: String) -> bool needs { Process, Sqlite } {
+    // WHY: Inputs may change during a check, and an older compiler proves with another prover.
+    let +seed = Db.Schema.get_meta(db, "seed_hash");
+    let +engine = Db.Policy.is_self_hosting(db) == false || (seed.len() == 64 && Core.Identity.build().ends_with("|".concat(seed)));
+    key != "" && covered != "" && engine && covered == Db.ProvedLaws.laws(db, branch)
+        && Db.ProvedLaws.key(db, branch, Db.Identity.check_inputs(db, branch)) == key
+        && Db.Ops.branch_check_record(db, branch, key).starts_with("ERROR") == false
+}
+
+fn Db.ProvedLaws.state(+db: String, +branch: String) -> String needs { Sqlite } {
+    let _own = Db.Store.ensure_def_attrs(db, branch);
+    let _main = Db.Store.ensure_def_attrs(db, "main");
+    let +optional = Core.Str.empty_strs().push("example_obligations").push("native_libs").push("packages");
+    let +tables = Core.Sql.from("sqlite_master").select("'table ' || name").where_eq("type", "table").where_in("name", optional);
+    let +found = Core.Sql.run_ro(db, tables);
+    // WHY: One statement reads one snapshot, so no other writer can mix two states into a key.
+    let +both = for rows = tables; tag in "own main".split(" ") {
+        let +place = if tag == "own" { branch } else { "main" };
+        let +defs = Core.Sql.from("defs").select(f"'${tag} def ' || quote(name) || ' ' || quote(kind) || ' ' || quote(hash) || ' ' || ord || ' ' || quote(src)").where_eq("branch", place);
+        let +deps = Core.Sql.from("def_deps").select(f"'${tag} dep ' || quote(def_name) || ' ' || quote(dep_name)").where_eq("branch", place);
+        let +attrs = Core.Sql.from("def_attrs").select(f"'${tag} attr ' || quote(def_name) || ' ' || quote(attr) || ' ' || quote(arg)").where_eq("branch", place);
+        rows.union(defs).union(deps).union(attrs)
+    };
+    let +goals = if found.contains("table example_obligations") { both.union(Core.Sql.from("example_obligations").select("'goal ' || quote(id) || ' ' || quote(deps) || ' ' || quote(goal)")) } else { both };
+    let +libs = if found.contains("table native_libs") { goals.union(Core.Sql.from("native_libs").select("'lib ' || quote(soname) || ' ' || quote(lib_hash) || ' ' || quote(resolved_path)")) } else { goals };
+    let +all = if found.contains("table packages") { libs.union(Core.Sql.from("packages").select("'pkg ' || quote(pkg_name) || ' ' || quote(version) || ' ' || quote(namespace) || ' ' || quote(needs_csv) || ' ' || quote(root_hash) || ' ' || quote(ffi_libs)")) } else { libs };
+    let +rows = if found.starts_with("ERROR") { found } else { Core.Sql.run_ro(db, all.order_by("1", "")) };
+    if rows == "" || rows == "OK" || rows.starts_with("ERROR") { "" } else { rows.blake3() }
+}
+
+law Db.ProvedLaws.digest_needs_inputs(+state: String, scoped: bool) -> { Db.ProvedLaws.digest("", state, scoped) == "" }
+
+law Db.ProvedLaws.digest_needs_state(+inputs: String, scoped: bool) -> { Db.ProvedLaws.digest(inputs, "", scoped) == "" }
+

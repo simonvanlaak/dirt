@@ -26,12 +26,21 @@ fn Cli.Resources.execute(+raw: Vec<String>, +g: Vec<String>, +q: Cli.Contract.Re
                     let +detail = f"{\"phase\":\"${q.spec.path.json_escape()}\",\"memory_mb\":\"${mb.json_escape()}\",\"jobs\":\"${workers.json_escape()}\",\"recovery\":\"${hint}\"}";
                     let +result = Cli.Contract.Result { status: rc, code: "ResourceExit", lines: Core.Str.empty_strs().push(msg), records: Core.Str.empty_strs(), details: detail, diagnostics: "" };
                     Cli.Render.whole(Cli.Execution.offline(q), result)
-                } else { (rc, "") }
+                } else if Cli.Resources.silent(rc, Cli.Resources.report(q)) {
+                    Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.text(rc, "CheckCrashed", f"error: CheckCrashed (exit ${rc.to_string()} before the report)"))
+                } else { (if rc == 113 && Cli.Resources.report(q) { 137 } else { rc }, "") }
             },
             Err(_e) => Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.text(3, "ResourceLaunchFailed", "error: ResourceLaunchFailed | hint: check /usr/bin/env and the executable path"))
         }
     }
 }
+
+fn Cli.Resources.handed(rc: u64, told: bool) -> u64 {
+    // WHY: 113 is no result of a check and no signal. It says that the JSON report of a 137 is already printed.
+    if rc == 137 && told { 113 } else { rc }
+}
+
+fn Cli.Resources.report(+q: Cli.Contract.Request) -> bool { q.json && q.spec.path == "check" }
 
 fn Cli.Resources.route(+raw: Vec<String>, supervise: bool) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
     let input = Cli.Parse.global(raw);
@@ -66,7 +75,27 @@ fn Cli.Resources.route(+raw: Vec<String>, supervise: bool) -> (u64, String) need
             } else if limits {
                 Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure("SupervisorUnavailable", "SupervisorUnavailable (cannot apply resource limits)"))
             } else { Cli.Execute.run(s, av, g) }
-        } else { Cli.Execute.run(s, av, g) }
+        } else {
+            let (rc, out) = Cli.Execute.run(s, av, g);
+            (Cli.Resources.handed(rc, Cli.Resources.report(q) && out != "" && Env.get("DIRT_RESOURCE_CHILD") != ""), out)
+        }
     }
+}
+
+fn Cli.Resources.silent(rc: u64, report: bool) -> bool {
+    // WHY: A JSON check that ends by any other signal has printed no report.
+    report && rc > 124 && rc != 137
+}
+
+law Cli.Resources.handed_spec(rc: u64, told: bool) -> {
+    Cli.Resources.handed(rc, told) == (if rc == 137 && told { 113 } else { rc })
+}
+
+law Cli.Resources.report_spec(+q: Cli.Contract.Request) -> {
+    Cli.Resources.report(q) == (if q.spec.path == "check" { q.json } else { false })
+}
+
+law Cli.Resources.silent_spec(rc: u64, report: bool) -> {
+    Cli.Resources.silent(rc, report) == (report && rc > 124 && rc != 137)
 }
 

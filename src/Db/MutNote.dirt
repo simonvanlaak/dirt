@@ -1,0 +1,52 @@
+fn Db.MutNote.at(line: u64, col: u64, +from: String, +to: String, swapped: bool) -> String {
+    let +a = Core.Text.cap_line(from.replace("\n", " ").replace("\t", " "), 40);
+    let +b = Core.Text.cap_line(to.replace("\n", " ").replace("\t", " "), 40);
+    let tail = if swapped { " (branches swapped)" } else { "" };
+    f"${line.to_string()}:${col.to_string()} '${a}' -> '${b}'${tail}"
+}
+
+fn Db.MutNote.diff(+a: TokStream, +b: TokStream, top: u64) -> String {
+    let +n = a.texts.len();
+    let +i = Db.MutNote.first(n, a.texts, b.texts, 0);
+    if i >= n { "" } else {
+        // WHY: An operator mutant changes one token. A second difference means two branches traded places.
+        let swapped = Db.MutNote.first(n, a.texts, b.texts, i.sat_add(1)) < n;
+        Db.MutNote.at(a.lines.get_u64(i).sat_sub(top).sat_add(1), a.cols.get_u64(i), a.texts.get_str(i), b.texts.get_str(i), swapped)
+    }
+}
+
+fn Db.MutNote.first(rem: u64, +a: Vec<String>, +b: Vec<String>, i: u64) -> u64 {
+    if rem == 0 || i >= a.len() || a.get_str(i) != b.get_str(i) { i } else { Db.MutNote.first(rem.sat_sub(1), a, b, i.sat_add(1)) }
+}
+
+fn Db.MutNote.grow(+out: String, +one: String) -> String { if out == "" { f", survivors: ${one}" } else { f"${out}; ${one}" } }
+
+law Db.MutNote.at_spec(line: u64, col: u64, swapped: bool) -> {
+    Db.MutNote.at(line, col, ">", "<", swapped)
+        == f"${line.to_string()}:${col.to_string()} '>' -> '<'".concat(if swapped { " (branches swapped)" } else { "" })
+}
+
+law Db.MutNote.diff_same(line: u64, top: u64) -> {
+    let +ls = Vec::new().push(line);
+    let +a = TokStream { kinds: ls, texts: Vec::new().push("9"), lines: ls, cols: ls, offsets: ls, err: "" };
+    Db.MutNote.diff(a, a, top) == ""
+}
+
+law Db.MutNote.diff_spec(line: u64, col: u64, top: u64, swap: bool) -> {
+    let +ls = Vec::new().push(line).push(line);
+    let +cs = Vec::new().push(col).push(col);
+    let +x = Vec::new().push("9").push("3");
+    let +a = TokStream { kinds: ls, texts: x, lines: ls, cols: cs, offsets: ls, err: "" };
+    let +b = TokStream { kinds: ls, texts: Vec::new().push("3").push(if swap { "9" } else { "3" }), lines: ls, cols: cs, offsets: ls, err: "" };
+    Db.MutNote.diff(a, b, top) == Db.MutNote.at(line.sat_sub(top).sat_add(1), col, "9", "3", swap)
+}
+
+law Db.MutNote.first_spec(late: bool) -> {
+    let +a = Vec::new().push("a").push(">").push("b");
+    let +b = Vec::new().push("a").push("<").push("b");
+    Db.MutNote.first(4, a, b, if late { 2 } else { 0 }) == (if late { 3 } else { 1 })
+        && Db.MutNote.first(0, a, a, if late { 2 } else { 0 }) == (if late { 2 } else { 0 })
+}
+
+law Db.MutNote.grow_spec(out: String, one: String) -> { Db.MutNote.grow(out, one) == (if out != "" { f"${out}; ${one}" } else { f", survivors: ${one}" }) }
+

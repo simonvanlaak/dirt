@@ -137,7 +137,7 @@ fn Db.CovCompact.defs_table(use_blobs: bool) -> String {
 
 fn Db.CovCompact.load_compiler_closure_src(+db: String) -> String needs { Sqlite } {
     let +has_main = Core.Sql.run_ro(db, Core.Sql.from("defs").select("1").where_eq("branch", "main").where_eq("name", "main").limit(1));
-    if has_main != "1" {
+    if has_main != "1" || Db.Store.ensure_def_attrs(db, "main") != 0 {
         ""
     } else {
         let +q = Core.Sql.from("defs").with_cte("comp", "name", Db.CovCompact.compiler_closure_cte("main")).select("src || char(10)").where_eq("branch", "main").where_in_sub("name", Core.Sql.from("comp").select("name")).order_by(Core.Query.decl_kind_order(), "").order_by("ord", "").order_by("name", "");
@@ -191,67 +191,40 @@ fn Db.CovCompact.migrate_cov_to_edges(+db: String) -> u64 needs { Sqlite } {
 }
 
 fn Db.CovCompact.orphan_branch_del(+tbl: String, +col: String, include_merge_scratch: bool) -> DbQuery {
-    let +br_sub = Core.Sql.from("branches").select("name");
-    let +base = Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from(tbl).where_ne(col, "main").where_ne(col, "$shared"), "AND", col, br_sub);
-    if include_merge_scratch {
-        base
-    } else {
-        let +m1 = Core.Sql.pred().where(col, "LIKE", "_m_%").where_in_sub(f"substr(${col}, 4)", br_sub);
-        let +m2 = Core.Sql.pred().where(col, "LIKE", "_m0_%").where_in_sub(f"substr(${col}, 5)", br_sub);
-        Core.Query.where_not(Core.Query.where_not(base, "AND", m1), "AND", m2)
-    }
+    Core.Query.where_in_sub(Core.Query.delete_from(tbl), "AND", col, Db.Space.lost(Db.Space.branches_in(tbl, col), "v", include_merge_scratch))
 }
 
-fn Db.CovCompact.prune_cov_tx(use_blobs: bool, use_edges: bool) -> DbQuery {
+fn Db.CovCompact.prune_cov_tx(use_blobs: bool, use_edges: bool, full: bool) -> DbQuery {
     let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
-    let +live_t = Core.Sql.from(dtbl).distinct().select("name").where_eq("kind", "host_test");
+    let +live_t = Core.Query.with_where(Core.Query.with_select(Core.Query.with_distinct(Core.Query.from(dtbl)), "name"), "AND", "kind", "=", "P", "host_test");
     if use_edges {
-        let +m_id = Core.Sql.from("cov_syms").select("id").where_eq("val", "main");
-        let +live_tid = Core.Sql.from("cov_syms").select("id").where_in_sub("val", live_t);
-        let +prom_m = Core.Sql.from_as("cov_edges", "e").select("s.id, e.test_id, e.def_id, e.hash_id").join("cov_syms", "s", "s.val = '$shared'").where_in_sub("e.branch_id", m_id);
-        let +used_syms = Core.Sql.from("cov_edges").select("branch_id").union(Core.Sql.from("cov_edges").select("test_id")).union(Core.Sql.from("cov_edges").select("def_id")).union(Core.Sql.from("cov_edges").select("hash_id"));
-        Core.Sql.tx()
-            .push(Core.Sql.insert_or_ignore("cov_syms").set_str_lit("val", "$shared"))
-            .push(Core.Sql.insert_or_ignore("cov_edges").from_select("branch_id, test_id, def_id, hash_id", prom_m))
-            .push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", m_id))
-            .push(Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from("cov_edges"), "AND", "test_id", live_tid))
-            .push(Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from("cov_syms"), "AND", "id", used_syms))
+        let +m_id = Core.Query.with_where(Core.Query.with_select(Core.Query.from("cov_syms"), "id"), "AND", "val", "=", "P", "main");
+        let +pairs = Core.Query.with_join(Core.Query.with_select(Core.Query.from_as("cov_edges", "e"), "s.id, e.test_id, e.def_id, e.hash_id"), "JOIN", "cov_syms", "s", "s.val = '$shared'");
+        let +prom_m = Core.Query.where_in_sub(pairs, "AND", "e.branch_id", m_id);
+        let +t1 = Core.Query.tx_push(Core.Query.tx(), Core.Query.with_set(Core.Query.insert_or_ignore("cov_syms"), "val", "SL", "$shared"));
+        let +t2 = Core.Query.tx_push(t1, Core.Query.with_from_select(Core.Query.insert_or_ignore("cov_edges"), "branch_id, test_id, def_id, hash_id", prom_m));
+        let +t3 = Core.Query.tx_push(t2, Core.Query.where_in_sub(Core.Query.delete_from("cov_edges"), "AND", "branch_id", m_id));
+        let +t4 = Core.Query.tx_push(t3, Db.Space.dead_tests(live_t));
+        let +t5 = Core.Query.tx_push(t4, Db.Space.lost_tests());
+        if full { Core.Query.tx_push(t5, Db.Space.unused_syms()) } else { t4 }
     } else {
-        Core.Sql.tx()
-            .push(Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from("test_cov_b"), "AND", "test", live_t))
-            .push(Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from("test_cov"), "AND", "test", live_t))
+        let +t1 = Core.Query.tx_push(Core.Query.tx(), Core.QueryCompile.where_not_in_sub(Core.Query.delete_from("test_cov_b"), "AND", "test", live_t));
+        Core.Query.tx_push(t1, Core.QueryCompile.where_not_in_sub(Core.Query.delete_from("test_cov"), "AND", "test", live_t))
     }
 }
 
 fn Db.CovCompact.prune_orphans_full_tx(use_blobs: bool, use_edges: bool, include_merge_scratch: bool) -> DbQuery {
     let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
-    let +br_sub = Core.Sql.from("branches").select("name");
-    let +cov_del = if use_edges {
-        let +cs_base = Core.QueryCompile.where_not_in_sub(Core.Sql.from("cov_syms").select("id").where_ne("val", "main").where_ne("val", "$shared").where_ne("val", "$previous"), "AND", "val", br_sub);
-        let +cs_orph = if include_merge_scratch {
-            cs_base
-        } else {
-            let +cm1 = Core.Sql.pred().where("val", "LIKE", "_m_%").where_in_sub("substr(val, 4)", br_sub);
-            let +cm2 = Core.Sql.pred().where("val", "LIKE", "_m0_%").where_in_sub("substr(val, 5)", br_sub);
-            Core.Query.where_not(Core.Query.where_not(cs_base, "AND", cm1), "AND", cm2)
-        };
-        Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", cs_orph)
-    } else {
-        Db.CovCompact.orphan_branch_del("test_cov_b", "branch", include_merge_scratch)
-    };
-    Core.Sql.tx()
-        .push(Db.CovCompact.orphan_branch_del(dtbl, "branch", include_merge_scratch))
-        .push(Db.CovCompact.orphan_branch_del("def_deps", "branch", include_merge_scratch))
-        .push(Db.CovCompact.orphan_branch_del("verdicts", "branch", include_merge_scratch))
-        .push(Core.Sql.create_table("check_snap").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
-        .push(Db.CovCompact.orphan_branch_del("check_snap", "branch", include_merge_scratch))
-        .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
-        .push(Db.CovCompact.orphan_branch_del("def_iface", "branch", include_merge_scratch))
-        .push(Core.Sql.create_table("def_attrs").col("branch", "TEXT", "NOT NULL").col("def_name", "TEXT", "NOT NULL").col("attr", "TEXT", "NOT NULL").col("arg", "TEXT", "NOT NULL DEFAULT ''").primary_key("branch, def_name, attr, arg"))
-        .push(Db.CovCompact.orphan_branch_del("def_attrs", "branch", include_merge_scratch))
-        .push(Db.CovCompact.orphan_branch_del("base_defs", "branch", include_merge_scratch))
-        .push(Db.CovCompact.orphan_branch_del("rationale", "branch", include_merge_scratch))
-        .push(cov_del)
+    let +t0 = Db.Space.branch_tables();
+    let +t1 = Core.Query.tx_push(t0, Db.CovCompact.orphan_branch_del(dtbl, "branch", include_merge_scratch));
+    let +t2 = Core.Query.tx_push(t1, Db.CovCompact.orphan_branch_del("def_deps", "branch", include_merge_scratch));
+    let +t3 = Core.Query.tx_push(t2, Db.CovCompact.orphan_branch_del("verdicts", "branch", include_merge_scratch));
+    let +t4 = Core.Query.tx_push(t3, Db.CovCompact.orphan_branch_del("check_snap", "branch", include_merge_scratch));
+    let +t5 = Core.Query.tx_push(t4, Db.CovCompact.orphan_branch_del("def_iface", "branch", include_merge_scratch));
+    let +t6 = Core.Query.tx_push(t5, Db.CovCompact.orphan_branch_del("def_attrs", "branch", include_merge_scratch));
+    let +t7 = Core.Query.tx_push(t6, Db.CovCompact.orphan_branch_del("base_defs", "branch", include_merge_scratch));
+    let +t8 = Core.Query.tx_push(t7, Db.CovCompact.orphan_branch_del("rationale", "branch", include_merge_scratch));
+    Core.Query.tx_push(t8, Db.Space.lost_coverage(use_edges, include_merge_scratch))
 }
 
 fn Db.CovCompact.record_cov_batch_loop(

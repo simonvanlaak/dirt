@@ -1,0 +1,90 @@
+fn Ir.LawSeen.check(+ts: TokStream, +im: IrMod) -> IrMod {
+    let +serr = if im.err == "" { Ir.LawSeen.diag(ts.kinds.len(), ts, 0, im.decls.kinds, im.decls.names, 0) } else { im.err };
+    IrMod { arena: im.arena, decls: im.decls, used_rt: im.used_rt, err: serr }
+}
+
+fn Ir.LawSeen.diag(rem: u64, +ts: TokStream, pos: u64, +kinds: Vec<String>, +names: Vec<String>, idx: u64) -> String {
+    let +at = Ir.LawSeen.next_law(ts.kinds.len(), ts, pos, 0);
+    let +decl = Ir.LawSeen.next_decl(kinds.len(), kinds, idx);
+    let +name = ts.texts.get_str(at +| 1);
+    if rem == 0 || at >= ts.kinds.len() {
+        ""
+    } else if decl < kinds.len() && names.get_str(decl) == name {
+        Ir.LawSeen.diag(rem -| 1, ts, at +| 2, kinds, names, decl +| 1)
+    } else {
+        Core.Fmt.fmt_diag("LawSkipped", ts, at, f"law '${name}' was parsed but would never be verified", "check the declaration before it for a missing brace or a misread name")
+    }
+}
+
+fn Ir.LawSeen.next_decl(rem: u64, +kinds: Vec<String>, idx: u64) -> u64 {
+    if rem == 0 || idx >= kinds.len() {
+        kinds.len()
+    } else if kinds.get_str(idx) == "law" || kinds.get_str(idx) == "cached_law" {
+        idx
+    } else {
+        Ir.LawSeen.next_decl(rem -| 1, kinds, idx +| 1)
+    }
+}
+
+fn Ir.LawSeen.next_law(rem: u64, +ts: TokStream, pos: u64, depth: u64) -> u64 {
+    let +kd = ts.kinds.get_u64(pos);
+    if rem == 0 || pos >= ts.kinds.len() {
+        ts.kinds.len()
+    } else if depth == 0 && kd == 1 && ts.texts.get_str(pos) == "law" && ts.kinds.get_u64(pos +| 1) == 1 {
+        pos
+    } else {
+        Ir.LawSeen.next_law(rem -| 1, ts, pos +| 1, if kd == 6 { depth +| 1 } else if kd == 7 { depth -| 1 } else { depth })
+    }
+}
+
+fn Ir.LawSeen.sample(+first: String, +second: String, close: u64) -> TokStream {
+    Check.TypeNames.sample(Vec::new().push(6).push(1).push(1).push(close).push(1).push(1), Vec::new().push("{").push("law").push(first).push("}").push("law").push(second))
+}
+
+law Ir.LawSeen.check_keeps_error(+ts: TokStream, +err: String) -> {
+    err == "" || Ir.LawSeen.check(ts, IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Map::new(), err: err }).err == err
+}
+
+law Ir.LawSeen.check_reports_skipped_law(+name: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1).push(1), Vec::new().push("law").push(name));
+    Ir.LawSeen.check(ts, IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Map::new(), err: "" }).err.starts_with("LawSkipped")
+}
+
+law Ir.LawSeen.diag_accepts_verified(+first: String, +second: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1).push(1).push(1).push(1), Vec::new().push("law").push(first).push("law").push(second));
+    Ir.LawSeen.diag(3, ts, 0, Vec::new().push("law").push("cached_law"), Vec::new().push(first).push(second), 0) == ""
+}
+
+law Ir.LawSeen.diag_compares_names(+name: String, +decl: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1).push(1), Vec::new().push("law").push(name));
+    name == decl || Ir.LawSeen.diag(2, ts, 0, Vec::new().push("law"), Vec::new().push(decl), 0).starts_with("LawSkipped")
+}
+
+law Ir.LawSeen.diag_reports_missing(+first: String, +second: String) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1).push(1).push(1).push(1), Vec::new().push("law").push(first).push("law").push(second));
+    Ir.LawSeen.diag(3, ts, 0, Vec::new().push("law"), Vec::new().push(first), 0).starts_with("LawSkipped")
+}
+
+law Ir.LawSeen.next_decl_finds_laws(+kind: String) -> {
+    Ir.LawSeen.next_decl(3, Vec::new().push("fn").push(kind), 0) == (if kind == "law" || kind == "cached_law" { 1 } else { 2 })
+        && Ir.LawSeen.next_decl(1, Vec::new().push("fn").push(kind), 0) == 2
+}
+
+law Ir.LawSeen.next_law_needs_name(+word: String, kind: u64) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(kind).push(kind), Vec::new().push("law").push(word));
+    let +other = Check.TypeNames.sample(Vec::new().push(1).push(1), Vec::new().push(word).push("Ab.x"));
+    Ir.LawSeen.next_law(3, ts, 0, 0) == (if kind == 1 { 0 } else { 2 }) && Ir.LawSeen.next_law(3, other, 0, 0) == (if word == "law" { 0 } else { 2 })
+}
+
+law Ir.LawSeen.next_law_resumes(+first: String, +second: String, close: u64) -> {
+    Ir.LawSeen.next_law(2, Ir.LawSeen.sample(first, second, close), 1, 0) == 1
+}
+
+law Ir.LawSeen.next_law_stops(+first: String, +second: String) -> {
+    Ir.LawSeen.next_law(5, Ir.LawSeen.sample(first, second, 1), 0, 0) == 6 && Ir.LawSeen.next_law(2, Ir.LawSeen.sample(first, second, 7), 0, 0) == 6
+}
+
+law Ir.LawSeen.next_law_top_level(+first: String, +second: String) -> {
+    Ir.LawSeen.next_law(5, Ir.LawSeen.sample(first, second, 7), 0, 0) == 4
+}
+

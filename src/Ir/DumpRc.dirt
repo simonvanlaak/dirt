@@ -60,6 +60,8 @@ fn Ir.DumpRc.fmt_summary_json(+c: Vec<u64>) -> String {
     f"{\"fns\":${c.get_u64(0).to_string()},\"params_retained\":${c.get_u64(1).to_string()},\"lets_retained\":${c.get_u64(2).to_string()},\"lets_elided\":${c.get_u64(3).to_string()},\"lets_released\":${c.get_u64(4).to_string()},\"field_gets_retained\":${c.get_u64(5).to_string()},\"field_gets_elided\":${c.get_u64(6).to_string()}}"
 }
 
+fn Ir.DumpRc.is_hold(+ty: String, d: u64) -> bool { ty == "" && d.wrap_rem(4) == 3 && d.wrap_div(16).wrap_rem(2) == 1 }
+
 fn Ir.DumpRc.is_struct_ty(+sf: Map<String, String>, +ty: String) -> bool {
     sf.contains("$fields:".concat(ty)) || sf.contains("$fields:".concat(Ir.Layout.base_type(ty)))
 }
@@ -114,7 +116,7 @@ fn Ir.DumpRc.mod(+im: IrMod, +syms: SymTables, +filt: String, as_json: bool) -> 
     if im.err != "" {
         ("error: ".concat(im.err), 0)
     } else {
-        let +p0r = Ir.Alias.build_p0_reads(im.decls.kinds.len().wrap_add(1), im.arena, im.decls, 0, syms.struct_fields);
+        let +p0r = syms.struct_fields;
         let (txt, tot) = Ir.DumpRc.decls_loop(im.decls.names.len().wrap_add(1), im, syms, p0r, 0, filt, StrBuf::new(), Ir.DumpRc.counts_zero());
         if as_json {
             (Ir.DumpRc.fmt_summary_json(tot), tot.get_u64(0))
@@ -185,7 +187,9 @@ fn Ir.DumpRc.walk_node(fuel: u64, +ar: IrArena, nid: u64, +sf: Map<String, Strin
             let +rel = if managed { "RELEASE(scope_exit)" } else { Ir.DumpRc.let_release_status(d, is_rc, bty) };
             let +us_s = if uses >= 2 { "2+" } else { uses.to_string() };
             let +nm_s = if vn == cn { vn } else { f"${vn}(${cn})" };
-            let +sb1 = if is_rb || managed {
+            let +sb1 = if Ir.DumpRc.is_hold(vty, d) {
+                sb.push(f"  hold ${cn}: shared inside the loop, arm or tuple that binds it\n")
+            } else if is_rb || managed {
                 sb.push(f"  let ${nm_s}: ${vty} | ${st}(${rsn}) | ${rel} | rhs=${Ir.Dump.op_name(rhs_op)} uses=${us_s} flags=${Ir.DumpRc.flag_str(d)}\n")
             } else {
                 sb
@@ -273,5 +277,16 @@ fn Ir.DumpRc.walk_node_p1(fuel: u64, +ar: IrArena, nid: u64, +sf: Map<String, St
             (sb, cnt)
         }
     }
+}
+
+law Ir.DumpRc.hold_spec(d: u64, +ar: IrArena, +nid: u64, +line: String, +n: u64) -> {
+    let (out, seen) = Ir.DumpRc.walk_node(0, ar, nid, Core.Str.empty_str_map(), StrBuf::new().push(line), Vec::new().push(n));
+    Ir.DumpRc.is_hold("", 19) && Ir.DumpRc.is_hold("", 3) == false && Ir.DumpRc.is_hold("Vec<u64>", d) == false
+        && out.finish() == line && seen.get_u64(0) == n
+}
+
+law Ir.DumpRc.refused_spec(+m: IrMod, +sy: SymTables, +f: String, json: bool) -> {
+    let (text, n) = Ir.DumpRc.mod(m, sy, f, json);
+    m.err == "" || (text == "error: ".concat(m.err) && n == 0)
 }
 

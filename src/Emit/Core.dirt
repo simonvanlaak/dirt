@@ -1,51 +1,7 @@
-fn Emit.Core.add_layer_csv(rem: u64, +hdr: String, pos: u64, +acc: Map<String, u64>) -> Map<String, u64> {
-    if rem == 0 || pos > hdr.len() {
-        acc
-    } else {
-        let +cm = Emit.Core.scan_layer_comma(hdr.len().sat_sub(pos).wrap_add(1), hdr, pos, 0, false, false);
-        let +en = if cm <= hdr.len() { cm } else { hdr.len() };
-        let +raw = hdr.slice(pos, en).trim();
-        let +lp = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, "(", 0);
-        let +nm = if lp < raw.len() { raw.slice(0, lp).trim() } else { raw };
-        let +nacc = if nm != "" { acc.insert(nm, 1) } else { acc };
-        if cm >= hdr.len() {
-            nacc
-        } else {
-            Emit.Core.add_layer_csv(rem.sat_sub(1), hdr, cm.wrap_add(1), nacc)
-        }
-    }
-}
-
 fn Emit.Core.collect_provided_layers(+src: String) -> Map<String, u64> {
-    if src.contains("provide") == false {
-        Core.Util.empty_u64_map()
-    } else {
-        Emit.Core.collect_provided_loop(src.len().wrap_add(1), src, 0, Core.Util.empty_u64_map())
-    }
-}
-
-fn Emit.Core.collect_provided_loop(rem: u64, +src: String, pos: u64, +acc: Map<String, u64>) -> Map<String, u64> {
-    if rem == 0 || pos >= src.len() {
-        acc
-    } else {
-        let +p = Core.Str.find_sub_loop(src.len().sat_sub(pos).wrap_add(1), src, "provide", pos);
-        if p >= src.len() {
-            acc
-        } else {
-            let +q = Emit.Core.skip_ws_pos(src.len().sat_sub(p).wrap_add(1), src, p.wrap_add(7));
-            if q < src.len() && src.byte_at(q) == 123 {
-                let +rb = Emit.Core.scan_provide_end(src.len().sat_sub(q).wrap_add(1), src, q.wrap_add(1), 0, false, false);
-                if rb < src.len() {
-                    let +hdr = src.slice(q.wrap_add(1), rb);
-                    let +nacc = Emit.Core.add_layer_csv(hdr.len().wrap_add(2), hdr, 0, acc);
-                    Emit.Core.collect_provided_loop(rem.sat_sub(1), src, rb.wrap_add(1), nacc)
-                } else {
-                    acc
-                }
-            } else {
-                Emit.Core.collect_provided_loop(rem.sat_sub(1), src, p.wrap_add(7), acc)
-            }
-        }
+    if src.contains("provide") == false { Core.Util.empty_u64_map() } else {
+        let +ts = Syntax.Lex.lex_source(src);
+        for m = Core.Util.empty_u64_map(); name in Emit.Core.provided_names(ts.texts.len(), ts, 0, 0, Core.Util.empty_u64s(), Core.Str.empty_strs()) { m.insert(name, 1) }
     }
 }
 
@@ -162,32 +118,19 @@ fn Emit.Core.prelude_entry_p(+src: String, +acc: String, +prov: Map<String, u64>
     }
 }
 
-fn Emit.Core.scan_layer_comma(rem: u64, +hdr: String, pos: u64, pdepth: u64, in_str: bool, esc: bool) -> u64 {
-    if rem == 0 || pos >= hdr.len() {
-        hdr.len()
-    } else {
-        let +b = hdr.byte_at(pos);
-        if in_str {
-            if esc {
-                Emit.Core.scan_layer_comma(rem.sat_sub(1), hdr, pos.wrap_add(1), pdepth, true, false)
-            } else if b == 92 {
-                Emit.Core.scan_layer_comma(rem.sat_sub(1), hdr, pos.wrap_add(1), pdepth, true, true)
-            } else if b == 34 {
-                Emit.Core.scan_layer_comma(rem.sat_sub(1), hdr, pos.wrap_add(1), pdepth, false, false)
-            } else {
-                Emit.Core.scan_layer_comma(rem.sat_sub(1), hdr, pos.wrap_add(1), pdepth, true, false)
-            }
-        } else if b == 34 {
-            Emit.Core.scan_layer_comma(rem.sat_sub(1), hdr, pos.wrap_add(1), pdepth, true, false)
-        } else if b == 40 {
-            Emit.Core.scan_layer_comma(rem.sat_sub(1), hdr, pos.wrap_add(1), pdepth.wrap_add(1), false, false)
-        } else if b == 41 {
-            Emit.Core.scan_layer_comma(rem.sat_sub(1), hdr, pos.wrap_add(1), pdepth.sat_sub(1), false, false)
-        } else if b == 44 && pdepth == 0 {
-            pos
-        } else {
-            Emit.Core.scan_layer_comma(rem.sat_sub(1), hdr, pos.wrap_add(1), pdepth, false, false)
-        }
+fn Emit.Core.provided_names(rem: u64, +ts: TokStream, i: u64, cur: u64, +frames: Vec<u64>, +acc: Vec<String>) -> Vec<String> {
+    // WHY: One pass over tokens. Each open bracket stores twice its parent number, plus one for a layer list.
+    if rem == 0 || i >= ts.texts.len() { acc } else {
+        let +t = ts.texts.get_str(i);
+        let +prev = if i == 0 { "" } else { ts.texts.get_str(i -| 1) };
+        let +code = ts.kinds.get_u64(i) != 3;
+        let +opens = code && (t == "{" || t == "(" || t == "[");
+        let +closes = code && (t == "}" || t == ")" || t == "]");
+        let +frame = if cur == 0 { 0 } else { frames.get_u64(cur -| 1) };
+        let +item = code && frame.wrap_rem(2) == 1 && (prev == "{" || prev == ",") && opens == false && closes == false;
+        let +mark = if t == "{" && prev == "provide" && ts.kinds.get_u64(i -| 1) != 3 { 1 } else { 0 };
+        let +next = if opens { frames.push(cur.wrap_mul(2).wrap_add(mark)) } else { frames };
+        Emit.Core.provided_names(rem -| 1, ts, i +| 1, if opens { next.len() } else if closes { frame.wrap_div(2) } else { cur }, next, if item { acc.push(t) } else { acc })
     }
 }
 
@@ -386,5 +329,41 @@ law Emit.Core.prelude_err_spec(+decl: String) -> {
     Emit.Core.std_prelude_err_entry("fn a() -> FsErr", "", "FsErr", decl) == f"\n${decl}"
         && Emit.Core.std_prelude_err_entry("fn a() -> u64", "", "FsErr", decl) == ""
         && Emit.Core.std_prelude_err_entry("error FsErr { X }", "", "FsErr", decl) == ""
+}
+
+law Emit.Core.provide_end_stops(rem: u64, +src: String, pos: u64, depth: u64) -> {
+    Emit.Core.scan_provide_end(rem, src, src.len(), depth, false, false) == src.len()
+        && (rem == 0 || pos >= src.len() || src.byte_at(pos) != 125 || Emit.Core.scan_provide_end(rem, src, pos, 0, false, false) == pos)
+} proof {
+    match rem { 0 => {==}, _ => {==} }
+}
+
+law Emit.Core.provided_names_finds_nested(+inner: String) -> {
+    let +e = Core.Util.empty_u64s();
+    let +texts = Core.Str.empty_strs().push("provide").push("{").push("Outer").push("(").push("provide").push("{").push(inner);
+    let +ts = TokStream { kinds: e, texts: texts, lines: e, cols: e, offsets: e, err: "" };
+    let +got = Emit.Core.provided_names(7, ts, 0, 0, e, Core.Str.empty_strs());
+    got.get_str(0) == "Outer" && (inner == "{" || inner == "(" || inner == "[" || inner == "}" || inner == ")" || inner == "]" || got.get_str(1) == inner)
+}
+
+law Emit.Core.provided_names_resumes(+last: String) -> {
+    let +e = Core.Util.empty_u64s();
+    let +texts = Core.Str.empty_strs().push("(").push("Arg").push("}").push(")").push(",").push("Last").push("}").push(last);
+    let +ts = TokStream { kinds: e, texts: texts, lines: e, cols: e, offsets: e, err: "" };
+    let +got = Emit.Core.provided_names(6, ts, 2, 3, e.push(1).push(2).push(5), Core.Str.empty_strs());
+    got.len() == 1 && got.get_str(0) == "Last"
+}
+
+law Emit.Core.provided_names_skips_strings(+s: String) -> {
+    let +kinds = Core.Util.empty_u64s().push(1).push(4).push(3).push(4).push(1).push(4);
+    let +texts = Vec::new().push("Custom").push("(").push("provide").push("{").push("FixedClock").push("}");
+    let +ts = TokStream { kinds: kinds, texts: texts, lines: Core.Util.empty_u64s(), cols: Core.Util.empty_u64s(), offsets: Core.Util.empty_u64s(), err: s };
+    Emit.Core.provided_names(6, ts, 0, 0, Core.Util.empty_u64s(), Core.Str.empty_strs()).len() == 0
+}
+
+law Emit.Core.skip_ws_keeps_text(rem: u64, +src: String, pos: u64) -> {
+    pos >= src.len() || src.byte_at(pos) != 123 || Emit.Core.skip_ws_pos(rem, src, pos) == pos
+} proof {
+    match rem { 0 => {==}, _ => {==} }
 }
 

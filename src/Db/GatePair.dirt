@@ -1,0 +1,266 @@
+const Db.GatePair.RUN: String = r#"use strict;
+use POSIX ();
+my ($exe, $dir) = @ARGV;
+my $up = getppid();
+$SIG{PIPE} = 'IGNORE';
+sub text { open(my $f, '<', $_[0]) or return ''; local $/; my $t = <$f>; defined $t ? $t : '' }
+sub nap { select(undef, undef, undef, 0.03) }
+sub ready { my $r = ''; vec($r, fileno($_[0]), 1) = 1; select($r, undef, undef, 0) > 0 }
+sub member { my $s = text("/proc/$_[0]/stat"); $s =~ s/^.*\) //s or return 0; my @f = split / /, $s; $f[0] !~ /[ZX]/ && $f[3] == $_[1] }
+# End every process of session $sid except this one. The caller keeps that number taken: it leads the session or has not
+# reaped its leader. The handle is opened before the check, so a reused process number can never receive the signal.
+sub sweep {
+    my ($sid) = @_;
+    for (my $quiet = 0; $quiet < 2;) {
+        1 while $sid == $$ && waitpid(-1, 1) > 0;
+        my $live = 0;
+        opendir(my $d, '/proc') or next;
+        for my $p (grep { /^\d+$/ && $_ != $$ } readdir $d) {
+            next unless member($p, $sid);
+            my $h = syscall(434, $p + 0, 0);
+            next if $h < 0;
+            if (member($p, $sid)) { $live = 1; syscall(424, $h, 9, 0, 0) }
+            POSIX::close($h);
+        }
+        $quiet = $live ? 0 : $quiet + 1;
+        nap();
+    }
+}
+# One keeper per side leads its session, sees the real exit status, and ends the session when told to or when left alone.
+sub side {
+    my ($what, @others) = @_;
+    pipe(my $order, my $tell) && pipe(my $news, my $say) or exit 3;
+    my $pid = fork();
+    exit 3 unless defined $pid;
+    if ($pid) { close $order; close $say; return { what => $what, pid => $pid, tell => $tell, news => $news, end => '' } }
+    close $_ for $tell, $news, map { ($_->{tell}, $_->{news}) } @others;
+    POSIX::setsid();
+    my $run = fork();
+    POSIX::_exit(3) unless defined $run;
+    if (!$run) {
+        delete $ENV{DIRT_HOST_TESTS};
+        $ENV{DIRT_BUILD_NOTE} = "$dir/$what.build" if $what eq 'stage2';
+        open(STDIN, '<', '/dev/null') && open(STDOUT, '>', "$dir/$what.out") && open(STDERR, '>&', \*STDOUT) or POSIX::_exit(3);
+        my ($db) = split /\n/, text("$dir/args");
+        exec { $exe } $exe, 'merge', $db, '--queue-worker', "gate $dir $what" or POSIX::_exit(127);
+    }
+    my $told = '';
+    until ($told ne '') {
+        if ($run && waitpid($run, 1) == $run) {
+            my $end = ($? & 127) ? 'signal' : $? >> 8;
+            $run = 0;
+            if ($end ne 'signal') { open(my $f, '>', "$dir/$what.tmp2"); print $f $end; close $f; rename "$dir/$what.tmp2", "$dir/$what.exit" }
+            syswrite $say, "$end\n";
+        }
+        if (ready($order)) { sysread($order, $told, 1) or $told = 'stop' }
+        nap();
+    }
+    if ($told ne 'k') {
+        sweep($$);
+        # Only the folder that this side's own build announced, and only the files that a build writes there.
+        my $b = text("$dir/$what.build");
+        if ($b =~ m{^/tmp/apparent-dev-dirt-stages-\w+$} && !-l $b && -o $b) { unlink map { "$b/$_" } qw(stage1.dirt stage1 stage1.out stage2.dirt stage2); rmdir $b }
+    }
+    POSIX::_exit(0);
+}
+my $probe = syscall(434, $$ + 0, 0);
+exit 3 if $probe < 0;
+POSIX::close($probe);
+# The keepers inherit this lock and their commands do not. It is free once nobody is left who could still end a side.
+open(my $lock, ">", "$dir/lock") or exit 3;
+flock($lock, 2) or exit 3;
+my $tests = side('tests');
+my $stage2 = side('stage2', $tests);
+my ($shown, $stop) = (0, 0);
+sub passed { $_[0]{end} eq '0' && text("$dir/$_[0]{what}.rc") eq '0' }
+until ($stop || (passed($tests) && passed($stage2))) {
+    exit 1 if getppid() != $up;
+    for my $s ($tests, $stage2) {
+        next if $s->{end} ne '' || !ready($s->{news});
+        my $n = '';
+        if (sysread($s->{news}, $n, 16)) { chomp $n; $s->{end} = $n } else { $s->{end} = 'lost'; sweep($s->{pid}) }
+        $stop = 1 unless passed($s);
+    }
+    # Only now are the tests over, so only now may the queue show the next stage.
+    if (!$stop && !$shown && passed($tests) && $stage2->{end} eq '') {
+        $shown = 1;
+        my ($db) = split /\n/, text("$dir/args");
+        system { $exe } $exe, 'merge', $db, '--queue-worker', "gate $dir shown";
+    }
+    nap();
+}
+syswrite $_->{tell}, $stop ? 's' : 'k' for $tests, $stage2;
+waitpid($_->{pid}, 0) for $tests, $stage2;
+exit 0;"#;
+
+fn Db.GatePair.await_build(+dir: String, +db: String, +st: String) -> bool needs { Fs, Process, Sqlite } {
+    // WHY: Tests of a changed compiler start by building the same stage-2 binary. Building it twice doubles the memory.
+    if Db.HostTests.changes_compiler(db, st) == false { true } else {
+        let +s2 = f"/tmp/dirt_sh2_${Db.Runner.compiler_input(Db.Identity.compiler_source(db, st))}";
+        for ready = false; _i in 0..36000 {
+            if ready || Fs.exists(dir.concat("/tests.rc")) || Db.Identity.cached(s2) { true } else {
+                let _nap = Core.Proc.run_out("sleep", "0.1", "", "", "", "");
+                false
+            }
+        }
+    }
+}
+
+fn Db.GatePair.code(tests: u64, stage2: u64) -> u64 {
+    if tests != 0 && tests != 999 { tests } else if stage2 != 0 && stage2 != 999 { stage2 } else if tests == 999 || stage2 == 999 { 999 } else { 0 }
+}
+
+fn Db.GatePair.fits(room: u64, compiler: bool, +attempt: String) -> bool {
+    // WHY: A job that already ran out of memory, or whose attempts are unknown, runs one stage after the other.
+    attempt == "0" && room >= Db.GatePair.need_mb(compiler)
+}
+
+fn Db.GatePair.join(+a: String, +b: String) -> String {
+    if a == "" || b == "" { a.concat(b) } else { a.concat("\n").concat(b) }
+}
+
+fn Db.GatePair.need_mb(compiler: bool) -> u64 {
+    // WHY: Measured with a changed prover: 13.4 GB for both at once, 9.1 in sequence. The limit adds 12 percent.
+    if compiler { 15360 } else { 10240 }
+}
+
+fn Db.GatePair.outcome(+text: String, rc: u64) -> u64 {
+    // WHY: A pass needs a verdict and a clean exit, both 0. 999 means one is missing: both stages run again in turn.
+    if text == "0" { 0 } else if text == "" { 999 } else if rc == 0 || rc >= 256 { 1 } else { rc }
+}
+
+fn Db.GatePair.report(+dir: String, +db: String, +job: String, wall: u64) -> u64 needs { Fs, Sqlite, Io } {
+    let +tests = Db.GatePair.result(dir, "tests");
+    let +stage2 = Db.GatePair.result(dir, "stage2");
+    let +rc = Db.GatePair.code(tests, stage2);
+    if rc == 999 {
+        let _note = Io.println("gate_pair: a stage ended without a verdict, running both again one after the other");
+        999
+    } else {
+        let +first = Db.GatePair.tests_text(tests, Core.Fs.read_or(dir.concat("/tests.out"), "").strip_suffix("\n"));
+        let _out = Io.println(Db.GatePair.join(first, Db.GatePair.stage_text(stage2, Core.Fs.read_or(dir.concat("/stage2.out"), "").strip_suffix("\n"))));
+        // WHY: The queue shows stage2 only when no host test runs any more. A failed host test keeps its own stage.
+        let _next = if (tests != 0 && tests != 999) || Fs.exists(dir.concat("/shown.rc")) { "OK" } else { Db.QueueRun.publish(db, job, "stage2") };
+        let _ms = Io.println(f"gate_pair: host_tests_ms=${Core.Fs.read_or(dir.concat("/tests.ms"), "stopped")} stage2_ms=${Core.Fs.read_or(dir.concat("/stage2.ms"), "stopped")} wall_ms=${wall}");
+        rc
+    }
+}
+
+fn Db.GatePair.result(+dir: String, +what: String) -> u64 needs { Fs } {
+    let +said = Core.Fs.read_or(f"${dir}/${what}.rc", "").trim();
+    let +ended = Core.Fs.read_or(f"${dir}/${what}.exit", "").trim();
+    Db.GatePair.code(Db.GatePair.outcome(said, Core.Str.str_to_u64(said)), Db.GatePair.outcome(ended, Core.Str.str_to_u64(ended)))
+}
+
+fn Db.GatePair.run(+db: String, +st: String, +job: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let +exe = if job == "" { "" } else { Db.Runner.self_exe_path() };
+    if exe == "" || Db.Runner.is_test_bin(exe) || Db.Policy.is_self_hosting(db) == false { 999 } else {
+        let +attempt = Core.Sql.run_ro(db, Core.Sql.from("merge_resources").select("attempt").where_int_eq("job", job));
+        let +room = Db.GatePair.fits(Db.MutPool.room_mb(), Db.HostTests.changes_compiler(db, st), attempt);
+        if room == false || Core.Str.str_to_u64(Db.HostTests.available(db, st)) == 0 { 999 } else {
+            let _tests = Db.QueueRun.publish(db, job, "host_tests");
+            Db.GatePair.start(exe, db, st, job)
+        }
+    }
+}
+
+fn Db.GatePair.side(+dir: String, +what: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let +args = Core.Fs.read_or(dir.concat("/args"), "").split("\n");
+    let +db = args.get_str(0);
+    if args.len() != 3 { 3 } else if what == "shown" {
+        let _stage = Db.QueueRun.publish(db, args.get_str(2), "stage2");
+        if Core.Fs.write_ok(dir.concat("/shown.rc"), "0") { 0 } else { 3 }
+    } else {
+        let +start = Db.QueueRun.elapsed_ms();
+        let +rc = if what == "tests" { Db.Runner.run_self_cmd("test", db, args.get_str(1)) } else if what == "stage2" {
+            if Db.GatePair.await_build(dir, db, args.get_str(1)) { Db.Mut.stage2_selfcheck(db, args.get_str(1)) } else {
+                let _late = Io.println("error: Stage2WaitTimeout (the host tests did not build the branch compiler within an hour)");
+                3
+            }
+        } else { 999 };
+        let _ms = Core.Fs.write_ok(f"${dir}/${what}.ms", Db.QueueRun.elapsed_ms().sat_sub(start).to_string());
+        let +done = rc != 999 && Core.Fs.write_ok(f"${dir}/${what}.tmp", rc.to_string()) && Core.Fs.rename_ok(f"${dir}/${what}.tmp", f"${dir}/${what}.rc");
+        if done { rc } else { 3 }
+    }
+}
+
+fn Db.GatePair.stage_text(stage2: u64, +out: String) -> String {
+    if stage2 == 999 { "stage2: stopped because a host test failed" } else { out }
+}
+
+fn Db.GatePair.start(+exe: String, +db: String, +st: String, +job: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dirt_pair_XXXXXX", "", "", ""));
+    if dir.starts_with("/tmp/dirt_pair_") == false || Core.Fs.write_ok(dir.concat("/args"), f"${db}\n${st}\n${job}") == false { 999 } else {
+        let +start = Db.QueueRun.elapsed_ms();
+        let +cmd = "env -uPERL5OPT -uPERL5LIB perl -e".split(" ").push(Db.GatePair.RUN).push(exe).push(dir);
+        // WHY: Its exit code decides nothing. Results are read once the lock shows that no process of either side is left.
+        let _ran = match Process.exec(cmd, Core.Str.empty_strs(), false, "", 0, "/dev/null", "/dev/null") {
+            Result::Ok(code) => code == 0,
+            Result::Err(_e) => false,
+        };
+        if Core.Proc.run_out("flock", "-w", "60", dir.concat("/lock"), "true", "").starts_with("0\n") == false {
+            let _stuck = Io.println(f"error: GatePairStuck (processes of ${dir} did not end) | hint: look for them before merging again");
+            3
+        } else {
+            let +rc = Db.GatePair.report(dir, db, job, Db.QueueRun.elapsed_ms().sat_sub(start));
+            let _files = for ok = true; f in "args lock shown.rc tests.out tests.rc tests.tmp tests.ms tests.exit tests.tmp2 tests.build stage2.out stage2.rc stage2.tmp stage2.ms stage2.exit stage2.tmp2 stage2.build".split(" ") { Core.Fs.rm_quiet(f"${dir}/${f}") && ok };
+            let _dir = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+            rc
+        }
+    }
+}
+
+fn Db.GatePair.tests_text(tests: u64, +out: String) -> String {
+    if tests == 999 { "host_tests: stopped because stage 2 failed" } else if tests == 0 || tests == 137 { out } else { Db.GatePair.join(out, "error: HostTestFailed") }
+}
+
+fn Db.GatePair.verify(+db: String, +st: String, +job: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let +pair = Db.GatePair.run(db, st, job);
+    let +tests = if pair == 999 { Db.HostTests.merge_required(db, st, job) } else { 0 };
+    if pair != 999 { pair } else if tests != 0 {
+        let _e = if tests == 137 { true } else { Io.println("error: HostTestFailed") };
+        tests
+    } else {
+        let _stage = Db.QueueRun.publish(db, job, "stage2");
+        Db.Mut.stage2_selfcheck(db, st)
+    }
+}
+
+law Db.GatePair.code_reports_tests_first(tests: u64, stage2: u64) -> {
+    let got = Db.GatePair.code(tests, stage2);
+    let t = tests != 0 && tests != 999;
+    let s = stage2 != 0 && stage2 != 999;
+    (got == 0) == (tests == 0 && stage2 == 0)
+        && (t == false || got == tests)
+        && (t || s == false || got == stage2)
+        && (t || s || (tests == 0 && stage2 == 0) || got == 999)
+}
+
+law Db.GatePair.fits_spec(room: u64, compiler: bool, attempt: String) -> {
+    let got = Db.GatePair.fits(room, compiler, attempt);
+    (attempt == "0" || got == false)
+        && (room >= 10240 || got == false)
+        && (compiler == false || room >= 15360 || got == false)
+        && (attempt != "0" || room < 15360 || got)
+        && (attempt != "0" || compiler || room < 10240 || got)
+}
+
+law Db.GatePair.join_keeps_both(a: String, b: String) -> {
+    let got = Db.GatePair.join(a, b);
+    if a == "" { got == b } else if b == "" { got == a } else { got == a.concat("\n").concat(b) }
+}
+
+law Db.GatePair.outcome_passes_only_zero(text: String, rc: u64) -> {
+    let got = Db.GatePair.outcome(text, rc);
+    if text == "0" { got == 0 } else if text == "" { got == 999 } else if rc > 0 && rc < 256 { got == rc } else { got == 1 }
+}
+
+law Db.GatePair.stage_text_keeps_the_output(stage2: u64, out: String) -> {
+    Db.GatePair.stage_text(stage2, out) == if stage2 == 999 { "stage2: stopped because a host test failed" } else { out }
+}
+
+law Db.GatePair.tests_text_names_a_failure(tests: u64, out: String) -> {
+    let got = Db.GatePair.tests_text(tests, out);
+    if tests == 999 { got == "host_tests: stopped because stage 2 failed" } else if tests == 0 || tests == 137 { got == out } else { got == Db.GatePair.join(out, "error: HostTestFailed") }
+}
+

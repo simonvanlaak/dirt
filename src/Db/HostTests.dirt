@@ -6,6 +6,17 @@ fn Db.HostTests.available(+db:String,+branch:String) -> String needs { Sqlite } 
     }
 }
 
+fn Db.HostTests.beyond_compiler(+db: String, +branch: String) -> String needs { Sqlite } {
+    // WHY: Any process a test starts may run any dirt command. Only a test that cannot start one keeps the narrow key.
+    let +safe = "RealFs,RealIo,RealEnv,RealArgs,RealSqlite".split(",");
+    let +layers = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("kind", "extern").where_not_in("name", safe);
+    let +roots = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_or(Core.Sql.pred().where_contains("src", "RealProcess").where_contains("src", "RealAsync"));
+    let +edges = Core.Sql.from("def_deps").select("def_name, dep_name").where_eq("branch", branch).group_by("def_name, dep_name");
+    let +users = Core.Sql.from_as("edges", "p").select("p.def_name").join("calls", "c", "c.name = p.dep_name");
+    let +names = Core.Sql.run_ro(db, Core.Sql.from("defs").with_cte("edges", "def_name, dep_name", edges).with_recursive("calls", "name", roots.union(layers), users).select("COALESCE(GROUP_CONCAT(name, ','), '')").where_eq("branch", branch).where_eq("kind", "host_test").where_in_sub("name", Core.Sql.from("calls").select("name")));
+    if names.starts_with("ERROR") { "ERROR" } else { f",${names}," }
+}
+
 fn Db.HostTests.changes_compiler(+db: String, +branch: String) -> bool needs { Sqlite } {
     if branch == "main" {
         Db.Vcs.seed_is_stale(db)
@@ -33,8 +44,9 @@ fn Db.HostTests.changes_compiler(+db: String, +branch: String) -> bool needs { S
 
 fn Db.HostTests.closure_id(+db: String, +branch: String) -> String needs { Sqlite } {
     let +sub = Core.Sql.from("defs").select("name, kind, ord, hash").where_eq("branch", branch).where_in_sub("name", Core.Sql.from("comp").select("name")).order_by("ord", "").order_by("name", "");
+    let +attrs = Db.Store.ensure_def_attrs(db, branch);
     let +raw = Core.Sql.run_ro(db, Core.Sql.from_sub(sub).with_cte("comp", "name", Db.CovCompact.compiler_closure_cte(branch)).select("COALESCE(GROUP_CONCAT(name || ':' || kind || ':' || ord || ':' || hash, ','), '')"));
-    if raw.starts_with("ERROR") {
+    if attrs != 0 || raw.starts_with("ERROR") {
         ""
     } else if raw == "" || raw == "OK" {
         if branch == "main" { Db.Vcs.main_manifest_hash(db) } else { Db.Runner.executable_manifest(db, branch) }
@@ -61,6 +73,13 @@ fn Db.HostTests.complete(+out:String,n:u64) -> bool {
     n > 0 && out.starts_with("0\n") && out.trim().ends_with(f"\nhost_tests: ${n.to_string()}/${n.to_string()} passed")
 }
 
+fn Db.HostTests.evidence(+kinds:Vec<String>,+names:Vec<String>) -> String {
+    let +limit = if kinds.len() < names.len() { kinds.len() } else { names.len() };
+    for rows = ""; i in 0..limit {
+        rows.concat(Db.HostTests.observation(kinds.get_str(i),names.get_str(i)))
+    }
+}
+
 fn Db.HostTests.expected(+input:String) -> u64 {
     let +src = Ir.Coro.expand_source(input);
     let +ts = Syntax.Lex.lex_source(src);
@@ -79,24 +98,26 @@ fn Db.HostTests.external_buckets(+db: String, +branch: String) -> (String, Strin
         (all_names, cli_stamp, "", "")
     } else {
         let +cid = Db.HostTests.compiler_core_id(db, branch);
-        if cid == "" {
+        let +wide = Db.HostTests.beyond_compiler(db, branch);
+        if cid.is_empty() || wide.starts_with("ERROR") {
             (all_names, cli_stamp, "", "")
         } else {
             let (cli_sb, comp_sb) = for (a, b) = (StrBuf::new(), StrBuf::new()); nm in all_names.split(",") {
-                if nm == "" {
+                if nm.is_empty() {
                     (a, b)
                 } else {
-                    let +is_comp = (nm.starts_with("Rt.TestS") && nm.starts_with("Rt.TestSVcs") == false)
-                        || nm.starts_with("Rt.TestProof.") || nm.starts_with("Rt.TestProf.") || nm.starts_with("Rt.TestSpace.")
-                        || nm.starts_with("Test.Proof.") || nm.starts_with("Test.Conform.") || nm.starts_with("Test.Strings.");
+                    let +skip = nm.starts_with("Rt.TestSVcs") || wide.contains(f",${nm},");
+                    let +is_comp = for hit = false; p in "Rt.TestS,Rt.TestProof.,Rt.TestProf.,Rt.TestSpace.,Test.Proof.,Test.Conform.,Test.Strings.".split(",") {
+                        hit || !skip && nm.starts_with(p)
+                    };
                     if is_comp { (a, b.push(",").push(nm)) } else { (a.push(",").push(nm), b) }
                 }
             };
             let +cli_raw = cli_sb.finish();
             let +comp_raw = comp_sb.finish();
-            let +cli_names = if cli_raw == "" { "" } else { cli_raw.concat(",") };
-            let +comp_names = if comp_raw == "" { "" } else { comp_raw.concat(",") };
-            (cli_names, cli_stamp, comp_names, if comp_names == "" { "" } else { f":cbin:${cid}" })
+            let +cli_names = if cli_raw.is_empty() { "" } else { cli_raw.concat(",") };
+            let +comp_names = if comp_raw.is_empty() { "" } else { comp_raw.concat(",") };
+            (cli_names, cli_stamp, comp_names, if comp_names.is_empty() { "" } else { f":cbin:${cid}" })
         }
     }
 }
@@ -141,6 +162,10 @@ fn Db.HostTests.merge_required(+db:String,+st:String,+job:String) -> u64 needs {
     } else { 0 }
 }
 
+fn Db.HostTests.observation(+kind:String,+name:String) -> String {
+    if kind == "host_test" && name.starts_with("Conformance.") { f"host_test=${name} evidence=tested scope=current-run\n" } else { "" }
+}
+
 fn Db.HostTests.run_affected(+db: String, +branch: String, +ht_total: String, reuse: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let +start = Db.QueueRun.elapsed_ms();
     let +hfp = Db.Identity.host_env_fp(db);
@@ -157,6 +182,7 @@ fn Db.HostTests.run_affected(+db: String, +branch: String, +ht_total: String, re
         let _selection = Io.println(f"verify_selection: selected=0 reused=${saved} reason=${reason} selection_ms=${ms}");
         let _gc = Db.Runner.prune_passes(db, db);
         let _p = Io.println(f"host_tests: 0 to run (all ${ht_total} unaffected by this change, by recorded coverage)");
+        let _v = Db.MergeTests.tell("passed");
         0
     } else {
         let +lrc = Db.Runner.run_test_locked(db, branch, reuse);
@@ -198,7 +224,14 @@ fn Db.HostTests.run_contracts(+src:String) -> u64 needs { Fs,Process,Sqlite,Io }
         } else {
             let +out = Core.Proc.run_out("env","-uDIRT_DB","-uDIRT_BRANCH","DIRT_HOST_TESTS=1",bin,"");
             let _p = Io.println(Db.Runner.format_test_output(out.slice(Core.Str.find_sub_loop(out.len().wrap_add(1),out,"\n",0).sat_add(1),out.len())));
-            if Db.HostTests.complete(out,n) { 0 } else if out.starts_with("137\n") { 137 } else {
+            if Db.HostTests.complete(out,n) {
+                let +text = Ir.Coro.expand_source(src);
+                let +ts = Syntax.Lex.lex_source(text);
+                let +parts = Ir.Split.split_decls_loop(ts.kinds.len().wrap_add(2),text,ts,0,0,false,Core.Str.empty_strs(),Core.Str.empty_strs(),Core.Str.empty_strs(),Core.Util.empty_u64s(),Core.Util.empty_u64s(),Core.Util.empty_u64_map());
+                let +ev = if ts.err == "" && parts.err == "" { Db.HostTests.evidence(parts.kinds,parts.names).trim() } else { "" };
+                let _evidence = if ev != "" { Io.println(ev) } else { true };
+                0
+            } else if out.starts_with("137\n") { 137 } else {
                 let _e = Io.println(f"error: ConformanceFailed (expected ${n.to_string()} passing host tests)");
                 6
             }
@@ -222,5 +255,22 @@ fn Db.HostTests.with_contracts(+db:String,+branch:String) -> String needs { Sqli
 
 law Db.HostTests.complete_spec(out:String,n:u64) -> {
     Db.HostTests.complete(out,n) == (n > 0 && out.starts_with("0\n") && out.trim().ends_with(f"\nhost_tests: ${n.to_string()}/${n.to_string()} passed"))
+}
+
+law Db.HostTests.evidence_hit(ok:bool) -> {
+    let +ks = Core.Str.empty_strs().push(if ok { "host_test" } else { "fn" });
+    let +ns = Core.Str.empty_strs().push("Conformance.RealClock.Clock.check");
+    let +ns2 = ns.push("Conformance.RealClock.Clock.extra");
+    Db.HostTests.evidence(ks,ns) == (if ok { "host_test=Conformance.RealClock.Clock.check evidence=tested scope=current-run\n" } else { "" })
+    && Db.HostTests.evidence(ks,ns2) == (if ok { "host_test=Conformance.RealClock.Clock.check evidence=tested scope=current-run\n" } else { "" })
+}
+
+law Db.HostTests.no_observations(kinds:Vec<String>,names:Vec<String>) -> {
+    Db.HostTests.evidence(kinds,Core.Str.empty_strs()) == ""
+    && Db.HostTests.evidence(Core.Str.empty_strs(),names) == ""
+}
+
+law Db.HostTests.observation_spec(k:String,n:String) -> {
+    Db.HostTests.observation(k,n) == (if k == "host_test" && n.starts_with("Conformance.") { f"host_test=${n} evidence=tested scope=current-run\n" } else { "" })
 }
 

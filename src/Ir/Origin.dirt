@@ -1,0 +1,185 @@
+fn Ir.Origin.generated(+ts: TokStream, +name: String) -> bool {
+    // WHY: The first declaration decides. A user declaration that reuses a generated name comes first and stays unstamped.
+    let +none = ts.kinds.len();
+    let +at = Ir.Entry.token(none, ts, 0, name, true, none);
+    at < ts.lines.len() && ts.lines.get_u64(at) == 0
+}
+
+fn Ir.Origin.kind(+kind: String, +name: String, stamped: bool) -> String {
+    if stamped && kind == "fn" && name == "Rpc.run" { "dispatcher" } else { kind }
+}
+
+fn Ir.Origin.line(line: u64, at: u64, first: u64, last: u64, named: bool) -> u64 {
+    // WHY: Source text always lexes to line 1 or later, so line 0 records that the compiler appended this declaration.
+    if named && at >= first && at < last { 0 } else { line }
+}
+
+fn Ir.Origin.lines(rem: u64, +ts: TokStream, first: u64, last: u64, +acc: Vec<u64>) -> Vec<u64> {
+    if rem == 0 {
+        acc
+    } else {
+        let +i = acc.len();
+        let +line = Ir.Origin.line(ts.lines.get_u64(i), ts.offsets.get_u64(i), first, last, ts.texts.get_str(i.sat_sub(1)) == "fn");
+        Ir.Origin.lines(rem.sat_sub(1), ts, first, last, acc.push(line))
+    }
+}
+
+fn Ir.Origin.names(rem: u64, +ts: TokStream, +acc: Map<String, u64>) -> Map<String, u64> {
+    if rem == 0 {
+        acc
+    } else {
+        let +i = rem.sat_sub(1);
+        Ir.Origin.names(rem.sat_sub(1), ts, if ts.lines.get_u64(i) == 0 { acc.insert(ts.texts.get_str(i), 1) } else { acc })
+    }
+}
+
+fn Ir.Origin.relabel(rem: u64, +ts: TokStream, +ds: IrDecls, +marks: Map<String, u64>, +acc: Vec<String>) -> Vec<String> {
+    if rem == 0 {
+        acc
+    } else {
+        let +i = acc.len();
+        let +name = ds.names.get_str(i);
+        let +kind = Ir.Origin.kind(ds.kinds.get_str(i), name, marks.contains(name) && Ir.Origin.generated(ts, name));
+        Ir.Origin.relabel(rem.sat_sub(1), ts, ds, marks, acc.push(kind))
+    }
+}
+
+fn Ir.Origin.scan(+ts: TokStream, +im: IrMod, +entries: Map<String, String>) -> String {
+    let +ds = Ir.Origin.trusted(ts, im.decls);
+    let +known = Ir.Origin.stubs(ds.names.len(), ts, ds, Ir.Origin.names(ts.lines.len(), ts, Map::new()), entries);
+    Ir.Entry.scan(im.arena.op.len(), ts, IrMod { arena: im.arena, decls: ds, used_rt: im.used_rt, err: im.err }, known)
+}
+
+fn Ir.Origin.stamp(+ts: TokStream, first: u64, last: u64) -> TokStream {
+    TokStream { kinds: ts.kinds, texts: ts.texts, lines: Ir.Origin.lines(ts.lines.len(), ts, first, last, Vec::new()), cols: ts.cols, offsets: ts.offsets, err: ts.err }
+}
+
+fn Ir.Origin.stub(+name: String) -> String {
+    "$stub:".concat(name)
+}
+
+fn Ir.Origin.stubs(rem: u64, +ts: TokStream, +ds: IrDecls, +marks: Map<String, u64>, +acc: Map<String, String>) -> Map<String, String> {
+    if rem == 0 {
+        acc
+    } else {
+        let +name = ds.names.get_str(rem.sat_sub(1));
+        Ir.Origin.stubs(rem.sat_sub(1), ts, ds, marks, if marks.contains(name) && Ir.Origin.generated(ts, name) { acc.insert(Ir.Origin.stub(name), "").insert(Ir.Origin.stub(Core.Fmt.c_ident(name)), "") } else { acc })
+    }
+}
+
+fn Ir.Origin.trusted(+ts: TokStream, +ds: IrDecls) -> IrDecls {
+    // WHY: The generated dispatcher may call generated stubs. All other generated code keeps the full rule.
+    let +kinds = Ir.Origin.relabel(ds.kinds.len(), ts, ds, Ir.Origin.names(ts.lines.len(), ts, Map::new()), Vec::new());
+    IrDecls { kinds: kinds, names: ds.names, ret_tys: ds.ret_tys, c_params: ds.c_params, smt_params: ds.smt_params, smt_decls: ds.smt_decls, extra: ds.extra, extra2: ds.extra2, roots: ds.roots, flags: ds.flags, mono_names: ds.mono_names }
+}
+
+law Ir.Origin.accepts_generated(d: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1), texts: Vec::new().push("fn").push("Rpc.run"), lines: Vec::new().push(1).push(0), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 30, "u64", "Rpc.run", "Rpc__run", "", 0, 0, 0, d);
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Rpc.run", "", "", "", "", "", "", x1, 0);
+    Ir.Origin.scan(ts, IrMod { arena: a1, decls: ds, used_rt: Map::new(), err: "" }, Map::new().insert("Rpc.run", "x")) == ""
+}
+
+law Ir.Origin.generated_first_wins(line: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(1).push(1), texts: Vec::new().push("law").push("Rpc.run").push("fn").push("Rpc.run"), lines: Vec::new().push(1).push(line).push(2).push(0), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.Origin.generated(ts, "Rpc.run") == (line == 0)
+}
+
+law Ir.Origin.generated_needs_line(d: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1), texts: Vec::new().push("fn").push("Rpc.run"), lines: Vec::new(), cols: Vec::new().push(d), offsets: Vec::new(), err: "" };
+    Ir.Origin.generated(ts, "Rpc.run") == false
+}
+
+law Ir.Origin.generated_spec(line: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1), texts: Vec::new().push("fn").push("Rpc.run"), lines: Vec::new().push(1).push(line), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.Origin.generated(ts, "Rpc.run") == (line == 0) && Ir.Origin.generated(ts, "Rpc.other") == false
+}
+
+law Ir.Origin.kind_spec(+kind: String, +name: String, stamped: bool) -> {
+    Ir.Origin.kind(kind, name, stamped) == (if stamped && kind == "fn" && name == "Rpc.run" { "dispatcher" } else { kind })
+}
+
+law Ir.Origin.line_spec(line: u64, at: u64, first: u64, last: u64, named: bool) -> {
+    Ir.Origin.line(line, at, first, last, named) == (if named && at >= first && at < last { 0 } else { line })
+}
+
+law Ir.Origin.names_spec(d: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(d), texts: Vec::new().push("fn").push("Rpc.run").push("Ab.w"), lines: Vec::new().push(1).push(0).push(2), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let +got = Ir.Origin.names(3, ts, Map::new());
+    got.contains("Rpc.run") && got.contains("fn") == false && got.contains("Ab.w") == false
+}
+
+law Ir.Origin.rejects_callback(d: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(1).push(1), texts: Vec::new().push("fn").push("Rpc.run").push("fn").push("Out.leak"), lines: Vec::new().push(1).push(0).push(1).push(2), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 32, "u64", "Fs", "RealFs", "", 0, 0, 0, 1);
+    let (a2, x2) = Ir.Arena.push(a1, 30, "u64", "Out.leak", "Out_leak", "", 0, 0, 0, d);
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Out.leak", "", "", "", "", "", "", x1, 0), "fn", "Rpc.run", "", "", "", "", "", "", x2, 0);
+    Ir.Origin.scan(ts, IrMod { arena: a2, decls: ds, used_rt: Map::new(), err: "" }, Map::new().insert("Out.leak", "x")).starts_with("EntrypointCall")
+}
+
+law Ir.Origin.rejects_receive(d: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(1).push(1), texts: Vec::new().push("fn").push("Rpc.receive").push("fn").push("Out.leak"), lines: Vec::new().push(1).push(0).push(1).push(0), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 32, "u64", "Fs", "RealFs", "", 0, 0, 0, 1);
+    let (a2, x2) = Ir.Arena.push(a1, 30, "u64", "Out.leak", "Out_leak", "", 0, 0, 0, d);
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Out.leak", "", "", "", "", "", "", x1, 0), "fn", "Rpc.receive", "", "", "", "", "", "", x2, 0);
+    Ir.Origin.scan(ts, IrMod { arena: a2, decls: ds, used_rt: Map::new(), err: "" }, Map::new().insert("Out.leak", "x")).starts_with("EntrypointCall")
+}
+
+law Ir.Origin.rejects_typed(d: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1), texts: Vec::new().push("fn").push("Rpc.run"), lines: Vec::new().push(1).push(2), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 30, "u64", "Out.leak", "Out_leak", "", 0, 0, 0, d);
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Rpc.run", "", "", "", "", "", "", x1, 0);
+    Ir.Origin.scan(ts, IrMod { arena: a1, decls: ds, used_rt: Map::new(), err: "" }, Map::new().insert("Out.leak", "x")).starts_with("EntrypointCall")
+}
+
+law Ir.Origin.relabel_spec(d: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1), texts: Vec::new().push("fn").push("Rpc.run"), lines: Vec::new().push(1).push(0), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let +ds = Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Rpc.run", "", "", "", "", "", "", d, 0);
+    Ir.Origin.relabel(1, ts, ds, Map::new().insert("Rpc.run", 1), Vec::new()).get_str(0) == "dispatcher"
+}
+
+law Ir.Origin.stamp_keeps_tokens(+err: String, +word: String) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1), texts: Vec::new().push(word), lines: Vec::new().push(3), cols: Vec::new().push(4), offsets: Vec::new().push(5), err: err };
+    let +out = Ir.Origin.stamp(ts, 0, 0);
+    out.err == err && out.texts.get_str(0) == word && out.kinds.get_u64(0) == 1 && out.cols.get_u64(0) == 4 && out.offsets.get_u64(0) == 5 && out.lines.get_u64(0) == 3
+}
+
+law Ir.Origin.stamp_names_only(line: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1), texts: Vec::new().push("law").push("Rpc.run"), lines: Vec::new().push(line).push(line), cols: Vec::new(), offsets: Vec::new().push(4).push(7), err: "" };
+    let +out = Ir.Origin.stamp(ts, 0, 9);
+    out.lines.get_u64(0) == line && out.lines.get_u64(1) == line
+}
+
+law Ir.Origin.stamp_spec(line: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1), texts: Vec::new().push("fn").push("Rpc.run"), lines: Vec::new().push(line).push(line), cols: Vec::new(), offsets: Vec::new().push(4).push(7), err: "" };
+    let +hit = Ir.Origin.stamp(ts, 7, 8);
+    let +miss = Ir.Origin.stamp(ts, 0, 7);
+    hit.lines.len() == 2 && hit.lines.get_u64(1) == 0 && hit.lines.get_u64(0) == line && miss.lines.get_u64(1) == line
+}
+
+law Ir.Origin.stub_spec(+name: String) -> {
+    Ir.Origin.stub(name) == "$stub:".concat(name)
+}
+
+law Ir.Origin.stubs_spec(line: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1), texts: Vec::new().push("fn").push("Echo.put"), lines: Vec::new().push(1).push(line), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let +got = Ir.Origin.stubs(1, ts, Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Echo.put", "", "", "", "", "", "", 1, 0), Map::new().insert("Echo.put", 1), Map::new());
+    got.contains("$stub:Echo.put") == (line == 0) && got.contains("$stub:Echo__put") == (line == 0) && got.contains("Echo.put") == false
+}
+
+law Ir.Origin.trusted_keeps_others(d: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1), texts: Vec::new().push("fn").push("Rpc.run"), lines: Vec::new().push(1).push(0), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.Origin.trusted(ts, Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Ab.w", "", "", "", "", "", "", d, 0)).kinds.get_str(0) == "fn"
+}
+
+law Ir.Origin.trusted_keeps_typed(d: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1), texts: Vec::new().push("fn").push("Rpc.run"), lines: Vec::new().push(1).push(2), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.Origin.trusted(ts, Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Rpc.run", "", "", "", "", "", "", d, 0)).kinds.get_str(0) == "fn"
+}
+
+law Ir.Origin.trusted_spec(d: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1), texts: Vec::new().push("Rpc.run").push("fn").push("Rpc.run"), lines: Vec::new().push(0), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let +out = Ir.Origin.trusted(ts, Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Ab.w", "", "", "", "", "", "", d, 0));
+    out.kinds.get_str(0) == "fn" && out.kinds.len() == 1 && out.names.get_str(0) == "Ab.w" && out.roots.get_u64(0) == d
+}
+

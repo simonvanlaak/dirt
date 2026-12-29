@@ -1,0 +1,67 @@
+law Db.BindingLaws.binding_depth(kind: u64, open: u64) -> {
+    Db.Binding.within(kind, open) == (if kind == 3 { if open == 0 { 0 } else { open.wrap_sub(1) } } else if kind != 2 { open } else { open.wrap_add(1) })
+}
+
+law Db.BindingLaws.binding_ends(kind: u64, last: bool, closure: bool) -> {
+    Db.Binding.ends(kind, last, closure) == (if kind == 5 { if closure || last { 1 } else { 0 } } else if kind != 1 { 0 } else if last { 1 } else { 0 })
+}
+
+law Db.BindingLaws.binding_marks(x: String, word: bool) -> {
+    Db.Binding.mark(x, word) == (if x == "|" { 5 }
+        else if x == "if" || x == "in" || x == "=>" || x == "=" { 1 }
+        else if x == "}" || x == ")" { 3 }
+        else if x == "{" || x == "(" { 2 }
+        else if word || x == "+" || x == ":" || x == "," { 4 } else { 0 })
+}
+
+law Db.BindingLaws.binding_nests(closure: bool) -> {
+    let +pair = Core.Str.empty_strs().push("(").push("x").push(")").push("=");
+    Db.Binding.binds(4, pair, 0, 0, true, closure) == 0 && Db.Binding.binds(3, pair, 1, 0, true, closure) == 1 && Db.Binding.binds(1, pair, 3, 0, false, closure) == 0
+}
+
+law Db.BindingLaws.binding_step(b: String, open: u64, last: bool, closure: bool) -> {
+    let +none = Core.Str.empty_strs();
+    let +close = none.push(")").push(b);
+    let +begin = none.push("(").push(b);
+    let +word = none.push("x").push(b);
+    Db.Binding.binds(2, close, 0, open, last, closure) == Db.Binding.binds(1, close, 1, open.sat_sub(1), open == 0, closure)
+        && Db.Binding.binds(2, begin, 0, open, last, closure) == Db.Binding.binds(1, begin, 1, open.wrap_add(1), false, closure)
+        && Db.Binding.binds(2, word, 0, open, last, closure) == Db.Binding.binds(1, word, 1, open, false, closure)
+}
+
+law Db.BindingLaws.binding_stops(t: Vec<String>, j: u64, open: u64, last: bool, closure: bool) -> {
+    let +x = t.get_str(j);
+    let +kind = Db.Binding.mark(x, Db.Binding.word(x));
+    Db.Binding.binds(0, t, j, open, last, closure) == 0
+        && Db.Binding.binds(1, t, j, open, last, closure) == (if j < t.len() { Db.Binding.ends(kind, last, closure) } else { 0 })
+}
+
+law Db.BindingLaws.closure_bars(around: String) -> { (if Db.Binding.piped(around) { 1 } else { 0 }) == (if around == "|" { 1 } else { 0 }) }
+
+law Db.BindingLaws.enclosing_opener(t: Vec<String>, i: u64, depth: u64) -> {
+    let +x = t.get_str(i.sat_sub(1));
+    Db.Binding.outer(0, t, i, depth) == ""
+        && Db.Binding.outer(1, t, i, depth) == (if i == 0 { "" } else if Db.Binding.starts_group(x) && depth == 0 { x } else { "" })
+}
+
+law Db.BindingLaws.enclosing_step(t: Vec<String>, i: u64, depth: u64) -> {
+    let +x = t.get_str(i.sat_sub(1));
+    i == 0 || (depth == 0 && Db.Binding.starts_group(x)) || Db.Binding.outer(2, t, i, depth) == Db.Binding.outer(1, t, i.sat_sub(1), Db.Binding.depth(depth, x))
+}
+
+law Db.BindingLaws.following_is_one_on(i: u64) -> { Db.Binding.following(i).wrap_sub(1) == i }
+
+law Db.BindingLaws.found_code(code: u64) -> { (if Db.Binding.found(code) { 1 } else { 0 }) == (if code != 1 { 0 } else { 1 }) }
+
+law Db.BindingLaws.group_openers(x: String) -> { (if Db.Binding.starts_group(x) { 1 } else { 0 }) == (if x == "|" || x == "{" || x == "[" || x == "(" { 1 } else { 0 }) }
+
+law Db.BindingLaws.nesting_depth(depth: u64, x: String) -> {
+    Db.Binding.depth(depth, x) == (if x == "(" || x == "[" || x == "{" { depth.sat_sub(1) } else if x == ")" || x == "]" || x == "}" { depth.wrap_add(1) } else { depth })
+}
+
+law Db.BindingLaws.signature_part(i: u64, sig: u64) -> { Db.Binding.declared(i, sig) == (sig >= i) }
+
+law Db.BindingLaws.token_words(x: String) -> { (if Db.Binding.word(x) { 1 } else { 0 }) == (if Syntax.Ascii.is_digit(x.byte_at(0)) || Syntax.Ascii.is_ident_start(x.byte_at(0)) { 1 } else { 0 }) }
+
+law Db.BindingLaws.typed_position(prev: String, next: String, around: String) -> { (if Db.Binding.typed(prev, next, around) { 1 } else { 0 }) == (if next == ":" { if prev == "+" { 1 } else if around == "{" { 0 } else { 1 } } else { 0 }) }
+

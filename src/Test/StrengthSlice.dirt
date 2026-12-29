@@ -1,0 +1,106 @@
+fn Test.StrengthSlice.judged(+db: String) -> String needs { Sqlite, Io, Arena } {
+    let (code, shifted, text) = Cli.StrengthGate.judge(db, "next", "test-judge");
+    f"${code} ${if shifted { "shift" } else { "same" }} ${text}"
+}
+
+fn Test.StrengthSlice.looked(+db: String) -> String needs { Sqlite } {
+    let (seeds, sure) = Db.StrengthSlice.judges(db, "next", Core.Str.empty_strs().push("App.low"));
+    f"${seeds.len()} ${if sure { "sure" } else { "unsure" }}"
+}
+
+fn Test.StrengthSlice.plan(+db: String) -> String needs { Sqlite } {
+    let (part, src) = Db.StrengthSlice.gather(db, "next", Core.Str.empty_strs().push("App.low").push("App.lone").push("App.gone"));
+    f"${if part.whole { "whole" } else { "part" }} ${part.seeds.len()}\n${part.settled}${src}"
+}
+
+fn Test.StrengthSlice.printed(+db: String, +names: String, whole: bool) -> String needs { Sqlite, Io, Arena } {
+    let key = if whole { "print-whole" } else { "print-slice" };
+    let seeds = names.split(" ");
+    let all = Db.StrengthSlice.Part { settled: "", seeds: seeds, whole: true };
+    let _rc = if whole { Cli.StrengthGate.rate(db, "next", all, Db.Store.db_load_branch_src(db, "next"), key, key) } else { Cli.StrengthGate.store(db, "next", seeds, key, key) };
+    let now = Cli.StrengthGate.take(db, key);
+    for out = ""; name in seeds { f"${out}${now.get_str(name.concat("\t"))}\n" }
+}
+
+fn Test.StrengthSlice.rated(+db: String, +names: String, whole: bool) -> String needs { Sqlite, Io, Arena } {
+    // WHY: The compiler name keys the stored verdicts, so neither run can read the answers of the other.
+    let key = if whole { "test-whole" } else { "test-slice" };
+    let seeds = names.split(" ");
+    let all = Db.StrengthSlice.Part { settled: "", seeds: seeds, whole: true };
+    let rc = if whole { Cli.StrengthGate.rate(db, "next", all, Db.Store.db_load_branch_src(db, "next"), key, key) } else { Cli.StrengthGate.store(db, "next", seeds, key, key) };
+    let now = Cli.StrengthGate.take(db, key);
+    for out = f"${rc}"; name in seeds { f"${out} ${name}=${now.get_str(name)}" }
+}
+
+host_test Test.StrengthSlice.selftest_rates_like_the_whole_program() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo, RealArena } {
+        let job = Test.StrengthGate.landed("fn App.target(x: u64) -> u64 { x }\nlaw App.correct(x: u64) -> { (dispatch Choices (\"a\", x) else App.target(x)) == x }\nfn App.low(x: u64) -> u64 { x }\nlaw App.low_ok(x: u64) -> { App.low(x) == x }", "1");
+        if job == "" { 1 } else {
+            let db = job.concat("/dirt.db");
+            let _handler = Db.Store.db_tee_src_core(db, "next", "App.handler", "@register(Choices, \"a\")\nfn App.handler(x: u64) -> u64 { x }", "no law names it");
+            let names = "App.handler App.target App.low";
+            let sliced = Test.StrengthSlice.rated(db, names, false);
+            let whole = Test.StrengthSlice.rated(db, names, true);
+            let found = Test.StrengthSlice.looked(db);
+            let failed = Test.StrengthSlice.looked(job.concat("/missing/dirt.db"));
+            let _law = Db.Store.db_tee_src_core(db, "next", "App.low_ok", "law App.low_ok(x: u64) -> { App.low(x) == App.low(x) }", "only the law changes");
+            let low_sliced = Test.StrengthSlice.rated(db, names, false);
+            let low_whole = Test.StrengthSlice.rated(db, names, true);
+            let verdict = Test.StrengthSlice.judged(db);
+            let _calm = Core.Sql.run(db, Core.Sql.delete_from("defs").where_eq("branch", "next").where_eq("name", "App.correct"));
+            let part_sliced = Test.StrengthSlice.rated(db, "App.low", false);
+            let part_whole = Test.StrengthSlice.rated(db, "App.low", true);
+            let _bare = Db.Store.db_tee_src_core(db, "next", "App.bare", "fn App.bare(x: u64) -> u64 { x }", "no law");
+            let _clock = Db.Store.db_tee_src_core(db, "next", "App.time", "fn App.time(x: u64) -> u64 needs { Io } { let _p = Io.println(\"now\"); x }", "an effect");
+            let _wide = Db.Store.db_tee_src_core(db, "next", "App.some", "fn App.some(x: u64) -> u64 { if x > 5 { 9 } else { 3 } }", "loose");
+            let _wlaw = Db.Store.db_tee_src_core(db, "next", "App.some_ok", "law App.some_ok(x: u64) -> { App.some(x) <= 9 }", "loose law");
+            let text_whole = Test.StrengthSlice.printed(db, "App.low App.bare App.time App.some", true);
+            let text_sliced = Test.StrengthSlice.printed(db, "App.low App.bare App.time App.some", false);
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert_eq(whole, "0 App.handler=pinned App.target=vacuous App.low=pinned", "the whole program settles a handler no law names")
+                .wrap_add(assert_eq(sliced, whole, "a dispatch gives the same ratings as the whole program"))
+                .wrap_add(assert_eq(found, "2 sure", "a lookup finds the law"))
+                .wrap_add(assert_eq(failed, "1 unsure", "a failed lookup asks for the whole program"))
+                .wrap_add(assert_eq(low_whole, "0 App.handler=pinned App.target=vacuous App.low=vacuous", "a law that says nothing"))
+                .wrap_add(assert_eq(low_sliced, low_whole, "a change of only the law gives the same ratings"))
+                .wrap_add(assert(verdict.starts_with("6 shift ") && verdict.contains("App.low: pinned -> vacuous") && verdict.contains("VacuousLaw ("), f"and blocks the merge ${verdict}"))
+                .wrap_add(assert(text_whole.contains("App.bare: no_direct_law") && text_whole.contains("App.time: effectful") && text_whole.contains("loose App.some(") && text_whole.contains("laws: App.some_ok"), f"the whole program explains each rating ${text_whole}"))
+                .wrap_add(assert_eq(text_sliced, text_whole, "the slice prints the same lines"))
+                .wrap_add(assert_eq(part_whole, "0 App.low=vacuous", "without a dispatch"))
+                .wrap_add(assert_eq(part_sliced, part_whole, "the slice alone gives the same rating"))
+        }
+    }
+}
+
+host_test Test.StrengthSlice.selftest_reads_only_the_affected_laws() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo, RealArena } {
+        let job = Test.StrengthGate.landed("struct Box { n: u64 }\nimpl BoxOps for Box { fn twice(self) -> u64 { Box.dbl(self.n) } }\nfn Box.dbl(x: u64) -> u64 { x +% x }\nlaw Box.dbl_ok(x: u64) -> { Box.dbl(x) == x +% x }\nfn App.low(x: u64) -> u64 { x }\nlaw App.low_ok(x: u64) -> { App.low(x) >= x }", "1");
+        if job == "" { 1 } else {
+            let db = job.concat("/dirt.db");
+            let _low = Db.Store.db_tee_src_core(db, "next", "App.low", "fn App.low(x: u64) -> u64 { if x > 3 { x } else { x } }", "same contract");
+            let _torn = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "torn").set("kind", "fn").set("hash", "t").set_int("ord", "9").set("src", "fn torn(x: u64) -> Absent { missing(x) }"));
+            let loose = Test.StrengthGate.verdict(db);
+            let _lone = Db.Store.db_tee_src_core(db, "next", "App.lone", "fn App.lone(x: u64) -> u64 { x }", "no law names it");
+            let part = Test.StrengthSlice.plan(db);
+            let _call = Db.Store.db_tee_src_core(db, "next", "App.word_ok", "law App.word_ok(x: u64) -> { x.lone() == x }", "names only the last segment");
+            let short = Test.StrengthSlice.plan(db);
+            let _pack = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "next").set("name", "pack").set("kind", "module").set("hash", "p").set_int("ord", "9").set("src", "fn App.gone(x: u64) -> u64 { x }"));
+            let inner = Test.StrengthSlice.plan(db);
+            let _unpack = Core.Sql.run(db, Core.Sql.delete_from("defs").where_eq("branch", "next").where_eq("name", "pack"));
+            let _law = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "next").set("name", "App.pick_ok").set("kind", "law").set("hash", "App.pick_ok").set_int("ord", "9").set("src", "law App.pick_ok(x: u64) -> { dispatch Ops(\"a\") else App.low(x) == x }"));
+            let _far = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "next").set("name", "App.far").set("kind", "fn").set("hash", "App.far").set_int("ord", "9").set("src", "@register(Far, \"a\")\nfn App.far(x: u64) -> u64 { x }"));
+            let calm = Test.StrengthSlice.plan(db);
+            let _near = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "next").set("name", "App.near").set("kind", "fn").set("hash", "App.near").set_int("ord", "9").set("src", "@register(Ops, \"a\")\nfn App.near(x: u64) -> u64 { x }"));
+            let wired = Test.StrengthSlice.plan(db);
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert_eq(loose, "0 same 0 same", "a broken definition no law reaches does not hide the old rating")
+                .wrap_add(assert(part.starts_with("part 1\nApp.lone\tunsupported\tunsupported App.lone: no_direct_law\nApp.gone\tabsent\t\n"), f"only the function a law names is rated ${part}"))
+                .wrap_add(assert(part.contains("law App.low_ok(") && part.contains("fn App.low(") && !part.contains("fn App.lone("), f"the slice holds the law and what it needs ${part}"))
+                .wrap_add(assert(short.starts_with("part 2\n"), f"a method call names a function too ${short}"))
+                .wrap_add(assert(inner.starts_with("whole "), f"a function inside a module row needs the whole program ${inner}"))
+                .wrap_add(assert(calm.starts_with("part 2\n"), f"handlers of another group do not matter ${calm}"))
+                .wrap_add(assert(wired.starts_with("whole "), f"a dispatch with handlers needs the whole program ${wired}"))
+        }
+    }
+}
+

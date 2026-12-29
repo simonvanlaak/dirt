@@ -94,6 +94,36 @@ fn main() -> String {
     }
 }
 
+host_test Test.ParameterizedProvide.selftest_layer_argument_provides_layers() {
+    provide { RealFs, RealProcess } {
+        let +src = r#"effect Pick { fn pick() -> String; }
+layer Fixed(s: String) : Pick { fn pick() -> String { s } }
+fn twice() -> String { provide { Fixed(provide { Fixed("in") } { Pick.pick().concat("ner") }) } { Pick.pick().concat("+outer") } }
+fn main() -> String {
+    provide { FixedClock(provide { MemKv } { let _p = Kv.put("k", "four"); Kv.get("k").len() }), ScopedFs(provide { SeededRng(provide { FixedClock(7) } { Clock.now() }) } { if Rng.next(1) == Rng.next(1) { "/usr" } else { "/nope" } }) } {
+        f"${twice()}|${Clock.now()}|${if Fs.exists(\"bin\") { \"found\" } else { \"lost\" }}"
+    }
+}
+"#;
+        let +bin = "/tmp/dt_nested_layers.bin";
+        let +rc = Emit.Build.compile_direct_bin(src, bin);
+        let +out = if rc == 0 { Core.Proc.run_out(bin, "", "", "", "", "") } else { "not compiled" };
+        let _rm = Core.Fs.rm_quiet(bin);
+        let +quoted = r#"effect Clock { fn now() -> String; }
+layer Custom(s: String) : Clock { fn now() -> String { s } }
+fn main() -> String {
+    let +key = "provide { FixedClock(8) }";
+    provide { Custom("provide { FixedClock(7) }".concat(key)) } { Clock.now() }
+}
+"#;
+        let +rc2 = Emit.Build.compile_direct_bin(quoted, bin);
+        let +said = if rc2 == 0 { Core.Proc.run_out(bin, "", "", "", "", "") } else { "not compiled" };
+        let _rm2 = Core.Fs.rm_quiet(bin);
+        assert(out.contains("inner+outer|4|found"), "layers provided inside a layer argument run: ".concat(out))
+            .wrap_add(assert(said.contains("provide { FixedClock(7) }provide { FixedClock(8) }"), "text in a string provides nothing: ".concat(said)))
+    }
+}
+
 host_test Test.ParameterizedProvide.selftest_parameterized_layers_and_quantified_laws() {
     provide { RealFs, RealProcess } {
         let +src = r#"effect MyClock {

@@ -28,6 +28,14 @@ fn Ir.WasmAdt.construct(fuel:u64,+ar:IrArena,nid:u64,+syms:SymTables,ctx:DirectC
     }
 }
 
+fn Ir.WasmAdt.guarded(fuel: u64, +ar: IrArena, gid: u64, +syms: SymTables, ctx: DirectCtx, depth: u64) -> DirectCtx {
+    // WHY: The pattern test and the guard form one condition, so a failed guard also goes on to the next arm.
+    if fuel == 0 { Ir.Bin.set_err(ctx, "FuelExhausted") } else if gid == 0 { ctx } else {
+        let +g = Ir.Wasm.expr(fuel.sat_sub(1), ar, gid, syms, ctx, depth.wrap_add(1));
+        Ir.Bin.with_buf(g, Ir.Bin.p2(Ir.Wasm.emit_bool_i32(Ir.Bin.p4(g.buf, 5, 66, 0, 11)), 4, 126))
+    }
+}
+
 fn Ir.WasmAdt.iterate(fuel:u64,+ar:IrArena,nid:u64,+syms:SymTables,ctx:DirectCtx,depth:u64)->DirectCtx {
     if fuel == 0 { Ir.Bin.set_err(ctx,"FuelExhausted") } else {
         let +plain = ar.op.get_u64(nid) == 20;
@@ -70,7 +78,7 @@ fn Ir.WasmAdt.payload_arm(fuel:u64,+ar:IrArena,aid:u64,nxt:u64,scr_slot:u64,+sym
             let +tag = Ir.Bin.enum_tag(syms,owner,p2);
             let +test = Ir.Bin.p3(Ir.Bin.sleb64(10,Ir.Bin.p1(Ir.WasmExt.emit_ld64_off(ctx.buf,scr_slot,0),66),tag),81,4,126);
             let +bound = Ir.WasmAdt.bind_fields(ar.list_val.len().wrap_add(1),ar,ar.c.get_u64(aid),scr_slot,f"${owner}::${p2}",syms,Ir.Bin.with_buf(ctx,test));
-            let +yes = Ir.Wasm.expr(fuel.sat_sub(1),ar,bid,syms,bound,depth.wrap_add(1));
+            let +yes = Ir.Wasm.expr(fuel.sat_sub(1),ar,bid,syms,Ir.WasmAdt.guarded(fuel.sat_sub(1),ar,ar.a.get_u64(aid),syms,bound,depth),depth.wrap_add(1));
             let +alt = Ir.Bin.with_locals(Ir.Bin.with_buf(yes,Ir.Bin.p1(yes.buf,5)),ctx.locals,yes.n_locals,yes.tco_off);
             let +no = Ir.Wasm.arms(fuel.sat_sub(1),ar,nxt,scr_slot,syms,alt,depth.wrap_add(1));
             Ir.Bin.with_buf(no,Ir.Bin.p1(no.buf,11))
@@ -108,6 +116,11 @@ fn Ir.WasmAdt.visit(fuel:u64,+ar:IrArena,nid:u64,+syms:SymTables,ctx:DirectCtx,d
 }
 
 fn Ir.WasmAdt.write_slot(+buf:Vec<u64>,idx:u64)->Vec<u64> { Ir.Bin.uleb(10,Ir.Bin.p1(buf,33),idx) }
+
+law Ir.WasmAdt.guarded_spec(+ar: IrArena, +syms: SymTables, +ctx: DirectCtx, depth: u64) -> {
+    let +same = Ir.WasmAdt.guarded(2, ar, 0, syms, ctx, depth);
+    same.buf == ctx.buf && same.err == ctx.err && same.n_locals == ctx.n_locals && Ir.WasmAdt.guarded(0, ar, 7, syms, ctx, depth).err == "FuelExhausted"
+}
 
 law Ir.WasmAdt.loop_scope_spec(depth:u64,slot:u64)->{
     let +scope = Ir.WasmAdt.loop_scope(Ir.Bin.ctx_new(),depth,slot);

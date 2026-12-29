@@ -1,0 +1,125 @@
+@runtime(core2) fn Rt.Equal.bytes(c: u64, a: u64, b: u64) -> u64 {
+    let +n = if c == 115 { Rt.Core.rt__str_len(a) } else { Rt.Coll.rt__bytes_len(a) };
+    if n != (if c == 115 { Rt.Core.rt__str_len(b) } else { Rt.Coll.rt__bytes_len(b) }) { 0 } else if n == 0 { 1 } else {
+        // WHY: A StrBuf keeps its data pointer in the third word and Bytes in the second.
+        let +at = if c == 98 { 16 } else { 8 };
+        let +x = if c == 115 { a } else { __dirt_ld64(a, at) };
+        let +y = if c == 115 { b } else { __dirt_ld64(b, at) };
+        Rt.Core.rt_memeq_loop(n, x, y, 0, n)
+    }
+}
+
+@runtime(core2) fn Rt.Equal.drain(rem: u64, s: u64, q: u64, ok: u64) -> u64 {
+    let +top = __dirt_ld64(q, 0);
+    if rem == 0 || top == 0 { ok } else {
+        let _next = __dirt_st64(q, 0, __dirt_ld64(top, 0));
+        let +one = if ok == 0 { 0 } else { Rt.Equal.same(1000, s, __dirt_ld64(top, 8), __dirt_ld64(top, 16), __dirt_ld64(top, 24), q) };
+        let _top = __dirt_rc_release(top);
+        Rt.Equal.drain(rem.sat_sub(1), s, q, one)
+    }
+}
+
+@runtime(core2) fn Rt.Equal.entries(rem: u64, s: u64, p: u64, a: u64, b: u64, q: u64) -> u64 {
+    if rem == 0 { 0 } else {
+        let +n = Rt.Coll.rt__map_len(a);
+        let +is_set = __dirt_ld8(s, p) == 107;
+        if n != Rt.Coll.rt__map_len(b) { 0 } else if n == 0 { 1 } else {
+            let +cap = __dirt_ld64(a, 8);
+            let +ents = __dirt_ld64(a, 16);
+            for ok = 1; i in 0..cap {
+                let +e = Rt.Coll.rt_map_entry(ents, cap, i, 0);
+                // WHY: A removed Set element keeps its slot with the value zero.
+                if e == 0 { ok } else if __dirt_ld64(e, 0) == 0 || (is_set && __dirt_ld64(e, 16) == 0) { ok } else {
+                    let +h = __dirt_ld64(e, 8);
+                    let +cb = __dirt_ld64(b, 8);
+                    let +f = Rt.Coll.rt_map_find_loop(cb +% 1, __dirt_ld64(b, 16), cb, __dirt_ld64(e, 0), h, h.bit_and(cb -| 1));
+                    let +same = if f == 0 { 0 } else if is_set { __dirt_ld64(f, 16) }
+                        else { Rt.Equal.same(rem.sat_sub(1), s, p +% 1, __dirt_ld64(e, 16), __dirt_ld64(f, 16), q) };
+                    if same == 0 { break 0 } else { ok }
+                }
+            }
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Equal.fields(rem: u64, s: u64, p: u64, a: u64, b: u64, off: u64, q: u64) -> u64 {
+    if rem == 0 { 0 } else {
+        for at = p; i in 0..18446744073709551615 {
+            if __dirt_ld8(s, at) == 41 { break 1 }
+            else if Rt.Equal.same(rem.sat_sub(1), s, at, __dirt_ld64(a, off +% i *% 8), __dirt_ld64(b, off +% i *% 8), q) == 0 { break 0 }
+            else { Rt.Shared.Equal.skip(18446744073709551615, s, at, 1, 0) }
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Equal.grow(q: u64, old: u64, n: u64) -> u64 {
+    let +size = if n == 0 { 64 } else { n *% 2 };
+    let +t = Rt.Shared.Equal.clear(__dirt_alloc(size *% 24), size *% 3);
+    let _m = for z = 0; i in 0..n {
+        let +at = old +% i *% 24;
+        if __dirt_ld64(at, 16) == 0 { z } else { Rt.Shared.Equal.mark(t, size, __dirt_ld64(at, 16), __dirt_ld64(at, 0), __dirt_ld64(at, 8)) }
+    };
+    let _t = __dirt_st64(q, 8, t);
+    let _s = __dirt_st64(q, 16, size);
+    if n == 0 { 0 } else { __dirt_rc_release(old) }
+}
+
+@runtime(core2) fn Rt.Equal.items(rem: u64, s: u64, p: u64, a: u64, b: u64, q: u64) -> u64 {
+    if rem == 0 { 0 } else {
+        let +n = Rt.Coll.rt__map_len(a);
+        if n != Rt.Coll.rt__map_len(b) { 0 } else if n == 0 { 1 } else {
+            let +x = __dirt_ld64(a, 16);
+            let +y = __dirt_ld64(b, 16);
+            if x == y { 1 } else {
+                for ok = 1; i in 0..n {
+                    if Rt.Equal.same(rem.sat_sub(1), s, p, __dirt_ld64(x, i *% 8), __dirt_ld64(y, i *% 8), q) == 1 { ok } else { break 0 }
+                }
+            }
+        }
+    }
+}
+
+@runtime(core2) fn Rt.Equal.known(q: u64, p: u64, a: u64, b: u64) -> u64 {
+    let +n = __dirt_ld64(q, 24);
+    let _g = if n *% 2 < __dirt_ld64(q, 16) { 0 } else { Rt.Equal.grow(q, __dirt_ld64(q, 8), __dirt_ld64(q, 16)) };
+    let +hit = Rt.Shared.Equal.mark(__dirt_ld64(q, 8), __dirt_ld64(q, 16), p +% 1, a, b);
+    let _n = __dirt_st64(q, 24, n +% 1 -% hit);
+    hit
+}
+
+@runtime(core2) fn Rt.Equal.rt__eq(a: u64, b: u64, s: u64) -> u64 {
+    // WHY: The cell holds the waiting list, then a table of the pairs already compared with its size and count.
+    if a == b { 1 } else {
+        let +q = Rt.Shared.Equal.clear(__dirt_alloc(32), 4);
+        let +ok = Rt.Equal.drain(18446744073709551615, s, q, Rt.Equal.same(1000, s, 0, a, b, q));
+        let _t = if __dirt_ld64(q, 16) == 0 { 0 } else { __dirt_rc_release(__dirt_ld64(q, 8)) };
+        let _q = __dirt_rc_release(q);
+        ok
+    }
+}
+
+@runtime(core2) fn Rt.Equal.same(rem: u64, s: u64, p: u64, a: u64, b: u64, q: u64) -> u64 {
+    // WHY: Deep values would overflow the stack, so pairs below the limit wait in a list and count as equal until then.
+    if rem == 0 || rem < 3 { if a == b { 1 } else { Rt.Shared.Equal.later(q, __dirt_alloc(32), p, a, b) } } else if a == b { 1 } else {
+        let +c = __dirt_ld8(s, p);
+        if c == 119 || c == 101 { 0 } else if c == 95 { 1 }
+        else if c == 64 {
+            let +t = Rt.Shared.Equal.target(20, s, p +% 1, 0);
+            if Rt.Equal.known(q, t, a, b) == 1 { 1 } else { Rt.Equal.same(rem.sat_sub(1), s, t, a, b, q) }
+        }
+        else if c == 118 { Rt.Equal.items(rem.sat_sub(1), s, p +% 1, a, b, q) }
+        else if c == 109 || c == 107 { Rt.Equal.entries(rem.sat_sub(1), s, p, a, b, q) }
+        else if c == 115 || c == 98 || c == 121 { Rt.Equal.bytes(c, a, b) }
+        else if a == 0 || b == 0 { 0 }
+        else if c == 40 { Rt.Equal.fields(rem.sat_sub(1), s, p +% 1, a, b, 0, q) }
+        else if c == 120 { Rt.Equal.same(rem.sat_sub(1), s, p +% 1, __dirt_ld64(a, 0), __dirt_ld64(b, 0), q) }
+        else {
+            let +tag = __dirt_ld64(a, 0);
+            if tag != __dirt_ld64(b, 0) { 0 }
+            else if c == 91 { Rt.Equal.fields(rem.sat_sub(1), s, Rt.Shared.Equal.skip(18446744073709551615, s, p +% 1, tag, 0) +% 1, a, b, 8, q) }
+            else if c == 111 && tag == 0 { 1 }
+            else { Rt.Equal.same(rem.sat_sub(1), s, if tag == 0 { Rt.Shared.Equal.skip(18446744073709551615, s, p +% 1, 1, 0) } else { p +% 1 }, __dirt_ld64(a, 8), __dirt_ld64(b, 8), q) }
+        }
+    }
+}
+

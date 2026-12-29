@@ -101,10 +101,10 @@ fn Ir.LowPost.method_call(
             } else if mname == "wrap_add" || mname == "wrap_sub" || mname == "wrap_mul" || mname == "wrap_div" || mname == "wrap_rem" || mname == "sat_add" || mname == "sat_sub" || mname == "checked_add" || mname == "checked_sub" || mname == "checked_mul" || mname == "checked_div" || mname == "checked_rem" || mname == "bit_xor" || mname == "bit_and" || mname == "bit_or" || mname == "shl" || mname == "shr" {
                 if Syntax.Types.is_int_type(lhs_ty) == false {
                     Ir.Arena.low_err(ar_r.arena, ar_r.decls, ar_r.pos, ar_r.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"integer method '${mname}' requires integer receiver, got '${lhs_ty}'", ""))
-                } else if vtypes.get_str("$in_law") == "1" && a0 > 0 && Check.Types.types_compat(lhs_ty, a0_ty) == false {
+                } else if a0 > 0 && (Ir.Int.is_shift(mname) == false && Check.Signed.clash(lhs_ty, a0_ty) || vtypes.get_str("$in_law") == "1" && Check.Types.types_compat(lhs_ty, a0_ty) == false) {
                     Ir.Arena.low_err(ar_r.arena, ar_r.decls, pos, ar_r.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"method '${mname}' operand type '${a0_ty}' does not match receiver '${lhs_ty}'", ""))
                 } else {
-                    let +r_ty = Check.Types.resolve_concrete_ty(lhs_ty);
+                    let +r_ty = Check.Signed.receiver(lhs_ty, a0_ty, Ir.Int.is_shift(mname));
                     let +norm_ty = if r_ty == "Nat" { "u64" } else { r_ty };
                     let +out_ty = if mname.starts_with("checked_") { f"Option<${norm_ty}>" } else { r_ty };
                     let (ar1, nid) = Ir.Arena.push(ar_r.arena, 23, out_ty, mname, r_ty, "", lhs_id, a0, 0, 0);
@@ -149,7 +149,10 @@ fn Ir.LowPost.method_std(fuel: u64,
         let +is_sb = lhs_ty == "StrBuf";
         let +is_by = lhs_ty == "Bytes";
         let +is_st = lhs_ty == "String";
-        if Check.Types.invalid_map_key(lhs_ty, mk, a0_ty) {
+        let +bad = Check.Slot.value_err(ts, pos, mname, lhs_ty, a0_ty, a1_ty);
+        if bad != "" {
+            Ir.Arena.low_err(ar, ds, next_pos, counter, bad)
+        } else if Check.Types.invalid_map_key(lhs_ty, mk, a0_ty) {
             Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"Map.${mname} requires a String key, got '${a0_ty}' on '${lhs_ty}'", "Use String keys consistently for insertion and lookup"))
         } else if "|len|".contains(mk) || ("|chars_len|".contains(mk) && is_st) || ("|byte_at|".contains(mk) && is_by == false) {
             let (ar1, nid) = Ir.Arena.push(ar, 55, "u64", mname, lhs_ty, "", lhs_id, a0, a1, 0);
@@ -271,7 +274,7 @@ fn Ir.LowPost.method_std_p2(fuel: u64,
     } else if mname == "ctx" && lhs_ty.starts_with("Result<") {
         let +arg_k = ts.kinds.get_u64(p_args);
         let +arg_tok = ts.texts.get_str(p_args);
-        let +safe = arg_k == 3 || (vtypes.contains("$public:".concat(arg_tok)) && vtypes.contains("$secret:".concat(arg_tok)) == false);
+        let +safe = arg_k == 3 || (vtypes.get_str("$public:".concat(arg_tok)) == "1" && vtypes.get_str("$secret:".concat(arg_tok)) != "1");
         let +cfn = vtypes.get_str("$cur_fn");
         let +sf = if safe { "1" } else { "0" };
         let +ex = f"${cfn}|${sf}";
@@ -382,6 +385,8 @@ fn Ir.LowPost.method_std_p4(fuel: u64,
         if lhs_ty == "Vec<String>" || lhs_ty == "Map<String,String>" {
             let +alt = if mname == "get_opt_u64" { "get_opt_str" } else { "get_str" };
             Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"${mname} called on String collection '${lhs_ty}'", f"use ${alt}"))
+        } else if lhs_ty.ends_with("i64>") {
+            Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"${mname} would read the i64 values of '${lhs_ty}' as u64", "use get, which returns Option<i64>"))
         } else {
             let +rty = if mname == "get_opt_u64" { "Option<u64>" } else { "u64" };
             let (ar1, nid) = Ir.Arena.push(ar, 55, rty, mname, lhs_ty, "", lhs_id, a0, 0, 0);
@@ -432,7 +437,7 @@ fn Ir.LowPost.postfix(
                 Ir.LowPost.postfix(fuel.sat_sub(1), ts, ar_r.pos, syms, vtypes, ar1, ar_r.decls, ar_r.counter, nid, rty)
             }
         } else if ts.kinds.get_u64(p_after_m) == 4 {
-            Ir.LowPost.method_call(fuel.sat_sub(1), ts, pos, mname, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty)
+            Ir.ShowCall.method(fuel, ts, pos, mname, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty)
         } else if lhs_ty.starts_with("Tuple<") && (mname == "0" || mname == "1" || mname == "2" || mname == "3") {
             let +tidx = Core.Str.str_to_u64(mname);
             if tidx >= Check.Types.tup_arity(lhs_ty) {

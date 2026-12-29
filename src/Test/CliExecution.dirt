@@ -1,3 +1,18 @@
+fn Test.CliExecution.survives(+pid: String) -> bool needs { Process } {
+    // WHY: Only /proc showing no such process, or a zombie, within 40 polls (about 2 s) counts as gone. Doubt survives.
+    let +script = r#"case "$1" in ''|0*|*[!0-9]*|????????*) exit 0 ;; esac
+[ "$1" -lt "$(cat /proc/sys/kernel/pid_max)" ] || exit 0
+i=0
+while [ $i -lt 40 ] && [ -r "/proc/$$/stat" ]; do
+    [ -d "/proc/$1" ] || exit 1
+    s=$(cat "/proc/$1/stat" 2>/dev/null)
+    case "${s##*) }" in "Z "*) exit 1 ;; esac
+    i=$((i + 1)); sleep 0.05
+done
+exit 0"#;
+    Core.Proc.run_out("sh", "-c", script, "sh", pid, "").starts_with("1\n") == false
+}
+
 host_test Test.CliExecution.selftest_alloc_oom_and_merge_lock() {
     provide { RealFs, RealEnv } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +oom_src = "fn main() -> u64 {\n    let +s = for acc = \"0123456789abcdef\"; i in 0..24 { acc.concat(acc) };\n    s.len()\n}\n";
@@ -179,7 +194,7 @@ host_test Test.CliExecution.selftest_proc_pgid_timeout_and_tmp_prune() {
             Result::Err(_e) => 999,
         };
         let +gpid = Core.Fs.read_or(pid_f, "").trim();
-        let +g_alive = if gpid != "" { Core.Proc.run_out("kill", "-0", gpid, "", "", "").starts_with("0\n") } else { true };
+        let +g_alive = if gpid != "" { Test.CliExecution.survives(gpid) } else { true };
         let _rm1 = Core.Fs.rm_quiet(pid_f);
 
         let +pdir = "/tmp/dt_prune_unit_dir";

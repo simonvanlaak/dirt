@@ -201,6 +201,83 @@ host_test Test.Proof.selftest_smt_forward_callee_law() {
     }
 }
 
+host_test Test.Proof.selftest_stream_induction() {
+ provide { RealFs, RealProcess, RealEnv, RealIo } {
+  let src=r#"fn gate(q:u64,c:u64) -> u64 { if c==0 {0} else if q==2 && c==65 {3} else {2} }
+fn scan(n:u64,s:String,i:u64,q:u64) -> bool {
+ if q==0 {false} else if n==0 {q==2} else {
+  let +c=s.byte_at(i);
+  let +a=gate(q,c);
+  scan(n -| 1,s,i +% 1,a)
+ }
+}
+fn domain(s:String) -> bool {scan(s.len(),s,0,2)}
+fn escapes(c:u64) -> bool {c==33}
+fn emit(c:u64) -> String {if c==33 {"xy"} else {"z"}}
+fn encode(n:u64,s:String,i:u64,j:u64,b:StrBuf) -> String {
+ if n==0 {b.push(s.slice(j,i)).push("!").finish()} else {
+  let +c=s.byte_at(i);
+  let +k=i +% 1;
+  if escapes(c) {encode(n -| 1,s,k,k,b.push(s.slice(j,i)).push(emit(c)))}
+  else {encode(n -| 1,s,k,j,b)}
+ }
+}
+fn finish(v:bool,t:String) -> Option<String> {if v {Some(t)} else {None}}
+fn pack(s:String) -> Option<String> {
+ let +v=domain(s);
+ let +p=if v {s} else {""};
+ finish(v,encode(p.len(),p,0,0,StrBuf::new().push("!")))
+}
+fn ctx(z:u64) -> u64 {z}
+fn step(q:u64,c:u64,z:u64) -> u64 {
+ if z!=1 {0} else if q==1 {if c==33 {2} else {0}}
+ else if c==33 {4} else if c==120 {2} else {gate(q,c)}
+}
+fn reject(z:u64,a:u64) -> bool {z!=1 || a==0 || a>4}
+fn dest(a:u64) -> u64 {a}
+fn move(z:u64,a:u64) -> u64 {if a>4 {0} else {z}}
+fn done(q:u64) -> u64 {if q==4 {1} else {0}}
+fn doc(n:u64,s:String,i:u64,q:u64,z:u64) -> u64 {
+ if n==0 {if z==1 {done(q)} else {0}} else {
+  let +a=step(q,s.byte_at(i),ctx(z));
+  if reject(z,a) {0} else {doc(n -| 1,s,i +% 1,dest(a),move(z,a))}
+ }
+}
+fn accept(s:String) -> bool {if s=="" {false} else {doc(s.len(),s,0,1,1)==1}}
+law sound(t:String) -> {match pack(t) {Some(x)=>accept(x),None=>!domain(t)}}
+fn main() -> u64 {0}
+"#;
+  let c=Emit.Build.compile_dirt_source(src);
+  let original=c.law_smts.get_str(0);
+  let root=Env.get("TMPDIR");
+  let dir=if root=="" {"/tmp"} else {root};
+  let tmp=Core.Proc.run_out("mktemp",dir.concat("/stream-XXXXXXXX"),"","","","");
+  let path=tmp.split("\n").get_str(1);
+  if !tmp.starts_with("0\n")||path=="" {1} else {
+  let saved=Core.Fs.write_ok(path,Smt.Cert.pack("sound",original,"STREAM64"));
+  let file=match Fs.read_file(path) {Ok(f)=>f,Err(_)=>""};
+  let _rm=Core.Fs.rm_quiet(path);
+  let t=file.slice(file.len() -| original.len(),file.len());
+  let code="STREAM64";
+  let cases=Core.Str.empty_strs().push(t.replace("\"xy\"","\"x!\""))
+   .push(t.replace("v__j v__i)","v__j v__j)"))
+   .push(t.replace("(- v__n 1)","(- v__n 0)"))
+   .push(t.replace("(= v__q 4)","(= v__q 3)"))
+   .push(t.replace("(> v__a 4)","(> v__a 2)"))
+   .push(t.replace("(not (fn__domain v__t))","(fn__domain v__t)"))
+   .push(t.replace("fn__escapes ((v__c Int)) Bool (= v__c 33)","fn__escapes ((v__c Int)) Bool (= v__c 34)"))
+   .push(t.replace("\"!\"","\"?\""))
+   .push(t.replace("(= v__c 120) 2","(= v__c 120) 3"))
+   .push(t.replace(" 3 2)"," 64 2)"));
+  let fold_ok=Smt.Exact.fold("+","(- 007)","(- 001)")=="(- 008)"&&Smt.Exact.fold("*","(- 0111111111111)","111111111111")=="(- 012345679012320987654321)";
+  let failures=assert(fold_ok&&saved&&c.err==""&&Smt.Cert.portable(Smt.Cert.subject("sound",original),file)&&t==original,f"stream induction ${c.err} ${t}");
+  for bad=failures; u in cases {
+   bad +% assert(u!=t&&!Smt.Replay.check(u,code),"changed stream premise")
+  }
+  }
+ }
+}
+
 host_test Test.Proof.selftest_translation_rules() {
     provide { RealCrypto, RealIo } {
         // WHY: Pin all 30 reviewed patterns in order. Any rule change requires a fresh equivalence check.

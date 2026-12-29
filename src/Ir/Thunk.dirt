@@ -271,7 +271,7 @@ fn Ir.Thunk.low_thunk_arg(
                 let +pcsv = vtypes.get_str("$closure_params:".concat(txt));
                 let +cend = Core.Scan.find_semi_balanced(ts.kinds.len().wrap_add(1), ts, cpos, 0);
                 let +pname = if want_arg { pcsv.trim() } else { "" };
-                Ir.Thunk.low_thunk_body(fuel.sat_sub(1), ts, cpos, cend, pos.wrap_add(1), pname, pure_only, syms, vtypes, ar, ds, counter)
+                Ir.Thunk.low_thunk_body(fuel.sat_sub(1), ts, cpos, cend, pos.wrap_add(1), pname, pure_only, syms, Ir.Closure.scope(vtypes, txt), ar, ds, counter)
             } else if syms.fn_ret.contains(txt) {
                 Ir.Thunk.low_named_thunk(ts, pos, txt, want_arg, pure_only, syms, vtypes, ar, ds, counter)
             } else {
@@ -306,9 +306,9 @@ fn Ir.Thunk.low_thunk_body(
         } else {
             let +tname = f"__thunk_${ar.op.len().to_string()}_${ds.kinds.len().to_string()}_${counter.to_string()}";
             let +fn_sym = "fn_u__".concat(tname);
-            let +base_vt = if pure_only { Core.Str.empty_str_map() } else { vtypes };
-            let +ivt0 = base_vt.insert("$cur_fn", tname).insert("$tail", "0").insert("$p0", "").insert("$in_law", "0").insert("$cur_ret", "$THUNK");
-            let +ivt1 = if param_name != "" { ivt0.insert(param_name, "String").insert("$cvar:".concat(param_name), param_name).insert("$reuse:".concat(param_name), "1") } else { ivt0 };
+            let +base_vt = if pure_only { Ir.Closure.carry(ts.kinds.len(), vtypes, Ir.Closure.names(ts.kinds.len(), ts, body_pos, end_pos, Core.Str.empty_strs()), 0, Core.Str.empty_str_map()) } else { vtypes };
+            let +ivt0 = base_vt.insert("$cur_fn", tname).insert("$tail", "0").insert("$p0", "").insert("$in_law", "0").insert("$cur_ret", "$THUNK").insert("$fn_ret", "");
+            let +ivt1 = if param_name != "" { Ir.Scope.bind(ivt0, param_name, "String", param_name) } else { ivt0 };
             let +ivt = Ir.Thunk.build_inner_vtypes(caps.len().wrap_add(1), caps, 0, vtypes, ivt1);
             let +br = Ir.Low.expr(fuel.sat_sub(1), 1, ts, body_pos, syms, ivt, ar, ds, counter.wrap_add(1), 0, "", 1);
             if br.err != "" {
@@ -378,9 +378,13 @@ fn Ir.Thunk.scan_caps(
         let +nm = ts.texts.get_str(pos);
         let +prev_k = if pos > 0 { ts.kinds.get_u64(pos.sat_sub(1)) } else { 0 };
         let +next_k = if pos.wrap_add(1) < end_pos { ts.kinds.get_u64(pos.wrap_add(1)) } else { 0 };
-        let +ok = k == 1 && prev_k != 14 && prev_k != 12 && next_k != 11 && nm != param_name && nm.starts_with("$") == false && vtypes.contains(nm) && vtypes.get_str(nm) != "Closure" && seen.contains(nm) == false;
+        let +ok = k == 1 && prev_k != 14 && prev_k != 12 && next_k != 11 && nm != param_name && nm.starts_with("$") == false && Ir.Closure.is_value(vtypes, nm) && seen.contains(nm) == false;
         if ok {
             Ir.Thunk.scan_caps(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, vtypes, param_name, seen.insert(nm, 1), caps.push(nm))
+        } else if k == 1 && prev_k != 14 && nm != param_name && vtypes.get_str(nm) == "Closure" {
+            // WHY: The body of a called closure reads its own copies.
+            let +env = vtypes.get_str(f"$closure_env:${nm}");
+            Ir.Thunk.scan_caps(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, vtypes, param_name, seen, Ir.Closure.copies(4096, vtypes, env, vtypes.get_str(f"$env:${env}").split(","), 0, caps))
         } else {
             Ir.Thunk.scan_caps(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, vtypes, param_name, seen, caps)
         }

@@ -185,7 +185,7 @@
             } else {
                 __dirt_st64(ch, 16, hd.wrap_add(1))
             };
-            let _wk = Rt.AsyncApi.rt_chan_wake_one(64, s, ch, 40);
+            let _wk = Rt.AsyncApi.rt_chan_wake_one(s, ch, 40);
             if msg == 0 { Rt.Coll.rt_empty_str() } else { msg }
         } else if __dirt_ld64(ch, 24) != 0 {
             Rt.Coll.rt_empty_str()
@@ -214,6 +214,8 @@
     } else {
         let +cur_f = __dirt_ld64(s, 8);
         if Rt.Sched.rt_fiber_is_cancelled(cur_f) == 1 {
+            
+            let _wk = if __dirt_ld64(ch, 48) < __dirt_ld64(ch, 0) { Rt.AsyncApi.rt_chan_wake_one(s, ch, 40) } else { 0 };
             0
         } else {
             let +cap = __dirt_ld64(ch, 0);
@@ -228,9 +230,18 @@
                 let _rt = __dirt_rc_retain(msg);
                 let _pb = __dirt_st64(ch, 8, Rt.Coll.rt__array_push(__dirt_ld64(ch, 8), msg));
                 let _ct = __dirt_st64(ch, 48, cnt.wrap_add(1));
-                let _wk = Rt.AsyncApi.rt_chan_wake_one(64, s, ch, 32);
+                let _wk = Rt.AsyncApi.rt_chan_wake_one(s, ch, 32);
                 1
             }
+        }
+    }
+}
+
+@runtime(ext) fn Rt.AsyncApi.rt_chan_waiter(rem: u64, arr: u64, i: u64) -> u64 {
+    if rem == 0 || i >= Rt.Core.rt__array_len(arr) { i } else {
+        let +w = Rt.Core.rt__array_get_u64(arr, i);
+        if w != 0 && __dirt_ld64(w, 32) == 4 { i } else {
+            Rt.AsyncApi.rt_chan_waiter(rem.sat_sub(1), arr, i.wrap_add(1))
         }
     }
 }
@@ -244,18 +255,18 @@
     }
 }
 
-@runtime(ext) fn Rt.AsyncApi.rt_chan_wake_one(rem: u64, s: u64, ch: u64, off: u64) -> u64 {
+@runtime(ext) fn Rt.AsyncApi.rt_chan_wake_one(s: u64, ch: u64, off: u64) -> u64 {
     let +arr = __dirt_ld64(ch, off);
     let +ln = Rt.Core.rt__array_len(arr);
-    if rem == 0 || ln == 0 { 0 } else {
-        let +w = Rt.Core.rt__array_get_u64(arr, 0);
-        let +rest = Rt.AsyncApi.rt_arr_shift(ln.wrap_add(1), arr, 1, Rt.Core.rt__array_new());
+    if ln == 0 { 0 } else {
+        let +at = Rt.AsyncApi.rt_chan_waiter(ln.wrap_add(1), arr, 0);
+        let +rest = Rt.AsyncApi.rt_arr_shift(ln.wrap_add(1), arr, at.wrap_add(1), Rt.Core.rt__array_new());
+        let +w = Rt.Core.rt__array_get_u64(arr, at);
         let _sw = __dirt_st64(ch, off, rest);
-        if w != 0 && __dirt_ld64(w, 32) == 4 {
-            Rt.Sched.rt_wake_fiber(s, w, 0)
-        } else {
-            Rt.AsyncApi.rt_chan_wake_one(rem.sat_sub(1), s, ch, off)
-        }
+        // WHY: Only the channel holds this list. Every wakeup replaces it, so a kept one would grow without end.
+        let _rd = if __dirt_rc_unique(arr) == 1 { __dirt_rc_release(__dirt_ld64(arr, 16)) } else { 0 };
+        let _ra = __dirt_rc_release(arr);
+        if w == 0 { 0 } else { Rt.Sched.rt_wake_fiber(s, w, 0) }
     }
 }
 

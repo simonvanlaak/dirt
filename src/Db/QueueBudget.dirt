@@ -6,12 +6,17 @@ const Db.QueueBudget.WATCH: String = r#"f=$0
 DIRT_WATCH_JOB="${DIRT_WATCH_JOB-} $f.$$;" "$@" &
 p=$!
 WF="$f" WM="$f.$$" awk -v r="$p" '
-    function info(q, line, w) {
-        up = 0; rss = 0; data = 0
+    function stat(q, line, w) {
+        line = ""; getline line < ("/proc/" q "/stat"); close("/proc/" q "/stat")
+        sub(/.*\) /, "", line); split(line, w, " ")
+        state = w[1]; up = w[2]; born = w[20]
+        return born != ""
+    }
+    function size(q, line, w) {
+        rss = 0; data = 0
         while ((getline line < ("/proc/" q "/status")) > 0) {
             split(line, w)
-            if (w[1] == "PPid:") up = w[2]
-            else if (w[1] == "VmRSS:") rss = w[2]
+            if (w[1] == "VmRSS:") rss = w[2]
             else if (w[1] == "VmData:") { data = w[2]; break }
         }
         close("/proc/" q "/status")
@@ -22,12 +27,21 @@ WF="$f" WM="$f.$$" awk -v r="$p" '
         cmd = show
         while ((cmd | getline list) > 0) {
             close(cmd)
+            # The peak covers the main process: what outlives it is no longer measured.
+            if (!stat(r) || state == "Z" || (root != "" && born != root)) exit
+            root = born; tick++
             n = split(list, at, " ")
-            split("", now); split("", par); fresh = 0
-            for (i = 1; i <= n; i++) { at[i] = substr(at[i], 7); if (at[i] in job) now[at[i]] = job[at[i]] }
-            if (!(r in now) && seen++) exit
-            now[r] = 1
-            for (i = 1; i <= n; i++) if (!(at[i] in now)) { info(at[i]); par[at[i]] = up; fresh = 1 }
+            split("", now); split("", par); split("", key); fresh = 0
+            for (i = 1; i <= n; i++) {
+                q = substr(at[i], 7)
+                # A reused PID outside the job is noticed within ten samples.
+                if ((q in other) && tick % 10) { key[q] = other[q]; continue }
+                if (!stat(q)) continue
+                key[q] = born
+                if (other[q] == born) continue
+                if (q == r || job[q] == born) now[q] = 1
+                else { par[q] = up; fresh = 1 }
+            }
             do {
                 more = 0
                 for (q in par) if (now[par[q]] == 1) { now[q] = 1; delete par[q]; more = 1 }
@@ -41,9 +55,11 @@ WF="$f" WM="$f.$$" awk -v r="$p" '
                     }
                 }
             } while (more)
-            split("", job); sum = 0; top = 0
-            for (q in par) now[q] = 0
-            for (q in now) if (now[q] != "") { job[q] = now[q]; if (now[q]) { info(q); sum += rss; if (data > top) top = data } }
+            split("", job); split("", other); sum = 0; top = 0
+            for (q in key) {
+                if (now[q] != 1) other[q] = key[q]
+                else { job[q] = key[q]; size(q); sum += rss; if (data > top) top = data }
+            }
             sum = int(sum / 1024); top = int(top / 1024)
             if (sum > t) t = sum
             if (top > d) d = top
@@ -62,7 +78,7 @@ exit "$rc""#;
 fn Db.QueueBudget.admit(+db: String, +id: String, room: u64) -> bool needs { Fs, Sqlite } {
     // WHY: A sibling recovering from memory exhaustion must not compete with newly started work.
     let +retry = Core.Sql.from("merge_resources").select("COUNT(*)").where_col("attempt", ">", "0").where_in_sub("job", Core.Sql.from("merge_queue").select("id").where_eq("status", "verifying"));
-    let +peak = Db.QueueBudget.peak(db, "tree_mb", "0");
+    let +peak = Db.QueueBudget.peak(db, "tree_mb");
     let +need = Db.QueueBudget.tree_mb(Db.QueueBudget.job_ask(db, id).want, peak);
     Core.Str.str_to_u64(Core.Sql.run_ro(db, retry)) == 0 && Db.QueueBudget.fits(room, Db.QueueBudget.growth(db, peak), need)
 }
@@ -112,9 +128,9 @@ fn Db.QueueBudget.parse_ask(+text: String) -> Db.QueueBudget.Ask {
     Db.QueueBudget.Ask { want: Core.Str.str_to_u64(ps.get_str(0)), cap: Core.Str.str_to_u64(ps.get_str(1)), tests: Core.Str.str_to_u64(ps.get_str(2)) }
 }
 
-fn Db.QueueBudget.peak(+db: String, +col: String, +barrier: String) -> u64 needs { Sqlite } {
-    // WHY: Compiler and ordinary merges have different peaks. Eight recent runs let an outlier age out.
-    let +recent = Core.Sql.from("merge_resources").select(col.concat(" AS mb")).where_int_eq("barrier", barrier).where_col("tree_mb", ">", "0").order_by("job", "DESC").limit(8);
+fn Db.QueueBudget.peak(+db: String, +col: String) -> u64 needs { Sqlite } {
+    // WHY: Every merge checks the whole program, so all share one history. Eight recent runs let an outlier age out.
+    let +recent = Core.Sql.from("merge_resources").select(col.concat(" AS mb")).where_col("tree_mb", ">", "0").order_by("job", "DESC").limit(8);
     Core.Str.str_to_u64(Core.Sql.run_ro(db, Core.Sql.from_sub(recent).select("COALESCE(MAX(mb), 0)")))
 }
 
@@ -122,7 +138,7 @@ fn Db.QueueBudget.plan(+db: String, +id: String, +barrier: String, small: bool) 
     let +ask = Db.QueueBudget.job_ask(db, id);
     let +cap = Db.QueueBudget.tighter(Db.QueueHost.hard_mb(), ask.cap);
     let +room = Db.QueueHost.free_mb();
-    let +guess = Db.QueueBudget.grant_mb(ask.want, cap, Db.QueueBudget.padded(Db.QueueBudget.peak(db, "data_mb", barrier)), if small { 2048 } else { Db.QueueBudget.base_mb(barrier == "1") });
+    let +guess = Db.QueueBudget.grant_mb(ask.want, cap, Db.QueueBudget.padded(Db.QueueBudget.peak(db, "data_mb")), if small { 2048 } else { Db.QueueBudget.base_mb(barrier == "1") });
     let +mb = Db.QueueBudget.start_mb(ask.want, guess, room);
     let +tests = Db.QueueBudget.tests(ask.tests, Db.QueueBudget.clip(mb, room), Db.QueueHost.test_cpus());
     let +row = Core.Sql.insert_or_ignore("merge_resources").set_int("job", id).set_int("barrier", barrier);
@@ -205,14 +221,14 @@ fn Db.QueueBudget.settle(rem: u64, target: u64) -> u64 needs { Fs, Process } {
     }
 }
 
-fn Db.QueueBudget.small(+db: String, +id: String, +branch: String, +barrier: String) -> bool needs { Sqlite } {
+fn Db.QueueBudget.small(+db: String, +id: String, +branch: String) -> bool needs { Sqlite } {
     // WHY: An unreadable database counts zero definitions and stays on the compiler slots.
     if Db.Policy.is_self_hosting(db) { false } else {
         // WHY: A branch copies every definition of main. Counting names instead of rows counts a project once.
         let +both = Core.Str.empty_strs().push("main").push(branch);
         let +defs = Core.Str.str_to_u64(Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(DISTINCT name)").where_in("branch", both)));
         let +ask = Db.QueueBudget.job_ask(db, id);
-        let +mb = Db.QueueBudget.grant_mb(ask.want, 0, Db.QueueBudget.padded(Db.QueueBudget.peak(db, "data_mb", barrier)), 0);
+        let +mb = Db.QueueBudget.grant_mb(ask.want, 0, Db.QueueBudget.padded(Db.QueueBudget.peak(db, "data_mb")), 0);
         Db.QueueHost.is_small(defs, mb, ask.tests)
     }
 }

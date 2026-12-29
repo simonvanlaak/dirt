@@ -59,6 +59,38 @@ host_test Test.Provenance.selftest_identity_and_artifacts() {
     }
 }
 
+host_test Test.Provenance.selftest_pinned_listings() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealHttp, CapIo, RealIoCap, RealArena } {
+        let job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-read-XXXXXX", "", "", ""));
+        let db = job.concat("/dirt.db");
+        let _init = Db.Store.db_init(db);
+        let _br = Db.Vcs.db_branch_create(db, "reader");
+        let _seed = Db.Store.db_tee_src_core(db, "reader", "main", "fn main() -> u64 { 12 }", "first");
+        let _two = Db.Store.db_tee_src_core(db, "reader", "other", "fn other() -> u64 { 1 }", "second");
+        let bad = for (acc, n) = ("", 1.to_u64()); verb in "diff --names,branch list".split(",") {
+            let path = if verb == "diff --names" { "diff" } else { verb };
+            let spec = Cli.Registry.lookup(path);
+            let empty = Core.Str.empty_strs();
+            let opts = if path == "diff" { Core.Str.empty_str_map().insert("--names", "") } else { Core.Str.empty_str_map() };
+            let +base = Cli.Parse.call(spec, db, "reader", empty, empty);
+            let call = Cli.Contract.Call { context: base.context, db: base.db, branch: base.branch, path: base.path, operands: base.operands, options: opts };
+            let av = f"dirt ${path} ${db} reader".split(" ");
+            let q = Cli.Parse.request(spec, call, av, empty.push("--limit").push("1"), db, "reader");
+            let before = Db.Identity.source(db, "reader");
+            let opened = Cli.Execution.pin_read(q);
+            let rows = Cli.Execute.dispatch(q);
+            let _update = Db.Store.db_tee_src_core(db, "reader", "main", f"fn main() -> u64 { ${n.to_string()} }", "concurrent");
+            let held = Cli.Execution.page_identity(q, rows, true);
+            let closed = Core.Sql.Internal.read_boundary(db, false);
+            let after = Db.Identity.source(db, "reader");
+            let ok = opened && closed && rows.lines.len() > 1 && held == before && after != before;
+            (if ok { acc } else { f"${acc} ${verb}: ${rows.lines.len().to_string()} rows, held ${held}, before ${before}, after ${after};" }, n +| 1)
+        }.0;
+        let _cleanup = if job.starts_with("/tmp/apparent-dev-dirt-read-") { Core.Proc.run_out("rm", "-rf", job, "", "", "") } else { "" };
+        assert(bad == "", f"a page link names the source its rows came from:${bad}")
+    }
+}
+
 host_test Test.Provenance.selftest_pinned_read() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
         let job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-read-XXXXXX", "", "", ""));

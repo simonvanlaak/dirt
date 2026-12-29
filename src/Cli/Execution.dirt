@@ -202,6 +202,10 @@ fn Cli.Execution.offline(+q: Cli.Contract.Request) -> Cli.Contract.Request needs
     Cli.Execution.attach(q, identity)
 }
 
+fn Cli.Execution.one_snapshot(+path: String, names: bool, agents: bool) -> bool {
+    path == "cat" || path == "find" || path == "grep" || path == "ls" || path == "search" || path == "diff" && names || path == "branch list" && agents == false
+}
+
 fn Cli.Execution.page_identity(+q: Cli.Contract.Request, +r: Cli.Contract.Result, lazy: bool) -> String needs { Sqlite } {
     if lazy == false { Cli.Page.snapshot(q) } else {
         // WHY: text exposes identity only through a continuation. Hash the pinned source before releasing it.
@@ -212,8 +216,8 @@ fn Cli.Execution.page_identity(+q: Cli.Contract.Request, +r: Cli.Contract.Result
 
 fn Cli.Execution.pin_read(+q: Cli.Contract.Request) -> bool needs { Fs, Sqlite } {
     // WHY: only handlers using the read connection for every definition lookup can share this snapshot.
-    let path = q.spec.path;
-    let lookup = path == "cat" || path == "find" || path == "grep" || path == "ls" || path == "search";
+    let f = q.call.options;
+    let lookup = Cli.Execution.one_snapshot(q.spec.path, f.contains("--names"), f.contains("--agents") || f.contains("-v"));
     lookup && q.db != "" && q.db != ":memory:" && q.db.starts_with("postgres") == false && Fs.exists(q.db) && Core.Sql.Internal.read_boundary(q.db, true)
 }
 
@@ -292,6 +296,8 @@ fn Cli.Execution.unknown_branch(+db: String, +br: String) -> String needs { Sqli
 law Cli.Execution.branch_operand_spec(+path: String, create: bool, +operand: String) -> {
     Cli.Execution.branch_operand(path, create, operand) == (if path == "switch" { if create { "" } else { operand } } else if path == "diff" || path == "branch rm" { operand } else { "" })
 }
+
+law Cli.Execution.one_snapshot_paths(path: String, names: bool, agents: bool) -> { let fixed = path == "cat" || path == "find" || path == "grep" || path == "ls" || path == "search"; Cli.Execution.one_snapshot(path, names, agents) == (fixed || (names && path == "diff") || (!agents && path == "branch list")) }
 
 law Cli.Execution.reads_branch_spec(layout: u64, queue: bool, positional: bool) -> {
     Cli.Execution.reads_branch("log", layout, queue, positional)

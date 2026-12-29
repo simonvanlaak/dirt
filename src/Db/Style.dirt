@@ -1,0 +1,160 @@
+fn Db.Style.add(+db: String, +branch: String, +path: String, +name: String, +msg: String) -> (u64, String) needs { Fs, Sqlite, Process } {
+    let +css = Core.Fs.read_or(path, "").trim();
+    let +no = Db.Asset.refuse(db, branch, "Style", name);
+    if no != "" { Db.Asset.fail(no) }
+    else if css == "" || css.contains("\"#") { Db.Asset.fail(f"UnsupportedCss (${path}) | hint: pass a nonempty file and use single quotes around values that start with #") }
+    else {
+        let +out = Db.Asset.define(db, branch, "Style", name, Db.Style.source(name, css), msg);
+        (if out.starts_with("error") { 3 } else { 0 }, out)
+    }
+}
+
+fn Db.Style.add_once(+acc: String, +item: String) -> String {
+    if acc.contains(item) { acc } else if acc == "" { item } else { f"${acc}, ${item}" }
+}
+
+fn Db.Style.bad_urls(rem: u64, +uses: Vec<String>, +routes: String, +acc: String) -> String {
+    if rem == 0 || rem == 1 { acc } else {
+        let +url = Db.Style.bare(Db.Style.cut(uses.get_str(rem.sat_sub(1)), ")"));
+        let +fine = Db.Style.calls(uses.get_str(rem.sat_sub(2)), "url") == false || Db.Style.url_known(url, routes);
+        Db.Style.bad_urls(rem.sat_sub(1), uses, routes, if fine { acc } else { Db.Style.add_once(acc, if url == "" { "empty url()" } else { url }) })
+    }
+}
+
+fn Db.Style.bad_vars(rem: u64, +uses: Vec<String>, +sheet: String, +acc: String) -> String {
+    if rem == 0 || rem == 1 { acc } else {
+        let +use = Db.Style.cut(uses.get_str(rem.sat_sub(1)), ")");
+        let +fine = Db.Style.calls(uses.get_str(rem.sat_sub(2)), "var") == false || Db.Style.var_known(use, sheet);
+        Db.Style.bad_vars(rem.sat_sub(1), uses, sheet, if fine { acc } else { Db.Style.add_once(acc, if use == "" { "empty var()" } else { use }) })
+    }
+}
+
+fn Db.Style.balanced(+code: String) -> bool { Db.Style.depth(code.len(), code, 0, 0) }
+
+fn Db.Style.bare(+url: String) -> String { url.replace("\"", "").replace("'", "") }
+
+fn Db.Style.calls(+before: String, +name: String) -> bool {
+    Db.Control.ascii_lower(before.slice(before.len().sat_sub(name.len()), before.len())) == name
+}
+
+fn Db.Style.check(+db: String, +branch: String) -> String needs { Sqlite } {
+    let +names = Db.Literal.list(db, branch, "Style", "");
+    if names.len() == 0 { "" } else {
+        let +all = Db.Style.code(Db.Style.sheet(db, branch, "", false).concat(Db.Style.sheet(db, branch, "", true)));
+        let +routes = Db.Style.routes(db, branch);
+        for acc = ""; name in names {
+            let +tokens = Db.Literal.read(db, branch, "Style", name);
+            let +err = Db.Style.fault(name, Db.Style.class_of(name), Db.Literal.field(tokens, "class"), Db.Style.code(Db.Literal.field(tokens, "css")), all, routes);
+            if err == "" { acc } else if acc == "" { err } else { f"${acc}\n${err}" }
+        }
+    }
+}
+
+fn Db.Style.class_of(+name: String) -> String { Db.Control.ascii_lower(name).replace(".", "-").replace("_", "-") }
+
+fn Db.Style.code(+css: String) -> String {
+    // WHY: Comments and spaces go. An unfinished comment or string leaves an open brace, so the brace check refuses it.
+    Db.Style.scan(css.len(), css, 0, 0, StrBuf::new())
+}
+
+fn Db.Style.cut(+text: String, +stop: String) -> String { text.split(stop).get_str(0) }
+
+fn Db.Style.declares(+code: String, +name: String) -> bool {
+    code.contains(f"{${name}:") || code.contains(f";${name}:") || code.contains(f"}${name}:") || code.contains(f"@property${name}{")
+}
+
+fn Db.Style.depth(rem: u64, +code: String, i: u64, open: u64) -> bool {
+    if rem == 0 { open == 0 }
+    else if code.byte_at(i) == 123 { Db.Style.depth(rem.sat_sub(1), code, i.sat_add(1), open.sat_add(1)) }
+    else if code.byte_at(i) == 125 { open > 0 && Db.Style.depth(rem.sat_sub(1), code, i.sat_add(1), open.sat_sub(1)) }
+    else { Db.Style.depth(rem.sat_sub(1), code, i.sat_add(1), open) }
+}
+
+fn Db.Style.fault(+name: String, +want: String, +class: String, +code: String, +sheet: String, +routes: String) -> String {
+    let +shape = Db.Style.shape_fault(name, want, class, code);
+    let +uses = code.split("(");
+    if shape != "" { shape } else {
+        Db.Style.use_fault(name, Db.Style.bad_vars(uses.len(), uses, sheet, ""), Db.Style.bad_urls(uses.len(), uses, routes, ""))
+    }
+}
+
+fn Db.Style.next_mode(mode: u64, b: u64, next: u64) -> u64 {
+    // WHY: 0 code, 1 and 2 strings, 3 comment, 4 to 8 skip one byte, 9 a string that never ends.
+    if mode == 0 { if b == 34 { 1 } else if b == 39 { 2 } else if b == 92 { 7 } else if b == 47 && next == 42 { 8 } else { 0 } }
+    else if mode == 1 { if b == 34 { 0 } else if b == 92 { 5 } else if b == 10 { 9 } else { 1 } }
+    else if mode == 2 { if b == 39 { 0 } else if b == 92 { 6 } else if b == 10 { 9 } else { 2 } }
+    else if mode == 3 { if b == 42 && next == 47 { 4 } else { 3 } }
+    else if mode == 5 { 1 } else if mode == 6 { 2 } else if mode == 8 { 3 } else if mode == 9 { 9 } else { 0 }
+}
+
+fn Db.Style.outside(+url: String) -> bool {
+    url.starts_with("data:") || url.starts_with("https:") || url.starts_with("http:") || url.starts_with("//") || url.starts_with("#")
+}
+
+fn Db.Style.routes(+db: String, +branch: String) -> String needs { Sqlite } {
+    for acc = "\n"; name in Db.Literal.list(db, branch, "Asset", "") { acc.concat(Db.Literal.field(Db.Literal.read(db, branch, "Asset", name), "route")).concat("\n") }
+}
+
+fn Db.Style.rule(+class: String, +css: String) -> String {
+    if class == "" { css.trim().concat("\n") } else { f".${class} {\n${css.trim()}\n}\n" }
+}
+
+fn Db.Style.save(+db: String, +branch: String, +prefix: String, +path: String) -> (u64, String) needs { Fs, Sqlite } {
+    let +scope = if prefix == "." { "" } else { prefix };
+    let +css = Db.Style.sheet(db, branch, scope, false).concat(Db.Style.sheet(db, branch, scope, true));
+    if css == "" { Db.Asset.fail(f"StyleNotFound (${prefix}) | hint: dirt grep ': Style =' lists styles") }
+    else if Core.Fs.write_ok(path, css) { (0, f"copied: ${prefix} -> ${path} (${css.len().to_string()} bytes)") }
+    else { Db.Asset.fail(f"WriteFailed (${path}) | hint: check that the folder is writable") }
+}
+
+fn Db.Style.scan(rem: u64, +css: String, i: u64, mode: u64, +out: StrBuf) -> String {
+    if rem == 0 || i >= css.len() { if mode == 0 { out.finish() } else { out.push("{").finish() } } else {
+        let +b = css.byte_at(i);
+        let +next = css.byte_at(i.sat_add(1));
+        let +c = Db.Style.shown(mode, b, next);
+        Db.Style.scan(rem.sat_sub(1), css, i.sat_add(1), Db.Style.next_mode(mode, b, next), if c == 0 { out } else if c == b { out.push(css.slice(i, i.sat_add(1))) } else { out.push("_") })
+    }
+}
+
+fn Db.Style.shape_fault(+name: String, +want: String, +class: String, +code: String) -> String {
+    if code == "" { f"error: EmptyStyle (${name}) | hint: write css: r\"color: red;\"" }
+    else if class != "" && class != want { f"error: StyleClassMismatch (${name}) | hint: write class: \"${want}\", or \"\" for a whole stylesheet" }
+    else if Db.Style.balanced(code) == false { f"error: UnbalancedCss (${name}) | hint: close every brace, string and comment" }
+    else { "" }
+}
+
+fn Db.Style.sheet(+db: String, +branch: String, +prefix: String, classes: bool) -> String needs { Sqlite } {
+    let +out = for acc = StrBuf::new(); name in Db.Literal.list(db, branch, "Style", prefix) {
+        let +tokens = Db.Literal.read(db, branch, "Style", name);
+        let +class = Db.Literal.field(tokens, "class");
+        if (class != "") == classes { acc.push(Db.Style.rule(class, Db.Literal.field(tokens, "css"))) } else { acc }
+    };
+    out.finish()
+}
+
+fn Db.Style.shown(mode: u64, b: u64, next: u64) -> u64 {
+    // WHY: Quoted or escaped punctuation is text. An underscore keeps it from looking like structure.
+    let +mark = b == 40 || b == 41 || b == 59 || b == 123 || b == 125;
+    if mode == 0 { if b == 32 || b == 9 || b == 10 || b == 13 || (b == 47 && next == 42) { 0 } else { b } }
+    else if mode == 1 || mode == 2 { if mark { 95 } else { b } }
+    else if mode >= 5 && mode <= 7 { 95 }
+    else { 0 }
+}
+
+fn Db.Style.source(+name: String, +css: String) -> String {
+    f"const ${name}: Style = Style {\n    class: \"\",\n    css: r#\"${css}\"#,\n};"
+}
+
+fn Db.Style.url_known(+url: String, +routes: String) -> bool {
+    let +local = url.starts_with("/") && url.starts_with("//") == false;
+    (local == false && Db.Style.outside(Db.Control.ascii_lower(url.slice(0, 6)))) || routes.contains(f"\n${Db.Style.cut(Db.Style.cut(url, "?"), "#")}\n")
+}
+
+fn Db.Style.use_fault(+name: String, +vars: String, +urls: String) -> String {
+    if vars != "" { f"error: UnknownCssVariable (${name}: ${vars}) | hint: declare it in a style, or give a fallback such as var(--x, 0)" }
+    else if urls != "" { f"error: UnknownCssFile (${name}: ${urls}) | hint: store the file with dirt cp FILE Ns.NAME and use its route" }
+    else { "" }
+}
+
+fn Db.Style.var_known(+use: String, +sheet: String) -> bool { use.contains(",") || Db.Style.declares(sheet, use) }
+

@@ -1,0 +1,95 @@
+law Smt.CoreLaws.bdd_node_spec(s: Smt.Bdd.State, v: u64, l: u64, h: u64) -> {
+ let n = s.nodes.len();
+ let m = 1048576;
+ let m2 = m *% m;
+ Smt.Bdd.node(s, v, l, h) == (
+  if !s.good || l >= n || h >= n || v >= s.nodes.get_u64(l).wrap_div(m2) || v >= s.nodes.get_u64(h).wrap_div(m2) { Smt.Bdd.fail(s) }
+  else if l == h { (s, l) }
+  else { let w = (v *% m +% l) *% m +% h; let k = w.to_string(); let id = s.unique.get_u64(k); if id != 0 { (s, id) } else if n >= m { Smt.Bdd.fail(s) } else { (Smt.Bdd.State { nodes: s.nodes.push(w), unique: s.unique.insert(k, n), memo: s.memo, good: true }, n) } }
+ )
+} proof { {==} }
+
+law Smt.CoreLaws.dirt_quote_nul(s: String) -> {
+ s != "\0" || Core.Fmt.dirt_quote(s) == "\"\\0\""
+}
+
+law Smt.CoreLaws.ef_diff(x: String) -> {
+ (x != "bad" || Smt.Exact.fold("-", "bad", "1") == "")
+ && Smt.Exact.fold("-", "2", "1") == Smt.Exact.diff("2", "1")
+}
+
+law Smt.CoreLaws.ef_mul(x: String) -> {
+ (x != "bad" || Smt.Exact.fold("*", "bad", "1") == "")
+ && Smt.Exact.fold("*", "(- 1)", "(- 2)") == "2"
+}
+
+law Smt.CoreLaws.ef_mul0(x: String) -> {
+ (x != "bad" || Smt.Exact.fold("*", "bad", "1") == "")
+ && Smt.Exact.fold("*", "(- 1)", "0") == "0"
+}
+
+law Smt.CoreLaws.ef_neg(x: String) -> {
+ (x != "bad" || Smt.Exact.fold("+", "bad", "1") == "")
+ && Smt.Exact.fold("+", "(- 1)", "(- 2)") == "(- 3)"
+}
+
+law Smt.CoreLaws.ef_z00(x: String) -> {
+ (x != "bad" || Smt.Exact.fold("+", "bad", "1") == "")
+ && Smt.Exact.fold("+", "(- 0)", "(- 0)") == "0"
+}
+
+law Smt.CoreLaws.eq_adt_spec(a: String, b: String) -> {
+ let ap = Core.Util.sexp_args(a.trim());
+ let bp = Core.Util.sexp_args(b.trim());
+ let ah = ap.get_str(0);
+ let bh = bp.get_str(0);
+ let al = ap.len();
+ let bl = bp.len();
+ Core.Sexp.eq_adt(a, b) == (
+  if (ah == "opt__some" && b == "opt__none") || (a == "opt__none" && bh == "opt__some") || (ah == "res__ok" && bh == "res__err") || (ah == "res__err" && bh == "res__ok") { "false" }
+  else if al == 2 && bl == 2 && ah == bh && (ah == "opt__some" || ah == "res__ok" || ah == "res__err") { f"(= ${ap.get_str(1).trim()} ${bp.get_str(1).trim()})" }
+  else if (ah.starts_with("mk__") && bh.starts_with("mk__")) || (ah.starts_with("dt__") && bh.starts_with("dt__")) { if ah != bh || al != bl { "false" } else { Core.Sexp.eq_fields(al +% 1, ap, bp, 1, "true") } }
+  else if (ah.starts_with("dt__") && b.starts_with("dt__")) || (a.starts_with("dt__") && bh.starts_with("dt__")) { "false" }
+  else { f"(= ${a} ${b})" }
+ )
+} proof { {==} }
+
+law Smt.CoreLaws.eq_fields_spec(r: u64, a: Vec<String>, b: Vec<String>, c: String) -> {
+ (Core.Sexp.eq_fields(r, a, b, a.len(), c) == c
+ && Core.Sexp.eq_fields(0, a, b, 0, c) == c)
+ && (Core.Sexp.eq_fields(2, Vec::new().push("x").push("y"), Vec::new().push("1").push("2"), 1, "true") == "(= y 2)"
+ && (c == "true" || Core.Sexp.eq_fields(1, Vec::new().push("x").push("y"), Vec::new().push("1").push("2"), 1, c) == f"(and ${c} (= y 2))"))
+}
+
+law Smt.CoreLaws.exact_compare_spec(op: String, a: String, b: String, x: String, y: String, an: bool, bn: bool) -> {
+ Smt.Exact.compare(op, a, b, x, y, an, bn) == (
+  if op == "<" || op == ">" || op == "<=" || op == ">=" || op == "=" {
+   let lt = if an != bn { an } else if an { Smt.Exact.lt(y, x) } else { Smt.Exact.lt(x, y) };
+   let ok = if op == "<" { lt } else if op == ">" { !lt && a != b } else if op == ">=" { !lt } else if op == "<=" { lt || a == b } else { a == b };
+   if ok { "true" } else { "false" }
+  } else { "" }
+ )
+} proof { {==} }
+
+law Smt.CoreLaws.is_uint_advance(r: u64) -> {
+ Syntax.Ascii.is_uint_str_loop(r +| 2, "a1", 1)
+ && !Syntax.Ascii.is_uint_str_loop(r +| 2, "a1", 0)
+}
+
+law Smt.CoreLaws.parse_u64_advance(a: u64) -> {
+ Core.Str.parse_u64_str(2, "92", 1, a) == a *% 10 +% 2
+}
+
+law Smt.CoreLaws.str_lt_base(r: u64, a: String, b: String) -> {
+ Core.Str.str_lt_loop(0, a, b, 0) == (a.len() < b.len())
+ && Core.Str.str_lt_loop(r, a, b, a.len()) == (a.len() < b.len())
+ && Core.Str.str_lt_loop(r, a, b, b.len()) == (a.len() < b.len())
+}
+
+law Smt.CoreLaws.str_lt_step(r: u64) -> {
+ (Core.Str.str_lt_loop(r +| 2, "ab", "ac", 1)
+ && !Core.Str.str_lt_loop(r +| 2, "ac", "ab", 1))
+ && (!Core.Str.str_lt_loop(r +| 2, "ab", "bb", 1)
+ && Core.Str.str_lt_loop(r +| 2, "ab", "abc", 1))
+}
+

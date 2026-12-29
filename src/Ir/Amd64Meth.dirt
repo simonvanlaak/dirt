@@ -144,7 +144,7 @@ fn Ir.Amd64Meth.from_json_fields(rem: u64, +flds: Vec<String>, idx: u64, st_s: u
             else if fty == "Option<f64>" { "rt__json_get_opt_f64" }
             else if fty == "Vec<String>" { "rt__json_get_arr_str" }
             else if fty == "Vec<u64>" { "rt__json_get_arr_u64" }
-            else if is_prim { "rt__json_get_u64" }
+            else if is_prim { "rt__json_get_".concat(fty) }
             else if is_arr_struct { "rt__json_get_raw_arr_objs" }
             else { "rt__json_get_raw_obj" };
         let +c2 = Ir.Amd64Ext.call_rt2(Ir.Bin.with_buf(c1, Ir.Amd64.st_rax(c1.buf, ks)), 0, ks, rt);
@@ -243,8 +243,7 @@ fn Ir.Amd64Meth.method(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx:
                 } else if mname == "trace" {
                     Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c4, Ir.Amd64.ld_rax(c4.buf, sa)), "rt__trace_format_for")
                 } else if mname == "unbox" {
-                    let +b1 = Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(c4.buf, sa), 0);
-                    Ir.Bin.with_buf(c4, b1)
+                    Ir.Bin.with_buf(c4, Ir.Loaded.load(syms.struct_fields, Ir.Amd64.ld_rax(c4.buf, sa), 0, Ir.Loaded.arg(lhs_ty, 0)))
                 } else if (lhs_ty.starts_with("Option<") || lhs_ty.starts_with("Result<")) && (mname == "is_some" || mname == "is_none" || mname == "is_ok" || mname == "is_err") {
                     let +b1 = Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(c4.buf, sa), 0);
                     let +b2 = if mname == "is_none" || mname == "is_err" {
@@ -254,13 +253,14 @@ fn Ir.Amd64Meth.method(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx:
                 } else if (lhs_ty.starts_with("Option<") || lhs_ty.starts_with("Result<")) && mname == "unwrap_or" {
                     let +b0 = Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(c4.buf, sa), 0);
                     let (b1, p_else) = Ir.Amd64.jz_placeholder(b0);
-                    let +b2 = Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(b1, sa), 8);
+                    let +b2 = Ir.Loaded.load(syms.struct_fields, Ir.Amd64.ld_rax(b1, sa), 8, Ir.Loaded.arg(lhs_ty, 0));
                     let (b3, p_end) = Ir.Amd64.jmp_placeholder(b2);
                     let +e_off = b3.len();
                     let +b4 = Ir.Amd64.ld_rax(Ir.Amd64.patch_rel(b3, p_else, e_off), sb);
                     Ir.Bin.with_buf(c4, Ir.Amd64.patch_here(b4, p_end))
                 } else {
-                    Ir.Amd64Loop.method_tail(c4, ar, nid, sa, sb, sc)
+                    let +c5 = Ir.Amd64Loop.method_tail(c4, ar, nid, sa, sb, sc);
+                    Ir.Loaded.element(c5, syms, mname, Ir.Loaded.arg(ar.ty.get_str(nid), 0))
                 }
             }
         }

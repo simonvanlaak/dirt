@@ -1,0 +1,29 @@
+host_test Rt.TestWait.selftest_no_status_reads_as_success() {
+    provide { RealFs, RealEnv, RealProcess, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-wait-XXXXXX", "", "", ""));
+        let +out = dir.concat("/out");
+        let +kill = "kill -9 $$";
+        let +captured = Core.Proc.run_out("sh", "-c", "echo known; kill -9 $$", "", "", "");
+        let filed = match Process.run_to_files("/bin/sh", "-c", kill, "", out, out) { Result::Ok(c) => c, Result::Err(_) => 999 };
+        let sh = Core.Str.empty_strs().push("sh").push("-c").push(kill);
+        let direct = match Process.exec(sh, Core.Str.empty_strs(), false, "", 0, "", "") { Result::Ok(c) => c, Result::Err(_) => 999 };
+        let +plain = Core.Proc.run_out("sh", "-c", "exit 3", "", "", "");
+        let +bb = Env.get("DIRT_BRANCH_BIN");
+        let +sb = Env.get("DIRT_SELF_BIN");
+        let +dirt = if bb != "" { bb } else if sb != "" { sb } else { "./bin/dirt" };
+        let +ignored = Core.Proc.run_out("sh", "-c", "trap '' CHLD; \"$0\" check \"$1/missing.dirt\" --budgets --memory-mb 512", dirt, dir, "");
+        let +src = dir.concat("/p.dirt");
+        let +bin = dir.concat("/p");
+        let _w = Core.Fs.write_ok(src, f"fn main() -> u64 { provide { RealProcess } { match Process.run_bin_out(\"sh\", \"-c\", \"echo $$ > ${dir}/pid; exec sleep 30\", \"\", \"\", \"\") { Ok(_) => 0, Err(_) => 1 } } }");
+        let +built = Core.Proc.run_out(dirt, src, bin, "", "", "");
+        let +orphan = Core.Proc.run_out("sh", "-c", "\"$0/p\" & p=$!; i=0; while [ ! -s \"$0/pid\" ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done; h=$(cat \"$0/pid\") && kill -0 \"$h\" || { echo no helper; exit 1; }; kill -9 $p || { echo no parent; exit 1; }; i=0; while grep -q '^State:.*[^Z] (' /proc/$h/status 2>/dev/null && [ $i -lt 60 ]; do sleep 0.05; i=$((i+1)); done; if grep -q '^State:.*[^Z] (' /proc/$h/status 2>/dev/null; then kill -9 $h; echo alive; else echo gone; fi", dir, "", "");
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(captured == "137\nknown\n", f"captured: ${captured}")
+            .wrap_add(assert(filed == 137, f"run_to_files: ${filed.to_string()}"))
+            .wrap_add(assert(direct == 137, f"exec: ${direct.to_string()}"))
+            .wrap_add(assert(plain == "3\n", f"plain exit: ${plain}"))
+            .wrap_add(assert(ignored.starts_with("1\n") && ignored.contains("FileNotFound"), f"ignored SIGCHLD: ${ignored}"))
+            .wrap_add(assert(built.starts_with("0\n") && orphan.contains("gone"), f"helper after its parent was killed: ${orphan} ${built}"))
+    }
+}
+

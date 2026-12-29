@@ -38,8 +38,10 @@ fn Db.StageProof.replay_batch(+db: String, +br: String, +cr: CompileRes, +engine
                 let +subject = Smt.Cert.subject(n, s);
                 let +goal = Core.Hash.z3_verdict_key(Smt.Cert.hint_key(s), z3, "500000", compiler);
                 let +cert = Core.Sql.insert_or_replace("proof_certificates").set("branch", br).set("law_name", n).set("subject", subject).set("steps", code);
-                let +hint = Core.Sql.insert_or_replace("proof_hints").set("branch", br).set("law_name", n).set("goal", goal).set("steps", code);
-                let +batch = Smt.verdict_tx(tx.push(cert).push(hint), br, n, Core.Hash.z3_verdict_key(s, z3, "500000", compiler), "pass");
+                let +hinted = for all = tx.push(cert); place in Smt.Cert.hint_places(br) {
+                    all.push(Core.Sql.insert_or_replace("proof_hints").set("branch", place).set("law_name", n).set("goal", goal).set("steps", code))
+                };
+                let +batch = Smt.verdict_tx(hinted, br, n, Core.Hash.z3_verdict_key(s, z3, "500000", compiler), "pass");
                 let +next = ids.insert("stage:".concat(subject), 1).insert(Db.Receipt.key(n, s, code), 1);
                 if batch.ddl_cols.len() < 64 { (next, batch, good) }
                 else if Smt.flush_verdicts(db, batch).starts_with("ERROR") { break (empty, Core.Sql.tx(), false) }

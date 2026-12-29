@@ -1,0 +1,51 @@
+fn Test.IfaceSync.incremental(+db: String) -> String needs { Process, Sqlite } {
+    let (ok, _im, _syms) = Db.Build.try_incr_lower(db, "dev", true);
+    f"${ok}"
+}
+
+host_test Test.IfaceSync.selftest_missing_and_stale_rows() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-iface-XXXXXX", "", "", ""));
+        let +db = dir.concat("/fixture.db");
+        let _init = Db.Store.db_init(db);
+        let _seed = Db.Vcs.db_branch_create(db, "seed");
+        let +base = "@@tee\nfn Emit.Build.compile_dirt_source(x: u64) -> u64 { x }\nlaw App.Laws.compile(x: u64) -> { Emit.Build.compile_dirt_source(x) == x }\nfn App.step(x: u64) -> u64 { x +% 1 }\nfn App.twice(x: u64) -> u64 { App.step(App.step(x)) }\nlaw App.Laws.twice(x: u64) -> { App.twice(x) == x +% 2 }\n";
+        let _s = Db.Store.db_batch_core(db, "seed", base, "seed", false, false);
+        let _ea = Db.Store.ensure_def_attrs(db, "seed");
+        let _pm0 = Core.Sql.run_tx(db, Db.Merge.promote_meta_tx(Core.Sql.tx(), "seed"));
+        let _pm = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("seed", "seed", "_m0_seed", Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+        let _drop = Core.Sql.run(db, Core.Sql.delete_from("def_iface").where_eq("branch", "main"));
+        let _snap = Db.Inspect.db_save_check_snap(db, "main");
+        let _dev = Db.Vcs.db_branch_create(db, "dev");
+        let +old_iface = Core.Sql.run(db, Core.Sql.from("def_iface").select("iface_hash").where_eq("branch", "dev").where_eq("name", "App.step"));
+        let +old_impl = Core.Sql.run(db, Core.Sql.from("def_iface").select("impl_hash").where_eq("branch", "dev").where_eq("name", "App.step"));
+        let _body = Db.Store.db_tee_src_core(db, "dev", "App.step", "fn App.step(x: u64) -> u64 { 1 +% x }", "body");
+        let +body = Test.IfaceSync.incremental(db);
+        let _sig = Db.Store.db_tee_src_core(db, "dev", "App.step", "fn App.step(x: u64, y: u64) -> u64 { x +% y }", "signature");
+        let _stale = Core.Sql.run(db, Core.Sql.insert_or_replace("def_iface").set("branch", "dev").set("name", "App.step").set("iface_hash", old_iface).set("impl_hash", old_impl));
+        let +stale = Test.IfaceSync.incremental(db);
+        let _keep = Db.Store.db_tee_src_core(db, "dev", "App.step", "fn App.step(x: u64) -> u64 { 1 +% x }", "body again");
+        let +orphan = Core.Sql.insert_or_replace("def_iface").set("branch", "dev").set("iface_hash", old_iface).set("impl_hash", old_impl);
+        let _gone = Core.Sql.run(db, orphan.set("name", "App.gone"));
+        let _bad = Core.Sql.run(db, Core.Sql.update("def_iface").set("iface_hash", "").where_eq("branch", "dev").where_eq("name", "App.twice"));
+        let +repaired = Test.IfaceSync.incremental(db);
+        let +orphans = Core.Sql.run_ro(db, Core.Sql.from("def_iface").select("COUNT(*)").where_eq("branch", "dev").where_eq("name", "App.gone"));
+        let +twice = Core.Sql.run_ro(db, Core.Sql.from("def_iface").select("length(iface_hash)").where_eq("branch", "dev").where_eq("name", "App.twice"));
+        let _moved = Db.Vcs.db_mv(db, "dev", "App.twice", "App.double");
+        let _renamed = Db.Inspect.sync_ifaces(db, "dev");
+        let +wrong = Core.Sql.run_ro(db, Core.Sql.from_as("def_iface", "i").select("COUNT(*)").left_join("defs", "d", "d.branch = i.branch AND d.name = i.name AND d.hash = i.impl_hash").where_eq("i.branch", "dev").where_null("d.name"));
+        let _empty = Core.Sql.run(db, Core.Sql.update("defs").set("src", "").where_eq("branch", "dev").where_eq("name", "App.step"));
+        let _forget = Core.Sql.run(db, Core.Sql.delete_from("def_iface").where_eq("branch", "dev"));
+        let +unreadable = Db.Inspect.sync_ifaces(db, "dev");
+        let +written = Core.Sql.run_ro(db, Core.Sql.from("def_iface").select("COUNT(*)").where_eq("branch", "dev"));
+        let +refused = Test.IfaceSync.incremental(db);
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(old_iface.len() == 64 && old_impl.len() == 64, f"the snapshot restores missing rows: ${old_iface} ${old_impl}")
+            .wrap_add(assert(body == "1", f"a body edit is checked incrementally: ${body}"))
+            .wrap_add(assert(stale == "0", f"a changed signature behind a stale row forces a full check: ${stale}"))
+            .wrap_add(assert(repaired == "1" && orphans == "0" && twice == "64", f"orphans go and empty hashes are repaired: ${repaired} ${orphans} ${twice}"))
+            .wrap_add(assert(wrong == "0", f"a rename leaves no old row: ${wrong}"))
+            .wrap_add(assert(unreadable.starts_with("ERROR") && written == "0" && refused == "0", f"unreadable source stops reuse and writes nothing: ${unreadable} ${written} ${refused}"))
+    }
+}
+

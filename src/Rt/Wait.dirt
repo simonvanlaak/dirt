@@ -1,0 +1,54 @@
+@runtime(sys) fn Rt.Wait.code(w: u64) -> u64 {
+    if w.wrap_rem(128) == 0 { w.wrap_div(256).wrap_rem(256) } else { w.wrap_rem(128).wrap_add(128) }
+}
+
+@runtime(sys) fn Rt.Wait.drop_tests(rem: u64, st_buf: u64, i: u64) -> u64 {
+    let +pids = __dirt_ld64(st_buf, 32);
+    if rem == 0 || i >= __dirt_ld64(st_buf, 24) {
+        0
+    } else {
+        let _one = if __dirt_ld64(pids, i.wrap_mul(8)) != 0 {
+            let +nm = Rt.Coll.rt__array_get_str(__dirt_ld64(st_buf, 0), __dirt_ld64(__dirt_ld64(st_buf, 40), i.wrap_mul(8)));
+            let +msg = Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(__dirt_str_ptr("host_test_fail: "), nm), __dirt_str_ptr(" (exit status lost)"));
+            let _p = __dirt_print_str(msg);
+            let _z = __dirt_st64(pids, i.wrap_mul(8), 0);
+            let _a = __dirt_st64(st_buf, 96, __dirt_ld64(st_buf, 96).sat_sub(1));
+            __dirt_st64(st_buf, 112, __dirt_ld64(st_buf, 112).wrap_add(1))
+        } else { 0 };
+        Rt.Wait.drop_tests(rem.sat_sub(1), st_buf, i.wrap_add(1))
+    }
+}
+
+@runtime(sys) fn Rt.Wait.failed(rem: u64, r: u64) -> u64 {
+    // WHY: An interrupted wait is repeated. Any other error means that the status is lost.
+    if r < 18446744073709547520 { 0 } else if r == 18446744073709551612 && rem > 0 { 0 } else { 1 }
+}
+
+@runtime(sys) fn Rt.Wait.reap(rem: u64, pid: u64, st: u64, ru: u64) -> u64 {
+    let +r = __dirt_sys6(61, pid, st, 0, ru, 0, 0);
+    if r == pid { Rt.Wait.code(__dirt_ld64(st, 0)) }
+    else if rem == 0 || Rt.Wait.failed(rem, r) == 1 {
+        // WHY: 125 stands for a lost status. It must never read as success.
+        let _s = __dirt_st64(st, 0, 32000);
+        125
+    } else { Rt.Wait.reap(rem.sat_sub(1), pid, st, ru) }
+}
+
+@runtime(sys) fn Rt.Wait.spawn(bound: u64) -> u64 {
+    // WHY: Ignoring SIGCHLD loses every exit status. This also removes a SIGCHLD handler set by the program itself.
+    let +act = __dirt_alloc(32);
+    let _a0 = __dirt_st64(act, 0, 0);
+    let _a1 = __dirt_st64(act, 8, 0);
+    let _a2 = __dirt_st64(act, 16, 0);
+    let _a3 = __dirt_st64(act, 24, 0);
+    let _sig = __dirt_sys6(13, 17, act, 0, 8, 0, 0);
+    let _act = __dirt_rc_release(act);
+    let +me = __dirt_sys6(39, 0, 0, 0, 0, 0, 0);
+    let +pid = __dirt_sys6(57, 0, 0, 0, 0, 0, 0);
+    if pid == 0 && bound == 1 {
+        // WHY: A bound child dies with its parent. The parent may already be gone before the request is made.
+        let +unbound = __dirt_sys6(157, 1, 9, 0, 0, 0, 0);
+        if unbound != 0 || __dirt_sys6(110, 0, 0, 0, 0, 0, 0) != me { __dirt_sys6(60, 127, 0, 0, 0, 0, 0) } else { 0 }
+    } else { pid }
+}
+

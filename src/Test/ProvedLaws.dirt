@@ -1,0 +1,242 @@
+fn Test.ProvedLaws.covered(+db: String, +branch: String, reuse: bool) -> String needs { Fs, Process, Sqlite, Io, Arena } {
+    let (manifest, tools) = Db.Identity.capture_check(db, branch);
+    let (rc, _diagnostics, laws) = Db.Build.run_check_body(db, branch, manifest, tools, false, reuse, "", Core.Util.empty_u64_map(), false);
+    f"${rc}:${laws}"
+}
+
+fn Test.ProvedLaws.edit(+db: String, +name: String) -> String needs { Sqlite } {
+    let +main = Core.Sql.insert_or_replace("defs").set("branch", "main").set("kind", "fn").set("hash", "h").set_int("ord", "1");
+    let +law = "law inc_0(x: u64) -> { inc(x) >= x }";
+    if name == "comment" { f"${Db.Store.db_tee_src_core(db, "dev", "inc", "fn inc(x: u64) -> u64 {\n    // WHY: Saturate.\n    x +| 1\n}", "c")}" }
+    else if name == "doc" { f"${Db.Store.db_tee_src_core(db, "dev", "inc", "/// Next.\n@public\nfn inc(x: u64) -> u64 {\n    // WHY: Saturate.\n    x +| 1\n}", "d")}" }
+    else if name == "law" { f"${Db.Store.db_tee_src_core(db, "dev", "inc_0", "law inc_0(x: u64) -> { x <= inc(x) }", "l")}" }
+    else if name == "manual proof" { f"${Db.Store.db_tee_src_core(db, "dev", "inc_0", law.concat(" by { auto }"), "p")}" }
+    else if name == "own attribute" { Db.Store.db_tee_src_core(db, "dev", "inc", "@runtime(core) fn inc(x: u64) -> u64 { x +| 1 }", "a") }
+    else if name == "main attribute" { Core.Sql.run(db, main.set("name", "x").set("src", "@runtime(core) fn x() -> u64 { 1 }")) }
+    else if name == "main source" { Core.Sql.run(db, main.set("name", "extra").set("src", "fn extra() -> u64 { 1 }")) }
+    else if name == "main comment" { Core.Sql.run(db, main.set("name", "extra").set("src", "// note\nfn extra() -> u64 { 1 }")) }
+    else if name == "main dependency" { Core.Sql.run(db, Core.Sql.insert_into("def_deps").set("branch", "main").set("def_name", "a").set("dep_name", "b")) }
+    else if name == "package" { Core.Sql.run(db, Core.Sql.insert_into("packages").set("pkg_name", "p").set("root_hash", "r").set("namespace", "P").set("version", "1.0.0")) }
+    else if name == "native library" { Core.Sql.run(db, Core.Sql.insert_into("native_libs").set("soname", "libx.so").set("resolved_path", "/x").set("lib_hash", "h")) }
+    else if name == "version" { Core.Sql.run(db, Core.Sql.insert_into("snapshots").set("branch", "main").set("action", "version-set").set("detail", "9.9.9")) }
+    else if name == "obligation" { Core.Sql.run(db, Core.Sql.insert_into("example_obligations").set("id", "a").set("deps", "inc").set("goal", "true")) }
+    else { "unknown edit" }
+}
+
+fn Test.ProvedLaws.key(+db: String) -> String needs { Process, Sqlite } {
+    Db.ProvedLaws.key(db, "dev", Db.Identity.check_inputs(db, "dev"))
+}
+
+fn Test.ProvedLaws.missed(+db: String, +edits: String, +first: String) -> String needs { Process, Sqlite } {
+    let (missed, _seen) = for (bad, seen) = ("", Core.Util.empty_u64_map().insert(first, 1)); name in edits.split(",") {
+        let +done = Test.ProvedLaws.edit(db, name);
+        let +next = Test.ProvedLaws.key(db);
+        if next.len() == 64 && seen.contains(next) == false { (bad, seen.insert(next, 1)) } else { (f"${bad} ${name}(${done})", seen) }
+    };
+    missed
+}
+
+fn Test.ProvedLaws.prepare(+db: String) -> String needs { Sqlite } {
+    let +source = for sb = StrBuf::new().push("@@tee\nfn inc(x: u64) -> u64 { x +| 1 }\n"); i in 0..33 {
+        sb.push(f"law inc_${i}(x: u64) -> { inc(x) >= x }\n")
+    }.finish();
+    Db.Store.db_batch_core(db, "dev", source, "seed", false, false)
+}
+
+host_test Test.ProvedLaws.selftest_every_input_changes_the_key() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo, RealArena } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let _create = Db.Vcs.db_branch_create(db, "dev");
+            let _seed = Test.ProvedLaws.prepare(db);
+            let _pk = Core.Sql.run(db, Core.Sql.create_table("packages").col("pkg_name", "TEXT", "NOT NULL").col("root_hash", "TEXT", "NOT NULL").col("namespace", "TEXT", "NOT NULL").col("version", "TEXT", "NOT NULL DEFAULT ''").col("needs_csv", "TEXT", "NOT NULL DEFAULT ''").col("ffi_libs", "TEXT", "NOT NULL DEFAULT ''"));
+            let _nl = Core.Sql.run(db, Core.Sql.create_table("native_libs").col("soname", "TEXT", "PRIMARY KEY").col("resolved_path", "TEXT", "NOT NULL").col("lib_hash", "TEXT", "NOT NULL"));
+            let +before = Test.ProvedLaws.key(db);
+            let _ob = Core.Sql.run(db, Core.Sql.create_table("example_obligations").col("id", "TEXT", "PRIMARY KEY").col("deps", "TEXT", "NOT NULL").col("goal", "TEXT", "NOT NULL"));
+            let +first = Test.ProvedLaws.key(db);
+            let +again = Test.ProvedLaws.key(db);
+            let +edits = "comment,doc,law,manual proof,own attribute,main attribute,main source,main comment,main dependency,package,native library,version,obligation";
+            let +missed = Test.ProvedLaws.missed(db, edits, first);
+            let +inputs = Db.Identity.check_inputs(db, "dev");
+            let +base = Db.ProvedLaws.key(db, "dev", inputs);
+            let +fields = "source_blake3 closure_blake3 workspace_version mode compiler_sha256 compiler_build prover backend host toolchain sqlite_sha256 pq_sha256 declared resolved target config policy";
+            let +ignored = for bad = ""; field in fields.split(" ") {
+                let +mark = f"\"${field}\":\"";
+                let +other = inputs.replace(mark, mark.concat("x"));
+                if other != inputs && Db.ProvedLaws.key(db, "dev", other) != base { bad } else { f"${bad} ${field}" }
+            };
+            let +unscoped = Db.ProvedLaws.digest(inputs, "state", false);
+            let +scoped = Db.ProvedLaws.digest(inputs, "state", true);
+            let _drop = Core.Sql.run(db, Core.Sql.drop_table("def_deps"));
+            let +unreadable = Db.ProvedLaws.key(db, "dev", inputs);
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", job, "", "");
+            assert(first.len() == 64 && first == again && before != first, f"the key is stable and sees a new table: ${before} ${first} ${again}")
+                .wrap_add(assert(missed == "", f"every stored input changes the key, missed:${missed}"))
+                .wrap_add(assert(ignored == "", f"every tool input changes the key, ignored:${ignored}"))
+                .wrap_add(assert(unscoped != scoped && base.len() == 64, f"the gate scope changes the key: ${unscoped}"))
+                .wrap_add(assert(unreadable == "", f"an unreadable input gives no key: ${unreadable}"))
+        }
+    }
+}
+
+host_test Test.ProvedLaws.selftest_identical_inputs() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo, RealArena } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let _create = Db.Vcs.db_branch_create(db, "dev");
+            let _seed = Test.ProvedLaws.prepare(db);
+            let +cold = Test.Upgrade.invoke(job, "dev", "check", "");
+            let +warm = Test.Upgrade.invoke(job, "dev", "check", "");
+            let +json = Test.Upgrade.invoke(job, "dev", "check", "--json");
+            let +forced = Test.Upgrade.invoke(job, "dev", "check", "--no-cache");
+            let +ub = Db.Compact.has_defs_blobs(db);
+            let _stage = Core.Sql.run_tx(db, Db.Merge.stage_iface_tx(Db.Merge.stage_tx_ex("_m_dev", "dev", "_m0_dev", ub), "_m_dev", "dev", ub));
+            let +staged = Test.Upgrade.invoke(job, "_m_dev", "check", "");
+            let _bad = Db.Store.db_tee_src_core(db, "dev", "inc", "fn inc(x: u64) -> u64 { 0 }", "negative");
+            let +broken = Test.Upgrade.invoke(job, "dev", "check", "");
+            let +again = Test.Upgrade.invoke(job, "dev", "check", "");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", job, "", "");
+            let +mark = "identical inputs: 33/33 reused";
+            assert(cold.starts_with("0\n") && cold.contains(mark) == false, f"first check verifies: ${cold}")
+                .wrap_add(assert(warm.starts_with("0\n") && warm.contains(mark), f"identical inputs reuse the verdict: ${warm}"))
+                .wrap_add(assert(json.contains(mark) && json.contains("\"cached\":true"), f"the JSON result counts reused laws: ${json}"))
+                .wrap_add(assert(forced.starts_with("0\n") && forced.contains(mark) == false, f"a forced check never reuses: ${forced}"))
+                .wrap_add(assert(staged.starts_with("0\n") && staged.contains(mark), f"a staged merge of the checked source reuses it: ${staged}"))
+                .wrap_add(assert(broken.starts_with("6\n") && broken.contains(mark) == false && again.starts_with("6\n"), f"a changed body is verified again: ${broken}"))
+        }
+    }
+}
+
+host_test Test.ProvedLaws.selftest_incremental_run_covers_no_record() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo, RealArena } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let _create = Db.Vcs.db_branch_create(db, "dev");
+            let _host = Db.Store.db_tee_src_core(db, "dev", "Emit.Build.compile_dirt_source", "fn Emit.Build.compile_dirt_source(x: u64) -> u64 { x }", "self hosting");
+            let _law = Db.Store.db_tee_src_core(db, "dev", "App.compile", "law App.compile(x: u64) -> { Emit.Build.compile_dirt_source(x) == x }", "law");
+            let _step = Db.Store.db_tee_src_core(db, "dev", "App.step", "fn App.step(x: u64) -> u64 { x +% 1 }", "step");
+            let _steps = Db.Store.db_tee_src_core(db, "dev", "App.steps", "law App.steps(x: u64) -> { App.step(x) == x +% 1 }", "law");
+            let _main = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("dev", "dev", "_m0_dev", Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+            let _next = Db.Vcs.db_branch_create(db, "next");
+            let _same = Db.Store.db_tee_src_core(db, "next", "App.step", "fn App.step(x: u64) -> u64 { x +% 1 }", "record its interface");
+            let _snap = Db.Inspect.db_save_check_snap(db, "next");
+            let _body = Db.Store.db_tee_src_core(db, "next", "App.step", "fn App.step(x: u64) -> u64 { 1 +% x }", "body");
+            let +slice = Test.ProvedLaws.covered(db, "next", true);
+            let +whole = Test.ProvedLaws.covered(db, "next", false);
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", job, "", "");
+            assert(slice == "0:", f"an incremental run vouches for no laws: ${slice}")
+                .wrap_add(assert(whole == "0:2", f"a whole run vouches for every law: ${whole}"))
+        }
+    }
+}
+
+host_test Test.ProvedLaws.selftest_later_gates_still_run() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo, RealArena } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let _create = Db.Vcs.db_branch_create(db, "dev");
+            let _seed = Test.ProvedLaws.prepare(db);
+            let _host = Db.Store.db_tee_src_core(db, "dev", "clock", "host_test clock() { provide { RealClock } { if Clock.now() > 0 { 1 } else { 0 } } }", "fails");
+            let +skipped = Test.Upgrade.invoke(job, "dev", "check", "--no-tests");
+            let +tested = Test.Upgrade.invoke(job, "dev", "check", "");
+            let +refused = Db.Merge.merge_once(db, "dev", false, false);
+            let _gone = Db.Vcs.db_rm(db, "dev", "clock");
+            let +lines = for sb = StrBuf::new().push("fn long(x: u64) -> u64 needs { Io } {\n"); i in 0..300 { sb.push(f"    let _p${i} = Io.println(\"${i}\");\n") }.push("    x\n}").finish();
+            let _long = Db.Store.db_batch_core(db, "dev", "@@tee\n".concat(lines).concat("\n"), "too long", false, false);
+            let +ungated = Test.Upgrade.invoke(job, "dev", "check", "--no-gates");
+            let +gated = Test.Upgrade.invoke(job, "dev", "check", "--no-tests");
+            let +long = Db.Schema.get_def_src(db, "dev", "long");
+            let _short = if long == "" { 0 } else { Db.Vcs.db_rm(db, "dev", "long") };
+            let +checked = Test.Upgrade.invoke(job, "dev", "check", "");
+            let +key = Test.ProvedLaws.key(db);
+            let +merged = Db.Merge.merge_once(db, "dev", false, false);
+            let +kept = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("hash").where_eq("branch", "main").where_eq("law_name", "$branch_check"));
+            let _other = Db.Vcs.db_branch_create(db, "other");
+            let +after = Test.Upgrade.invoke(job, "other", "check", "");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", job, "", "");
+            let +mark = "33/33 reused";
+            assert(skipped.starts_with("0\n") && tested.contains(mark) && tested.starts_with("0\n") == false && refused != 0, f"host tests still run on a hit: ${tested} ${refused}")
+                .wrap_add(assert(long != "" && ungated.starts_with("0\n") && gated.contains(mark) && gated.starts_with("0\n") == false, f"budgets still run on a hit: ${long.len()} ${ungated} ${gated}"))
+                .wrap_add(assert(checked.starts_with("0\n") && merged == 0 && kept == key, f"a real merge lands with the record of its branch: ${merged} ${kept}"))
+                .wrap_add(assert(after.starts_with("0\n") && after.contains(mark) == false, f"the moved main is verified again: ${after}"))
+        }
+    }
+}
+
+host_test Test.ProvedLaws.selftest_only_whole_and_current_runs_are_recorded() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo, RealArena } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let _create = Db.Vcs.db_branch_create(db, "dev");
+            let _seed = Test.ProvedLaws.prepare(db);
+            let +key = Test.ProvedLaws.key(db);
+            let +slice = Db.ProvedLaws.seal(db, "dev", key, "");
+            let +some = Db.ProvedLaws.seal(db, "dev", key, "32");
+            let _short = Db.Ops.branch_check_record(db, "dev", key.slice(0, 63));
+            let +malformed = Db.ProvedLaws.reuse(db, "dev", key, false, false);
+            let _failed = Core.Sql.run_tx(db, Smt.verdict_tx(Core.Sql.tx(), "dev", "$branch_check", key, "fail"));
+            let +failing = Db.ProvedLaws.reuse(db, "dev", key, false, false);
+            let +all = Db.ProvedLaws.seal(db, "dev", key, "33");
+            let +hit = Db.ProvedLaws.reuse(db, "dev", key, false, false);
+            let _edit = Test.ProvedLaws.edit(db, "main source");
+            let +moved = Db.ProvedLaws.reuse(db, "dev", key, false, false);
+            let +late = Db.ProvedLaws.seal(db, "dev", key, "33");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", job, "", "");
+            assert(slice == false && some == false, f"a slice or a part of the laws is never recorded: ${slice} ${some}")
+                .wrap_add(assert(malformed == false && failing == false, f"a malformed or failing row is no record: ${malformed} ${failing}"))
+                .wrap_add(assert(all && hit, f"a run over all laws is recorded and reused: ${all} ${hit}"))
+                .wrap_add(assert(moved == false && late == false, f"a change of main during the check prevents both: ${moved} ${late}"))
+        }
+    }
+}
+
+host_test Test.ProvedLaws.selftest_small_programs_notice_main() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo, RealArena } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let _create = Db.Vcs.db_branch_create(db, "dev");
+            let _fn = Db.Store.db_tee_src_core(db, "dev", "inc", "fn inc(x: u64) -> u64 { x +| 1 }", "one");
+            let _law = Db.Store.db_tee_src_core(db, "dev", "grows", "law grows(x: u64) -> { inc(x) >= x }", "law");
+            let +cold = Test.Upgrade.invoke(job, "dev", "check", "");
+            let +warm = Test.Upgrade.invoke(job, "dev", "check", "--stats");
+            let _edit = Test.ProvedLaws.edit(db, "main source");
+            let +moved = Test.Upgrade.invoke(job, "dev", "check", "--stats");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", job, "", "");
+            assert(cold.starts_with("0\n") && warm.starts_with("0\n"), f"both checks pass: ${warm}")
+                .wrap_add(assert(moved.starts_with("0\n") && moved.contains("phase=lower"), f"a moved main is checked again: ${moved}"))
+        }
+    }
+}
+
+host_test Test.ProvedLaws.selftest_strength_is_judged_on_reuse() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let _create = Db.Vcs.db_branch_create(db, "dev");
+            let _seed = Test.ProvedLaws.prepare(db);
+            let _pin = Db.Store.db_batch_core(db, "dev", "@@tee\nfn same(x: u64) -> u64 { x }\nlaw same_ok(x: u64) -> { same(x) == x }\n", "pinned", false, false);
+            let +landed = Test.Upgrade.invoke(job, "dev", "merge", "");
+            let _next = Db.Vcs.db_branch_create(db, "next");
+            let _law = Db.Store.db_tee_src_core(db, "next", "same_ok", "law same_ok(x: u64) -> { same(x) >= 0 }", "vacuous");
+            let _first = Test.Upgrade.invoke(job, "next", "check", "--gates");
+            let +vacuous = Test.Upgrade.invoke(job, "next", "check", "--gates");
+            let _side = Db.Vcs.db_branch_create(db, "side");
+            let _weak = Db.Store.db_tee_src_core(db, "side", "same_ok", "law same_ok(x: u64) -> { same(x) >= x }", "weaker");
+            let _once = Test.Upgrade.invoke(job, "side", "check", "--gates");
+            let +weaker = Test.Upgrade.invoke(job, "side", "check", "--gates");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", job, "", "");
+            let +mark = "34/34 reused";
+            assert(landed.starts_with("0\n"), f"the pinned law lands: ${landed}")
+                .wrap_add(assert(vacuous.starts_with("6\n") && vacuous.contains(mark) && vacuous.contains("error: VacuousLaw (same)"), f"a vacuous law blocks on a hit: ${vacuous}"))
+                .wrap_add(assert(weaker.contains(mark) && weaker.contains("StrengthShift"), f"a weaker law is reported on a hit: ${weaker}"))
+        }
+    }
+}
+

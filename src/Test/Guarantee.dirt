@@ -1,0 +1,198 @@
+fn Test.Guarantee.persist(+script:String) -> String needs { Fs,Process } {
+    let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp","-d","/tmp/apparent-dev-guarantee-XXXXXXXX","","",""));
+    if !dir.starts_with("/tmp/apparent-dev-guarantee-") { "" } else {
+        let +file = dir.concat("/proof.smt");
+        let +data = if Core.Fs.write_ok(file,script) { Core.Fs.read_or(file,"") } else { "" };
+        let _rm = Core.Fs.rm_quiet(file);
+        let _dir = Core.Proc.run_out("rmdir",dir,"","","","");
+        data
+    }
+}
+
+fn Test.Guarantee.rep(+cr:CompileRes,i:u64) -> String {
+    Ir.Trace.report(cr.law_smts.get_str(i).split("\n"),true)
+}
+
+law Test.Guarantee.rep_spec(cr:CompileRes,i:u64) -> {
+    Test.Guarantee.rep(cr,i) == Ir.Trace.report(cr.law_smts.get_str(i).split("\n"),true)
+}
+
+host_test Test.Guarantee.conformance() {
+    provide { RealIo,RealFs,RealProcess } {
+        let +name = "Store.commit";
+        let +slice = "canonical store.commit semantics";
+        let +first = Ir.Guarantee.encode(name,slice.blake3(),"Memory","proved");
+        let +ok = match first {
+            None => false,
+            Some(encoded) => {
+                let +row = Test.Guarantee.persist(encoded);
+                let +d = Ir.Guarantee.decode(row.trim());
+                let +decoded = match d {
+                    Some(r) => r.name == name && r.layer == "Memory" && r.evidence == "proved" && r.digest == slice.blake3(),
+                    None => false,
+                };
+                let +changed = match Ir.Guarantee.encode(name,"different".blake3(),"Memory","proved") { Some(next) => next != row, None => false };
+                let +script = "(set-logic ALL)\n".concat(row).concat(row).concat("(check-sat)\n");
+                let +near = row.replace("Store.commit","Store.committed");
+                let +hits = Ir.Guarantee.reverse(Vec::new().push("A").push("B").push("C"),Vec::new().push(near).push(script).push(row),name);
+                let +exact = match hits { Some(v) => v.len() == 2 && v.get_str(0) == "B" && v.get_str(1) == "C", None => false };
+                row == encoded && decoded && changed && exact && !Ir.Guarantee.depends(script.split("\n"),"commit") && !Ir.Guarantee.depends(script.split("\n"),"Store.com")
+                    && !Ir.Guarantee.depends(row.replace(":1|",":2|").split("\n"),name) && !Ir.Guarantee.depends(row.replace("proved","proved|x").split("\n"),name)
+                    && !Ir.Guarantee.depends(row.replace(slice.blake3(),"gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg").split("\n"),name)
+                    && !Ir.Guarantee.depends("prefix".concat(row).split("\n"),name)
+            },
+        };
+        if ok { 0 } else { let _m = Io.println("guarantee trace failed"); 1 }
+    }
+}
+
+host_test Test.Guarantee.dependencies() {
+    provide { RealIo,RealFs,RealProcess } {
+        let +src = "effect Identity { fn id(x:u64) -> u64; } layer First : Identity { fn id(x:u64) -> u64 { x } } fn split(x:u64) -> (u64,u64) { (x,0) } fn Identity.same_holds(x:u64,y:u64) -> bool { let (a,b) = split(x); y == a && b == 0 } fn Identity.same(x:u64) -> bool needs { Identity } { Identity.same_holds(x,Identity.id(x)) } fn client(x:u64,y:u64) -> bool { y == x } law conditional(x:u64,y:u64) -> { if Identity.same_holds(x,y) { client(x,y) } else { true } } law Identity.same__First(x:u64) -> { provide { First } { Identity.same(x) } } law mentions_tuple(x:u64,y:u64) -> { let (a,_b) = split(x); if Identity.same_holds(x,y) { y == a } else { true } } law unrelated(x:u64,y:u64) -> { client(x,y) == (y == x) && \" fn__Identity.same_holds \" != \"\" }";
+        let +cr = Emit.Build.check_dirt_source(src);
+        let +cr_pre = Emit.Build.check_dirt_source("fn prepend_unrelated(z:u64) -> u64 { z } enum ExtraEnum { A, B } ".concat(src));
+        let +cr_client = Emit.Build.check_dirt_source(src.replace("fn client(x:u64,y:u64) -> bool { y == x }","fn client(x:u64,y:u64) -> bool { x == y }"));
+        let +cr_helper = Emit.Build.check_dirt_source(src.replace("fn split(x:u64) -> (u64,u64) { (x,0) }","fn split(x:u64) -> (u64,u64) { (x.sat_add(1),0) }"));
+        let +src_box2 = "enum Color { Red, Blue } struct Box { color:Color } fn qhelper(z:u64) -> u64 { z } effect Paint { fn pick(a:Box) -> Box; } fn Paint.same_holds(a:Box,b:Box) -> bool { a.color == b.color && \" ExtraEnum fn__qhelper \" != \"\" } fn Paint.same(a:Box) -> bool needs { Paint } { Paint.same_holds(a,Paint.pick(a)) } law c_box(a:Box,b:Box) -> { if Paint.same_holds(a,b) { a.color == b.color } else { true } }";
+        let +src_box3 = src_box2.replace("enum Color { Red, Blue }","enum Color { Red, Blue, Green }");
+        let +src_box_q = "enum ExtraEnum { A, B } ".concat(src_box2.replace("fn qhelper(z:u64) -> u64 { z }","fn qhelper(z:u64) -> u64 { z.sat_add(1) }"));
+        let +src_esc1 = "effect Msg { fn get(x:String) -> String; } fn Msg.same_holds(x:String,y:String) -> bool { y == \"a\\\" v__tup_1 b\" && x == x } fn Msg.same(x:String) -> bool needs { Msg } { Msg.same_holds(x,Msg.get(x)) } law c_lit(x:String,y:String) -> { if Msg.same_holds(x,y) { y != \"\" } else { true } }";
+        let +src_esc2 = src_esc1.replace("v__tup_1","v__tup_2");
+        let +cr_box2 = Emit.Build.check_dirt_source(src_box2);
+        let +cr_box3 = Emit.Build.check_dirt_source(src_box3);
+        let +cr_box_q = Emit.Build.check_dirt_source(src_box_q);
+        let +cr_esc1 = Emit.Build.check_dirt_source(src_esc1);
+        let +cr_esc2 = Emit.Build.check_dirt_source(src_esc2);
+        let +a = Test.Guarantee.persist(cr.law_smts.get_str(0));
+        let +b = Test.Guarantee.persist(cr.law_smts.get_str(1));
+        let +ra = Ir.Trace.report(a.split("\n"),true);
+        let +rb_t = Ir.Trace.report(b.split("\n"),true);
+        let +rb_f = Ir.Trace.report(b.split("\n"),false);
+        let +da = ra.split("slice=").get_str(1).trim();
+        let +db = rb_t.split("slice=").get_str(1).trim();
+        let +dm = Ir.Trace.report(cr.law_smts.get_str(2).split("\n"),true).split("slice=").get_str(1).trim();
+        let +dp = Ir.Trace.report(cr_pre.law_smts.get_str(0).split("\n"),true).split("slice=").get_str(1).trim();
+        let +dc = Ir.Trace.report(cr_client.law_smts.get_str(0).split("\n"),true).split("slice=").get_str(1).trim();
+        let +dh = Ir.Trace.report(cr_helper.law_smts.get_str(0).split("\n"),true).split("slice=").get_str(1).trim();
+        let +db2 = Ir.Trace.report(cr_box2.law_smts.get_str(0).split("\n"),true).split("slice=").get_str(1).trim();
+        let +db3 = Ir.Trace.report(cr_box3.law_smts.get_str(0).split("\n"),true).split("slice=").get_str(1).trim();
+        let +dbq = Ir.Trace.report(cr_box_q.law_smts.get_str(0).split("\n"),true).split("slice=").get_str(1).trim();
+        let +de1 = Ir.Trace.report(cr_esc1.law_smts.get_str(0).split("\n"),true).split("slice=").get_str(1).trim();
+        let +de2 = Ir.Trace.report(cr_esc2.law_smts.get_str(0).split("\n"),true).split("slice=").get_str(1).trim();
+        let +stored = b.replace("|unverified","|proved");
+        let +packed = Smt.Cert.pack("Identity.same__First",b,"REFL");
+        let +ok = cr.err == "" && cr_pre.err == "" && cr_client.err == "" && cr_helper.err == ""
+            && cr_box2.err == "" && cr_box3.err == "" && cr_box_q.err == "" && cr_esc1.err == "" && cr_esc2.err == ""
+            && ra.contains("Identity.same layer=abstract evidence=assumed")
+            && rb_f.contains("Identity.same layer=First evidence=unverified")
+            && rb_t.contains("Identity.same layer=First evidence=proved")
+            && !rb_t.contains("assumed")
+            && Ir.Trace.report(cr.law_smts.get_str(3).split("\n"),true) == ""
+            && da.len() == 64 && da == db && da == dm && da == dp && da == dc && da != dh
+            && db2 != db3 && db2 == dbq && de1 != de2
+            && Ir.Trace.report(stored.split("\n"),false).contains("evidence=unverified")
+            && !Ir.Trace.report(stored.split("\n"),false).contains("evidence=proved")
+            && Proof.Certificate.unpack("Identity.same__First",b,packed) == "REFL"
+            && Ir.Trace.relation("fn__holds") == "";
+        if ok { 0 } else { let _m = Io.println(f"${cr.err}${cr_box2.err}${cr_esc1.err}\nda=${da}\nb2=${db2}\nb3=${db3}\nbq=${dbq}\ne1=${de1}\ne2=${de2}"); 1 }
+    }
+}
+
+host_test Test.Guarantee.invalidation() {
+    provide { RealIo,RealFs,RealProcess } {
+        let +src = "fn h(x:u64) -> u64 { x } effect Identity { fn id(x:u64) -> u64; } layer Broken : Identity { fn id(x:u64) -> u64 { if x == 0 { 0 } else { 999 } } } fn Identity.same_holds(x:u64,y:u64) -> bool { y == h(x) } fn Identity.same(x:u64) -> bool needs { Identity } { Identity.same_holds(x,Identity.id(x)) } fn client(x:u64,y:u64) -> bool { y == x } law conditional(x:u64,y:u64) -> { if Identity.same_holds(x,y) { client(x,y) } else { true } } law unrelated(x:u64,y:u64) -> { client(x,y) == (y == x) } law guarded(x:u64) -> { if x == 0 { provide { Broken } { Identity.same(x) } } else { true } }";
+        let +old = Emit.Build.check_dirt_source(src);
+        let +new = Emit.Build.check_dirt_source(src.replace("{ y == h(x) }","{ y >= h(x) }"));
+        let +helped = Emit.Build.check_dirt_source(src.replace("fn h(x:u64) -> u64 { x }","fn h(x:u64) -> u64 { x.sat_add(1) }"));
+        let +before = Test.Guarantee.persist(old.law_smts.get_str(0));
+        let +after = Test.Guarantee.persist(new.law_smts.get_str(0));
+        let +after_h = Test.Guarantee.persist(helped.law_smts.get_str(0));
+        let +guarded = Test.Guarantee.persist(old.law_smts.get_str(2));
+        let +stored_proved = Test.Guarantee.persist(Ir.Trace.record("Identity.same","First","m".blake3(),"proved",true));
+        let +rep_stale_proved = Ir.Trace.report(stored_proved.split("\n"),false);
+        let +rep_restr_t = Ir.Trace.report(guarded.split("\n"),true);
+        let +rep_restr_f = Ir.Trace.report(guarded.split("\n"),false);
+        let +ok = old.err == "" && new.err == "" && helped.err == ""
+            && Ir.Trace.report(before.split("\n"),true).starts_with("proof=replayed\n")
+            && Ir.Trace.report(before.split("\n"),true) != Ir.Trace.report(after.split("\n"),true)
+            && Ir.Trace.report(before.split("\n"),true) != Ir.Trace.report(after_h.split("\n"),true)
+            && Ir.Trace.report(after.split("\n"),false).starts_with("proof=missing-stale-or-invalid\n")
+            && rep_stale_proved.starts_with("proof=missing-stale-or-invalid\n")
+            && rep_stale_proved.contains("evidence=unverified") && !rep_stale_proved.contains("evidence=proved")
+            && rep_restr_t.starts_with("proof=replayed\n") && rep_restr_t.contains("evidence=restricted")
+            && rep_restr_f.starts_with("proof=missing-stale-or-invalid\n") && rep_restr_f.contains("evidence=restricted")
+            && Smt.Cert.subject("conditional",before) != Smt.Cert.subject("conditional",after)
+            && Smt.Cert.subject("conditional",before) != Smt.Cert.subject("conditional",after_h)
+            && Db.Receipt.key("conditional",before,"T") != Db.Receipt.key("conditional",after,"T")
+            && Db.Receipt.key("unrelated",old.law_smts.get_str(1),"T") == Db.Receipt.key("unrelated",new.law_smts.get_str(1),"T");
+        if ok { 0 } else { let _m = Io.println(f"${old.err}${new.err}${helped.err}\n${rep_stale_proved}\n${rep_restr_t}\n${rep_restr_f}"); 1 }
+    }
+}
+
+host_test Test.Guarantee.outstanding() {
+    provide { RealIo,RealFs,RealProcess } {
+        let +a = Test.Guarantee.persist(Ir.Trace.record("E.id","abstract","client".blake3(),"assumed",true));
+        let +p = Test.Guarantee.persist(Ir.Trace.record("E.id","First","model".blake3(),"unverified",true));
+        let +r = Test.Guarantee.persist(Ir.Trace.record("E.id","Broken","guarded".blake3(),"restricted",true));
+        let +sp = Test.Guarantee.persist(Ir.Trace.record("E.id","First","stored".blake3(),"proved",true));
+        let +ok = Ir.Trace.pending("client",a.split("\n"),true).contains("evidence=assumed")
+            && Ir.Trace.pending("model",p.split("\n"),true) == ""
+            && Ir.Trace.pending("model",p.split("\n"),false).contains("evidence=unverified")
+            && Ir.Trace.pending("guarded",r.split("\n"),true).contains("evidence=restricted")
+            && Ir.Trace.pending("stored",sp.split("\n"),true) == ""
+            && Ir.Trace.pending("stored",sp.split("\n"),false).contains("evidence=unverified")
+            && !Ir.Trace.pending("stored",sp.split("\n"),false).contains("evidence=proved")
+            && Ir.Trace.hosts("Test.A,Conformance.Real.E.id".split(",")) == "host_test=Conformance.Real.E.id evidence=no-current-fixture-receipt\n";
+        if ok { 0 } else { let _m = Io.println("incorrect outstanding trace list"); 1 }
+    }
+}
+
+host_test Test.Guarantee.soundness() {
+    provide { RealIo,RealFs,RealProcess } {
+        let +base = "type OnlyZero = u64 where self == 0; type Zero = u64 where Identity.same_holds(self,0); effect Dep { fn d(x:u64) -> u64; } layer RealDep : Dep { fn d(x:u64) -> u64 { x } } effect Identity { fn id(x:u64) -> u64; } layer First : Identity { fn id(x:u64) -> u64 { x } } layer Second : Identity { fn id(x:u64) -> u64 { x } } layer Broken : Identity { fn id(x:u64) -> u64 { if x == 0 { 0 } else { 999 } } } layer Offset(k:u64) : Identity { fn id(x:u64) -> u64 { x +% k } } layer Fixed(k:u64) : Identity { fn id(x:u64) -> u64 { k } } layer Wrap : Identity needs { Dep } { fn id(x:u64) -> u64 { Dep.d(x) } } fn Identity.same_holds(x:u64,y:u64) -> bool { y == x } fn Identity.same(x:u64) -> bool needs { Identity } { Identity.same_holds(x,Identity.id(x)) } layer Conditional : Identity { fn id(x:u64) -> u64 { if Identity.same_holds(x,0) { 0 } else { x } } } const PRE:bool = Identity.same_holds(0,0); fn Identity.weak_holds(x:u64,y:u64) -> bool { y == x } fn Identity.weak(x:u64) -> bool needs { Identity } { if Identity.weak_holds(x,0) { Identity.id(x) == x } else { true } } fn Identity.pair_holds(x:u64,y:u64,z:u64) -> bool { z == x } fn Identity.pair(x:u64,y:u64) -> bool needs { Identity,Dep } { Identity.pair_holds(x,y,Identity.id(x)) } fn tup_pair(x:u64,y:u64) -> (bool,u64) { (Identity.same_holds(x,y),x) } fn pre(x:u64,y:u64) -> bool { let (ok,_v) = tup_pair(x,y); ok } fn assume(x:u64,y:u64) -> bool needs { Identity } { if Identity.same_holds(x,y) { Identity.id(x) == y } else { true } } fn wrap_eff(x:u64) -> bool needs { Identity } { Identity.same(x) } fn local_pure(x:u64) -> bool { provide { First } { Identity.same(x) } } layer Outer : Identity { fn id(x:u64) -> u64 { if local_pure(x) { x } else { 0 } } } fn dag1(x:u64) -> bool { local_pure(x) && local_pure(x) } fn dag2(x:u64) -> bool { dag1(x) && dag1(x) } effect Probe { fn ok(x:u64,y:u64) -> bool; } layer Check : Probe { fn ok(x:u64,y:u64) -> bool { Identity.same_holds(x,y) } } ";
+        let +laws = "law c_const(x:u64) -> { provide { Broken } { Identity.same(0) } && x.sat_add(0) == x } law c_expr(x:u64) -> { provide { Broken } { Identity.same(x *% 0) } } law c_dup(x:u64) -> { provide { RealDep,First } { Identity.pair(x,x) } } law c_capture(x:u64,y:u64) -> { provide { Fixed(x) } { Identity.same(y) } } law c_off(x:u64) -> { provide { Offset(0) } { Identity.same(x) } } law c_manual(x:u64) -> { provide { First } { Identity.same(x) } } proof { {==} } law c_named(x:u64) -> { provide { First } { Identity.same(x) } } law c_nested(x:u64) -> { provide { RealDep,Wrap } { Identity.same(x) } } law c_guard(x:u64) -> { if x == 0 { provide { Broken } { Identity.same(x) } } else { true } } law c_inner(x:u64) -> { provide { Broken } { if x == 0 { Identity.same(x) } else { true } } } law c_tup_indirect(x:u64,y:u64) -> { if pre(x,y) { y == x } else { true } } law c_multi(x:u64,y:u64) -> { provide { RealDep,First } { Identity.pair(x,y) } } law c_weak_wrap(x:u64) -> { provide { Broken } { Identity.weak(x) } } law c_eff_assume(x:u64,y:u64) -> { provide { First } { Identity.same(x) && assume(x,y) } } law c_eff_wrap(x:u64) -> { provide { First } { wrap_eff(x) } } law c_two_prov(x:u64) -> { provide { First } { Identity.id(x) == x } && provide { Broken } { Identity.same(0) } } law c_both_prov(x:u64) -> { provide { First } { Identity.same(x) } && provide { Second } { Identity.same(x) } } law c_local_pure(x:u64) -> { dag2(x) } law c_dup_param(x:OnlyZero,x:u64) -> { provide { Broken } { Identity.same(x) } } law c_layer_body(x:u64,y:u64) -> { provide { First,Check } { Identity.same(x) && (if Probe.ok(x,y) { x == y } else { true }) } } law c_cond_layer(x:u64) -> { provide { Conditional } { Identity.same(x) && x.sat_add(0) == x } } law c_via_const(x:u64) -> { provide { First } { Identity.same(x) && PRE } } law c_outer(x:u64) -> { provide { Outer } { Identity.same(x) } } law base_eq(x:u64) -> { Identity.same_holds(x,x) } law c_by_lemma(x:u64) -> { provide { First } { Identity.same(x) } } proof { use base_eq(x); {==} } law c_via_ref(x:Zero) -> { provide { Broken } { Identity.same(x.value()) } } law zero_fact(z:Zero) -> { z.value().sat_add(0) == z.value() } law c_via_lem_ref(x:u64) -> { x.sat_add(0) == x } proof { use zero_fact(0); {==} } fn count_to(n:u64) -> u64 { while i = 0; i < n invariant local_pure(i) { i.sat_add(1) } } fn count_body(n:u64) -> u64 { while i = 0; i < n invariant i <= n { if local_pure(i) { i.sat_add(1) } else { n } } } law c_post_use(n:u64) -> { count_body(n) == n } proof { use count_body__post(n); {==} } law count_body__post(n:u64) -> { n.sat_add(0) == n }";
+        let +cr = Emit.Build.check_dirt_source(base.concat(laws));
+        let +r0 = Ir.Trace.report(Test.Guarantee.persist(cr.law_smts.get_str(0)).split("\n"),true);
+        let +r5 = Ir.Trace.report(Test.Guarantee.persist(cr.law_smts.get_str(5)).split("\n"),true);
+        let +r8 = Ir.Trace.report(Test.Guarantee.persist(cr.law_smts.get_str(8)).split("\n"),true);
+        let +r22 = Test.Guarantee.rep(cr,22);
+        let +r24 = Test.Guarantee.rep(cr,24);
+        let +r25 = Test.Guarantee.rep(cr,25);
+        let +r27 = Test.Guarantee.rep(cr,27);
+        let +r28 = Test.Guarantee.rep(cr,28);
+        let +r29 = Test.Guarantee.rep(cr,29);
+        let +r32 = Test.Guarantee.rep(cr,32);
+        let +ok = cr.err == ""
+            && r0.contains("layer=Broken evidence=restricted") && !r0.contains("proved") && !r0.contains("assumed")
+            && Test.Guarantee.rep(cr,1).contains("layer=Broken evidence=restricted")
+            && Test.Guarantee.rep(cr,2).contains("layer=RealDep,First evidence=restricted")
+            && Test.Guarantee.rep(cr,3).contains("layer=Fixed evidence=restricted")
+            && Test.Guarantee.rep(cr,4).contains("layer=Offset evidence=restricted")
+            && r5.contains("layer=First evidence=proved") && !r5.contains("assumed")
+            && Test.Guarantee.rep(cr,6).contains("layer=First evidence=proved")
+            && Test.Guarantee.rep(cr,7).contains("layer=RealDep,Wrap evidence=proved")
+            && r8.contains("layer=Broken evidence=restricted") && !r8.contains("assumed") && !r8.contains("proved")
+            && Test.Guarantee.rep(cr,9).contains("layer=Broken evidence=restricted")
+            && Test.Guarantee.rep(cr,10).contains("layer=abstract evidence=assumed")
+            && Test.Guarantee.rep(cr,11).contains("Identity.pair layer=RealDep,First evidence=proved")
+            && Test.Guarantee.rep(cr,12).contains("Identity.weak layer=abstract evidence=assumed")
+            && Test.Guarantee.rep(cr,13).contains("layer=abstract evidence=assumed")
+            && Test.Guarantee.rep(cr,14).contains("layer=First evidence=restricted") && !Test.Guarantee.rep(cr,14).contains("assumed")
+            && Test.Guarantee.rep(cr,15).contains("layer=Broken evidence=restricted") && !Test.Guarantee.rep(cr,15).contains("layer=First")
+            && Test.Guarantee.rep(cr,16).contains("layer=Second evidence=restricted")
+            && Test.Guarantee.rep(cr,17).contains("layer=First evidence=restricted") && !Test.Guarantee.rep(cr,17).contains("assumed")
+            && Test.Guarantee.rep(cr,18).contains("layer=Broken evidence=restricted") && !Test.Guarantee.rep(cr,18).contains("proved")
+            && Test.Guarantee.rep(cr,19).contains("layer=abstract evidence=assumed")
+            && Test.Guarantee.rep(cr,20).contains("layer=abstract evidence=assumed") && Test.Guarantee.rep(cr,20).contains("layer=Conditional evidence=restricted")
+            && Test.Guarantee.rep(cr,21).contains("layer=abstract evidence=assumed") && Test.Guarantee.rep(cr,21).contains("layer=First evidence=restricted")
+            && r22.contains("layer=Outer evidence=proved") && r22.contains("layer=First evidence=restricted")
+            && r24.contains("layer=abstract evidence=assumed") && r24.contains("layer=First evidence=proved")
+            && r25.contains("layer=abstract evidence=assumed") && r25.contains("layer=Broken evidence=restricted")
+            && r27.contains("layer=abstract evidence=assumed")
+            && r28.contains("layer=First evidence=restricted") && !r28.contains("assumed")
+            && r29.contains("layer=First evidence=restricted") && !r29.contains("assumed")
+            && r32.contains("layer=First evidence=restricted") && !r32.contains("assumed");
+        if ok { 0 } else { let _m = Io.println(f"${cr.err}\n28:${r28}29:${r29}32:${r32}"); 1 }
+    }
+}
+

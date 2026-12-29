@@ -1,0 +1,253 @@
+fn Db.Asset.add(+db: String, +branch: String, +path: String, +name: String, +msg: String) -> (u64, String) needs { Fs, Process, Sqlite } {
+    let +size = Core.Fs.size_or(path, 0);
+    let +hash = Db.Asset.digest(path);
+    let +hex = Db.Asset.output(Core.Proc.run_out("sh", "-c", "head -c 1048576 -- \"$1\" | od -An -v -tx1 | tr -d ' \\n'", "_", path, ""));
+    let +mime = Core.Image.mime(hex, path);
+    let +no = Db.Asset.refuse(db, branch, "Asset", name);
+    if no != "" { Db.Asset.fail(no) }
+    else if size == 0 || hash.len() != 64 { Db.Asset.fail(f"FileUnreadable (${path}) | hint: it is neither a nonempty file nor a stored asset") }
+    else if size > 10485760 { Db.Asset.fail(f"AssetTooLarge (${path} is ${size.to_string()} bytes, limit 10485760) | hint: resize or compress it") }
+    else if mime == "" { Db.Asset.fail(f"UnsupportedAsset (${path}) | hint: use png, jpeg, webp, svg, woff2, css or txt") }
+    else {
+        let +old = Db.Literal.read(db, branch, "Asset", name);
+        let +auto = Db.Asset.auto_route(Db.Literal.field(old, "sha256"), Core.Image.ext(Db.Literal.field(old, "mime")));
+        let +route = Db.Asset.route(Db.Literal.field(old, "route"), auto, Db.Asset.auto_route(hash, Core.Image.ext(mime)));
+        let +dims = Core.Image.size(hex, mime, 64);
+        let +out = if Db.Asset.save(db, path, hash) { Db.Asset.define(db, branch, "Asset", name, Db.Asset.source(name, hash, mime, size, dims.0, dims.1, route), msg) } else { "error: DbWriteFailed" };
+        if out.starts_with("error") { (3, out) } else {
+            (0, f"${out}\nasset: ${name} ${mime} ${dims.0.to_string()}x${dims.1.to_string()} ${size.to_string()} bytes ${route}")
+        }
+    }
+}
+
+fn Db.Asset.auto_route(+hash: String, +ext: String) -> String { f"/assets/${hash.slice(0, 16)}.${ext}" }
+
+fn Db.Asset.clash(+seen: String, +route: String, +hash: String) -> bool {
+    seen.contains(f"\n${route} ") && seen.contains(f"\n${route} ${hash}\n") == false
+}
+
+fn Db.Asset.clean(+tmp: String) -> bool needs { Process } {
+    tmp == "" || Core.Proc.run_out("rm", "-rf", "--", tmp, "", "").starts_with("0\n")
+}
+
+fn Db.Asset.copy_all(+db: String, +branch: String, +prefix: String, +dir: String) -> (u64, String) needs { Fs, Sqlite, Process } {
+    let +names = Db.Literal.list(db, branch, "Asset", if prefix == "." { "" } else { prefix });
+    let +bad = Db.Asset.faults(db, branch, names);
+    if names.len() == 0 { Db.Asset.fail(f"AssetNotFound (${prefix})") } else if bad != "" { (3, bad) } else {
+        for (rc, text) = (0, ""); name in names {
+            if rc != 0 { break (rc, text) } else {
+                let +one = Db.Asset.copy_out(db, branch, name, dir.concat(Db.Literal.field(Db.Literal.read(db, branch, "Asset", name), "route").slice(1, 4096)));
+                (one.0, if one.0 != 0 || text == "" { one.1 } else { f"${text}\n${one.1}" })
+            }
+        }
+    }
+}
+
+fn Db.Asset.copy_out(+db: String, +branch: String, +name: String, +path: String) -> (u64, String) needs { Fs, Sqlite, Process } {
+    let +err = Db.Asset.write(db, Db.Literal.field(Db.Literal.read(db, branch, "Asset", name), "sha256"), path);
+    if err == "" { (0, f"copied: ${name} -> ${path}") }
+    else if err == "WriteFailed" { Db.Asset.fail(f"WriteFailed (${path}) | hint: check that the folder is writable and that no folder has this name") }
+    else { Db.Asset.fail(f"AssetMissing (${name}) | hint: restore the bytes with dirt cp FILE ${name}") }
+}
+
+fn Db.Asset.cp(+db: String, +branch: String, +args: Vec<String>, +msg: String) -> (u64, String) needs { Fs, Process, Sqlite } {
+    let +from = args.get_str(0);
+    let +to = args.get_str(1);
+    if args.len() != 2 { Db.Asset.fail("InvalidArguments | hint: dirt cp FILE Ns.NAME, dirt cp Ns.NAME FILE, or dirt cp Ns. FOLDER/") }
+    else if to.ends_with(".css") { Db.Style.save(db, branch, from, to) }
+    else if from.ends_with(".css") { Db.Style.add(db, branch, from, to, msg) }
+    else if from.ends_with(".") { Db.Asset.copy_all(db, branch, from, if to.ends_with("/") { to } else { to.concat("/") }) }
+    else if Db.Literal.read(db, branch, "Asset", from) != "" { Db.Asset.copy_out(db, branch, from, to) }
+    else { Db.Asset.add(db, branch, from, to, msg) }
+}
+
+fn Db.Asset.define(+db: String, +branch: String, +ty: String, +name: String, +src: String, +msg: String) -> String needs { Sqlite, Process } {
+    let +typed = if Db.Literal.type_state(db, branch, ty) == "ours" { "" } else { Db.Store.db_tee_src_core(db, branch, ty, Db.Literal.type_src(ty), "Describe files stored with dirt cp") };
+    if typed.starts_with("error") { typed } else { Db.Store.db_tee_src_core(db, branch, name, src, msg) }
+}
+
+fn Db.Asset.digest(+path: String) -> String needs { Process } {
+    let +out = Core.Proc.run_out("sha256sum", "--", path, "", "", "");
+    if out.starts_with("0\n") { Core.Text.first_out_line(out).split(" ").get_str(0) } else { "" }
+}
+
+fn Db.Asset.ensure(+db: String) -> String needs { Sqlite } {
+    Core.Sql.run(db, Core.Sql.create_table("asset_blobs").col("hash", "TEXT", "PRIMARY KEY").col("data", "TEXT", "NOT NULL"))
+}
+
+fn Db.Asset.export(+db: String, +branch: String, +dir: String) -> bool needs { Fs, Sqlite, Process } {
+    let +names = Db.Literal.list(db, branch, "Asset", "");
+    let +files = for acc = Core.Str.empty_strs(); name in names {
+        let +tokens = Db.Literal.read(db, branch, "Asset", name);
+        acc.push(f"${Db.Literal.field(tokens, "sha256")}.${Core.Image.ext(Db.Literal.field(tokens, "mime"))}")
+    };
+    let +keep = for acc = ""; file in files { f"${acc}${file}\n" };
+    let +sound = Db.Asset.faults(db, branch, names) == "";
+    let +done = for ok = sound; file in files { ok && Db.Asset.write(db, file.split(".").get_str(0), f"${dir}_assets/${file}") == "" };
+    // WHY: Only names that export itself writes are removed, and only after every current file is in place.
+    done && Core.Proc.run_out("sh", "-c", "[ ! -d \"$1\" ] || { cd -- \"$1\" && ls -1 | grep -xE '[0-9a-f]{64}[.](png|jpg|webp|svg|woff2|txt)' | grep -vxF -e \"$2\" | xargs -r rm -f --; }", "_", dir.concat("_assets"), keep.trim()).starts_with("0\n")
+}
+
+fn Db.Asset.fail(+text: String) -> (u64, String) { (3, "error: ".concat(text)) }
+
+fn Db.Asset.fault(+name: String, +hash: String, +ext: String, +route: String) -> String {
+    if Db.Asset.is_hash(hash) == false || ext == "" { f"error: InvalidAsset (${name}) | hint: do not edit sha256 or mime, store the file again with dirt cp FILE ${name}" }
+    else if Db.Asset.route_ok(route) == false { f"error: InvalidAssetRoute (${name}: ${route}) | hint: write an absolute path such as /brand/logo.png" }
+    else { "" }
+}
+
+fn Db.Asset.faults(+db: String, +branch: String, +names: Vec<String>) -> String needs { Sqlite } {
+    let +end = for (seen, err) = ("\n", ""); name in names {
+        let +tokens = Db.Literal.read(db, branch, "Asset", name);
+        let +route = Db.Literal.field(tokens, "route");
+        let +hash = Db.Literal.field(tokens, "sha256");
+        let +bad = Db.Asset.fault(name, hash, Core.Image.ext(Db.Literal.field(tokens, "mime")), route);
+        let +now = if bad != "" { bad } else if Db.Asset.clash(seen, route, hash) { f"error: AssetRouteTaken (${name}: ${route}) | hint: give each file its own route" } else { "" };
+        (f"${seen}${route} ${hash}\n", if now == "" { err } else if err == "" { now } else { f"${err}\n${now}" })
+    };
+    end.1
+}
+
+fn Db.Asset.gate(+db: String, +branch: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let +bad = Db.Asset.faults(db, branch, Db.Literal.list(db, branch, "Asset", ""));
+    let +lost = Db.Asset.missing(db, branch);
+    let +style = Db.Style.check(db, branch);
+    let _b = if bad != "" { Io.println(bad) } else { true };
+    let _l = if lost != "" { Io.println(f"error: AssetMissing (${lost}) | hint: restore each file with dirt cp FILE NAME") } else { true };
+    let _s = if style != "" { Io.println(style) } else { true };
+    if bad != "" || lost != "" || style != "" { 6 } else { 0 }
+}
+
+fn Db.Asset.hydrate(+db: String, +dir: String) -> String needs { Sqlite, Process } {
+    let +listed = Db.Asset.output(Core.Proc.run_out("sh", "-c", "[ ! -d \"$1\" ] || ls -1 \"$1\"", "_", dir.concat("_assets"), ""));
+    for err = ""; file in listed.split("\n") {
+        let +hash = file.split(".").get_str(0);
+        let +path = f"${dir}_assets/${file}";
+        if Db.Asset.is_hash(hash) == false || Db.Asset.digest(path) == hash && Db.Asset.save(db, path, hash) { err } else { Db.Style.add_once(err, file) }
+    }
+}
+
+fn Db.Asset.hydrate_repo(+db: String, +root: String) -> String needs { Sqlite, Process } {
+    // WHY: A sparse checkout has no src folder on disk, so read the committed files.
+    if Core.Proc.run_out("test", "-f", root.concat("src/_manifest.txt"), "", "", "").starts_with("0\n") { Db.Asset.hydrate(db, root.concat("src/")) } else {
+        let +tmp = Db.Asset.scratch("/tmp");
+        let _x = Core.Proc.run_out("sh", "-c", "git -C \"$1\" archive HEAD src/_assets 2>/dev/null | tar -xf - -C \"$2\" 2>/dev/null", "_", if root == "" { "." } else { root }, tmp);
+        let +err = if tmp == "" { "no temporary folder" } else { Db.Asset.hydrate(db, tmp.concat("/src/")) };
+        let _r = Db.Asset.clean(tmp);
+        err
+    }
+}
+
+fn Db.Asset.is_hash(+hash: String) -> bool {
+    hash.len() == 64 && hash.replace("0", "").replace("1", "").replace("2", "").replace("3", "").replace("4", "").replace("5", "").replace("6", "").replace("7", "").replace("8", "").replace("9", "").replace("a", "").replace("b", "").replace("c", "").replace("d", "").replace("e", "").replace("f", "") == ""
+}
+
+fn Db.Asset.is_name(+name: String) -> bool {
+    let +parts = name.split(".");
+    parts.len() > 1 && Db.Asset.is_space(parts.len(), parts) && Syntax.Names.is_screaming_snake(parts.get_str(parts.len().sat_sub(1)))
+}
+
+fn Db.Asset.is_space(rem: u64, +parts: Vec<String>) -> bool {
+    if rem == 0 { true } else {
+        let +part = parts.get_str(rem.sat_sub(1));
+        Syntax.Ascii.is_upper(part.byte_at(0)) && Db.Asset.plain(part) && part.contains("-") == false && part.contains("/") == false && Db.Asset.is_space(rem.sat_sub(1), parts)
+    }
+}
+
+fn Db.Asset.lost(+db: String, +hashes: Vec<String>, +names: Vec<String>) -> String needs { Fs, Sqlite, Process } {
+    if names.len() == 0 { "" } else {
+        let _t = Db.Asset.ensure(db);
+        let +tmp = Db.Asset.scratch("/tmp");
+        let +out = for acc = ""; i in 0..names.len() {
+            if Db.Asset.unpack(db, hashes.get_str(i), tmp) { acc } else { Db.Style.add_once(acc, names.get_str(i)) }
+        };
+        let _c = Db.Asset.clean(tmp);
+        out
+    }
+}
+
+fn Db.Asset.merge_gates(+db: String, +st: String, +job: String) -> (u64, bool) needs { Fs, Process, Sqlite, Io, Arena } {
+    let +bad = Db.Asset.gate(db, st);
+    if bad != 0 { (bad, false) } else { Db.Vcs.db_merge_gates(db, st, job) }
+}
+
+fn Db.Asset.missing(+db: String, +branch: String) -> String needs { Fs, Sqlite, Process } {
+    let +names = Db.Literal.list(db, branch, "Asset", "");
+    let +hashes = for acc = Core.Str.empty_strs(); name in names { acc.push(Db.Literal.field(Db.Literal.read(db, branch, "Asset", name), "sha256")) };
+    Db.Asset.lost(db, hashes, names)
+}
+
+fn Db.Asset.output(+out: String) -> String { if out.starts_with("0\n") { out.slice(2, out.len()).trim() } else { "" } }
+
+fn Db.Asset.plain(+route: String) -> bool {
+    (route.contains(" ") || route.contains("\n") || route.contains("\t") || route.contains("\\") || route.contains("\"") || route.contains("'") || route.contains("(") || route.contains(")") || route.contains("?") || route.contains("#")) == false
+}
+
+fn Db.Asset.refusal(+branch: String, +name: String, named: bool, +ty: String, +state: String, +taken: String, ours: bool) -> String {
+    if branch == "main" { "ProtectedBranch | hint: run dirt branch create NAME, then retry" }
+    else if named == false { f"InvalidAssetName (${name}) | hint: use a namespace and capitals, such as Brand.LOGO" }
+    else if state == "foreign" { f"TypeTaken (${ty}) | hint: this code has its own type ${ty}. Rename it with dirt mv, then retry" }
+    else if state == "unreadable" || taken.starts_with("ERROR") { "DbReadFailed" }
+    else if taken != "" && taken != "OK" && ours == false { f"NameTaken (${name}) | hint: it holds something else. Choose another name" }
+    else { "" }
+}
+
+fn Db.Asset.refuse(+db: String, +branch: String, +ty: String, +name: String) -> String needs { Sqlite } {
+    let +taken = Core.Sql.run(db, Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("name", name));
+    Db.Asset.refusal(branch, name, Db.Asset.is_name(name), ty, Db.Literal.type_state(db, branch, ty), taken, Db.Literal.read(db, branch, ty, name) != "")
+}
+
+fn Db.Asset.restore(+db: String, +root: String, +names: Vec<String>, +srcs: Vec<String>) -> String needs { Fs, Sqlite, Process } {
+    let +ours = for ok = false; i in 0..names.len() { ok || names.get_str(i) == "Asset" && Db.Literal.fits(Db.Literal.tokens(srcs.get_str(i)), "Asset") };
+    if ours == false { "" } else {
+        let +damaged = Db.Asset.hydrate_repo(db, root);
+        let (used, hashes) = for (used, hashes) = (Core.Str.empty_strs(), Core.Str.empty_strs()); i in 0..names.len() {
+            let +tokens = if srcs.get_str(i).contains("sha256") { Db.Literal.tokens(srcs.get_str(i)) } else { "" };
+            if Db.Literal.is_a(tokens, "Asset") { (used.push(names.get_str(i)), hashes.push(Db.Literal.field(tokens, "sha256"))) } else { (used, hashes) }
+        };
+        let +lost = Db.Asset.lost(db, hashes, used);
+        if damaged != "" { f"error: AssetDamaged (${damaged}) | hint: restore src/_assets from Git" }
+        else if lost != "" { f"error: AssetMissing (${lost}) | hint: restore src/_assets from Git" }
+        else { "" }
+    }
+}
+
+fn Db.Asset.route(+old: String, +auto: String, +next: String) -> String { if old == "" || old == auto { next } else { old } }
+
+fn Db.Asset.route_ok(+route: String) -> bool {
+    if route.contains("..") { false } else { route.len() > 1 && route.starts_with("/") && route.ends_with("/") == false && route.contains("//") == false && Db.Asset.plain(route) }
+}
+
+fn Db.Asset.save(+db: String, +path: String, +hash: String) -> bool needs { Sqlite, Process } {
+    let _t = Db.Asset.ensure(db);
+    let +data = Db.Asset.output(Core.Proc.run_out("base64", "-w0", path, "", "", ""));
+    data != "" && Core.Sql.run(db, Core.Sql.insert_or_replace("asset_blobs").set("hash", hash).set("data", data)).starts_with("ERROR") == false
+}
+
+fn Db.Asset.scratch(+dir: String) -> String needs { Process } {
+    Db.Asset.output(Core.Proc.run_out("sh", "-c", "mkdir -p -- \"$1\" && mktemp -d -- \"$1/.dirt-XXXXXX\"", "_", if dir == "" { "." } else { dir }, ""))
+}
+
+fn Db.Asset.source(+name: String, +hash: String, +mime: String, size: u64, width: u64, height: u64, +route: String) -> String {
+    f"const ${name}: Asset = Asset { sha256: \"${hash}\", mime: \"${mime}\", size: ${size.to_string()}, width: ${width.to_string()}, height: ${height.to_string()}, route: \"${route}\" };"
+}
+
+fn Db.Asset.unpack(+db: String, +hash: String, +tmp: String) -> bool needs { Fs, Sqlite, Process } {
+    let +data = Core.Sql.run(db, Core.Sql.from("asset_blobs").select("data").where_eq("hash", hash));
+    let +raw = tmp.concat("/data");
+    let +path = tmp.concat("/file");
+    if tmp == "" || hash == "" || Db.Literal.blank(data) || data.starts_with("ERROR") || Core.Fs.write_ok(raw, data) == false { false } else {
+        let _d = Core.Proc.run_out("sh", "-c", "base64 -d -- \"$1\" > \"$2\"", "_", raw, path);
+        Db.Asset.digest(path) == hash
+    }
+}
+
+fn Db.Asset.write(+db: String, +hash: String, +path: String) -> String needs { Fs, Sqlite, Process } {
+    // WHY: Only verified bytes replace a file, in one step, and nothing beside it is touched.
+    let +tmp = Db.Asset.scratch(Core.Str.path_dir(path));
+    let +good = Db.Asset.unpack(db, hash, tmp);
+    let +moved = good && Core.Proc.run_out("mv", "-fT", "--", tmp.concat("/file"), path, "").starts_with("0\n");
+    let _c = Db.Asset.clean(tmp);
+    if moved { "" } else if tmp == "" || good { "WriteFailed" } else { "AssetMissing" }
+}
+

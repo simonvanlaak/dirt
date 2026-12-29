@@ -286,9 +286,7 @@ fn Cli.Interp.eval_ctrl_a(
             if r.sig != 0 {
                 r
             } else {
-                let +e1 = env.insert(s1, r.vid);
-                let +e2 = if s2.is_empty() || s2 == s1 { e1 } else { e1.insert(s2, r.vid) };
-                Cli.Interp.eval(fuel.sat_sub(1), m, r.mem, e2, b)
+                Cli.Interp.eval(fuel.sat_sub(1), m, r.mem, env.insert(s2, r.vid), b)
             }
         } else if op == 11 {
             let +r = Cli.Interp.eval(fuel.sat_sub(1), m, mem, env, a);
@@ -310,7 +308,7 @@ fn Cli.Interp.eval_ctrl_a(
             } else {
                 let +t = Cli.InterpMem.val_tag(r.mem, r.vid);
                 if t == 11 || t == 13 {
-                    Cli.Interp.eval(fuel.sat_sub(1), m, r.mem, env.insert(s1, Cli.InterpMem.val_int(r.mem, r.vid)), c)
+                    Cli.Interp.eval(fuel.sat_sub(1), m, r.mem, env.insert(s2, Cli.InterpMem.val_int(r.mem, r.vid)), c)
                 } else {
                     Cli.Interp.eval(fuel.sat_sub(1), m, r.mem, env, b)
                 }
@@ -402,6 +400,8 @@ fn Cli.Interp.eval_for_range_loop(
     +env: Map<String, u64>,
     +acc_nm: String,
     +ivar: String,
+    // WHY: Adding 2^63 to both signed bounds gives them the order of unsigned ones.
+    flip: u64,
     cur: u64,
     end: u64,
     acc_vid: u64,
@@ -409,7 +409,7 @@ fn Cli.Interp.eval_for_range_loop(
 ) -> Cli.InterpMem.Res needs { Fs, Process, Sqlite } {
     if fuel == 0 {
         Cli.InterpMem.err(mem, "error: ScriptStepBudgetExceeded", 0)
-    } else if cur >= end {
+    } else if cur +% flip >= end +% flip {
         Cli.InterpMem.ok(mem, acc_vid, fuel)
     } else {
         let (m1, iv) = Cli.InterpMem.mk_int(mem, cur);
@@ -422,7 +422,7 @@ fn Cli.Interp.eval_for_range_loop(
             r
         } else {
             let +nacc = if acc_nm.is_empty() { 0 } else { r.vid };
-            Cli.Interp.eval_for_range_loop(fuel.sat_sub(1), m, r.mem, env, acc_nm, ivar, cur.wrap_add(1), end, nacc, body)
+            Cli.Interp.eval_for_range_loop(fuel.sat_sub(1), m, r.mem, env, acc_nm, ivar, flip, cur.wrap_add(1), end, nacc, body)
         }
     }
 }
@@ -485,9 +485,8 @@ fn Cli.Interp.eval_lit_or_var(
         } else if op == 5 {
             Cli.InterpMem.ok(mem, 0, fuel)
         } else if op == 6 {
-            if env.contains(s1) {
-                Cli.InterpMem.ok(mem, env.get_u64(s1), fuel)
-            } else if env.contains(s2) {
+            // WHY: s2 is the resolved name. The source name s1 may belong to an inner or outer binding.
+            if env.contains(s2) {
                 Cli.InterpMem.ok(mem, env.get_u64(s2), fuel)
             } else {
                 Cli.InterpMem.err(mem, f"error: UndefinedVar (${s1})", fuel)
@@ -531,7 +530,7 @@ fn Cli.Interp.eval_loops(
                 if sr.sig != 0 { sr } else {
                     let +er = Cli.Interp.eval(fuel.sat_sub(1), m, sr.mem, env, c);
                     if er.sig != 0 { er } else {
-                        Cli.Interp.eval_for_range_loop(fuel.sat_sub(1), m, er.mem, env, s1, s2, Cli.InterpMem.val_int(er.mem, sr.vid), Cli.InterpMem.val_int(er.mem, er.vid), ir.vid, d)
+                        Cli.Interp.eval_for_range_loop(fuel.sat_sub(1), m, er.mem, env, s1, s2, if Ir.LowLoop.signed(ar, nid) { 9223372036854775808 } else { 0 }, Cli.InterpMem.val_int(er.mem, sr.vid), Cli.InterpMem.val_int(er.mem, er.vid), ir.vid, d)
                     }
                 }
             }

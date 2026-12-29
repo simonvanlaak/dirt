@@ -1,0 +1,214 @@
+fn Ir.Compiled.base(+ty: String, +syms: SymTables) -> String {
+    let key = "$ref_base:".concat(ty);
+    if syms.struct_fields.contains(key) { syms.struct_fields.get_str(key) } else { ty }
+}
+
+fn Ir.Compiled.cast(op: u64, +method: String, +ty: String) -> IrArena {
+    let zero = Vec::new().push(0).push(0);
+    let none = Vec::new().push("").push("");
+    IrArena { op: Vec::new().push(0).push(op), ty: none, s1: Vec::new().push("").push(method), s2: Vec::new().push("").push(ty), s3: none, a: Vec::new().push(0).push(1), b: zero, c: zero, d: zero, list_val: Vec::new().push(0).push(7), list_nxt: zero }
+}
+
+fn Ir.Compiled.checked(+im: IrMod, +syms: SymTables, +target: String) -> IrMod {
+    let bad = if im.err == "" { Ir.Compiled.refusal(im.decls.kinds.len(), im, syms, target, 0) } else { im.err };
+    IrMod { arena: im.arena, decls: im.decls, used_rt: im.used_rt, err: bad }
+}
+
+fn Ir.Compiled.children(+ar: IrArena, n: u64) -> Vec<u64> {
+    let kind = f"|${ar.op.get_u64(n)}|";
+    let a = ar.a.get_u64(n);
+    let b = ar.b.get_u64(n);
+    let c = ar.c.get_u64(n);
+    let one = Vec::new().push(a);
+    if "|19|".contains(kind) { one.push(b).push(c).push(ar.d.get_u64(n)) }
+    // WHY: A while loop keeps its first accumulator in d. Its invariant in c is proved, never run.
+    else if "|18|".contains(kind) { one.push(b).push(ar.d.get_u64(n)) }
+    else if "|12|14|20|35|36|55|".contains(kind) { one.push(b).push(c) }
+    else if "|10|11|16|21|23|25|56|".contains(kind) { one.push(b) }
+    else if "|13|22|24|41|42|45|46|48|49|50|51|52|57|".contains(kind) { one }
+    else if "|15|32|33|".contains(kind) { Ir.Compiled.items(ar.list_val.len(), ar, b, one) }
+    else if "|30|31|40|43|44|".contains(kind) { Ir.Compiled.items(ar.list_val.len(), ar, a, Vec::new()) }
+    else { Vec::new() }
+}
+
+fn Ir.Compiled.items(rem: u64, +ar: IrArena, at: u64, out: Vec<u64>) -> Vec<u64> {
+    if rem == 0 || at == 0 { out } else { Ir.Compiled.items(rem.sat_sub(1), ar, ar.list_nxt.get_u64(at), out.push(ar.list_val.get_u64(at))) }
+}
+
+fn Ir.Compiled.node(+ar: IrArena, +syms: SymTables, +target: String, n: u64) -> String {
+    let op = ar.op.get_u64(n);
+    // WHY: Proofs never overflow Nat and know the sign of i64. Refuse whatever machine code would answer differently.
+    if op == 21 && ar.c.get_u64(n) == 24 { "UnsupportedNat: compiled '+' on Nat would wrap at 2^64 | hint: convert with .to_u64() and use sat_add or wrap_add" }
+    else if op == 24 && ar.s1.get_str(n) == "to_nat" && ar.s2.get_str(n) == "i64" {
+        "UnsupportedNat: compiled i64.to_nat() would wrap a negative number | hint: check the sign, then convert with .to_u64().to_nat()"
+    } else if op == 55 && !Ir.Compiled.prints(ar.s1.get_str(n), Ir.Compiled.base(ar.s2.get_str(n), syms), target) {
+        f"UnsupportedText: ${target} code cannot write '${ar.s2.get_str(n)}' as text | hint: for i64, check the sign and print .to_u64()"
+    } else { "" }
+}
+
+fn Ir.Compiled.pair(k: u64, d: u64, +ty: String) -> IrArena {
+    let zero = Vec::new().push(0).push(0).push(0);
+    let none = Vec::new().push("").push("").push("");
+    IrArena { op: Vec::new().push(0).push(21).push(22), ty: none, s1: Vec::new().push("").push(ty).push(""), s2: none, s3: none, a: Vec::new().push(0).push(0).push(1), b: zero, c: Vec::new().push(0).push(k).push(0), d: Vec::new().push(0).push(d).push(0), list_val: Vec::new().push(0).push(2).push(1), list_nxt: Vec::new().push(0).push(2).push(0) }
+}
+
+fn Ir.Compiled.prints(+method: String, +ty: String, +target: String) -> bool {
+    // WHY: ARM64 links only the unsigned formatter, and scripts keep every integer as unsigned.
+    if method != "to_string" { true }
+    else if target == "arm64" { "|String|u8|u32|u64|Nat|IntLit|bool|".contains(f"|${ty}|") }
+    else { target != "script" || ty != "i64" }
+}
+
+fn Ir.Compiled.queue(rem: u64, +kids: Vec<u64>, at: u64, todo: Vec<u64>) -> Vec<u64> {
+    if rem == 0 || at >= kids.len() { todo } else { Ir.Compiled.queue(rem.sat_sub(1), kids, at +| 1, todo.push(kids.get_u64(at))) }
+}
+
+fn Ir.Compiled.refusal(rem: u64, +im: IrMod, +syms: SymTables, +target: String, at: u64) -> String {
+    // WHY: Laws are proved, never run. Every other body becomes machine code.
+    if at >= im.decls.kinds.len() { "" } else if rem == 0 { "UnsupportedProgram: too many declarations to check" } else {
+        let body = if im.decls.kinds.get_str(at) == "law" { 0 } else { im.decls.roots.get_u64(at) };
+        let bad = Ir.Compiled.tree(im.arena.op.len().wrap_mul(8).wrap_add(64), im.arena, syms, target, Vec::new().push(body), 0);
+        if bad != "" { f"${bad} | in '${im.decls.names.get_str(at)}'" } else { Ir.Compiled.refusal(rem.sat_sub(1), im, syms, target, at +| 1) }
+    }
+}
+
+fn Ir.Compiled.sample(+err: String) -> IrMod {
+    let name = Vec::new().push("Ab.next");
+    let decls = IrDecls { kinds: Vec::new().push("fn"), names: name, ret_tys: name, c_params: name, smt_params: name, smt_decls: name, extra: name, extra2: name, roots: Vec::new().push(1), flags: Vec::new().push(0), mono_names: Map::new() };
+    IrMod { arena: Ir.Compiled.pair(24, 0, "Nat"), decls: decls, used_rt: Map::new(), err: err }
+}
+
+fn Ir.Compiled.tree(rem: u64, +ar: IrArena, +syms: SymTables, +target: String, +todo: Vec<u64>, at: u64) -> String {
+    if at >= todo.len() { "" }
+    // WHY: Accepting here would hide every operation that was not visited yet.
+    else if rem == 0 { "UnsupportedProgram: a body is too large to check | hint: split it into smaller functions" }
+    else {
+        let here = Ir.Compiled.node(ar, syms, target, todo.get_u64(at));
+        let kids = Ir.Compiled.children(ar, todo.get_u64(at));
+        if here != "" { here } else { Ir.Compiled.tree(rem.sat_sub(1), ar, syms, target, Ir.Compiled.queue(kids.len(), kids, 0, todo), at +| 1) }
+    }
+}
+
+law Ir.Compiled.base_spec(+ty: String) -> {
+    Ir.Compiled.base("Port", Ir.Payload.sample(Map::new().insert("$ref_base:Port", ty))) == ty
+        && Ir.Compiled.base(ty, Ir.Payload.sample(Map::new())) == ty
+}
+
+law Ir.Compiled.cast_spec(+target: String) -> {
+    let syms = Ir.Payload.sample(Map::new());
+    Ir.Compiled.node(Ir.Compiled.cast(24, "to_nat", "i64"), syms, target, 1).starts_with("UnsupportedNat")
+        && Ir.Compiled.node(Ir.Compiled.cast(24, "to_nat", "u64"), syms, target, 1) == ""
+        && Ir.Compiled.node(Ir.Compiled.cast(24, "to_u64", "i64"), syms, target, 1) == ""
+}
+
+law Ir.Compiled.checked_spec(+target: String) -> {
+    let syms = Ir.Payload.sample(Map::new());
+    Ir.Compiled.checked(Ir.Compiled.sample(""), syms, target).err.starts_with("UnsupportedNat")
+        && Ir.Compiled.checked(Ir.Compiled.sample("kept"), syms, target).err == "kept"
+}
+
+law Ir.Compiled.children_lists(+t: String) -> {
+    let ar = Ir.Compiled.cast(30, t, t);
+    let args = Ir.Compiled.children(ar, 1);
+    args.len() == 1 && args.get_u64(0) == 7 && Ir.Compiled.children(Ir.Compiled.cast(4, t, t), 1).len() == 0 && ar.s1.get_str(1) == t
+}
+
+law Ir.Compiled.children_loops(+t: String) -> {
+    let word = Vec::new().push("").push(t);
+    let list = Vec::new().push(0).push(0);
+    let first = IrArena { op: Vec::new().push(0).push(18), ty: word, s1: word, s2: word, s3: word, a: Vec::new().push(0).push(5), b: Vec::new().push(0).push(6), c: Vec::new().push(0).push(7), d: Vec::new().push(0).push(8), list_val: list, list_nxt: list };
+    let range = IrArena { op: Vec::new().push(0).push(19), ty: word, s1: word, s2: word, s3: word, a: Vec::new().push(0).push(5), b: Vec::new().push(0).push(6), c: Vec::new().push(0).push(7), d: Vec::new().push(0).push(8), list_val: list, list_nxt: list };
+    let once = Ir.Compiled.children(first, 1);
+    let many = Ir.Compiled.children(range, 1);
+    once.len() == 3 && once.get_u64(0) == 5 && once.get_u64(1) == 6 && once.get_u64(2) == 8
+        && many.len() == 4 && many.get_u64(2) == 7 && many.get_u64(3) == 8 && first.s1.get_str(1) == t
+}
+
+law Ir.Compiled.children_spec(+t: String) -> {
+    let ar = Ir.Compiled.pair(18, 0, t);
+    Ir.Compiled.children(ar, 1).len() == 2 && Ir.Compiled.children(ar, 2).len() == 1 && Ir.Compiled.children(ar, 0).len() == 0
+        && ar.s1.get_str(1) == t
+}
+
+law Ir.Compiled.items_spec(first: u64) -> {
+    let ar = Ir.Compiled.pair(24, 0, "Nat");
+    let all = Ir.Compiled.items(3, ar, 1, Vec::new().push(first));
+    all.len() == 3 && all.get_u64(0) == first && all.get_u64(1) == 2 && all.get_u64(2) == 1
+        && Ir.Compiled.items(0, ar, 1, Vec::new().push(first)).len() == 1
+}
+
+law Ir.Compiled.node_spec(+target: String) -> {
+    let syms = Ir.Payload.sample(Map::new());
+    Ir.Compiled.node(Ir.Compiled.pair(24, 0, "Nat"), syms, target, 1).starts_with("UnsupportedNat")
+        && Ir.Compiled.node(Ir.Compiled.pair(24, 0, "Nat"), syms, target, 2) == ""
+        && Ir.Compiled.node(Ir.Compiled.pair(18, 0, "Nat"), syms, target, 1) == ""
+}
+
+law Ir.Compiled.node_text(+name: String) -> {
+    let syms = Ir.Payload.sample(Map::new().insert("$ref_base:Low", "i64"));
+    let plain = Ir.Compiled.cast(55, "to_string", "i64");
+    Ir.Compiled.node(plain, syms, "arm64", 1).starts_with("UnsupportedText") && Ir.Compiled.node(plain, syms, "script", 1).starts_with("UnsupportedText")
+        && Ir.Compiled.node(Ir.Compiled.cast(55, "to_string", "Low"), syms, "arm64", 1).starts_with("UnsupportedText")
+        && Ir.Compiled.node(plain, syms, "x86_64", 1).concat(name) == name && Ir.Compiled.node(plain, syms, "wasm", 1) == ""
+        && Ir.Compiled.node(Ir.Compiled.cast(55, "to_string", "u64"), syms, "arm64", 1) == ""
+        && Ir.Compiled.node(Ir.Compiled.cast(56, "to_string", "i64"), syms, "arm64", 1) == ""
+}
+
+law Ir.Compiled.prints_spec(+ty: String) -> {
+    !Ir.Compiled.prints("to_string", "i64", "arm64") && !Ir.Compiled.prints("to_string", "f64", "arm64")
+        && Ir.Compiled.prints("to_string", "u64", "arm64") && Ir.Compiled.prints("len", ty, "arm64")
+        && !Ir.Compiled.prints("to_string", "i64", "script") && Ir.Compiled.prints("to_dbg", ty, "script")
+        && Ir.Compiled.prints("to_string", "u64", "script")
+        && Ir.Compiled.prints("to_string", ty, "x86_64") && Ir.Compiled.prints("to_string", ty, "wasm")
+}
+
+law Ir.Compiled.queue_spec(a: u64, b: u64) -> {
+    let kids = Vec::new().push(a).push(b);
+    let all = Ir.Compiled.queue(kids.len(), kids, 0, Vec::new().push(7));
+    all.len() == 3 && all.get_u64(0) == 7 && all.get_u64(1) == a && all.get_u64(2) == b
+        && Ir.Compiled.queue(0, kids, 0, Vec::new().push(7)).len() == 1
+}
+
+law Ir.Compiled.refusal_covers(rem: u64) -> {
+    Ir.Compiled.refusal(rem, Ir.Compiled.sample(""), Ir.Payload.sample(Map::new()), "wasm", 0) != ""
+}
+
+law Ir.Compiled.refusal_laws(+target: String) -> {
+    let syms = Ir.Payload.sample(Map::new());
+    let port = Vec::new().push("Ab.next").push("Ab.plus");
+    let zero = Vec::new().push(0).push(0);
+    let laws = IrDecls { kinds: Vec::new().push("law").push("fn"), names: port, ret_tys: port, c_params: port, smt_params: port, smt_decls: port, extra: port, extra2: port, roots: Vec::new().push(1).push(0), flags: zero, mono_names: Map::new() };
+    let bad = Ir.Compiled.pair(24, 0, "Nat");
+    Ir.Compiled.refusal(3, IrMod { arena: bad, decls: laws, used_rt: Map::new(), err: "" }, syms, target, 0) == ""
+}
+
+law Ir.Compiled.refusal_spec(+target: String) -> {
+    let syms = Ir.Payload.sample(Map::new());
+    let port = Vec::new().push("Ab.next").push("Ab.plus");
+    let zero = Vec::new().push(0).push(0);
+    let code = IrDecls { kinds: Vec::new().push("law").push("fn"), names: port, ret_tys: port, c_params: port, smt_params: port, smt_decls: port, extra: port, extra2: port, roots: Vec::new().push(1).push(1), flags: zero, mono_names: Map::new() };
+    let bad = Ir.Compiled.pair(24, 0, "Nat");
+    Ir.Compiled.refusal(3, IrMod { arena: bad, decls: code, used_rt: Map::new(), err: "" }, syms, target, 0).starts_with("UnsupportedNat")
+}
+
+law Ir.Compiled.targets_refuse(+im: IrMod, +syms: SymTables) -> {
+    Ir.Amd64Mod.compile(im, syms) == (if Ir.Compiled.checked(im, syms, "x86_64").err != "" { ("", Ir.Compiled.checked(im, syms, "x86_64").err) } else { Ir.Amd64Mod.compile_objects(im, syms, Core.Str.empty_str_map()) })
+        && Ir.WasmMod.compile(im, syms) == (if Ir.Compiled.checked(im, syms, "wasm").err != "" { ("", Ir.Compiled.checked(im, syms, "wasm").err) } else { Ir.WasmMod.compile_target(im, syms, false) })
+        && Ir.Arm64Mod.build(im, syms) == (if Ir.Compiled.checked(im, syms, "arm64").err != "" { ("", Ir.Compiled.checked(im, syms, "arm64").err) } else { Ir.Arm64Mod.compile(im, syms) })
+}
+
+law Ir.Compiled.tree_covers(rem: u64) -> {
+    let syms = Ir.Payload.sample(Map::new());
+    let bad = Ir.Compiled.pair(24, 0, "Nat");
+    Ir.Compiled.tree(rem, bad, syms, "wasm", Vec::new().push(2), 0) != ""
+}
+
+law Ir.Compiled.tree_spec(+target: String) -> {
+    let syms = Ir.Payload.sample(Map::new());
+    let bad = Ir.Compiled.pair(24, 0, "Nat");
+    Ir.Compiled.tree(4, bad, syms, target, Vec::new().push(0), 0) == ""
+        && Ir.Compiled.tree(4, bad, syms, target, Vec::new().push(1), 0).starts_with("UnsupportedNat")
+        && Ir.Compiled.tree(4, bad, syms, target, Vec::new().push(2), 0).starts_with("UnsupportedNat")
+        && Ir.Compiled.tree(4, bad, syms, target, Vec::new().push(0).push(2), 0).starts_with("UnsupportedNat")
+}
+

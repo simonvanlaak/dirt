@@ -1,12 +1,26 @@
+fn Syntax.Names.bad_decl(rem: u64, +ts: TokStream, i: u64) -> u64 {
+    if rem == 0 || i >= ts.kinds.len() {
+        ts.kinds.len()
+    } else if ts.kinds.get_u64(i) == 1 && Syntax.Names.names_decl(ts.texts.get_str(i)) && ts.kinds.get_u64(i.wrap_add(1)) == 1 && ts.kinds.get_u64(i.wrap_add(2)) == 14 {
+        i.wrap_add(1)
+    } else {
+        Syntax.Names.bad_decl(rem.sat_sub(1), ts, i.wrap_add(1))
+    }
+}
+
 fn Syntax.Names.chain_end(rem: u64, +ts: TokStream, j: u64) -> u64 {
     if rem == 0 || Syntax.Names.link(ts, j) == false { j } else { Syntax.Names.chain_end(rem.sat_sub(1), ts, j.wrap_add(2)) }
+}
+
+fn Syntax.Names.checked(+ts: TokStream) -> TokStream {
+    TokStream { kinds: ts.kinds, texts: ts.texts, lines: ts.lines, cols: ts.cols, offsets: ts.offsets, err: Syntax.Names.source_err(ts) }
 }
 
 fn Syntax.Names.collect_effects(rem: u64, +ts: TokStream, i: u64, +acc: Map<String, u64>) -> Map<String, u64> {
     if rem == 0 || i.wrap_add(1) >= ts.kinds.len() {
         acc
-    } else if ts.texts.get_str(i) == "effect" && ts.kinds.get_u64(i.wrap_add(1)) == 1 {
-        Syntax.Names.collect_effects(rem.sat_sub(1), ts, i.wrap_add(1), acc.insert(ts.texts.get_str(i.wrap_add(1)), 1))
+    } else if Syntax.Names.keeps_methods(ts, i) {
+        Syntax.Names.collect_effects(rem.sat_sub(1), ts, i.wrap_add(1), acc.insert(Syntax.Names.declared(ts, i.wrap_add(1)), 1))
     } else {
         Syntax.Names.collect_effects(rem.sat_sub(1), ts, i.wrap_add(1), acc)
     }
@@ -16,20 +30,34 @@ fn Syntax.Names.collect_user_defs(rem: u64, +ts: TokStream, i: u64, +acc: Map<St
     if rem == 0 || i.wrap_add(3) >= ts.kinds.len() {
         acc
     } else {
-        let +kw = ts.texts.get_str(i);
-        let +is_decl = Syntax.Names.decl_keyword(kw);
-        if is_decl && Syntax.Names.link(ts, i.wrap_add(1)) {
-            let +j = Syntax.Names.chain_end(16, ts, i.wrap_add(1));
-            let +mt = Syntax.Names.join(16, ts, i.wrap_add(1), j, "");
-            Syntax.Names.collect_user_defs(rem.sat_sub(1), ts, j.wrap_add(1), acc.insert(mt, 1))
-        } else {
-            Syntax.Names.collect_user_defs(rem.sat_sub(1), ts, i.wrap_add(1), acc)
-        }
+        let +at = i.wrap_add(1);
+        let +found = if Syntax.Names.names_decl(ts.texts.get_str(i)) && ts.kinds.get_u64(at.wrap_add(1)) == 14 { acc.insert(Syntax.Names.declared(ts, at), 1) } else { acc };
+        Syntax.Names.collect_user_defs(rem.sat_sub(1), ts, at, found)
     }
 }
 
 fn Syntax.Names.decl_keyword(+kw: String) -> bool {
     kw == "fn" || kw == "law" || kw == "host_test" || kw == "struct" || kw == "enum"
+}
+
+fn Syntax.Names.declared(+ts: TokStream, i: u64) -> String {
+    Syntax.Names.join(16, ts, i, Syntax.Names.chain_end(16, ts, i), "")
+}
+
+fn Syntax.Names.dotted(+kw: String, +root: String, dot: u64) -> TokStream {
+    TokStream { kinds: Vec::new().push(1).push(1).push(dot).push(1), texts: Vec::new().push(kw).push(root).push(".").push("f"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" }
+}
+
+fn Syntax.Names.effect_end(rem: u64, +ts: TokStream, i: u64, j: u64, top: u64, +effs: Map<String, u64>) -> u64 {
+    if rem == 0 {
+        top
+    } else if effs.contains(Syntax.Names.join(16, ts, i, j, "")) {
+        j
+    } else if j <= i {
+        if Syntax.Names.std_effect(ts.texts.get_str(i)) { j } else { top }
+    } else {
+        Syntax.Names.effect_end(rem.sat_sub(1), ts, i, j.sat_sub(2), top, effs)
+    }
 }
 
 fn Syntax.Names.has_lower(rem: u64, +s: String, i: u64) -> bool {
@@ -70,6 +98,12 @@ fn Syntax.Names.join(rem: u64, +ts: TokStream, i: u64, j: u64, +acc: String) -> 
     }
 }
 
+fn Syntax.Names.keeps_methods(+ts: TokStream, i: u64) -> bool {
+    let +kw = ts.texts.get_str(i);
+    // WHY: Io.println and Demo.N.to_string() are calls on a declared effect or constant, not namespaced names.
+    ts.kinds.get_u64(i.wrap_add(1)) == 1 && (kw == "effect" || kw == "const")
+}
+
 fn Syntax.Names.link(+ts: TokStream, j: u64) -> bool {
     let +t = ts.texts.get_str(j);
     let +o0 = ts.offsets.get_u64(j);
@@ -84,17 +118,9 @@ fn Syntax.Names.merge_ns_loop(rem: u64, +ts: TokStream, i: u64, +effs: Map<Strin
     if rem == 0 || i >= ts.kinds.len() {
         TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offs, err: ts.err }
     } else {
-        let +t = ts.texts.get_str(i);
-        let +prev_dot = kinds.len() > 0 && kinds.get_u64(kinds.len().sat_sub(1)) == 14;
-        let +is_lnk = prev_dot == false && Syntax.Names.link(ts, i);
-        let +j = if is_lnk { Syntax.Names.chain_end(16, ts, i) } else { i };
-        let +mt = if is_lnk { Syntax.Names.join(16, ts, i, j, "") } else { "" };
-        let +can = is_lnk && (udefs.contains(mt) || (effs.contains(t) == false && Syntax.Names.std_effect(t) == false));
-        if can {
-            Syntax.Names.merge_ns_loop(rem.sat_sub(1), ts, j.wrap_add(1), effs, udefs, kinds.push(1), texts.push(mt), lines.push(ts.lines.get_u64(i)), cols.push(ts.cols.get_u64(i)), offs.push(ts.offsets.get_u64(i)))
-        } else {
-            Syntax.Names.merge_ns_loop(rem.sat_sub(1), ts, i.wrap_add(1), effs, udefs, kinds.push(ts.kinds.get_u64(i)), texts.push(t), lines.push(ts.lines.get_u64(i)), cols.push(ts.cols.get_u64(i)), offs.push(ts.offsets.get_u64(i)))
-        }
+        let +last = kinds.get_u64(kinds.len().sat_sub(1));
+        let +j = Syntax.Names.name_end(ts, i, last == 14 || last == 12, effs, udefs);
+        Syntax.Names.merge_ns_loop(rem.sat_sub(1), ts, j.wrap_add(1), effs, udefs, kinds.push(ts.kinds.get_u64(i)), texts.push(Syntax.Names.text_at(ts, i, j)), lines.push(ts.lines.get_u64(i)), cols.push(ts.cols.get_u64(i)), offs.push(ts.offsets.get_u64(i)))
     }
 }
 
@@ -108,6 +134,31 @@ fn Syntax.Names.merge_ns_tokens(+ts: TokStream) -> TokStream {
     }
 }
 
+fn Syntax.Names.name_end(+ts: TokStream, i: u64, member: bool, +effs: Map<String, u64>, +udefs: Map<String, u64>) -> u64 {
+    Syntax.Names.pick_end(ts, i, if member { i } else { Syntax.Names.chain_end(16, ts, i) }, effs, udefs)
+}
+
+fn Syntax.Names.name_err(rem: u64, +ts: TokStream, pos: u64) -> String {
+    let +at = Syntax.Names.bad_decl(rem, ts, pos);
+    if at >= ts.kinds.len() {
+        if Syntax.Token.open_effect(ts.kinds.len(), ts, 0, 0, 0) < ts.kinds.len() { Syntax.Token.effect_err(ts) } else { Syntax.Local.err(ts.kinds.len(), ts, 0, false) }
+    } else {
+        Core.Fmt.fmt_diag("SyntaxError", ts, at, f"'${ts.texts.get_str(at)}' cannot be used as a namespace", "use PascalCase with at least two letters such as Http.get, with no spaces around the dot. Single letters are for variables and type parameters")
+    }
+}
+
+fn Syntax.Names.names_decl(+kw: String) -> bool {
+    Syntax.Names.decl_keyword(kw) || kw == "proof" || kw == "const" || kw == "type" || kw == "error" || kw == "effect" || kw == "layer"
+}
+
+fn Syntax.Names.pick_end(+ts: TokStream, i: u64, j: u64, +effs: Map<String, u64>, +udefs: Map<String, u64>) -> u64 {
+    if j == i || udefs.contains(Syntax.Names.join(16, ts, i, j, "")) { j } else { Syntax.Names.effect_end(16, ts, i, j, j, effs) }
+}
+
+fn Syntax.Names.source_err(+ts: TokStream) -> String {
+    if ts.err != "" { ts.err } else { Syntax.Names.name_err(ts.kinds.len(), ts, 0) }
+}
+
 fn Syntax.Names.std_effect(+s: String) -> bool {
     s == "Clock" || s == "Fs" || s == "Env" || s == "Crypto" || s == "Http" || s == "HttpClient" || s == "FsRead" || s == "FsWrite" || Syntax.Names.std_effect_ext(s)
 }
@@ -116,7 +167,67 @@ fn Syntax.Names.std_effect_ext(+s: String) -> bool {
     s == "Kv" || s == "TestCtl" || s == "Pg" || s == "DbPool" || s == "Ops" || s == "Trace" || s == "Rng" || s == "Queue" || s == "Async" || s == "Io" || s == "Args" || s == "Process" || s == "Archive" || s == "Sqlite" || s == "Diverge"
 }
 
-law Syntax.Names.decl_keyword_spec(kw: String) -> {
-    Syntax.Names.decl_keyword(kw) == (kw == "fn" || kw == "law" || kw == "host_test" || kw == "struct" || kw == "enum")
+fn Syntax.Names.text_at(+ts: TokStream, i: u64, j: u64) -> String {
+    // WHY: Most tokens join nothing, so they keep their text without building a new string.
+    if j > i { Syntax.Names.join(16, ts, i, j, "") } else { ts.texts.get_str(i) }
+}
+
+law Syntax.Names.bad_decl_finds_split_name(+kw: String, +root: String, dot: u64) -> {
+    Syntax.Names.bad_decl(2, Syntax.Names.dotted(kw, root, dot), 0) == (if dot == 14 && Syntax.Names.names_decl(kw) { 1 } else { 4 })
+}
+
+law Syntax.Names.bad_decl_needs_names(+root: String, kw_kind: u64, root_kind: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(kw_kind).push(root_kind).push(14).push(1), texts: Vec::new().push("law").push(root).push(".").push("f"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Syntax.Names.bad_decl(2, ts, 0) == (if kw_kind == 1 && root_kind == 1 { 1 } else { 4 })
+}
+
+law Syntax.Names.bad_decl_stops_at_end(+root: String, over: u64) -> {
+    Syntax.Names.bad_decl(2, Syntax.Names.dotted("law", root, 14), over +| 4) == 4 && Syntax.Names.bad_decl(0, Syntax.Names.dotted("law", root, 14), over) == 4
+}
+
+law Syntax.Names.bad_decl_uses_fuel(+root: String) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(1).push(14), texts: Vec::new().push("x").push("law").push(root).push("."), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Syntax.Names.bad_decl(1, ts, 0) == 4 && Syntax.Names.bad_decl(2, ts, 0) == 2
+}
+
+law Syntax.Names.checked_reports_split_name(+root: String) -> {
+    Syntax.Names.checked(Syntax.Names.dotted("law", root, 14)).err.starts_with("SyntaxError")
+}
+
+law Syntax.Names.collect_effects_finds_first(+name: String) -> {
+    Syntax.Names.collect_effects(1, Syntax.Names.dotted("effect", name, 6), 0, Map::new()).contains(name)
+}
+
+law Syntax.Names.collect_effects_finds_later(+name: String) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(1).push(1), texts: Vec::new().push("effect").push("Kv").push("const").push(name), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Syntax.Names.collect_effects(3, ts, 0, Map::new()).contains(name)
+}
+
+law Syntax.Names.collect_effects_uses_fuel(+name: String) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(1), texts: Vec::new().push(name).push("effect").push("Kv"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Syntax.Names.collect_effects(1, ts, 0, Map::new()).contains("Kv") == false && Syntax.Names.collect_effects(2, ts, 0, Map::new()).contains("Kv")
+}
+
+law Syntax.Names.keeps_methods_spec(+kw: String, +root: String, dot: u64) -> {
+    Syntax.Names.keeps_methods(Syntax.Names.dotted(kw, root, dot), 0) == (kw == "effect" || kw == "const")
+}
+
+law Syntax.Names.link_joins_adjacent_names(+root: String, k0: u64, k1: u64, k2: u64, o0: u64, o1: u64, o2: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(k0).push(k1).push(k2), texts: Vec::new().push(root).push(".").push("f"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new().push(o0).push(o1).push(o2), err: "" };
+    Syntax.Names.link(ts, 0) == (k0 == 1 && Syntax.Names.is_pascal(root) && k1 == 14 && k2 == 1 && ((o1 == o0.wrap_add(root.len()) && o2 == o1.wrap_add(1)) || (o1 == o0 && o2 == o0)))
+}
+
+law Syntax.Names.name_err_accepts_joined_name(+root: String) -> {
+    Syntax.Names.name_err(4, Syntax.Names.dotted("law", root, 13), 0) == ""
+}
+
+law Syntax.Names.name_err_rejects_split_name(+root: String) -> {
+    Syntax.Names.name_err(4, Syntax.Names.dotted("law", root, 14), 0).starts_with("SyntaxError")
+}
+
+law Syntax.Names.source_err_checks_names(+root: String, +err: String) -> {
+    let +ts = Syntax.Names.dotted("law", root, 14);
+    Syntax.Names.source_err(ts).starts_with("SyntaxError")
+        && (err == "" || Syntax.Names.source_err(TokStream { kinds: ts.kinds, texts: ts.texts, lines: ts.lines, cols: ts.cols, offsets: ts.offsets, err: err }) == err)
 }
 

@@ -232,13 +232,8 @@ fn Db.History.load_layer_effs(+db: String, +branch: String) -> Map<String, Strin
 }
 
 fn Db.History.load_topo_roles(+db: String, +branch: String) -> (Map<String, String>, Map<String, String>) needs { Sqlite } {
-    let +raw = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", branch).where_eq("kind", "topology").order_by("name", ""));
-    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
-        (Core.Str.empty_str_map(), Core.Str.empty_str_map())
-    } else {
-        let +lines = raw.split("\n");
-        Db.Topology.load_roles_loop(lines.len().wrap_add(1), lines, 0, Core.Str.empty_str_map(), Core.Str.empty_str_map())
-    }
+    let (decls, _ok) = Db.TopologyRead.decls(db, branch);
+    Db.Topology.load_roles_loop(decls.len().wrap_add(1), decls, 0, Core.Str.empty_str_map(), Core.Str.empty_str_map())
 }
 
 fn Db.History.mv_cli(+av: Vec<String>) -> u64 needs { Sqlite, Io } {
@@ -449,18 +444,6 @@ fn Db.History.propagate_from_def(+db: String, +branch: String, +name: String, +a
             };
             if part1 != "" && part2 != "" { f"${part1}\n${part2}" } else if part1 != "" { part1 } else { part2 }
         }
-    }
-}
-
-fn Db.History.record_batch_prov_loop(rem: u64, idx: u64, +db: String, +branch: String, +names: Vec<String>, +msg: String) -> u64 needs { Sqlite } {
-    if rem == 0 || idx >= names.len() {
-        0
-    } else {
-        let +nm = names.get_str(idx);
-        let +h = Core.Sql.run(db, Core.Sql.from("defs").select("hash").where_eq("branch", branch).where_eq("name", nm));
-        let +ih = Core.Sql.run(db, Core.Sql.from("def_iface").select("iface_hash").where_eq("branch", branch).where_eq("name", nm));
-        let _pv = Db.Store.db_record_provenance(db, branch, nm, h, ih, ih, msg);
-        Db.History.record_batch_prov_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, names, msg)
     }
 }
 

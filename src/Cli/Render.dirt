@@ -7,6 +7,24 @@ fn Cli.Render.checked(+q: Cli.Contract.Request, +r: Cli.Contract.Result, +snapsh
     }
 }
 
+fn Cli.Render.data(+path: String, +body: String, +details: String) -> String {
+    "{\"items\":[".concat(body).concat("],").concat(Cli.Render.extra(path, details)).concat("}")
+}
+
+fn Cli.Render.envelope(+q: Cli.Contract.Request, +r: Cli.Contract.Result, +p: Cli.Contract.Page, +data: String) -> String {
+    let ok = if r.status == 0 { "true" } else { "false" };
+    let more = if p.cursor == "" { "false" } else { "true" };
+    let big = if p.oversized { "true" } else { "false" };
+    let hint = Cli.Render.hint(q, r).json_escape();
+    let message = if r.code == "HostTestFailed" { "Host test failed" } else if r.lines.len() == 0 || q.spec.path == "check" { r.code } else { r.lines.get_str(0) };
+    let diags = if r.diagnostics != "" { r.diagnostics } else if r.status == 0 { "" } else {
+        f"{\"code\":\"${r.code.json_escape()}\",\"message\":\"${message.json_escape()}\",\"hint\":\"${hint}\"}"
+    };
+    let meta = f"\"version\":1,\"execution\":${Cli.Execution.describe(q.call.context)},\"command\":\"${q.spec.path.json_escape()}\",\"branch\":\"${q.branch.json_escape()}\",\"ok\":${ok},\"exit_code\":${r.status},\"code\":\"${r.code.json_escape()}\"";
+    let page = f"{\"offset\":${p.start},\"count\":${p.count},\"total\":${p.total},\"has_more\":${more},\"next_cursor\":\"${p.cursor}\",\"oversized_item\":${big},\"limit\":${q.limit},\"max_tokens\":${q.budget}}";
+    f"{${meta},\"data\":${data},\"diagnostics\":[${diags}],\"hint\":\"${hint}\",\"pagination\":${page}}"
+}
+
 fn Cli.Render.escape_controls(+s: String) -> String {
     let digits = "0123456789abcdef";
     let out = for (buf, start) = (StrBuf::new(), 0); i in 0..s.len() {
@@ -19,6 +37,10 @@ fn Cli.Render.escape_controls(+s: String) -> String {
         } else { (buf, start) }
     };
     out.0.push(s.slice(out.1, s.len())).finish()
+}
+
+fn Cli.Render.extra(+path: String, +details: String) -> String {
+    if path == "script" && details != "{}" { Cli.Render.with_value(details) } else { "\"details\":".concat(details) }
 }
 
 fn Cli.Render.finish(+q: Cli.Contract.Request, +r: Cli.Contract.Result, +snapshot: String) -> (u64, String) {
@@ -54,17 +76,7 @@ fn Cli.Render.hint(+q: Cli.Contract.Request, +r: Cli.Contract.Result) -> String 
 }
 
 fn Cli.Render.json(+q: Cli.Contract.Request, +r: Cli.Contract.Result, +p: Cli.Contract.Page, +body: String) -> String {
-    let ok = if r.status == 0 { "true" } else { "false" };
-    let more = if p.cursor == "" { "false" } else { "true" };
-    let big = if p.oversized { "true" } else { "false" };
-    let hint = Cli.Render.hint(q, r).json_escape();
-    let message = if r.code == "HostTestFailed" { "Host test failed" } else if r.lines.len() == 0 || q.spec.path == "check" { r.code } else { r.lines.get_str(0) };
-    let diags = if r.diagnostics != "" { r.diagnostics } else if r.status == 0 { "" } else {
-        f"{\"code\":\"${r.code.json_escape()}\",\"message\":\"${message.json_escape()}\",\"hint\":\"${hint}\"}"
-    };
-    let meta = f"\"version\":1,\"execution\":${Cli.Execution.describe(q.call.context)},\"command\":\"${q.spec.path.json_escape()}\",\"branch\":\"${q.branch.json_escape()}\",\"ok\":${ok},\"exit_code\":${r.status},\"code\":\"${r.code.json_escape()}\"";
-    let page = f"{\"offset\":${p.start},\"count\":${p.count},\"total\":${p.total},\"has_more\":${more},\"next_cursor\":\"${p.cursor}\",\"oversized_item\":${big},\"limit\":${q.limit},\"max_tokens\":${q.budget}}";
-    f"{${meta},\"data\":{\"items\":[${body}],\"details\":${r.details}},\"diagnostics\":[${diags}],\"hint\":\"${hint}\",\"pagination\":${page}}"
+    Cli.Render.envelope(q, r, p, Cli.Render.data(q.spec.path, body, r.details))
 }
 
 fn Cli.Render.lookup_output(+q: Cli.Contract.Request, +r: Cli.Contract.Result, rc: u64, +body: String) -> (u64, String) needs { IoCap } {
@@ -117,6 +129,8 @@ fn Cli.Render.valid(+s: String) -> bool needs { Sqlite } {
 fn Cli.Render.whole(+q: Cli.Contract.Request, +r: Cli.Contract.Result) -> (u64, String) {
     Cli.Render.page(q, r, Cli.Contract.Page { start: 0, count: r.lines.len(), total: r.lines.len(), cursor: "", oversized: false })
 }
+
+fn Cli.Render.with_value(+details: String) -> String { details.strip_prefix("{").strip_suffix("}").concat(",\"details\":{}") }
 
 law Cli.Render.branch_hint(+q: Cli.Contract.Request, +r: Cli.Contract.Result) -> {
     if r.status == 0 { Cli.Render.hint(q, r) == "" }

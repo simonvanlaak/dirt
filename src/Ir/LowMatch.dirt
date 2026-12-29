@@ -19,9 +19,7 @@ fn Ir.LowMatch.arm_adt(fuel: u64,
             let +p_lp = if is_bare_some { pos.wrap_add(1) } else { pos.wrap_add(3) };
             let +bname = ts.texts.get_str(p_lp.wrap_add(1));
             let +ity = Core.Ast.opt_inner(scr_ty);
-            let +avt0 = vtypes.insert(bname, ity);
-            let +avt1 = if vtypes.contains("$cvar:".concat(bname)) { avt0.insert("$cvar:".concat(bname), bname) } else { avt0 };
-            let +avt = avt1.insert("$reuse:".concat(bname), "1");
+            let +avt = Ir.Scope.bind(vtypes, bname, ity, bname);
             let +gr = Ir.LowMatch.guard(fuel.sat_sub(1), ts, p_lp.wrap_add(3), syms, avt, ar, ds, counter);
             if gr.err != "" { gr } else {
                 let +br = Ir.Low.expr(fuel.sat_sub(1), 1, ts, gr.pos.wrap_add(1), syms, avt, gr.arena, gr.decls, gr.counter, 0, "", 1);
@@ -75,7 +73,7 @@ fn Ir.LowMatch.arm_adt_p1(fuel: u64,
                 Ir.LowMatchAdt.res_opt(fuel.sat_sub(1), ts, p_in, is_ok_arm, ity, syms, vtypes, ar, ds, counter, lhead, lhs_ty)
             } else {
                 let +bname = ts.texts.get_str(p_in);
-                let +avt = vtypes.insert(bname, ity).insert("$reuse:".concat(bname), "1");
+                let +avt = Ir.Scope.bind(vtypes, bname, ity, bname);
                 let +br = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_in.wrap_add(3), syms, avt, ar, ds, counter, 0, "", 1);
                 if br.err != "" { br } else {
                     let +pk = if is_ok_arm { "res_ok" } else { "res_err" };
@@ -258,6 +256,8 @@ fn Ir.LowMatch.arms_lit_or_var(
             let +gr = Ir.LowMatch.guard(fuel.sat_sub(1), ts, orr.pos, syms, avt, ar, ds, counter);
             if gr.err != "" {
                 gr
+            } else if vtypes.get_str("$scr_ty") == "i64" && (for wide = false; one in orr.expr.split("|") { wide || Check.Signed.literal(one) == "u64" }) {
+                Ir.Arena.low_err(gr.arena, gr.decls, pos, gr.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"pattern '${orr.expr}' does not fit in i64", "compare with a negative number in a guard"))
             } else {
                 let +br = Ir.Low.expr(fuel.sat_sub(1), 1, ts, gr.pos.wrap_add(1), syms, avt, gr.arena, gr.decls, gr.counter, 0, "", 1);
                 if br.err != "" {
@@ -274,9 +274,8 @@ fn Ir.LowMatch.arms_lit_or_var(
             }
         } else {
             let +scr_ty = vtypes.get_str("$scr_ty");
-            let +avt0 = vtypes.insert(p_tok, scr_ty);
-            let +avt1 = if vtypes.contains("$cvar:".concat(p_tok)) { avt0.insert("$cvar:".concat(p_tok), p_tok) } else { avt0 };
-            let +avt = if Syntax.Types.is_copy_type(scr_ty) { avt1.insert("$reuse:".concat(p_tok), "1") } else { avt1 };
+            // WHY: "match n { n => ... }" names the same value again, so what is known about n still holds.
+            let +avt = if p_tok == vtypes.get_str("$scr_var") { vtypes.insert(p_tok, scr_ty).insert("$cvar:".concat(p_tok), p_tok) } else { Ir.Scope.bind(vtypes, p_tok, scr_ty, p_tok) };
             let +gr = Ir.LowMatch.guard(fuel.sat_sub(1), ts, pos.wrap_add(1), syms, avt, ar, ds, counter);
             if gr.err != "" {
                 gr
@@ -329,8 +328,8 @@ fn Ir.LowMatch.bind_closure_args(
         } else {
             let +pn = pnames.get_str(idx);
             let +at = Check.Types.resolve_concrete_ty(r.ty);
-            let +cn = f"_ca${idx.to_string()}_${r.counter.to_string()}";
-            let +nvt = body_vt.insert(pn, at).insert("$cvar:".concat(pn), cn).insert("$reuse:".concat(pn), "1");
+            let +cn = f"$ca${idx.to_string()}_${r.counter.to_string()}";
+            let +nvt = Ir.Scope.bind(body_vt, pn, at, cn);
             let +p_next = if ts.kinds.get_u64(r.pos) == 10 { r.pos.wrap_add(1) } else { r.pos };
             let +rest = Ir.LowMatch.bind_closure_args(fuel.sat_sub(1), ts, p_next, pnames, idx.wrap_add(1), syms, caller_vt, nvt, r.arena, r.decls, r.counter.wrap_add(1), cpos);
             if rest.err != "" {
@@ -395,7 +394,7 @@ fn Ir.LowMatch.closure_call(
         let +pcsv = vtypes.get_str("$closure_params:".concat(cname));
         let +cpos = Core.Str.str_to_u64(vtypes.get_str("$closure_pos:".concat(cname)));
         let +pnames = if pcsv == "" { Core.Str.empty_strs() } else { pcsv.split(",") };
-        Ir.LowMatch.bind_closure_args(fuel.sat_sub(1), ts, pos.wrap_add(2), pnames, 0, syms, vtypes, vtypes, ar, ds, counter, cpos)
+        Ir.LowMatch.bind_closure_args(fuel.sat_sub(1), ts, pos.wrap_add(2), pnames, 0, syms, vtypes, Ir.Closure.scope(vtypes, cname), ar, ds, counter, cpos)
     }
 }
 
@@ -527,14 +526,17 @@ fn Ir.LowMatch.gfn_call(
         if arg_r.err != "" {
             arg_r
         } else {
-            let +mname = f"gfn__${Core.Fmt.c_ident(txt)}__${Syntax.Types.mangle_type_name(targs)}";
+            // WHY: "$" and the hash keep an instance apart from source functions and from names that mangle alike.
+            let +key = Core.Hash.content_hash(f"${txt}<${targs}>").slice(0, 16);
+            let +mname = f"gfn__${Core.Fmt.c_ident(txt)}__${Syntax.Types.mangle_type_name(targs)}".concat("$").concat(key);
             let +cname = "fn_u__".concat(mname);
             if arg_r.decls.mono_names.contains(mname) {
                 let (ar1, nid) = Ir.Arena.push(arg_r.arena, 30, ret_bty, mname, cname, "", arg_r.node, 0, 0, 0);
                 Ir.Arena.low_ok(ar1, arg_r.decls, nid, arg_r.pos, ret_bty, arg_r.counter)
             } else {
-                let +ds0 = Ir.Arena.decls_mark_mono(arg_r.decls, mname);
-                let +gvt0 = Core.Str.empty_str_map().insert("$params", tparams).insert("$args", targs).insert("$cur_fn", mname).insert("$cur_ret", ret_bty).insert("$tail", "0");
+                // WHY: The caller owns the arguments, which are lowered before the body. Record where the body begins.
+                let +ds0 = Ir.Arena.decls_mark_mono(arg_r.decls, mname, arg_r.arena.op.len());
+                let +gvt0 = Core.Str.empty_str_map().insert("$params", tparams).insert("$args", targs).insert("$cur_fn", mname).insert("$cur_ret", ret_bty).insert("$fn_ret", ret_bty).insert("$tail", "0");
                 let (gvt, c_params, smt_params) = Ir.LowMatch.gfn_build_env(pnames.len().wrap_add(1), pnames, ptys, 0, tmap, syms.enum_set, gvt0, "", "");
                 let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, gtr.pos.wrap_add(1), syms, gvt, arg_r.arena, ds0, 1, 0, "", 1);
                 if br.err != "" {
@@ -615,8 +617,7 @@ fn Ir.LowMatch.pat_fields(
         let +p_after = if has_alias { p1.wrap_add(2) } else { p1 };
         let +p_next = if ts.kinds.get_u64(p_after) == 10 { p_after.wrap_add(1) } else { p_after };
         let +fty = syms.struct_fields.get_str(f"${pfx}.${fname}");
-        let +nvt0 = vtypes.insert(bname, fty).insert("$subterm:".concat(bname), "1");
-        let +nvt = nvt0.insert("$reuse:".concat(bname), "1");
+        let +nvt = Ir.Scope.bind(vtypes, bname, fty, bname).insert("$subterm:".concat(bname), "1");
         let (ar1, pf) = Ir.Arena.push(ar, 17, fty, fname, bname, "", 0, 0, 0, 0);
         let (ar2, l1) = Ir.Arena.cons(ar1, pf, lhead);
         Ir.LowMatch.pat_fields(rem.sat_sub(1), ts, p_next, pfx, syms, nvt, ar2, l1)

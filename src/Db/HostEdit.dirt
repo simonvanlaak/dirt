@@ -1,0 +1,208 @@
+fn Db.HostEdit.accepts(+db: String, +st: String, +base: String, +nm: String) -> bool needs { Sqlite } {
+    match Db.HostEdit.grown(db, st, base, nm) { Some(_n) => true, None => false }
+}
+
+fn Db.HostEdit.basis(+db: String, +st: String, +nm: String) -> String needs { Sqlite } {
+    if Db.HostEdit.accepts(db, st, "main", nm) { "old assertions unchanged" }
+    else if Db.Obligations.retained(db, st, "main", nm) { "expected process result changed" }
+    else { "old assertions not compared: they check host behavior or laws prove them" }
+}
+
+fn Db.HostEdit.chain(rem: u64, +b: TokStream, i: u64, s: u64) -> u64 {
+    if rem == 0 { s } else {
+        Db.HostEdit.chain(rem -| 1, b, i +| 1, Db.HostEdit.link(s, b.kinds.get_u64(i), b.texts.get_str(i)))
+    }
+}
+
+fn Db.HostEdit.changed(+db: String, +st: String) -> Vec<String> needs { Sqlite } {
+    // WHY: A comment edit keeps its hash, so the list compares the stored source.
+    let +sq = Core.Query.sql_quote(st);
+    let +rows = Core.Sql.run_ro(db, Core.Sql.from_as("defs", "old").select("old.name")
+        .left_join("defs", "cur", f"cur.branch = ${sq} AND cur.kind = old.kind AND cur.name = old.name AND cur.src = old.src")
+        .where_eq("old.branch", "main").where_eq("old.kind", "host_test").where_null("cur.name").order_by("old.name", ""));
+    if rows == "" || rows == "OK" { Core.Str.empty_strs() } else { rows.split("\n") }
+}
+
+fn Db.HostEdit.cited(rem: u64, +src: String, +a: TokStream, from: u64, +other: String, i: u64, open: u64, depth: u64) -> String {
+    let +next = Db.HostEdit.level(depth, a.kinds.get_u64(i), a.texts.get_str(i -| 1));
+    let +start = if depth == 0 { a.offsets.get_u64(i -| 1) } else { open };
+    let +call = if Db.HostEdit.ends(next, depth, i, from) { src.slice(open, a.offsets.get_u64(i) +| 1) } else { "" };
+    if rem == 0 { "" }
+    else if call != "" && (other == "" || other.contains(call) == false) { call }
+    else { Db.HostEdit.cited(rem -| 1, src, a, from, other, i +| 1, start, next) }
+}
+
+fn Db.HostEdit.decide(+err: String, n: u64, m: u64, same: u64, place: u64, added: u64) -> bool {
+    if err != "" || m < n || same != n { false } else if m == n { true } else { (place == 2 || place == 3) && added == 0 }
+}
+
+fn Db.HostEdit.details(+db: String, +st: String) -> String needs { Sqlite } {
+    let (edited, removed) = for (kept, gone) = (Core.Str.empty_strs(), Core.Str.empty_strs()); nm in Db.HostEdit.changed(db, st) {
+        if Db.HostEdit.source(db, st, nm) == "" { (kept, gone.push(f"\"${nm.json_escape()}\"")) }
+        else { (kept.push(f"{\"name\":\"${nm.json_escape()}\",\"basis\":\"${Db.HostEdit.basis(db, st, nm)}\"}"), gone) }
+    };
+    let +left = Core.Text.join_lines_loop(edited.len() +| 1, edited, 0, StrBuf::new(), ",");
+    let +lost = Core.Text.join_lines_loop(removed.len() +| 1, removed, 0, StrBuf::new(), ",");
+    f"\"edited_host_tests\":[${left}],\"removed_host_tests\":[${lost}]"
+}
+
+fn Db.HostEdit.drift(rem: u64, +a: TokStream, +b: TokStream, cut: u64, more: u64, i: u64) -> u64 {
+    let +j = if i < cut { i } else { i +| more };
+    if rem > 0 && Db.HostEdit.same(a.kinds.get_u64(i), b.kinds.get_u64(j), a.texts.get_str(i), b.texts.get_str(j)) {
+        Db.HostEdit.drift(rem -| 1, a, b, cut, more, i +| 1)
+    } else { i }
+}
+
+fn Db.HostEdit.ends(next: u64, depth: u64, i: u64, from: u64) -> bool {
+    next == 0 && depth > 0 && i >= from
+}
+
+fn Db.HostEdit.explain(+db: String, +st: String, +nm: String) -> String needs { Sqlite } {
+    let +old = Db.HostEdit.source(db, "main", nm);
+    let +new = Db.HostEdit.source(db, st, nm);
+    let +a = Syntax.Lex.lex_source(old);
+    let +b = Syntax.Lex.lex_source(new);
+    let +n = a.kinds.len();
+    if old == "" || new == "" { "" } else {
+        " ".concat(Db.HostEdit.hint(old, a, b, n, Db.HostEdit.stop(n, a.kinds, n), b.kinds.len() -| n, new))
+    }
+}
+
+fn Db.HostEdit.frame(s: u64, k: u64, +t: String) -> u64 {
+    // WHY: Reads backward. 0/1 final value, 2 block header, 3 earlier code, 4 rejects, plus 8 per open bracket.
+    if s >= 8 {
+        if k == 5 || k == 7 { s +| 8 } else if k == 4 || k == 6 { s -| 8 } else { s }
+    } else if s >= 4 || k == 4 { 4 }
+    else if s >= 2 {
+        if k == 5 || k == 7 { s +| 8 }
+        else if k == 6 { 2 }
+        else if k == 13 { 3 }
+        else if s == 2 && (t == "for" || t == "while" || t == "in") { 4 }
+        else { s }
+    } else if k == 5 { 9 }
+    else if k == 1 || k == 2 || k == 14 || k == 40 { 1 }
+    else if s == 0 { 4 }
+    else if k == 6 { 2 }
+    else if k == 13 || k == 16 { 3 }
+    else { 4 }
+}
+
+fn Db.HostEdit.grown(+db: String, +st: String, +base: String, +nm: String) -> Option<u64> needs { Sqlite } {
+    let +old = Db.HostEdit.source(db, base, nm);
+    let +new = Db.HostEdit.source(db, st, nm);
+    let +a = Syntax.Lex.lex_source(old);
+    let +b = Syntax.Lex.lex_source(new);
+    let +n = a.kinds.len();
+    let +more = b.kinds.len() -| n;
+    let +cut = Db.HostEdit.stop(n, a.kinds, n);
+    if old != "" && new != "" && Db.HostEdit.keeps(a, b, n, b.kinds.len(), cut, more) { Some(Db.HostEdit.links(more, b, cut, 0)) } else { None }
+}
+
+fn Db.HostEdit.hint(+src: String, +a: TokStream, +b: TokStream, n: u64, cut: u64, more: u64, +other: String) -> String {
+    let +same = Db.HostEdit.drift(n, a, b, cut, more, 0);
+    Db.HostEdit.say(a.err.concat(b.err), Db.HostEdit.cited(n, src, a, same, other, 0, 0, 0), Db.HostEdit.cited(n, src, a, same, "", 0, 0, 0), same, n)
+}
+
+fn Db.HostEdit.keeps(+a: TokStream, +b: TokStream, n: u64, m: u64, cut: u64, more: u64) -> bool {
+    let +same = Db.HostEdit.drift(n, a, b, cut, more, 0);
+    Db.HostEdit.decide(a.err.concat(b.err), n, m, same, Db.HostEdit.outer(cut, a, 0), Db.HostEdit.chain(more, b, cut, 0))
+}
+
+fn Db.HostEdit.level(depth: u64, k: u64, +before: String) -> u64 {
+    // WHY: Counts brackets from the opening one of an assertion to its end.
+    if k == 5 { depth -| 1 }
+    else if k == 4 && (depth > 0 || before == "assert" || before == "assert_eq") { depth +| 1 }
+    else { depth }
+}
+
+fn Db.HostEdit.link(s: u64, k: u64, +t: String) -> u64 {
+    // WHY: States 0..6 spell one appended .sat_add(assert(..)) call, 7 and up count open brackets, 5 rejects.
+    if s >= 7 {
+        if k == 28 || t == "return" || t == "break" { 5 }
+        else if k == 4 || k == 6 { s +| 1 }
+        else if k != 5 && k != 7 { s }
+        else if s > 7 { s -| 1 }
+        else if k == 5 { 6 } else { 5 }
+    } else if s == 0 && k == 14 { 1 }
+    else if s == 1 && t == "sat_add" { 2 }
+    else if s == 2 && k == 4 { 3 }
+    else if s == 3 && (t == "assert" || t == "assert_eq") { 4 }
+    else if s == 4 && k == 4 { 7 }
+    else if s == 6 && k == 5 { 0 }
+    else { 5 }
+}
+
+fn Db.HostEdit.links(rem: u64, +b: TokStream, i: u64, s: u64) -> u64 {
+    if rem == 0 { 0 } else {
+        let +next = Db.HostEdit.link(s, b.kinds.get_u64(i), b.texts.get_str(i));
+        Db.HostEdit.links(rem -| 1, b, i +| 1, next) +| (if next == 0 { 1 } else { 0 })
+    }
+}
+
+fn Db.HostEdit.loose(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +env: Map<String, u64>, added: u64) -> bool {
+    if added == 0 { false } else if fuel == 0 || nid == 0 { true } else {
+        let +ar = m.arena;
+        let +op = ar.op.get_u64(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        if op == 32 { Db.HostEdit.loose(fuel -| 1, m, a, syms, env.insert("$eff:".concat(ar.s1.get_str(nid)), ar.d.get_u64(nid)), added) }
+        else if op == 10 {
+            let +host = Db.LawReq.node_has_extern(fuel -| 1, m, a, syms, env, false);
+            Db.HostEdit.loose(fuel -| 1, m, b, syms, env.insert(ar.s2.get_str(nid), if host { 1 } else { 0 }), added)
+        } else if op == 11 { Db.HostEdit.loose(fuel -| 1, m, b, syms, env, added) }
+        else if op == 14 { Db.HostEdit.loose(fuel -| 1, m, ar.c.get_u64(nid), syms, env, added) }
+        else { Db.HostEdit.strict(added, m, nid, syms, env, fuel -| 1) }
+    }
+}
+
+fn Db.HostEdit.outer(rem: u64, +a: TokStream, s: u64) -> u64 {
+    if rem == 0 { s } else {
+        let +j = rem -| 1;
+        Db.HostEdit.outer(rem -| 1, a, Db.HostEdit.frame(s, a.kinds.get_u64(j), a.texts.get_str(j)))
+    }
+}
+
+fn Db.HostEdit.report(+db: String, +st: String) -> bool needs { Sqlite, Io } {
+    for ok = true; nm in Db.HostEdit.changed(db, st) {
+        let +line = if Db.HostEdit.source(db, st, nm) == "" { f"host_test_removed: ${nm}" }
+            else { f"host_test_edited: ${nm} (${Db.HostEdit.basis(db, st, nm)})" };
+        let +shown = Io.println(line);
+        ok && shown
+    }
+}
+
+fn Db.HostEdit.same(ka: u64, kb: u64, +ta: String, +tb: String) -> bool {
+    ka == kb && ta == tb
+}
+
+fn Db.HostEdit.say(+err: String, +lost: String, +moved: String, same: u64, n: u64) -> String {
+    let +why = if err != "" { "The test cannot be compared." }
+        else if lost != "" { f"First old assertion missing or changed: ${lost}." }
+        else if moved != "" { f"The code this old assertion depends on changed: ${moved}." }
+        else if same == n { "The old code remains, but the added code is not an appended assertion." }
+        else { "The old final value changed." };
+    f"${why} Adding assertions is allowed: keep the old code and append .sat_add(assert(condition, label)) to its final value."
+}
+
+fn Db.HostEdit.source(+db: String, +br: String, +nm: String) -> String needs { Sqlite } {
+    let +row = Core.Sql.run_ro(db, Core.Sql.from("defs").select("src").where_eq("kind", "host_test").where_eq("name", nm).where_eq("branch", br));
+    if row == "OK" || row.starts_with("ERROR") { "" } else { row }
+}
+
+fn Db.HostEdit.stop(rem: u64, +k: Vec<u64>, end: u64) -> u64 {
+    // WHY: Everything after the final value is closing braces and the end marker.
+    let +x = k.get_u64(end -| 1);
+    if rem == 0 || (x != 7 && x != 0) { end } else { Db.HostEdit.stop(rem -| 1, k, end -| 1) }
+}
+
+fn Db.HostEdit.strict(rem: u64, +m: IrMod, nid: u64, +syms: SymTables, +env: Map<String, u64>, fuel: u64) -> bool {
+    // WHY: Only the last appended assertions are new. Each gets the strict check, any other shape is rejected.
+    if rem == 0 { false } else {
+        let +ar = m.arena;
+        let +b = ar.b.get_u64(nid);
+        if ar.op.get_u64(nid) == 23 && ar.s1.get_str(nid) == "sat_add" && ar.op.get_u64(b) == 36 {
+            Db.LawReq.node_has_extern(fuel, m, b, syms, env, true) || Db.HostEdit.strict(rem -| 1, m, ar.a.get_u64(nid), syms, env, fuel)
+        } else { true }
+    }
+}
+

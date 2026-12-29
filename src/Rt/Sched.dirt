@@ -106,17 +106,6 @@
     }
 }
 
-@runtime(ext) fn Rt.Sched.rt_cancel_children_loop(rem: u64, s: u64, arr: u64, i: u64, reason: u64) -> u64 {
-    if rem == 0 { 0 } else {
-        let +ln = Rt.Core.rt__array_len(arr);
-        if i >= ln { 0 } else {
-            let +cs = Rt.Core.rt__array_get_u64(arr, i);
-            let _x = if cs != 0 { Rt.Sched.rt_scope_cancel_rec(rem.sat_sub(1), s, cs, reason) } else { 0 };
-            Rt.Sched.rt_cancel_children_loop(rem.sat_sub(1), s, arr, i.wrap_add(1), reason)
-        }
-    }
-}
-
 @runtime(ext) fn Rt.Sched.rt_cancel_sem_loop(rem: u64, s: u64, sc: u64, arr: u64, i: u64, reason: u64) -> u64 {
     let +ln = Rt.Core.rt__array_len(arr);
     if rem == 0 || i >= ln { 0 } else {
@@ -139,17 +128,18 @@
     }
 }
 
-@runtime(ext) fn Rt.Sched.rt_cancel_tasks_loop(rem: u64, s: u64, arr: u64, i: u64, cur_f: u64) -> u64 {
+@runtime(ext) fn Rt.Sched.rt_cancel_tasks_loop(rem: u64, s: u64, arr: u64, i: u64) -> u64 {
     let +ln = Rt.Core.rt__array_len(arr);
     if rem == 0 || i >= ln { 0 } else {
         let +f = Rt.Core.rt__array_get_u64(arr, i);
-        let _x = if f != 0 && f != cur_f {
+        let _x = if f != 0 {
+            // WHY: The scheduler checks deadlines on the stack of the fiber that parked last. That fiber waits like any other.
             let +st = __dirt_ld64(f, 32);
             if st == 2 || st == 3 || st == 4 || st == 5 {
                 Rt.Sched.rt_wake_fiber(s, f, 2)
             } else { 0 }
         } else { 0 };
-        Rt.Sched.rt_cancel_tasks_loop(rem.sat_sub(1), s, arr, i.wrap_add(1), cur_f)
+        Rt.Sched.rt_cancel_tasks_loop(rem.sat_sub(1), s, arr, i.wrap_add(1))
     }
 }
 
@@ -335,7 +325,7 @@
             let +ep_to = if has_r == 1 { 0 } else if m1 == 18446744073709551615 { 50 } else { m1 };
             Rt.Sched.rt_sched_poll_io(s, ep_to)
         };
-        let +nxt = Rt.Sched.rt_sched_pop_ready(1024, s);
+        let +nxt = Rt.Sched.rt_sched_pop_ready(Rt.Core.rt__array_len(__dirt_ld64(s, 24)).wrap_add(1), s);
         if nxt != 0 {
             nxt
         } else if is_mem == 1 && m1 < 18446744073709551615 {
@@ -413,10 +403,11 @@
         let _sm = Rt.Sched.rt_cancel_sem_loop(Rt.Core.rt__array_len(sem).wrap_add(1), s, sc, sem, 0, rs);
         let _cs = __dirt_st64(sc, 64, Rt.Core.rt__array_new());
         let +ts = __dirt_ld64(sc, 56);
-        let +cur_f = __dirt_ld64(s, 8);
-        let _tk = Rt.Sched.rt_cancel_tasks_loop(Rt.Core.rt__array_len(ts).wrap_add(1), s, ts, 0, cur_f);
+        let _tk = Rt.Sched.rt_cancel_tasks_loop(Rt.Core.rt__array_len(ts).wrap_add(1), s, ts, 0);
         let +ch = __dirt_ld64(sc, 88);
-        let _cc = Rt.Sched.rt_cancel_children_loop(rem.sat_sub(1), s, ch, 0, rs);
+        let _cc = for n = 0; i in 0..Rt.Core.rt__array_len(ch) {
+            n.wrap_add(Rt.Sched.rt_scope_cancel_rec(rem.sat_sub(1), s, Rt.Core.rt__array_get_u64(ch, i), rs))
+        };
         let _cw = if __dirt_ld64(sc, 32) == 0 {
             let +cw_f = __dirt_ld64(sc, 80);
             if cw_f != 0 { let _z = __dirt_st64(sc, 80, 0); Rt.Sched.rt_wake_fiber(s, cw_f, 0) } else { 0 }

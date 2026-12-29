@@ -1,0 +1,134 @@
+law Smt.NormLaws.coll_norm_binop_spec(fuel: u64, op: String, a: String, b: String) -> {
+ Smt.Coll.norm_binop(fuel, op, a, b) == (
+  if op == "str.split" {
+   if Smt.Str.is_lit(a) && Smt.Str.is_lit(b) { let ps = Smt.Str.unquote(a).split(Smt.Str.unquote(b)); Smt.Coll.split_to_arr(ps.len() +% 1, ps, 0, "arr__empty") }
+   else { f"(str.split ${a} ${b})" }
+  } else if op == "arr.push" {
+   if b.len() == 11 && b.starts_with("arr__opaque") {
+    let p = Core.Util.sexp_args(a);
+    if p.len() == 3 && p.get_str(0) == "arr.push_n" && Syntax.Ascii.is_uint_str(p.get_str(2).trim()) { f"(arr.push_n ${p.get_str(1).trim()} ${Core.Str.str_to_u64(p.get_str(2).trim()) +% 1})" }
+    else { f"(arr.push_n ${a} 1)" }
+   } else { f"(arr.push ${a} ${b})" }
+  }
+  else if op.starts_with("arr.get_") { Smt.Coll.norm_arr_get(fuel, op, a, b) }
+  else if op.starts_with("map.") { if op == "map.del" { f"(map.del ${a} ${b})" } else { Smt.Coll.norm_map_op(fuel, op, a, b) } }
+  else if op.starts_with("arr.push_") { f"(${op} ${a} ${b})" }
+  else { Smt.Native.fast_norm_bool(op, a, b) }
+ )
+} proof { {==} }
+
+law Smt.NormLaws.coll_norm_binop_split(fuel: u64) -> {
+ Smt.Coll.norm_binop(fuel, "str.split", "\"a,b\"", "\",\"") == "(arr.push (arr.push arr__empty \"a\") \"b\")"
+}
+
+law Smt.NormLaws.fnb_and(a: String, b: String) -> {
+ Smt.Native.fast_norm_bool("and", "false", b) == "false"
+ && Smt.Native.fast_norm_bool("and", a, "false") == "false"
+ && Smt.Native.fast_norm_bool("and", "true", b) == b
+ && Smt.Native.fast_norm_bool("and", a, "true") == a
+ && Smt.Native.fast_norm_bool("and", a, a) == a
+} proof { {==} }
+
+law Smt.NormLaws.fnb_eq(a: String) -> {
+ Smt.Native.fast_norm_bool("=", a, a) == "true"
+ && Smt.Native.fast_norm_bool("=", "true", "false") == "false"
+ && Smt.Native.fast_norm_bool("and", "x", "y") == "(and x y)"
+} proof { {==} }
+
+law Smt.NormLaws.fnb_or(a: String, b: String) -> {
+ let x = Core.Util.sexp_args(a);
+ let y = Core.Util.sexp_args(b);
+ let u = x.get_str(2);
+ let v = y.get_str(2);
+ let em = x.len() == 3 && y.len() == 3 && x.get_str(0) == "=" && y.get_str(0) == "=" && x.get_str(1) == y.get_str(1) && ((u == "true" && v == "false") || (u == "false" && v == "true"));
+ Smt.Native.fast_norm_bool("or", a, b) == (if a == "true" || b == "true" || em { "true" } else if a == "false" { b } else if a == b || b == "false" { a } else { f"(or ${a} ${b})" })
+} proof { {==} }
+
+law Smt.NormLaws.lin_keys_zero_spec(r: u64, m: Map<String, String>) -> {
+ (Smt.Native.lin_keys_zero(r, Vec::new(), 0, Map::new().insert("$overflow", "1")) == false
+ && Smt.Native.lin_keys_zero(0, Vec::new(), 0, Map::new()) == false
+ && (m.contains("$overflow") || Smt.Native.lin_keys_zero(r +| 1, Vec::new(), 0, m)))
+ && (Smt.Native.lin_keys_zero(2, Vec::new().push("a").push("b"), 1, Map::new().insert("a", "1").insert("b", "0"))
+ && !Smt.Native.lin_keys_zero(2, Vec::new().push("a").push("b"), 1, Map::new().insert("b", "1")))
+}
+
+law Smt.NormLaws.norm_equal_spec(a: String, b: String) -> {
+ let p = f"${a}|${b}";
+ let ca = a.contains("__") && !a.starts_with("v__") && !a.starts_with("sf__") && !a.starts_with("fn__") && !a.contains(" ") && !a.contains("(");
+ let cb = b.contains("__") && !b.starts_with("v__") && !b.starts_with("sf__") && !b.starts_with("fn__") && !b.contains(" ") && !b.contains("(");
+ Smt.Native.norm_equal(a, b) == (if a == b { "true" } else if p == "true|false" || p == "false|true" { "false" } else if Syntax.Ascii.is_uint_str(a) && Syntax.Ascii.is_uint_str(b) { "false" } else if ca && cb { "false" } else if Smt.Str.is_lit(a) && Smt.Str.is_lit(b) { if Smt.Str.unquote(a) == Smt.Str.unquote(b) { "true" } else { "false" } } else { Core.Sexp.eq_adt(a, b) })
+} proof { {==} }
+
+law Smt.NormLaws.norm_sum_spec(a: String, b: String) -> {
+ let ap = Core.Util.sexp_args(a);
+ let bp = Core.Util.sexp_args(b);
+ Smt.Native.norm_sum(a, b) == (
+  if Syntax.Ascii.is_uint_str(a) && Syntax.Ascii.is_uint_str(b) { if a.len() < 19 && b.len() < 19 { (Core.Str.str_to_u64(a) +% Core.Str.str_to_u64(b)).to_string() } else { Smt.Exact.scale_add(a, 1, b) } }
+  else if a == "0" { b } else if b == "0" { a }
+  else if ap.len() == 3 && ap.get_str(0) == "-" && ap.get_str(2).trim() == b { ap.get_str(1).trim() }
+  else if bp.len() == 3 && bp.get_str(0) == "-" && bp.get_str(2).trim() == a { bp.get_str(1).trim() }
+  else if !Core.Str.str_lt(a, b) { f"(+ ${b} ${a})" } else { f"(+ ${a} ${b})" }
+ )
+} proof { {==} }
+
+law Smt.NormLaws.pred_dispatch(a: String, b: String) -> {
+ Smt.Str.norm_predicate(0, "str.prefixof", "\"\"", a) == "true"
+ && Smt.Str.norm_predicate(0, "str.contains", a, "\"\"") == "true"
+ && Smt.Str.norm_predicate(0, "and", "false", b) == "false"
+ && Smt.Str.norm_predicate(0, "or", "true", b) == "true"
+} proof { {==} }
+
+law Smt.NormLaws.pred_suffix(a: String, b: String) -> {
+ let p = Core.Util.sexp_args(b);
+ Smt.Str.norm_predicate(0, "str.suffixof", a, b) == (
+  if (a.len() == 2 && a.starts_with("\"") && a.ends_with("\"")) || a == b { "true" }
+  else if Smt.Str.is_lit(a) && Smt.Str.is_lit(b) { if Smt.Str.unquote(b).ends_with(Smt.Str.unquote(a)) { "true" } else { "false" } }
+  else if p.len() == 3 && p.get_str(0) == "str.++" && p.get_str(2).trim() == a { "true" }
+  else { f"(str.suffixof ${a} ${b})" }
+ )
+} proof { {==} }
+
+law Smt.NormLaws.str_norm_binop_a(a: String, b: String) -> {
+ Smt.Str.norm_binop(0, "str.++", a, b) == f"(str.++ ${a} ${b})"
+ && Smt.Str.norm_binop(1, "str.++", "\"a\"", "\"b\"") == "\"ab\""
+ && Smt.Str.norm_binop(1, "str.suffixof", "\"b\"", "\"ab\"") == "true"
+}
+
+law Smt.NormLaws.str_norm_binop_b(a: String) -> {
+ Smt.Str.norm_binop(1, "str.at_byte", "\"ab\"", "1") == "98"
+ && Smt.Str.norm_binop(1, "str.at_byte", "\"ab\"", "5") == "0"
+ && Smt.Str.norm_binop(1, "str.at_byte", a, "x") == f"(str.at_byte ${a} x)"
+}
+
+law Smt.NormLaws.str_norm_mod_div_spec(a: String, b: String) -> {
+ let w = Smt.Exact.word(a) && Smt.Exact.word(b);
+ let bv = if w { Core.Str.str_to_u64(b) } else { 0 };
+ Smt.Str.norm_mod_div("mod", a, b) == (if b == "18446744073709551616" && Syntax.Ascii.is_uint_str(a) { Core.Str.str_to_u64(a).to_string() } else if bv > 0 { Core.Str.str_to_u64(a).wrap_rem(bv).to_string() } else { f"(mod ${a} ${b})" })
+ && Smt.Str.norm_mod_div("div", a, b) == (if bv > 0 { Core.Str.str_to_u64(a).wrap_div(bv).to_string() } else if b == "1" { a } else { f"(div ${a} ${b})" })
+} proof { {==} }
+
+law Smt.NormLaws.tighten_lb_spec(v: String, k: u64, b: Map<String, String>) -> {
+ let b1 = b.insert(v, "1");
+ let lk = f"lb:${v}";
+ let nv = if b1.contains(lk) && Core.Str.str_to_u64(b1.get_str(lk)) > k { b1.get_str(lk) } else { k.to_string() };
+ let b2 = b1.insert(lk, nv);
+ let uk = f"ub:${v}";
+ Smt.Native.tighten_lb(v, k, b) == (if b2.contains(uk) && Core.Str.str_to_u64(nv) > Core.Str.str_to_u64(b2.get_str(uk)) { b2.insert("$contra", "1") } else { b2 })
+} proof { {==} }
+
+law Smt.NormLaws.tighten_ub_spec(v: String, k: u64, b: Map<String, String>) -> {
+ let uk = f"ub:${v}";
+ let nv = if b.contains(uk) && Core.Str.str_to_u64(b.get_str(uk)) < k { b.get_str(uk) } else { k.to_string() };
+ let b2 = b.insert(uk, nv);
+ let lk = f"lb:${v}";
+ Smt.Native.tighten_ub(v, k, b) == (if b2.contains(lk) && Core.Str.str_to_u64(b2.get_str(lk)) > Core.Str.str_to_u64(nv) { b2.insert("$contra", "1") } else { b2 })
+} proof { {==} }
+
+law Smt.NormLaws.var_eq_const_spec(v: String, c: String, b: Map<String, String>) -> {
+ if Syntax.Ascii.is_uint_str(c) && !v.contains(" ") && b.contains(f"ub:${v}") {
+  let ub = b.get_str(f"ub:${v}");
+  let lb = if b.contains(f"lb:${v}") { b.get_str(f"lb:${v}") } else if b.contains(v) { "0" } else { "" };
+  Smt.Native.var_eq_const(v, c, b) == (lb != "" && lb == ub && ub == c)
+ } else { !Smt.Native.var_eq_const(v, c, b) }
+} proof { {==} }
+

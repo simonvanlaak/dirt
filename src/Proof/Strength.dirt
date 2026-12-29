@@ -20,7 +20,7 @@ fn Proof.Strength.declare(fuel: u64, +sym: String, +ty: String, +refs: Map<Strin
     if fuel == 0 { Proof.Strength.Shape { rows: "", term: "", gap: "recursive_sort" } } else {
         let refined = Proof.Strength.refine(Proof.Strength.declare(fuel -| 1, sym, base, refs, syms), syms.struct_fields.get_str("$ref_pstart:".concat(ty)), refs.get_str(ty));
         let fields = for acc = blank; i in 0..Check.Types.tup_arity(ty) {
-            Proof.Strength.join(acc, Proof.Strength.declare(fuel -| 1, f"${sym}__${i}", Check.Types.tup_elem_at(ty, i), refs, syms))
+            Proof.Strength.join(acc, Proof.Strength.declare(fuel -| 1, sym.concat("$").concat(i.to_string()), Check.Types.tup_elem_at(ty, i), refs, syms))
         };
         Proof.Strength.either(base, ty.starts_with("Tuple<"), refined, fields, Proof.Strength.leaf(sym, ty, syms))
     }
@@ -119,8 +119,8 @@ fn Proof.Strength.positions(+kinds: Vec<String>) -> Vec<u64> {
     };
     let result = Proof.Strength.declare(8, "v__$r", syms.fn_ret.get_str(name), ix.refs, syms);
     let rows = inputs.rows.concat(result.rows);
-    // WHY: Field paths join with "__", so a.b and a__b can share one name and hide a free field.
-    let type_gap = Smt.UniqueSpec.first(Smt.UniqueSpec.first(result.gap, inputs.gap), Smt.UniqueSpec.collision(Smt.UniqueRule.leaves(rows)));
+    // WHY: The report shows a.b and a__b as too close to tell apart. Reading "$" as "__" keeps that cautious.
+    let type_gap = Smt.UniqueSpec.first(Smt.UniqueSpec.first(result.gap, inputs.gap), Smt.UniqueSpec.collision(Smt.UniqueRule.leaves(rows.replace("$", "__"))));
     let bounds = Smt.UniqueSpec.symbol_gap("", Proof.Strength.slice(ix.graph, rows).concat(rows), own);
     let (laws, claim, blocked) = for (used, all, why) = (Core.Str.empty_strs(), "", ""); i in 0..(if pure { ix.names.len() } else { 0 }) {
         let term = ix.terms.get_str(i);

@@ -7,11 +7,30 @@ host_test Test.QueueIdle.selftest_orphans_count_towards_the_job() {
             let _t = Db.Queue.ensure_tables(db);
             let _a = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "a").set("status", "verifying").set("output", "check"));
             let _b = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "b").set("status", "verifying").set("output", "check"));
-            let +early = r#"(sh -c 'python3 -c "import time; x = bytearray(200 << 20); time.sleep(4)" &'); sleep 4; exit 0"#;
-            let +late = r#"(sh -c '(sleep 2; exec python3 -c "import time; x = bytearray(200 << 20); time.sleep(3)") & sleep 1.5'); sleep 4; exit 0"#;
+            let _c = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "c").set("status", "verifying").set("output", "check"));
+            let +tools = r#"f=${DIRT_WATCH_JOB##* }; f=${f%.*}
+sum() { set -- $(cat "$f" 2>/dev/null); echo "${1:-0}"; }
+late() { echo "timeout: $1"; exit 9; }
+seen() { n=0; until [ "$(sum)" -ge 200 ]; do n=$((n+1)); [ $n -lt 300 ] || late "no 200 MB"; sleep 0.1; done; }
+next() { rm -f "$f"; n=0; until [ -s "$f" ]; do n=$((n+1)); [ $n -lt 300 ] || late "no sample"; sleep 0.1; done; }
+p=; q=; trap 'kill $p $q 2>/dev/null; rm -f "$f.go" "$f.pid"' EXIT
+hold='import time; x = bytearray(200 << 20); time.sleep(60)'
+export hold
+"#;
+            let +early = tools.concat(r#"p=$(sh -c 'python3 -c "$hold" >/dev/null & echo $!'); seen; exit 0"#);
+            let +late = tools.concat(r#"p=$(sh -c '(sleep 2; exec python3 -c "$hold") >/dev/null & echo $!; sleep 1.5'); seen; exit 0"#);
+            let +bare = tools.concat(r#"mkfifo "$f.go"; exec 3<>"$f.go"
+sh -c 'env -i "$(command -v python3)" -c "$hold" & echo $! >"$1.pid"; read -r go <&3' sh "$f" & q=$!
+n=0; until [ -s "$f.pid" ]; do n=$((n+1)); [ $n -lt 300 ] || late "no child"; sleep 0.1; done; p=$(cat "$f.pid")
+seen; echo go >&3; wait "$q"; next; next
+up=$(awk '/^PPid:/ {print $2}' "/proc/$p/status"); [ "$up" != "$q" ] && echo "bare_mb=$(sum);"
+exit 0"#);
             let +cmd = Core.Str.empty_strs().push("env").push("-u").push("DIRT_X").push("sh").push("-c");
             let +plan = Db.QueueBudget.Plan { mb: 8, cap: 0, tests: 1 };
             let +one = Db.QueueBudget.run_job(0, db, "1", cmd.push(early), plan, "");
+            let +three = Db.QueueBudget.run_job(0, db, "3", cmd.push(bare), plan, "");
+            let +alone = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("output").where_int_eq("id", "3"));
+            let _apart = Core.Sql.run(db, Core.Sql.delete_from("merge_queue").where_int_eq("id", "3"));
             let +two = Db.QueueBudget.run_job(0, db, "2", cmd.push(late), plan, "");
             let +big = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("output").where_eq("status", "done").order_by("id", "ASC"));
             let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
@@ -20,6 +39,7 @@ host_test Test.QueueIdle.selftest_orphans_count_towards_the_job() {
             let second = Core.Str.str_to_u64(peaks.get_str(2).split("\n").get_str(0));
             assert(one == 0 && two == 0 && peaks.len() == 3, f"both jobs finish: ${big}")
                 .wrap_add(assert(first >= 200 && second >= 200, f"processes without a living parent still count: ${big}"))
+                .wrap_add(assert(three == 0 && Core.Str.str_to_u64(alone.extract_between("bare_mb=", ";")) >= 200, f"a known process still counts without its parent and without the marker: ${alone}"))
         }
     }
 }

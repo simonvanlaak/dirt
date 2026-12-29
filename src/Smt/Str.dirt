@@ -10,25 +10,8 @@ fn Smt.Str.is_lit(+s: String) -> bool {
  }
 }
 
-fn Smt.Str.norm_binop(fuel: u64, +op: String, +a: String, +b: String) -> String {
-    if fuel == 0 {
-        f"(${op} ${a} ${b})"
-    } else if op == "str.++" {
-        Smt.Str.norm_concat(fuel, a, b)
-    } else if op == "str.at_byte" {
-        Smt.Str.norm_byte(a, b)
-    } else { Smt.Str.norm_predicate(fuel, op, a, b) }
-}
-
-fn Smt.Str.norm_byte(a: String, b: String) -> String {
-        if Smt.Str.is_lit(a) && Smt.Exact.word(b) {
-            let +ua = Smt.Str.unquote(a);
-            let +idx = Core.Str.str_to_u64(b);
-            if idx < ua.len() { ua.byte_at(idx).to_string() } else { "0" }
-        } else {
-            f"(str.at_byte ${a} ${b})"
-        }
-
+fn Smt.Str.norm_binop(fuel:u64,+op:String,+a:String,+b:String) -> String {
+if fuel==0 {f"(${op} ${a} ${b})"} else if op=="str.++" {Smt.Str.norm_concat(fuel,a,b)} else if op=="str.at_byte" {if Smt.Str.is_lit(a)&&Smt.Exact.word(b) {let u=Smt.Str.unquote(a);let i=Core.Str.str_to_u64(b);if i<u.len() {u.byte_at(i).to_string()} else {"0"}} else {f"(str.at_byte ${a} ${b})"}} else {Smt.Str.norm_predicate(fuel,op,a,b)}
 }
 
 fn Smt.Str.norm_concat(fuel: u64, a: String, b: String) -> String {
@@ -91,34 +74,19 @@ fn Smt.Str.norm_len(fuel: u64, +sub: String) -> String {
     }
 }
 
-fn Smt.Str.norm_mod_div(+op: String, +a: String, +b: String) -> String {
-    if op == "mod" {
-        if b == "18446744073709551616" && Syntax.Ascii.is_uint_str(a) {
-            Core.Str.str_to_u64(a).to_string()
-        } else if Smt.Exact.word(a) && Smt.Exact.word(b) && Core.Str.str_to_u64(b) > 0 {
-            Core.Str.str_to_u64(a).wrap_rem(Core.Str.str_to_u64(b)).to_string()
-        } else {
-            f"(mod ${a} ${b})"
-        }
-    } else if Smt.Exact.word(a) && Smt.Exact.word(b) && Core.Str.str_to_u64(b) > 0 {
-        Core.Str.str_to_u64(a).wrap_div(Core.Str.str_to_u64(b)).to_string()
-    } else if b == "1" {
-        a
-    } else {
-        f"(div ${a} ${b})"
-    }
+fn Smt.Str.norm_mod_div(+op:String,+a:String,+b:String) -> String {
+let w=Smt.Exact.word(a)&&Smt.Exact.word(b);
+let bv=if w {Core.Str.str_to_u64(b)} else {0};
+if op=="mod" {if b=="18446744073709551616"&&Syntax.Ascii.is_uint_str(a) {Core.Str.str_to_u64(a).to_string()} else if bv>0 {Core.Str.str_to_u64(a).wrap_rem(bv).to_string()} else {f"(mod ${a} ${b})"}}
+else if bv>0 {Core.Str.str_to_u64(a).wrap_div(bv).to_string()}
+else if b=="1" {a} else {f"(div ${a} ${b})"}
 }
 
-fn Smt.Str.norm_predicate(fuel: u64, op: String, a: String, b: String) -> String {
-    if op == "str.prefixof" {
-        Smt.Str.norm_prefix(fuel, a, b)
-    } else if op == "str.suffixof" {
-        Smt.Str.norm_suffix(a, b)
-    } else if op == "str.contains" {
-        Smt.Str.norm_contains(fuel, a, b)
-    } else {
-        Smt.Native.fast_norm_bool(op, a, b)
-    }
+fn Smt.Str.norm_predicate(fuel:u64,op:String,a:String,b:String) -> String {
+if op=="str.prefixof" {Smt.Str.norm_prefix(fuel,a,b)}
+else if op=="str.suffixof" {let p=Core.Util.sexp_args(b);if (a.len()==2&&a.starts_with("\"")&&a.ends_with("\""))||a==b {"true"} else if Smt.Str.is_lit(a)&&Smt.Str.is_lit(b) {if Smt.Str.unquote(b).ends_with(Smt.Str.unquote(a)) {"true"} else {"false"}} else if p.len()==3&&p.get_str(0)=="str.++"&&p.get_str(2).trim()==a {"true"} else {f"(str.suffixof ${a} ${b})"}}
+else if op=="str.contains" {Smt.Str.norm_contains(fuel,a,b)}
+else {Smt.Native.fast_norm_bool(op,a,b)}
 }
 
 fn Smt.Str.norm_prefix(fuel: u64, a: String, b: String) -> String {
@@ -131,20 +99,6 @@ fn Smt.Str.norm_prefix(fuel: u64, a: String, b: String) -> String {
             "true"
         } else {
             f"(str.prefixof ${a} ${b})"
-        }
-
-}
-
-fn Smt.Str.norm_suffix(a: String, b: String) -> String {
-        let +bp = Core.Util.sexp_args(b);
-        if a == "\"\"" || a == b {
-            "true"
-        } else if Smt.Str.is_lit(a) && Smt.Str.is_lit(b) {
-            if Smt.Str.ends_with(Smt.Str.unquote(b), Smt.Str.unquote(a)) { "true" } else { "false" }
-        } else if bp.len() == 3 && bp.get_str(0) == "str.++" && bp.get_str(2).trim() == a {
-            "true"
-        } else {
-            f"(str.suffixof ${a} ${b})"
         }
 
 }
@@ -207,17 +161,8 @@ fn Smt.Str.unescape_loop(rem: u64, +s: String, idx: u64, end_i: u64, +acc: Strin
     }
 }
 
-fn Smt.Str.unquote(+s: String) -> String {
-    if Smt.Str.is_lit(s) {
-        let +inner = s.slice(1, s.len().sat_sub(1));
-        if inner.contains("\\") {
-            Smt.Str.unescape_loop(inner.len().wrap_add(1), inner, 0, inner.len(), "")
-        } else {
-            inner
-        }
-    } else {
-        s
-    }
+fn Smt.Str.unquote(+s:String) -> String {
+if Smt.Str.is_lit(s) {let i=s.slice(1,s.len()-|1);if i.contains("\\") {Smt.Str.unescape_loop(i.len(),i,0,i.len(),"")} else {i}} else {s}
 }
 
 law Smt.Str.ternary_spec(+op: String) -> {

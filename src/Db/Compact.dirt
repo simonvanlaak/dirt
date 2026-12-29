@@ -1,3 +1,7 @@
+fn Db.Compact.all_ok(+first: String, +second: String, +third: String) -> bool {
+    !first.starts_with("ERROR") && !second.starts_with("ERROR") && !third.starts_with("ERROR")
+}
+
 fn Db.Compact.blobs_table_q() -> DbQuery {
     Core.Sql.create_table("blobs").col("hash", "TEXT", "PRIMARY KEY").col("src", "TEXT", "NOT NULL")
 }
@@ -39,10 +43,11 @@ fn Db.Compact.db_migrate(+db: String, status_only: bool) -> u64 needs { Sqlite, 
         let +ut = Db.Compact.has_trunk_blobs(db);
         let +ue = Db.Compact.has_cov_edges(db);
         let +hp = Db.Compact.has_table(db, "proposals");
-        let _po = Core.Sql.run_tx(db, Db.CovCompact.prune_orphans_full_tx(ub, ue, true));
-        let _pc = Core.Sql.run_tx(db, Db.CovCompact.prune_cov_tx(ub, ue));
+        let +po = Core.Sql.run_tx(db, Db.CovCompact.prune_orphans_full_tx(ub, ue, true));
+        let +pc = Core.Sql.run_tx(db, Db.CovCompact.prune_cov_tx(ub, ue, true));
         let +b0 = if ub { Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("blobs").select("COUNT(*)"))) } else { 0 };
-        let _gb = if ub { Core.Sql.run_tx(db, Db.Compact.gc_blobs_tx(ut, hp)) } else { "OK" };
+        let +gb = if ub { Core.Sql.run_tx(db, Db.Compact.gc_blobs_tx(ut, hp)) } else { "OK" };
+        let _mark = Db.Compact.swept(db, Db.Compact.all_ok(po, pc, gb));
         let +b1 = if ub { Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("blobs").select("COUNT(*)"))) } else { 0 };
         let +swept = b0.sat_sub(b1);
         let +ok = Db.Compact.reclaim_space(db, true);
@@ -146,10 +151,11 @@ fn Db.Compact.hygiene_sweep(+db: String) -> bool needs { Sqlite } {
     let +ut = Db.Compact.has_trunk_blobs(db);
     let +ue = Db.Compact.has_cov_edges(db);
     let +hp = Db.Compact.has_table(db, "proposals");
-    let _po = Core.Sql.run_tx(db, Db.CovCompact.prune_orphans_full_tx(ub, ue, false));
-    let _pc = Core.Sql.run_tx(db, Db.CovCompact.prune_cov_tx(ub, ue));
-    let _gb = if ub { Core.Sql.run_tx(db, Db.Compact.gc_blobs_tx(ut, hp)) } else { "OK" };
-    Db.Compact.reclaim_space(db, false)
+    let po = Core.Sql.run_tx(db, Db.CovCompact.prune_orphans_full_tx(ub, ue, false));
+    let pc = Core.Sql.run_tx(db, Db.CovCompact.prune_cov_tx(ub, ue, true));
+    let gb = if ub { Core.Sql.run_tx(db, Db.Compact.gc_blobs_tx(ut, hp)) } else { "OK" };
+    let done = Db.Compact.swept(db, Db.Compact.all_ok(po, pc, gb));
+    Db.Compact.reclaim_space(db, false) && done
 }
 
 fn Db.Compact.ingest_blobs_loop(
@@ -220,6 +226,19 @@ fn Db.Compact.init_compact_schema(+db: String) -> bool needs { Sqlite } {
 }
 
 fn Db.Compact.latest_schema_version() -> u64 { 2 }
+
+fn Db.Compact.merge_sweep(+db: String) -> bool needs { Sqlite } {
+    let +compact = Db.Compact.has_defs_blobs(db) && Db.Compact.has_cov_edges(db);
+    let +last = Db.Schema.get_meta(db, "swept_rows");
+    // WHY: Unused texts and symbols only waste space, but finding them reads the whole database.
+    if !compact || Db.Space.sweep_due(last == "", Core.Str.str_to_u64(last), Core.Str.str_to_u64(Db.Space.row_count(db))) {
+        Db.Compact.hygiene_sweep(db)
+    } else {
+        let po = Core.Sql.run_tx(db, Db.CovCompact.prune_orphans_full_tx(true, true, false));
+        let pc = Core.Sql.run_tx(db, Db.CovCompact.prune_cov_tx(true, true, false));
+        Db.Compact.reclaim_space(db, false) && Db.Compact.all_ok(po, pc, "OK")
+    }
+}
 
 fn Db.Compact.migrate_defs_to_blobs(+db: String) -> u64 needs { Sqlite } {
     let _tb = Core.Sql.run(db, Db.Compact.blobs_table_q());
@@ -337,6 +356,20 @@ fn Db.Compact.reclaim_space(+db: String, full_vacuum: bool) -> bool needs { Sqli
     }
 }
 
+fn Db.Compact.rows_of(+db: String, +tbl: String, +q: DbQuery) -> String needs { Sqlite } {
+    // WHY: A missing table is a known empty state. A failed lookup is unknown and must stay an error.
+    let +found = Core.Sql.run_ro(db, Core.Sql.from("sqlite_master").select("COUNT(*)").where_eq("type", "table").where_eq("name", tbl));
+    if found == "1" { Core.Sql.run_ro(db, q) } else if found == "0" { "" } else { "ERROR: table lookup failed" }
+}
+
+fn Db.Compact.swept(+db: String, done: bool) -> bool needs { Sqlite } {
+    // WHY: Merges count from here. A failed cleanup must be tried again, so it never moves the mark.
+    if !done || !Db.Compact.has_defs_blobs(db) || !Db.Compact.has_cov_edges(db) { done } else {
+        let _meta = Db.Schema.ensure_meta(db);
+        !Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "swept_rows").set("value", Db.Space.row_count(db))).starts_with("ERROR")
+    }
+}
+
 fn Db.Compact.trunk_rows_table_q() -> DbQuery {
     Core.Sql.create_table("trunk_defs_rows")
         .col("snap_id", "INTEGER", "NOT NULL")
@@ -413,4 +446,8 @@ fn Db.Compact.upsert_def_tx(
             .push(Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_eq("def_name", name))
     }
 }
+
+law Db.Compact.all_ok_spec(+first: String, +second: String, +third: String) -> {
+    Db.Compact.all_ok(first, second, third) == (!first.starts_with("ERROR") && !second.starts_with("ERROR") && !third.starts_with("ERROR"))
+} proof { {==} }
 

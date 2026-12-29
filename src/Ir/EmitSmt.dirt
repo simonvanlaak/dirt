@@ -72,7 +72,7 @@ fn Ir.EmitSmt.arms(fuel: u64, +m: IrMod, lhead: u64, +scr_e: String, +syms: SymT
             } else if pk == "var" && gid > 0 {
                 let +gr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, gid, syms, lmap);
                 if gr.err != "" { gr } else {
-                    ExprRes { pos: 0, stmts: "", expr: f"(let ((v__${p2} ${scr_e})) (ite ${gr.expr} ${br.expr} ${rest.expr}))", ty: br.ty, counter: 0, err: "" }
+                    ExprRes { pos: 0, stmts: "", expr: f"(ite (let ((v__${p2} ${scr_e})) ${gr.expr}) (let ((v__${p2} ${scr_e})) ${br.expr}) ${rest.expr})", ty: br.ty, counter: 0, err: "" }
                 }
             } else if pk == "_" && gid > 0 {
                 let +gr = Ir.EmitSmt.expr(fuel.sat_sub(1), m, gid, syms, lmap);
@@ -240,7 +240,7 @@ fn Ir.EmitSmt.expr_p2(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +lmap: M
             } else {
                 let +ar_r = Ir.EmitSmt.args(fuel.sat_sub(1), m, a, syms, lmap, "");
                 if ar_r.err != "" { ar_r } else {
-                    let +sym = f"lm__${lname}__${s2}";
+                    let +sym = "lm__".concat(lname).concat("$").concat(s2);
                     let +largs = lmap.get_str("$largs:".concat(s1));
                     let +all_a = if largs == "" { ar_r.expr } else if ar_r.expr == "" { largs } else { f"${largs} ${ar_r.expr}" };
                     let +e = if all_a == "" { sym } else { f"(${sym} ${all_a})" };
@@ -402,41 +402,12 @@ fn Ir.EmitSmt.law_decls(
     if rem == 0 || idx >= parts.len() {
         acc
     } else {
-        let +item = parts.get_str(idx);
-        if item == "" {
-            Ir.EmitSmt.law_decls(rem.sat_sub(1), m, parts, idx.wrap_add(1), syms, acc)
-        } else {
-            let +col = Core.Str.find_sub_loop(item.len().wrap_add(1), item, ":", 0);
-            let +pname = item.slice(0, col);
-            let +bty = item.slice(col.wrap_add(1), item.len());
-            let +is_ref = syms.struct_fields.contains("$ref_base:".concat(bty));
-            let +base_bty = if is_ref { syms.struct_fields.get_str("$ref_base:".concat(bty)) } else { bty };
-            let +base_sort = Smt.smt_sort_of(base_bty, syms.enum_set);
-            let +ref_assert = if is_ref {
-                let +ridx = Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1), m.decls, 0, "ref", bty);
-                if ridx < m.decls.names.len() {
-                    let +pr = Ir.EmitSmt.expr(m.arena.op.len().wrap_add(64), m, m.decls.roots.get_u64(ridx), syms, Core.Str.empty_str_map());
-                    if pr.err == "" { f"(assert (let ((v__self v__${pname})) ${pr.expr}))\n" } else { "" }
-                } else {
-                    ""
-                }
-            } else {
-                ""
-            };
-            let +piece = if base_sort != "" {
-                f"(declare-const v__${pname} ${base_sort})\n${Smt.smt_range_assert(pname, base_bty)}${ref_assert}"
-            } else {
-                let +fsort = Smt.Adt.sort_full(32, base_bty, syms);
-                let +dr = Ir.EmitSmtAdt.decl_param(32, f"sf__${pname}", base_bty, syms);
-                f"${dr.stmts}(define-fun v__${pname} () ${fsort} ${dr.expr})\n${ref_assert}"
-            };
-            Ir.EmitSmt.law_decls(rem.sat_sub(1), m, parts, idx.wrap_add(1), syms, acc.concat(piece))
-        }
+        Ir.EmitSmt.law_decls(rem.sat_sub(1), m, parts, idx.wrap_add(1), syms, acc.concat(Ir.LawParam.declare(m, syms, parts.get_str(idx))))
     }
 }
 
 fn Ir.EmitSmt.mod(+m: IrMod, +syms: SymTables) -> CompileRes {
-    Ir.EmitSmtSlice.emit_mod(m, syms)
+    Ir.Trace.attach(Ir.EmitSmtSlice.emit_mod(m, syms),syms,m)
 }
 
 fn Ir.EmitSmt.or_cond(rem: u64, +parts: Vec<String>, idx: u64, +scr_e: String, is_enum: bool, +acc: String) -> String {

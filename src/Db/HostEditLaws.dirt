@@ -1,0 +1,208 @@
+law Db.HostEditLaws.chain_forward(+m: String, s: u64, k: u64) -> {
+    let +b = TokStream { kinds: Vec::new().push(9).push(k).push(1), texts: Vec::new().push("").push(".").push(m), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Db.HostEdit.chain(2, b, 1, s) == Db.HostEdit.link(Db.HostEdit.link(s, k, "."), 1, m)
+}
+
+law Db.HostEditLaws.cited_from(+x: String) -> {
+    let +a = TokStream { kinds: Vec::new().push(1).push(4).push(1).push(5), texts: Vec::new().push("assert").push("(").push(x).push(")"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new().push(0).push(6).push(7).push(8), err: "" };
+    Db.HostEdit.cited(4, "assert(1)", a, 4, "", 0, 0, 0) == "" && Db.HostEdit.cited(4, "assert(1)", a, 3, "", 0, 0, 0) == "assert(1)"
+}
+
+law Db.HostEditLaws.cited_nested(+x: String) -> {
+    let +a = TokStream { kinds: Vec::new().push(1).push(4).push(1).push(4).push(5).push(5), texts: Vec::new().push("assert").push("(").push(x).push("(").push(")").push(")"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new().push(0).push(6).push(7).push(8).push(9).push(10), err: "" };
+    Db.HostEdit.cited(6, "assert(f())", a, 0, "", 0, 0, 0) == "assert(f())"
+        && Db.HostEdit.cited(6, "assert(f())", a, 0, "assert(f())", 0, 0, 0) == ""
+}
+
+law Db.HostEditLaws.decide_rule(+err: String, n: u64, m: u64, same: u64, place: u64, added: u64) -> {
+    Db.HostEdit.decide(err, n, m, same, place, added) == (if err != "" || m < n || same != n { false } else if m == n { true } else if added != 0 { false } else { place == 2 || place == 3 })
+}
+
+law Db.HostEditLaws.drift_last(+x: String) -> {
+    let +a = TokStream { kinds: Vec::new().push(4).push(1), texts: Vec::new().push("(").push(x), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let +b = TokStream { kinds: Vec::new().push(4).push(9).push(1), texts: Vec::new().push("(").push("y").push(x), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Db.HostEdit.drift(2, a, b, 1, 1, 0) == 2
+}
+
+law Db.HostEditLaws.drift_step(+a: TokStream, +b: TokStream, cut: u64, more: u64, i: u64) -> {
+    let +j = if i < cut { i } else { i +| more };
+    Db.HostEdit.drift(1, a, b, cut, more, i) == (if Db.HostEdit.same(a.kinds.get_u64(i), b.kinds.get_u64(j), a.texts.get_str(i), b.texts.get_str(j)) { i +| 1 } else { i })
+}
+
+law Db.HostEditLaws.drift_text(+x: String, +y: String) -> {
+    Db.HostEdit.drift(1, TokStream { kinds: Vec::new().push(1), texts: Vec::new().push(x), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" }, TokStream { kinds: Vec::new().push(1), texts: Vec::new().push(y), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" }, 1, 0, 0) == (if x == y { 1 } else { 0 })
+}
+
+law Db.HostEditLaws.ends_rule(next: u64, depth: u64, i: u64, from: u64) -> {
+    Db.HostEdit.ends(next, depth, i, from) == (if next != 0 || depth == 0 { false } else { from <= i })
+}
+
+law Db.HostEditLaws.frame_earlier(k: u64, +t: String) -> {
+    Db.HostEdit.frame(3, k, t) == (if k == 4 { 4 } else if k == 5 || k == 7 { 11 } else if k == 6 { 2 } else { 3 })
+}
+
+law Db.HostEditLaws.frame_header(k: u64, +t: String) -> {
+    let +loops = t == "for" || t == "while" || t == "in";
+    Db.HostEdit.frame(2, k, t) == (if k == 4 { 4 } else if k == 5 || k == 7 { 10 } else if k == 6 { 2 } else if k == 13 { 3 } else if loops { 4 } else { 2 })
+}
+
+law Db.HostEditLaws.frame_nested(s: u64, k: u64, +t: String) -> {
+    s < 8 || Db.HostEdit.frame(s, k, t) == (if k == 5 || k == 7 { s +| 8 } else if k == 4 || k == 6 { s -| 8 } else { s })
+}
+
+law Db.HostEditLaws.frame_rejects(s: u64, k: u64, +t: String) -> {
+    s < 4 || s > 7 || Db.HostEdit.frame(s, k, t) == 4
+}
+
+law Db.HostEditLaws.frame_value(k: u64, +t: String) -> {
+    let +operand = k == 1 || k == 2 || k == 14 || k == 40;
+    Db.HostEdit.frame(0, k, t) == (if k == 5 { 9 } else if operand { 1 } else { 4 })
+        && Db.HostEdit.frame(1, k, t) == (if k == 5 { 9 } else if operand { 1 } else if k == 6 { 2 } else if k == 13 || k == 16 { 3 } else { 4 })
+}
+
+law Db.HostEditLaws.hint_wiring(+src: String, +a: TokStream, +b: TokStream, n: u64, cut: u64, more: u64, +other: String) -> {
+    let +same = Db.HostEdit.drift(n, a, b, cut, more, 0);
+    Db.HostEdit.hint(src, a, b, n, cut, more, other) == Db.HostEdit.say(a.err.concat(b.err), Db.HostEdit.cited(n, src, a, same, other, 0, 0, 0), Db.HostEdit.cited(n, src, a, same, "", 0, 0, 0), same, n)
+}
+
+law Db.HostEditLaws.keeps_wiring(+a: TokStream, +b: TokStream, n: u64, m: u64, cut: u64, more: u64) -> {
+    let +same = Db.HostEdit.drift(n, a, b, cut, more, 0);
+    let +added = Db.HostEdit.chain(more, b, cut, 0);
+    Db.HostEdit.keeps(a, b, n, m, cut, more) == Db.HostEdit.decide(a.err.concat(b.err), n, m, same, Db.HostEdit.outer(cut, a, 0), added)
+}
+
+law Db.HostEditLaws.level_brackets(depth: u64, k: u64, +t: String) -> {
+    Db.HostEdit.level(depth, k, t) == (if k == 5 { depth -| 1 } else if k != 4 { depth } else if depth > 0 || t == "assert" || t == "assert_eq" { depth +| 1 } else { 0 })
+}
+
+law Db.HostEditLaws.link_scan(s: u64, k: u64, +t: String) -> {
+    let +exits = k == 28 || t == "return" || t == "break";
+    let +want = if exits { 5 } else if k == 4 || k == 6 { s +| 1 } else if s == 7 && k == 5 { 6 } else if s == 7 && k == 7 { 5 } else if k == 5 || k == 7 { s -| 1 } else { s };
+    s < 7 || Db.HostEdit.link(s, k, t) == want
+}
+
+law Db.HostEditLaws.link_shape(k: u64, +t: String) -> {
+    Db.HostEdit.link(0, k, t) == (if k == 14 { 1 } else { 5 })
+        && Db.HostEdit.link(1, k, t) == (if t == "sat_add" { 2 } else { 5 })
+        && Db.HostEdit.link(2, k, t) == (if k == 4 { 3 } else { 5 })
+        && Db.HostEdit.link(3, k, t) == (if t == "assert" || t == "assert_eq" { 4 } else { 5 })
+        && Db.HostEdit.link(4, k, t) == (if k == 4 { 7 } else { 5 })
+        && Db.HostEdit.link(5, k, t) == 5
+        && Db.HostEdit.link(6, k, t) == (if k == 5 { 0 } else { 5 })
+}
+
+law Db.HostEditLaws.links_sum(+t: String) -> {
+    let +b = TokStream { kinds: Vec::new().push(9).push(5).push(5), texts: Vec::new().push("x").push(")").push(t), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Db.HostEdit.links(2, b, 1, 6) == 1 && Db.HostEdit.links(2, b, 0, 6) == 0 && Db.HostEdit.links(2, b, 1, 7) == 1
+}
+
+law Db.HostEditLaws.loose_binding(fuel: u64, added: u64, +x: String, v: u64) -> {
+    let +syms = SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new(), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    let +zeros = Core.Util.empty_u64s().push(0).push(0).push(0).push(0).push(0).push(0);
+    let +blank = Core.Str.empty_strs().push("").push("").push("").push("").push("").push("");
+    let +ar = IrArena { op: Core.Util.empty_u64s().push(0).push(6).push(1).push(36).push(23).push(10), ty: blank, s1: Core.Str.empty_strs().push("").push("").push("").push("").push("sat_add").push(""), s2: Core.Str.empty_strs().push("").push("x").push("").push("").push("").push("y"), s3: blank, a: Core.Util.empty_u64s().push(0).push(0).push(0).push(1).push(2).push(1), b: Core.Util.empty_u64s().push(0).push(0).push(0).push(0).push(3).push(4), c: zeros, d: zeros, list_val: zeros, list_nxt: zeros };
+    let +m = IrMod { arena: ar, decls: Ir.Arena.decls_new(), used_rt: Map::new(), err: "" };
+    let +host = Core.Util.empty_u64_map().insert(x, v);
+    let +seen = Db.LawReq.node_has_extern(fuel -| 1, m, 1, syms, host, false);
+    fuel == 0 || added == 0 || Db.HostEdit.loose(fuel, m, 5, syms, host, added)
+        == Db.HostEdit.loose(fuel -| 1, m, 4, syms, host.insert("y", if seen { 1 } else { 0 }), added)
+}
+
+law Db.HostEditLaws.loose_branch(fuel: u64, added: u64, +x: String, v: u64) -> {
+    let +syms = SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new(), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    let +zeros = Core.Util.empty_u64s().push(0).push(0).push(0).push(0).push(0);
+    let +blank = Core.Str.empty_strs().push("").push("").push("").push("").push("");
+    let +ar = IrArena { op: Core.Util.empty_u64s().push(0).push(14).push(1).push(1).push(1), ty: blank, s1: blank, s2: blank, s3: blank, a: Core.Util.empty_u64s().push(0).push(2).push(0).push(0).push(0), b: Core.Util.empty_u64s().push(0).push(2).push(0).push(0).push(0), c: Core.Util.empty_u64s().push(0).push(4).push(0).push(0).push(0), d: zeros, list_val: zeros, list_nxt: zeros };
+    let +m = IrMod { arena: ar, decls: Ir.Arena.decls_new(), used_rt: Map::new(), err: "" };
+    let +host = Core.Util.empty_u64_map().insert(x, v);
+    fuel == 0 || added == 0 || Db.HostEdit.loose(fuel, m, 1, syms, host, added) == Db.HostEdit.loose(fuel -| 1, m, 4, syms, host, added)
+}
+
+law Db.HostEditLaws.loose_final(added: u64, +x: String, v: u64) -> {
+    let +syms = SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new(), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    let +zeros = Core.Util.empty_u64s().push(0).push(0).push(0).push(0).push(0);
+    let +blank = Core.Str.empty_strs().push("").push("").push("").push("").push("");
+    let +ar = IrArena { op: Core.Util.empty_u64s().push(0).push(6).push(1).push(36).push(23), ty: blank, s1: Core.Str.empty_strs().push("").push("").push("").push("").push("sat_add"), s2: Core.Str.empty_strs().push("").push("x").push("").push("").push(""), s3: blank, a: Core.Util.empty_u64s().push(0).push(0).push(0).push(1).push(2), b: Core.Util.empty_u64s().push(0).push(0).push(0).push(0).push(3), c: zeros, d: zeros, list_val: zeros, list_nxt: zeros };
+    let +m = IrMod { arena: ar, decls: Ir.Arena.decls_new(), used_rt: Map::new(), err: "" };
+    let +host = Core.Util.empty_u64_map().insert(x, v);
+    Db.HostEdit.loose(1, m, 4, syms, host, added) == Db.HostEdit.strict(added, m, 4, syms, host, 0)
+}
+
+law Db.HostEditLaws.loose_limits(fuel: u64, added: u64) -> {
+    let +syms = SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new(), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    let +zeros = Core.Util.empty_u64s().push(0).push(0).push(0).push(0).push(0);
+    let +blank = Core.Str.empty_strs().push("").push("").push("").push("").push("");
+    let +ar = IrArena { op: Core.Util.empty_u64s().push(0).push(6).push(1).push(36).push(23), ty: blank, s1: Core.Str.empty_strs().push("").push("").push("").push("").push("sat_add"), s2: Core.Str.empty_strs().push("").push("x").push("").push("").push(""), s3: blank, a: Core.Util.empty_u64s().push(0).push(0).push(0).push(1).push(2), b: Core.Util.empty_u64s().push(0).push(0).push(0).push(0).push(3), c: zeros, d: zeros, list_val: zeros, list_nxt: zeros };
+    let +m = IrMod { arena: ar, decls: Ir.Arena.decls_new(), used_rt: Map::new(), err: "" };
+    let +host = Core.Util.empty_u64_map().insert("x", 1);
+    Db.HostEdit.loose(0, m, 4, syms, host, added) == (added != 0) && Db.HostEdit.loose(fuel, m, 0, syms, host, added) == (added != 0) && Db.HostEdit.loose(fuel, m, 4, syms, host, 0) == false
+}
+
+law Db.HostEditLaws.loose_provide(fuel: u64, added: u64, +x: String, v: u64) -> {
+    let +syms = SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new(), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    let +zeros = Core.Util.empty_u64s().push(0).push(0).push(0).push(0).push(0).push(0);
+    let +blank = Core.Str.empty_strs().push("").push("").push("").push("").push("").push("");
+    let +ar = IrArena { op: Core.Util.empty_u64s().push(0).push(6).push(1).push(36).push(23).push(32), ty: blank, s1: Core.Str.empty_strs().push("").push("").push("").push("").push("sat_add").push("Io"), s2: Core.Str.empty_strs().push("").push("x").push("").push("").push("").push(""), s3: blank, a: Core.Util.empty_u64s().push(0).push(0).push(0).push(1).push(2).push(4), b: Core.Util.empty_u64s().push(0).push(0).push(0).push(0).push(3).push(1), c: zeros, d: Core.Util.empty_u64s().push(0).push(0).push(0).push(0).push(0).push(1), list_val: zeros, list_nxt: zeros };
+    let +m = IrMod { arena: ar, decls: Ir.Arena.decls_new(), used_rt: Map::new(), err: "" };
+    let +host = Core.Util.empty_u64_map().insert(x, v);
+    fuel == 0 || added == 0 || Db.HostEdit.loose(fuel, m, 5, syms, host, added) == Db.HostEdit.loose(fuel -| 1, m, 4, syms, host.insert("$eff:Io", 1), added)
+}
+
+law Db.HostEditLaws.loose_tuple(fuel: u64, added: u64, +x: String, v: u64) -> {
+    let +syms = SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new(), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    let +zeros = Core.Util.empty_u64s().push(0).push(0).push(0).push(0).push(0).push(0);
+    let +blank = Core.Str.empty_strs().push("").push("").push("").push("").push("").push("");
+    let +ar = IrArena { op: Core.Util.empty_u64s().push(0).push(6).push(1).push(36).push(23).push(11), ty: blank, s1: Core.Str.empty_strs().push("").push("").push("").push("").push("sat_add").push(""), s2: Core.Str.empty_strs().push("").push("x").push("").push("").push("").push(""), s3: blank, a: Core.Util.empty_u64s().push(0).push(0).push(0).push(1).push(2).push(1), b: Core.Util.empty_u64s().push(0).push(0).push(0).push(0).push(3).push(4), c: Core.Util.empty_u64s().push(0).push(0).push(0).push(0).push(0).push(2), d: zeros, list_val: zeros, list_nxt: zeros };
+    let +m = IrMod { arena: ar, decls: Ir.Arena.decls_new(), used_rt: Map::new(), err: "" };
+    let +host = Core.Util.empty_u64_map().insert(x, v);
+    fuel == 0 || added == 0 || Db.HostEdit.loose(fuel, m, 5, syms, host, added) == Db.HostEdit.loose(fuel -| 1, m, 4, syms, host, added)
+}
+
+law Db.HostEditLaws.outer_backward(+t: String, k: u64) -> {
+    let +a = TokStream { kinds: Vec::new().push(1).push(6).push(k), texts: Vec::new().push(t).push("{").push("x"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Db.HostEdit.outer(3, a, 0) == Db.HostEdit.frame(Db.HostEdit.frame(Db.HostEdit.frame(0, k, "x"), 6, "{"), 1, t)
+}
+
+law Db.HostEditLaws.same_token(ka: u64, kb: u64, +ta: String, +tb: String) -> {
+    Db.HostEdit.same(ka, kb, ta, tb) == (ka == kb && ta == tb)
+}
+
+law Db.HostEditLaws.say_reason(+err: String, +lost: String, +moved: String, same: u64, n: u64) -> {
+    let +why = if err != "" { "The test cannot be compared." } else if lost != "" { "First old assertion missing or changed: ".concat(lost).concat(".") } else if moved != "" { "The code this old assertion depends on changed: ".concat(moved).concat(".") } else if same == n { "The old code remains, but the added code is not an appended assertion." } else { "The old final value changed." };
+    Db.HostEdit.say(err, lost, moved, same, n) == why.concat(" Adding assertions is allowed: keep the old code and append .sat_add(assert(condition, label)) to its final value.")
+}
+
+law Db.HostEditLaws.stop_braces(k: u64) -> {
+    Db.HostEdit.stop(4, Vec::new().push(k).push(7).push(7).push(0), 4) == (if k == 7 || k == 0 { 0 } else { 1 })
+}
+
+law Db.HostEditLaws.strict_added(fuel: u64, +x: String, v: u64) -> {
+    let +syms = SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new(), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    let +zeros = Core.Util.empty_u64s().push(0).push(0).push(0).push(0).push(0);
+    let +blank = Core.Str.empty_strs().push("").push("").push("").push("").push("");
+    let +ar = IrArena { op: Core.Util.empty_u64s().push(0).push(6).push(1).push(36).push(23), ty: blank, s1: Core.Str.empty_strs().push("").push("").push("").push("").push("sat_add"), s2: Core.Str.empty_strs().push("").push("x").push("").push("").push(""), s3: blank, a: Core.Util.empty_u64s().push(0).push(0).push(0).push(1).push(2), b: Core.Util.empty_u64s().push(0).push(0).push(0).push(0).push(3), c: zeros, d: zeros, list_val: zeros, list_nxt: zeros };
+    let +m = IrMod { arena: ar, decls: Ir.Arena.decls_new(), used_rt: Map::new(), err: "" };
+    let +host = Core.Util.empty_u64_map().insert(x, v);
+    Db.HostEdit.strict(1, m, 4, syms, host, fuel) == Db.LawReq.node_has_extern(fuel, m, 3, syms, host, true) && Db.HostEdit.strict(0, m, 4, syms, host, fuel) == false && Db.HostEdit.strict(2, m, 4, syms, host, fuel)
+}
+
+law Db.HostEditLaws.strict_shape(fuel: u64, added: u64) -> {
+    let +syms = SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new(), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    let +zeros = Core.Util.empty_u64s().push(0).push(0).push(0).push(0).push(0).push(0);
+    let +blank = Core.Str.empty_strs().push("").push("").push("").push("").push("").push("");
+    let +ar = IrArena { op: Core.Util.empty_u64s().push(0).push(6).push(1).push(36).push(23).push(23), ty: blank, s1: Core.Str.empty_strs().push("").push("").push("").push("").push("wrap_add").push("sat_add"), s2: Core.Str.empty_strs().push("").push("x").push("").push("").push("").push(""), s3: blank, a: Core.Util.empty_u64s().push(0).push(0).push(0).push(1).push(2).push(2), b: Core.Util.empty_u64s().push(0).push(0).push(0).push(0).push(3).push(1), c: zeros, d: zeros, list_val: zeros, list_nxt: zeros };
+    let +m = IrMod { arena: ar, decls: Ir.Arena.decls_new(), used_rt: Map::new(), err: "" };
+    let +host = Core.Util.empty_u64_map();
+    Db.HostEdit.strict(added, m, 4, syms, host, fuel) == (added != 0) && Db.HostEdit.strict(added, m, 5, syms, host, fuel) == (added != 0) && Db.HostEdit.strict(added, m, 3, syms, host, fuel) == (added != 0)
+}
+
+law Db.HostEditLaws.strict_twice(fuel: u64, +x: String, v: u64) -> {
+    let +syms = SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new(), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    let +zeros = Core.Util.empty_u64s().push(0).push(0).push(0).push(0).push(0).push(0).push(0).push(0);
+    let +blank = Core.Str.empty_strs().push("").push("").push("").push("").push("").push("").push("").push("");
+    let +ar = IrArena { op: Core.Util.empty_u64s().push(0).push(6).push(1).push(36).push(23).push(6).push(36).push(23), ty: blank, s1: Core.Str.empty_strs().push("").push("").push("").push("").push("sat_add").push("").push("").push("sat_add"), s2: Core.Str.empty_strs().push("").push("x").push("").push("").push("").push("y").push("").push(""), s3: blank, a: Core.Util.empty_u64s().push(0).push(0).push(0).push(1).push(2).push(0).push(5).push(4), b: Core.Util.empty_u64s().push(0).push(0).push(0).push(0).push(3).push(0).push(0).push(6), c: zeros, d: zeros, list_val: zeros, list_nxt: zeros };
+    let +m = IrMod { arena: ar, decls: Ir.Arena.decls_new(), used_rt: Map::new(), err: "" };
+    let +host = Core.Util.empty_u64_map().insert(x, v);
+    Db.HostEdit.strict(2, m, 7, syms, host, 0) == false && Db.HostEdit.strict(3, m, 7, syms, host, fuel)
+}
+

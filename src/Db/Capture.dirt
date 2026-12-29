@@ -1,0 +1,58 @@
+fn Db.Capture.checkpoint(+db: String, +key: String) -> String needs { Process } {
+    // WHY: A run takes over a file only when its owner is gone and no test process holds its lock.
+    // WHY: An unterminated last line may be a torn name, and read drops it.
+    let +cmd = "b=$1.passes.$2; p=$(mktemp \"$b.$PPID.XXXXXX\") || exit 1; for q in \"$b\" \"$b\".*; do [ \"$q\" != \"$p\" ] && [ -s \"$q\" ] && [ -f \"$q\" ] && [ ! -L \"$q\" ] || continue; o=${q#\"$b\"}; o=${o#.}; o=${o%%.*}; [ -n \"$o\" ] && [ -d \"/proc/$o\" ] && continue; (flock -n 9 && [ \"$q\" -ef /proc/self/fd/9 ] && while IFS= read -r l; do printf '%s\\n' \"$l\"; done <\"$q\" >>\"$p\" && rm -f \"$q\") 9<\"$q\"; done 2>/dev/null; printf '%s\\n' \"$p\"";
+    let +made = Core.Proc.run_out("sh", "-c", cmd, "checkpoint", db, key);
+    let +path = Core.Text.first_out_line(made);
+    if made.starts_with("0\n") && path != "" { path } else { "/dev/null/passes" }
+}
+
+fn Db.Capture.publish(rc: u64, +tmp: String, +out: String) -> u64 needs { Fs, Process } {
+    let +moved = rc == 0 && Core.Fs.rename_ok(tmp, out) && Db.Identity.seal(out);
+    let _file = Core.Fs.rm_quiet(tmp);
+    let _dir = Core.Proc.run_out("rmdir", tmp.strip_suffix("/bin"), "", "", "", "");
+    Db.Capture.settled(rc, moved)
+}
+
+fn Db.Capture.reserved(+out: String, +made: String) -> String {
+    // WHY: Nothing exists below /dev/null, so a failed reservation cannot reach the working directory.
+    let +dir = Core.Text.first_out_line(made);
+    if out != "" && made.starts_with("0\n") && dir.starts_with(out) { dir.concat("/bin") } else { "/dev/null/bin" }
+}
+
+fn Db.Capture.run(+av: Vec<String>) -> u64 needs { Fs, Process, Io } {
+    // WHY: Runs of one branch overlap before and after the slot lock, so a shared path loses their output.
+    let +out_f = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "/tmp/dirt_tlk_XXXXXX", "", "", "", ""));
+    if out_f == "" { 999 } else {
+        let run = Process.exec(av, Core.Str.empty_strs(), false, "", 0, out_f, out_f);
+        let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
+        let _rm = Core.Fs.rm_quiet(out_f);
+        match run {
+            Result::Ok(code) => {
+                let +rc = if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) };
+                let _p = if body != "" { Io.println(body) } else {
+                    Io.println(f"error: TestOutputMissing (exit ${rc.to_string()}, no verdict captured; a test slot may have stayed busy for 900 s) | hint: rerun dirt test")
+                };
+                if rc == 0 && body == "" { 1 } else { rc }
+            },
+            Result::Err(_e) => 999,
+        }
+    }
+}
+
+fn Db.Capture.settled(rc: u64, moved: bool) -> u64 { if rc != 0 { rc } else if moved { 0 } else { 3 } }
+
+fn Db.Capture.temp(+out: String) -> String needs { Process } {
+    // WHY: Concurrent runs build the same cached program. A shared path lets one truncate what another executes.
+    Db.Capture.reserved(out, Core.Proc.run_out("mktemp", "-d", out.concat(".XXXXXX"), "", "", ""))
+}
+
+law Db.Capture.keeps_build_failure(rc: u64, moved: bool) -> {
+    Db.Capture.settled(rc, moved) == (if rc != 0 { rc } else if !moved { 3 } else { 0 })
+}
+
+law Db.Capture.reserves_private_folder(out: String, made: String) -> {
+    let +dir = Core.Text.first_out_line(made);
+    Db.Capture.reserved(out, made) == (if dir.starts_with(out) && made.starts_with("0\n") && out != "" { dir.concat("/bin") } else { "/dev/null/bin" })
+}
+

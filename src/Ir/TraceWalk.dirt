@@ -1,0 +1,173 @@
+struct Ir.TraceWalk.Env { lmap:Map<String,String>, tag:String }
+
+struct Ir.TraceWalk.ProvMemo { acc:String, done:Map<String,String> }
+
+struct Ir.TraceWalk.ScanMemo { hit:bool, done:Map<String,String> }
+
+fn Ir.TraceWalk.add_prov(+acc:String,+prov:String) -> String {
+    if prov == "" { acc }
+    else if acc == "" { prov }
+    else if f"|${acc}|".contains(f"|${prov}|") { acc }
+    else { f"${acc}|${prov}" }
+}
+
+fn Ir.TraceWalk.child_arity(op:u64) -> u64 {
+    if op == 18 || op == 19 { 4 }
+    else if op == 12 || op == 14 || op == 20 || op == 35 || op == 36 || op == 55 { 3 }
+    else if op == 10 || op == 11 || op == 16 || op == 21 || op == 23 || op == 25 || op == 56 { 2 }
+    else { 1 }
+}
+
+fn Ir.TraceWalk.find_const_root(+m:IrMod,+cname:String) -> u64 {
+    let +ci = Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1),m.decls,0,"const",cname);
+    if ci < m.decls.names.len() { m.decls.roots.get_u64(ci) } else { 0 }
+}
+
+fn Ir.TraceWalk.find_fn_root(+m:IrMod,+callee:String) -> u64 {
+    let +i1 = Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1),m.decls,0,"fn",callee);
+    if i1 < m.decls.names.len() { m.decls.roots.get_u64(i1) } else {
+        let +i2 = Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1),m.decls,0,"mono_fn",callee);
+        if i2 < m.decls.names.len() { m.decls.roots.get_u64(i2) } else { 0 }
+    }
+}
+
+fn Ir.TraceWalk.find_layer_root(+m:IrMod,+lname:String,+mname:String) -> u64 {
+    if lname == "" { 0 } else {
+        for root = 0; i in 0..m.decls.names.len() {
+            if m.decls.kinds.get_str(i) == "layer_method" && m.decls.extra.get_str(i) == lname && m.decls.names.get_str(i) == mname {
+                break m.decls.roots.get_u64(i)
+            } else { root }
+        }
+    }
+}
+
+fn Ir.TraceWalk.has_holds_call(rem:u64,+m:IrMod,+syms:SymTables,n:u64,+effect:String,+skip:String,+env:Ir.TraceWalk.Env,+seen:String,+memo:Ir.TraceWalk.ScanMemo) -> Ir.TraceWalk.ScanMemo {
+    if rem == 0 { Ir.TraceWalk.ScanMemo { hit:memo.hit || n != 0,done:memo.done } }
+    else if memo.hit || n == 0 { memo } else {
+        let +ar = m.arena;
+        let +op = ar.op.get_u64(n);
+        let +a = ar.a.get_u64(n);
+        let +b = ar.b.get_u64(n);
+        if op == 32 {
+            let +m1 = Ir.TraceWalk.has_holds_list(rem.sat_sub(1),m,syms,b,effect,skip,env,seen,memo);
+            let +eff = ar.s1.get_str(n);
+            let +lay = ar.s2.get_str(n);
+            let +nenv = Ir.TraceWalk.Env { lmap:env.lmap.insert(eff,lay),tag:f"${env.tag};${eff}=${lay}" };
+            if m1.hit { m1 } else { Ir.TraceWalk.has_holds_call(rem.sat_sub(1),m,syms,a,effect,skip,nenv,seen,m1) }
+        } else if op == 30 {
+            let +callee = ar.s1.get_str(n);
+            if callee == effect.concat("_holds") { Ir.TraceWalk.ScanMemo { hit:true,done:memo.done } }
+            else {
+                let +m1 = Ir.TraceWalk.has_holds_list(rem.sat_sub(1),m,syms,a,effect,skip,env,seen,memo);
+                let +fn_root = Ir.TraceWalk.find_fn_root(m,callee);
+                let +is_skip = skip != "" && callee == skip;
+                let +target = if is_skip && fn_root != 0 { ar.a.get_u64(fn_root) } else { fn_root };
+                Ir.TraceWalk.holds_enter(rem.sat_sub(1),m,syms,target,is_skip,effect,skip,env,f"${env.tag}|fn:${callee}",seen,m1)
+            }
+        } else if op == 31 {
+            let +m1 = Ir.TraceWalk.has_holds_list(rem.sat_sub(1),m,syms,a,effect,skip,env,seen,memo);
+            let +lay = env.lmap.get_str(ar.s1.get_str(n));
+            let +meth = ar.s2.get_str(n);
+            Ir.TraceWalk.holds_enter(rem.sat_sub(1),m,syms,Ir.TraceWalk.find_layer_root(m,lay,meth),false,effect,skip,env,f"${env.tag}|lm:${lay}.${meth}",seen,m1)
+        } else if op == 7 {
+            let +cn = ar.s1.get_str(n);
+            Ir.TraceWalk.holds_enter(rem.sat_sub(1),m,syms,Ir.TraceWalk.find_const_root(m,cn),false,effect,skip,env,f"${env.tag}|c:${cn}",seen,memo)
+        } else if op == 40 || op == 43 || op == 44 { Ir.TraceWalk.has_holds_list(rem.sat_sub(1),m,syms,a,effect,skip,env,seen,memo) }
+        else if op == 15 || op == 33 {
+            let +m1 = Ir.TraceWalk.has_holds_call(rem.sat_sub(1),m,syms,a,effect,skip,env,seen,memo);
+            if m1.hit { m1 } else { Ir.TraceWalk.has_holds_list(rem.sat_sub(1),m,syms,b,effect,skip,env,seen,m1) }
+        } else if op < 10 || op == 47 { memo }
+        else {
+            let +ar_n = Ir.TraceWalk.child_arity(op);
+            let +m1 = Ir.TraceWalk.has_holds_call(rem.sat_sub(1),m,syms,a,effect,skip,env,seen,memo);
+            let +m2 = if !m1.hit && ar_n >= 2 { Ir.TraceWalk.has_holds_call(rem.sat_sub(1),m,syms,b,effect,skip,env,seen,m1) } else { m1 };
+            let +m3 = if !m2.hit && ar_n >= 3 { Ir.TraceWalk.has_holds_call(rem.sat_sub(1),m,syms,ar.c.get_u64(n),effect,skip,env,seen,m2) } else { m2 };
+            if !m3.hit && ar_n >= 4 { Ir.TraceWalk.has_holds_call(rem.sat_sub(1),m,syms,ar.d.get_u64(n),effect,skip,env,seen,m3) } else { m3 }
+        }
+    }
+}
+
+fn Ir.TraceWalk.has_holds_list(rem:u64,+m:IrMod,+syms:SymTables,i:u64,+effect:String,+skip:String,+env:Ir.TraceWalk.Env,+seen:String,+memo:Ir.TraceWalk.ScanMemo) -> Ir.TraceWalk.ScanMemo {
+    if rem == 0 { Ir.TraceWalk.ScanMemo { hit:memo.hit || i != 0,done:memo.done } }
+    else if memo.hit || i == 0 { memo } else {
+        let +m1 = Ir.TraceWalk.has_holds_call(rem.sat_sub(1),m,syms,m.arena.list_val.get_u64(i),effect,skip,env,seen,memo);
+        if m1.hit { m1 } else { Ir.TraceWalk.has_holds_list(rem.sat_sub(1),m,syms,m.arena.list_nxt.get_u64(i),effect,skip,env,seen,m1) }
+    }
+}
+
+fn Ir.TraceWalk.holds_enter(rem:u64,+m:IrMod,+syms:SymTables,root:u64,as_list:bool,+effect:String,+skip:String,+env:Ir.TraceWalk.Env,+key:String,+seen:String,+memo:Ir.TraceWalk.ScanMemo) -> Ir.TraceWalk.ScanMemo {
+    if rem == 0 { Ir.TraceWalk.ScanMemo { hit:memo.hit || root != 0,done:memo.done } }
+    else if memo.hit || root == 0 || seen.contains(f"|${key}|") || memo.done.contains(key) { memo }
+    else {
+        let +m2 = if as_list { Ir.TraceWalk.has_holds_list(rem.sat_sub(1),m,syms,root,effect,skip,env,f"${seen}|${key}|",memo) }
+                  else { Ir.TraceWalk.has_holds_call(rem.sat_sub(1),m,syms,root,effect,skip,env,f"${seen}|${key}|",memo) };
+        if m2.hit { m2 } else { Ir.TraceWalk.ScanMemo { hit:false,done:m2.done.insert(key,"1") } }
+    }
+}
+
+fn Ir.TraceWalk.prov_enter(rem:u64,+m:IrMod,+syms:SymTables,root:u64,+effect:String,+env:Ir.TraceWalk.Env,+key:String,+seen:String,+memo:Ir.TraceWalk.ProvMemo) -> Ir.TraceWalk.ProvMemo {
+    if rem == 0 || root == 0 || seen.contains(f"|${key}|") || memo.done.contains(key) { memo } else {
+        let +m2 = Ir.TraceWalk.providers_for(rem.sat_sub(1),m,syms,root,effect,env,f"${seen}|${key}|",memo);
+        Ir.TraceWalk.ProvMemo { acc:m2.acc,done:m2.done.insert(key,"1") }
+    }
+}
+
+fn Ir.TraceWalk.providers_for(rem:u64,+m:IrMod,+syms:SymTables,n:u64,+effect:String,+env:Ir.TraceWalk.Env,+seen:String,+memo:Ir.TraceWalk.ProvMemo) -> Ir.TraceWalk.ProvMemo {
+    if rem == 0 || n == 0 { memo } else {
+        let +ar = m.arena;
+        let +op = ar.op.get_u64(n);
+        let +a = ar.a.get_u64(n);
+        let +b = ar.b.get_u64(n);
+        if op == 32 {
+            let +m1 = Ir.TraceWalk.providers_list(rem.sat_sub(1),m,syms,b,effect,env,seen,memo);
+            let +eff = ar.s1.get_str(n);
+            let +lay = ar.s2.get_str(n);
+            let +nenv = Ir.TraceWalk.Env { lmap:env.lmap.insert(eff,lay),tag:f"${env.tag};${eff}=${lay}" };
+            Ir.TraceWalk.providers_for(rem.sat_sub(1),m,syms,a,effect,nenv,seen,m1)
+        } else if op == 30 {
+            let +callee = ar.s1.get_str(n);
+            let +m0 = Ir.TraceWalk.providers_list(rem.sat_sub(1),m,syms,a,effect,env,seen,memo);
+            let +m1 = if callee == effect {
+                let +cur = env.lmap.get_str(effect.split(".").get_str(0));
+                Ir.TraceWalk.ProvMemo { acc:Ir.TraceWalk.add_prov(m0.acc,if cur != "" { cur } else { "concrete" }),done:m0.done }
+            } else { m0 };
+            Ir.TraceWalk.prov_enter(rem.sat_sub(1),m,syms,Ir.TraceWalk.find_fn_root(m,callee),effect,env,f"${env.tag}|fn:${callee}",seen,m1)
+        } else if op == 31 {
+            let +m1 = Ir.TraceWalk.providers_list(rem.sat_sub(1),m,syms,a,effect,env,seen,memo);
+            let +lay = env.lmap.get_str(ar.s1.get_str(n));
+            let +meth = ar.s2.get_str(n);
+            Ir.TraceWalk.prov_enter(rem.sat_sub(1),m,syms,Ir.TraceWalk.find_layer_root(m,lay,meth),effect,env,f"${env.tag}|lm:${lay}.${meth}",seen,m1)
+        } else if op == 7 {
+            let +cn = ar.s1.get_str(n);
+            Ir.TraceWalk.prov_enter(rem.sat_sub(1),m,syms,Ir.TraceWalk.find_const_root(m,cn),effect,env,f"${env.tag}|c:${cn}",seen,memo)
+        } else if op == 40 || op == 43 || op == 44 { Ir.TraceWalk.providers_list(rem.sat_sub(1),m,syms,a,effect,env,seen,memo) }
+        else if op == 15 || op == 33 { Ir.TraceWalk.providers_list(rem.sat_sub(1),m,syms,b,effect,env,seen,Ir.TraceWalk.providers_for(rem.sat_sub(1),m,syms,a,effect,env,seen,memo)) }
+        else if op < 10 || op == 47 { memo }
+        else {
+            let +ar_n = Ir.TraceWalk.child_arity(op);
+            let +m1 = Ir.TraceWalk.providers_for(rem.sat_sub(1),m,syms,a,effect,env,seen,memo);
+            let +m2 = if ar_n >= 2 { Ir.TraceWalk.providers_for(rem.sat_sub(1),m,syms,b,effect,env,seen,m1) } else { m1 };
+            let +m3 = if ar_n >= 3 { Ir.TraceWalk.providers_for(rem.sat_sub(1),m,syms,ar.c.get_u64(n),effect,env,seen,m2) } else { m2 };
+            if ar_n >= 4 { Ir.TraceWalk.providers_for(rem.sat_sub(1),m,syms,ar.d.get_u64(n),effect,env,seen,m3) } else { m3 }
+        }
+    }
+}
+
+fn Ir.TraceWalk.providers_list(rem:u64,+m:IrMod,+syms:SymTables,i:u64,+effect:String,+env:Ir.TraceWalk.Env,+seen:String,+memo:Ir.TraceWalk.ProvMemo) -> Ir.TraceWalk.ProvMemo {
+    if rem == 0 || i == 0 { memo } else {
+        let +m1 = Ir.TraceWalk.providers_for(rem.sat_sub(1),m,syms,m.arena.list_val.get_u64(i),effect,env,seen,memo);
+        Ir.TraceWalk.providers_list(rem.sat_sub(1),m,syms,m.arena.list_nxt.get_u64(i),effect,env,seen,m1)
+    }
+}
+
+law Ir.TraceWalk.add_prov_spec(p:String) -> {
+    Ir.TraceWalk.add_prov("",p) == p
+    && Ir.TraceWalk.add_prov(p,"") == p
+    && Ir.TraceWalk.add_prov("First","First") == "First"
+    && Ir.TraceWalk.add_prov("First","Second") == "First|Second"
+}
+
+law Ir.TraceWalk.child_arity_spec(op:u64) -> {
+    Ir.TraceWalk.child_arity(op) == (if op == 18 || op == 19 { 4 } else if op == 12 || op == 14 || op == 20 || op == 35 || op == 36 || op == 55 { 3 } else if op == 10 || op == 11 || op == 16 || op == 21 || op == 23 || op == 25 || op == 56 { 2 } else { 1 })
+}
+

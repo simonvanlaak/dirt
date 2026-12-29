@@ -1,0 +1,162 @@
+fn Smt.Hole.after_value(kind: u64, +word: String) -> bool {
+    kind == 1 || word == ")" || word == "]" || word == "}"
+}
+
+fn Smt.Hole.apart(before: u64, at: u64, name: u64) -> bool {
+    at > before && name == at +| 1
+}
+
+fn Smt.Hole.check(+ts: TokStream, +im: IrMod) -> IrMod {
+    IrMod { arena: im.arena, decls: im.decls, used_rt: im.used_rt, err: Smt.Hole.missed(ts, im.err) }
+}
+
+fn Smt.Hole.find(+ts: TokStream, from: u64, to: u64, +word: String, +after: String) -> u64 {
+    for at = to; i in from..to {
+        if at == to && ts.texts.get_str(i) == word && ts.texts.get_str(i +| 1) == after { i } else { at }
+    }
+}
+
+fn Smt.Hole.first(+ts: TokStream, size: u64) -> u64 {
+    for at = size; i in 0..size { if at == size && Smt.Hole.is_hole(ts, i) { i } else { at } }
+}
+
+fn Smt.Hole.is_hole(+ts: TokStream, +at: u64) -> bool {
+    // WHY: Semicolons are optional, so f(x)? Ok(y) is the postfix operator and a next expression, not a hole.
+    let +prev = ts.texts.get_str(at -| 1);
+    let ends = at != 0 && Smt.Hole.after_value(ts.kinds.get_u64(at -| 1), prev);
+    let apart = Smt.Hole.apart(ts.offsets.get_u64(at -| 1) +| prev.len(), ts.offsets.get_u64(at), ts.offsets.get_u64(at +| 1));
+    ts.kinds.get_u64(at) == 28 && ts.kinds.get_u64(at +| 1) == 1 && (ends == false || apart)
+}
+
+fn Smt.Hole.missed(+ts: TokStream, +err: String) -> String {
+    // WHY: The body of a generic function that nothing calls is never lowered, so its holes must be found in the tokens.
+    let +at = Smt.Hole.first(ts, ts.kinds.len());
+    if err != "" || at == ts.kinds.len() { err } else {
+        let +owner = ts.texts.get_str(Smt.Hole.start(ts, at) +| 1);
+        Core.Fmt.fmt_diag("HoleGoal", ts, at, f"typed hole ?${ts.texts.get_str(at +| 1)} in '${owner}', which is not compiled because nothing calls it", "replace the hole, a program with holes never passes")
+    }
+}
+
+fn Smt.Hole.names(+ts: TokStream, from: u64, to: u64, +types: Map<String, String>) -> Vec<String> {
+    for out = Core.Str.empty_strs(); i in from..to {
+        let +word = ts.texts.get_str(i);
+        if ts.kinds.get_u64(i) == 1 && types.contains(word) && !Core.Args.has_flag(out, word) { out.push(word) } else { out }
+    }
+}
+
+fn Smt.Hole.proof(+ts: TokStream, pos: u64, +name: String) -> String {
+    let +size = ts.kinds.len();
+    let +body = Smt.Hole.find(ts, Smt.Hole.find(ts, 0, size, "law", name), size, "->", "{") +| 2;
+    let +goal = Syntax.Token.join_proof_tokens(size, ts, body, Core.Ast.skip_braced(size, ts, body, 1) -| 1, StrBuf::new());
+    Core.Fmt.fmt_diag("HoleGoal", ts, pos, f"typed hole ?${ts.texts.get_str(pos +| 1)} in the proof of '${name}', the law states ${goal}", "in an arm of match n, n has the value of that arm. Fill the hole with {==}, or with rewrite IH; {==} in the step arm of an induction, see dirt guide proof")
+}
+
+fn Smt.Hole.result(+before: String, +after: String, +tail: String) -> bool {
+    // WHY: Only a hole that is the whole result has the type of the function. Elsewhere no type is better than a wrong one.
+    tail == "1" && (before == "{" || before == ";" || before == "}" || before == "=>") && (after == "}" || after == ",")
+}
+
+fn Smt.Hole.scope(+names: Vec<String>, +types: Map<String, String>) -> String {
+    let +skip = names.len() -| 12;
+    let +shown = for text = ""; i in skip..names.len() {
+        let +name = names.get_str(i);
+        let +sep = if text == "" { "" } else { ", " };
+        f"${text}${sep}${name}: ${Check.Types.resolve_concrete_ty(types.get_str(name))}"
+    };
+    if names.len() == 0 { "nothing in scope" } else if skip == 0 { f"in scope: ${shown}" } else { f"in scope: ${shown} and ${skip} earlier" }
+}
+
+fn Smt.Hole.start(+ts: TokStream, pos: u64) -> u64 {
+    for at = pos; i in 0..pos {
+        let +word = ts.texts.get_str(i);
+        if ts.kinds.get_u64(i) == 1 && (word == "fn" || word == "host_test") { i } else { at }
+    }
+}
+
+fn Smt.Hole.value(+ts: TokStream, pos: u64, +types: Map<String, String>) -> String {
+    let +hole = ts.texts.get_str(pos +| 1);
+    let +ret = types.get_str("$cur_ret");
+    let +known = ret != "" && Smt.Hole.result(ts.texts.get_str(pos -| 1), ts.texts.get_str(pos +| 2), types.get_str("$tail"));
+    let +want = if known { f"expected '${ret}'" } else { "type not known here" };
+    let +fix = if known { f"a value of type ${ret}" } else { "a value" };
+    let +from = Smt.Hole.start(ts, pos);
+    let +scope = Smt.Hole.scope(Smt.Hole.names(ts, from, pos, types), types);
+    Core.Fmt.fmt_diag("HoleGoal", ts, pos, f"typed hole ?${hole} in fn '${ts.texts.get_str(from +| 1)}' (${want}), ${scope}", f"replace ?${hole} with ${fix}")
+}
+
+law Smt.Hole.after_value_spec(kind: u64, word: String) -> {
+    Smt.Hole.after_value(kind, word) == (kind == 1 || word == ")" || word == "]" || word == "}")
+    && Smt.Hole.after_value(kind, ")") && Smt.Hole.after_value(1, word) && Smt.Hole.after_value(0, "=") == false
+}
+
+law Smt.Hole.apart_spec(before: u64, at: u64, name: u64) -> {
+    Smt.Hole.apart(before, at, name) == !(at <= before || name != at +| 1)
+}
+
+law Smt.Hole.check_spec(ts: TokStream, im: IrMod) -> {
+    let out = Smt.Hole.check(ts, im);
+    out.err == Smt.Hole.missed(ts, im.err) && out.arena == im.arena && out.decls == im.decls
+} proof { opaque Smt.Hole.missed; {==} }
+
+law Smt.Hole.find_none(ts: TokStream, to: u64, word: String, after: String) -> {
+    Smt.Hole.find(ts, to, to, word, after) == to
+    && Smt.Hole.find(ts, 0, 1, word, after) == (if ts.texts.get_str(0) == word && ts.texts.get_str(1) == after { 0 } else { 1 })
+}
+
+law Smt.Hole.first_spec(ts: TokStream) -> {
+    Smt.Hole.first(ts, 0) == 0 && Smt.Hole.first(ts, 1) == (if Smt.Hole.is_hole(ts, 0) { 0 } else { 1 })
+}
+
+law Smt.Hole.is_hole_spec(ts: TokStream, at: u64) -> {
+    let prev = ts.texts.get_str(at -| 1);
+    let ends = at != 0 && Smt.Hole.after_value(ts.kinds.get_u64(at -| 1), prev);
+    let apart = Smt.Hole.apart(ts.offsets.get_u64(at -| 1) +| prev.len(), ts.offsets.get_u64(at), ts.offsets.get_u64(at +| 1));
+    let named = ts.kinds.get_u64(at) == 28 && ts.kinds.get_u64(at +| 1) == 1;
+    Smt.Hole.is_hole(ts, at) == (named && (ends == false || apart))
+} proof { opaque Smt.Hole.after_value, Smt.Hole.apart; {==} }
+
+law Smt.Hole.missed_spec(ts: TokStream, err: String) -> {
+    let at = Smt.Hole.first(ts, ts.kinds.len());
+    let owner = ts.texts.get_str(Smt.Hole.start(ts, at) +| 1);
+    Smt.Hole.missed(ts, err) == (if err != "" || at == ts.kinds.len() { err } else { Core.Fmt.fmt_diag("HoleGoal", ts, at, f"typed hole ?${ts.texts.get_str(at +| 1)} in '${owner}', which is not compiled because nothing calls it", "replace the hole, a program with holes never passes") })
+} proof { opaque Smt.Hole.first, Smt.Hole.start, Core.Fmt.fmt_diag; {==} }
+
+law Smt.Hole.names_empty(ts: TokStream, at: u64, types: Map<String, String>) -> {
+    Smt.Hole.names(ts, at, at, types).len() == 0
+    && Smt.Hole.names(ts, 0, 1, types).len() == (if ts.kinds.get_u64(0) == 1 && types.contains(ts.texts.get_str(0)) { 1 } else { 0 })
+}
+
+law Smt.Hole.proof_spec(ts: TokStream, pos: u64, law_name: String) -> {
+    let size = ts.kinds.len();
+    let body = Smt.Hole.find(ts, Smt.Hole.find(ts, 0, size, "law", law_name), size, "->", "{") +| 2;
+    let goal = Syntax.Token.join_proof_tokens(size, ts, body, Core.Ast.skip_braced(size, ts, body, 1) -| 1, StrBuf::new());
+    Smt.Hole.proof(ts, pos, law_name) == Core.Fmt.fmt_diag("HoleGoal", ts, pos, "typed hole ?".concat(ts.texts.get_str(pos +| 1)).concat(" in the proof of '").concat(law_name).concat("', the law states ").concat(goal), "in an arm of match n, n has the value of that arm. Fill the hole with {==}, or with rewrite IH; {==} in the step arm of an induction, see dirt guide proof")
+} proof { opaque Smt.Hole.find, Syntax.Token.join_proof_tokens, Core.Ast.skip_braced, Core.Fmt.fmt_diag; {==} }
+
+law Smt.Hole.result_spec(before: String, after: String, tail: String) -> {
+    Smt.Hole.result("{", "}", "1") && Smt.Hole.result("=>", ",", "1") && Smt.Hole.result(";", "}", "1") && Smt.Hole.result("}", "}", "1")
+    && (Smt.Hole.result(before, after, tail) == false || (tail == "1" && (after == "}" || after == ",") && (before == "{" || before == ";" || before == "}" || before == "=>")))
+}
+
+law Smt.Hole.scope_empty(types: Map<String, String>, name: String) -> {
+    Smt.Hole.scope(Core.Str.empty_strs(), types) == "nothing in scope"
+    && Smt.Hole.scope(Core.Str.empty_strs().push(name), types) == f"in scope: ${name}: ${Check.Types.resolve_concrete_ty(types.get_str(name))}"
+}
+
+law Smt.Hole.start_spec(ts: TokStream) -> {
+    let word = ts.texts.get_str(0);
+    Smt.Hole.start(ts, 0) == 0 && Smt.Hole.start(ts, 1) == (if ts.kinds.get_u64(0) == 1 && (word == "fn" || word == "host_test") { 0 } else { 1 })
+}
+
+law Smt.Hole.value_spec(ts: TokStream, pos: u64, types: Map<String, String>) -> {
+    let hole = ts.texts.get_str(pos +| 1);
+    let ret = types.get_str("$cur_ret");
+    let known = ret != "" && Smt.Hole.result(ts.texts.get_str(pos -| 1), ts.texts.get_str(pos +| 2), types.get_str("$tail"));
+    let from = Smt.Hole.start(ts, pos);
+    let owner = ts.texts.get_str(from +| 1);
+    let scope = Smt.Hole.scope(Smt.Hole.names(ts, from, pos, types), types);
+    let want = if known { f"expected '${ret}'" } else { "type not known here" };
+    let fix = if known { f"a value of type ${ret}" } else { "a value" };
+    Smt.Hole.value(ts, pos, types) == Core.Fmt.fmt_diag("HoleGoal", ts, pos, f"typed hole ?${hole} in fn '${owner}' (${want}), ${scope}", f"replace ?${hole} with ${fix}")
+} proof { opaque Smt.Hole.start, Smt.Hole.names, Smt.Hole.scope, Smt.Hole.result, Core.Fmt.fmt_diag; {==} }
+

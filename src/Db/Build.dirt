@@ -172,40 +172,21 @@ fn Db.Build.db_check_finish_ir(
         vrc
     } else {
         let (lr, ht) = Db.LawReq.check_gates_with_ir(db, branch, im, syms, has_ir, only_changed);
-        let +missing = Db.ExampleProof.check(db, branch);
+        let +missing = if lr.is_empty() { Db.Obligations.recheck(db, branch, reuse) } else { "" };
         let +on_main = branch == "main";
         if lr.is_empty() == false {
-            let +prior = if on_main { "" } else { Db.LawReq.check_gates(db, "main").0 };
-            let +existing = for names = Core.Str.empty_strs(); name in lr.split(", ") {
-                if Core.Args.has_flag(prior.split(", "), name) { names.push(name) } else { names }
-            };
-            let +note = if existing.len() > 0 { f" Also failing on main: ${Core.Text.summarize_csv(existing, 12)}." } else { "" };
+            let +note = Db.Strict.same_as_main(db, branch, lr);
             let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "LawRequired", lr, "add a law for each pure function and a manual proof if automation fails".concat(note), as_json));
             6
         } else if missing != "" {
-            let +prior = if on_main == false && (missing.contains("@") || missing.starts_with("DirtObligation.")) {
-                let +baseline = Db.Obligations.replay(db, "main");
-                if baseline == missing { " Also failing on main." }
-                else if baseline.is_empty() { " Compare dirt diff --names and rebase if main added obligations." }
-                else { f" Baseline comparison blocked by an earlier failure on main (${baseline})." }
-            } else { "" };
-            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "UnprovedExample", missing, f"retain the example or prove each assertion with a quantified law.${prior} Inspect dirt proof explain ${missing}", as_json));
+            let +prior = if on_main == false && (missing.contains("@") || missing.starts_with("DirtObligation.")) { " Compare dirt diff --names and rebase if main added obligations." } else { "" };
+            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "UnprovedExample", missing, f"retain the example or prove each assertion with a quantified law.${prior}${Db.HostEdit.explain(db, branch, missing)} Inspect dirt proof explain ${missing}", as_json));
             6
         } else if ht.starts_with("EXT:") {
             let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "HostTestOutsideExternBoundary", ht.slice(4, ht.len()), "host_test is only allowed in extern-owning modules (Rt.* or modules declaring extern); write a law instead", as_json));
             6
         } else if ht != "" {
-            let +hint = if on_main { "" } else {
-                let (_, baseline) = Db.LawReq.check_gates(db, "main");
-                let +prior = baseline.split(", ");
-                let +both = for matches = Core.Str.empty_strs(); n in ht.split(", ") {
-                    if Core.Args.has_flag(prior, n) { matches.push(n) } else { matches }
-                };
-                if baseline.starts_with("EXT:") { " Baseline blocked by a host boundary violation. Compare dirt -b main check --no-tests." } else if both.len() == 0 { " No matching PureHostTest reported on main. Compare dirt -b main check --no-tests." } else {
-                    let +other = ht.split(", ").len().sat_sub(both.len());
-                    f" Also failing on main (${both.len()}): ${Core.Text.summarize_csv(both, 12)}. Additional violations here: ${other}. Check the workspace compiler pin before migrating tests."
-                }
-            };
+            let +hint = Db.Strict.same_as_main(db, branch, ht);
             let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "PureHostTest", ht, "each assertion and the host_test verdict must depend on host behavior. Use a law for pure assertions.".concat(hint), as_json));
             6
         } else if Db.SqlPolicy.check_no_raw_sql(db, branch) != 0 {
@@ -248,7 +229,7 @@ fn Db.Build.direct_scoped(+src: String, +out_path: String, +target: String) -> u
                 let (hex, err) = if is_wasm {
                     Ir.WasmMod.compile(im, syms)
                 } else if is_arm {
-                    Ir.Arm64Mod.compile(im, syms)
+                    Ir.Arm64Mod.build(im, syms)
                 } else {
                     Ir.Amd64Mod.compile(im, syms)
                 };
@@ -287,7 +268,7 @@ fn Db.Build.finish_check_ir(
     prior_n: u64,
     inc_ok: bool,
     profile: bool,
-) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io, Arena } {
+) -> (u64, String, String) needs { Fs, Process, Sqlite, Io, Arena } {
     let +cr = if im.err != "" {
         CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im.err }
     } else {
@@ -299,12 +280,12 @@ fn Db.Build.finish_check_ir(
         if as_json {
             let +j = Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new());
             let _p = Io.println(f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":${errs.len()},\"errors\":[${j}]}");
-            (5, j, false)
+            (5, j, "")
         } else {
             let _pr = Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "error: ", true);
             let +fixable = if cr.err.contains("MissingCapability") { Db.Build.count_fixable_missing_caps(db, branch, errs) } else { 0 };
             let _hf = if fixable > 0 { Io.println(f"hint: ${fixable.to_string()} MissingCapability error(s) can be auto-fixed — run `dirt check --fix`") } else { true };
-            (5, Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new()), false)
+            (5, Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new()), "")
         }
     } else {
         let _stage = if profile { Db.Stats.proof_sample("-", "stage", 0, 0) } else { true };
@@ -319,7 +300,8 @@ fn Db.Build.finish_check_ir(
             Io.println(Db.LawReq.fmt_gate_err(branch, "CheckInputsChanged", reason, "Inspect dirt status --short and rerun dirt check to reuse eligible proofs.", as_json))
         } else { true };
         let _report = if rc == 0 && prior_n > 0 && as_json == false { Io.println(f"local lowering: ${prior_n}/${keys.len()} reused") } else if rc == 0 && inc_ok && as_json == false { Io.println("check_slice: incremental") } else { true };
-        (rc, "", false)
+        // WHY: An incremental run sees one slice. Only a run over the whole source covers every law.
+        (rc, "", if rc == 0 && inc_ok == false && prior_n == 0 { cr.law_names.len().to_string() } else { "" })
     }
 }
 
@@ -333,7 +315,6 @@ fn Db.Build.finish_tee_batch(
     run_check: bool,
 ) -> u64 needs { Sqlite, Io } {
     let _rm = Core.Ast.store_rationale_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, cs.lifted_msg);
-    let _pv = Db.History.record_batch_prov_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, cs.lifted_msg);
     let +det = if cs.lifted_msg == "" { sr.names.len().to_string().concat(" defs") } else { sr.names.len().to_string().concat(" defs | ").concat(cs.lifted_msg) };
     let _sn = Core.Sql.run(db, Core.Sql.insert_into("snapshots").set("branch", branch).set("action", "tee-batch").set("detail", det));
     let _p = Io.println(Db.History.fmt_batch_tee_out(db, branch, f"stored_batch: ${branch} (${sr.names.len().to_string()} defs)", src, cs, sr, prev_needs_map));
@@ -349,7 +330,7 @@ fn Db.Build.load_cached_verdicts(+db: String, +branch: String, +base: Map<String
         base
     } else {
         let +brs = Core.Str.empty_strs().push(branch).push("main").push("$shared");
-        let +raw = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("DISTINCT law_name || '|' || hash").where_in("branch", brs).where_eq("status", "pass"));
+        let +raw = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("DISTINCT law_name || '|' || hash").where_in("branch", brs).where_eq("status", "pass").where("law_name", "NOT LIKE", "$oblig:%"));
         let +m1 = if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
             base
         } else {
@@ -430,7 +411,7 @@ fn Db.Build.native_opts(+db: String, +branch: String, +out_path: String, verify_
 }
 
 fn Db.Build.prepare_law_cache(+db: String, +branch: String, +cr: CompileRes, +stage_engine: String, +z3: String, +compiler: String, reuse: bool, +trusted: Map<String, u64>) -> Map<String, u64> needs { Sqlite, Arena } {
-    if reuse && stage_engine == "" && (branch.starts_with("_m_") || cr.law_names.len() > 32) {
+    if db != "" && compiler == "" { trusted } else if reuse && stage_engine == "" && (branch.starts_with("_m_") || cr.law_names.len() > 32) {
         Db.Build.load_cached_verdicts(db, branch, trusted)
     } else {
         Db.StageProof.replay_batch(db, branch, cr, stage_engine, z3, compiler, trusted)
@@ -438,8 +419,10 @@ fn Db.Build.prepare_law_cache(+db: String, +branch: String, +cr: CompileRes, +st
 }
 
 fn Db.Build.prove_all(+cr: CompileRes, +db: String, +branch: String, +z3: String, +compiler: String, +trusted: Map<String, u64>, quiet: bool, reuse: bool, +engine: String, started: u64, profile: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
-    let +ready = Db.ProofPool.ready(db, branch, cr, z3, compiler, trusted, reuse, engine, profile);
-    Db.Build.verify_laws_arena_inner(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch, z3, compiler, trusted, 0, 0, 0, "", Core.Str.empty_strs(), 0, quiet, reuse, engine, started, 0, 0, 0, profile, ready)
+    if db != "" && compiler == "" { Core.Identity.refuse() } else {
+        let +ready = Db.ProofPool.ready(db, branch, cr, z3, compiler, trusted, reuse, engine, profile);
+        Db.Build.verify_laws_arena_inner(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch, z3, compiler, trusted, 0, 0, 0, "", Core.Str.empty_strs(), 0, quiet, reuse, engine, started, 0, 0, 0, profile, ready)
+    }
 }
 
 fn Db.Build.rfind_ident_start(rem: u64, +src: String, idx: u64) -> u64 {
@@ -456,19 +439,19 @@ fn Db.Build.rfind_ident_start(rem: u64, +src: String, idx: u64) -> u64 {
     }
 }
 
-fn Db.Build.run_check_body(+db: String, +branch: String, +manifest: String, +tools: String, as_json: bool, reuse: bool, +slot: String, +trusted: Map<String, u64>, profile: bool) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io, Arena } {
+fn Db.Build.run_check_body(+db: String, +branch: String, +manifest: String, +tools: String, as_json: bool, reuse: bool, +slot: String, +trusted: Map<String, u64>, profile: bool) -> (u64, String, String) needs { Fs, Process, Sqlite, Io, Arena } {
     let +src = Db.Store.db_load_branch_src(db, branch);
     let +ch = Core.Hash.content_hash(manifest);
     if src.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
-        (3, "", false)
+        (3, "", "")
     } else if manifest.starts_with(f"{\"schema\":\"dirt.inputs.v1\",\"source_blake3\":\"${src.blake3()}\"") == false {
         let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "CheckInputsChanged", "source_blake3", "Inspect dirt diff --names and rerun dirt check.", as_json));
-        (9, "", false)
+        (9, "", "")
     } else {
         let (inc_ok, inc_im, inc_syms) = Db.Build.try_incr_lower(db, branch, reuse);
         if inc_ok {
-            Db.Build.finish_check_ir(db, branch, manifest, ch, tools, as_json, true, true, slot, trusted, inc_im, inc_syms, "", Core.Str.empty_str_map(), 0, true, profile)
+            Db.Build.finish_check_ir(db, branch, manifest, ch, tools, as_json, true, true, slot, trusted, Ir.Compiled.checked(inc_im, inc_syms, "x86_64"), inc_syms, "", Core.Str.empty_str_map(), 0, true, profile)
         } else {
             let (input, ts) = Emit.Remote.scoped_input(src);
             let +eligible = slot != "" && src.len() <= 524288 && ts.err == "" && src.contains("@") == false && src.contains("while") == false && src.contains("\"") == false && src.contains("/*") == false && src.contains("//") == false;
@@ -477,9 +460,9 @@ fn Db.Build.run_check_body(+db: String, +branch: String, +manifest: String, +too
             let +prior_n = prior.len();
             let +memo = if prior_n == 0 { prior } else { prior.insert("$partial_lower", "1") };
             let _lower = if profile { Db.Stats.proof_sample("-", "lower", 0, 0) } else { true };
-            let +out = Emit.Build.lower_selected(input, ts, false, true, memo);
+            let +out = Emit.Build.lower_checked(input, ts, false, true, memo);
             let +scoped = reuse && branch != "main" && Db.Policy.is_self_hosting(db);
-            Db.Build.finish_check_ir(db, branch, manifest, ch, tools, as_json, scoped, reuse, slot, trusted, Ir.LowExplain.check(ts, out.im), out.syms, headers, keys, prior_n, false, profile)
+            Db.Build.finish_check_ir(db, branch, manifest, ch, tools, as_json, scoped, reuse, slot, trusted, Ir.Compiled.checked(Ir.LowExplain.check(ts, out.im), out.syms, "x86_64"), out.syms, headers, keys, prior_n, false, profile)
         }
     }
 }
@@ -496,7 +479,7 @@ fn Db.Build.target_scoped(+db: String, +branch: String, +out_path: String, +targ
         if src.starts_with("ERROR") {
             let _e = Io.println("error: DbReadFailed");
             3
-        } else {
+        } else if Db.Topology.src_check_topology(src) != 0 { 7 } else {
             let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
             if im.err != "" {
                 let _e = Io.println(Db.Query.db_explain_err(db, branch, im.err));
@@ -513,7 +496,7 @@ fn Db.Build.target_scoped(+db: String, +branch: String, +out_path: String, +targ
                         vrc
                     } else {
                         let +is_arm = target.starts_with("aarch64") || target == "arm64";
-                        let (hex, err) = if is_arm { Ir.Arm64Mod.compile(im, syms) } else { Ir.Amd64Mod.compile(im, syms) };
+                        let (hex, err) = if is_arm { Ir.Arm64Mod.build(im, syms) } else { Ir.Amd64Mod.compile(im, syms) };
                         if err != "" {
                             let _e = Io.println(f"error: CrossCompileFailed (${target}) => ${err}");
                             4
@@ -537,7 +520,8 @@ fn Db.Build.try_incr_lower(+db: String, +branch: String, reuse: bool) -> (bool, 
         (false, empty_im.0, empty_im.1)
     } else {
         let +inc = Db.Inspect.db_check_incr_slice(db, branch);
-        if inc == "" {
+        // WHY: A large slice costs nearly a full check and often lacks registered handlers, so check everything at once.
+        if inc == "" || inc.len() > 1048576 {
             (false, empty_im.0, empty_im.1)
         } else {
             let (im, syms) = Emit.Build.lower_dirt_ir_opts(inc, false, true);
@@ -569,10 +553,12 @@ fn Db.Build.verify_laws_arena(
     } else {
         let +z3_ver = Core.Hash.probe_z3_version();
         let +comp_h = if db_path != "" { Db.Identity.prover_key(db_path, branch) } else { "" };
-        let +cached_v = Db.Build.load_cached_verdicts(db_path, branch, Core.Util.empty_u64_map());
-        let +cr = CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: "" };
-        let +ready = Db.ProofPool.ready(db_path, branch, cr, z3_ver, comp_h, cached_v, true, "", false);
-        Db.Build.verify_laws_arena_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, comp_h, cached_v, 0, 0, 0, "", Core.Str.empty_strs(), 0, false, true, "", 0, 0, 0, 0, false, ready)
+        if db_path != "" && comp_h == "" { Core.Identity.refuse() } else {
+            let +cached_v = Db.Build.load_cached_verdicts(db_path, branch, Core.Util.empty_u64_map());
+            let +cr = CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: "" };
+            let +ready = Db.ProofPool.ready(db_path, branch, cr, z3_ver, comp_h, cached_v, true, "", false);
+            Db.Build.verify_laws_arena_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, comp_h, cached_v, 0, 0, 0, "", Core.Str.empty_strs(), 0, false, true, "", 0, 0, 0, 0, false, ready)
+        }
     }
 }
 

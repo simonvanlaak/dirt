@@ -1,0 +1,170 @@
+struct Ir.Guarantee.Entry { name:String, digest:String, layer:String, evidence:String }
+
+fn Ir.Guarantee.decode(+line:String) -> Option<Ir.Guarantee.Entry> {
+    let +p = line.split("|");
+    Ir.Guarantee.read(line,Ir.Guarantee.Entry { name:p.get_str(1),digest:p.get_str(2),layer:p.get_str(3),evidence:p.get_str(4) })
+}
+
+fn Ir.Guarantee.depends(+rows:Vec<String>,+name:String) -> bool {
+    for found = false; i in 0..rows.len() { found || Ir.Guarantee.matches(Ir.Guarantee.decode(rows.get_str(i)),name) }
+}
+
+fn Ir.Guarantee.emit(+r:Ir.Guarantee.Entry) -> Option<String> {
+    if Ir.Guarantee.valid(r) { Some(Ir.Guarantee.line(r).concat("\n")) } else { None }
+}
+
+fn Ir.Guarantee.encode(+name:String,+digest:String,+layer:String,+evidence:String) -> Option<String> {
+    Ir.Guarantee.emit(Ir.Guarantee.Entry { name:name,digest:digest,layer:layer,evidence:evidence })
+}
+
+fn Ir.Guarantee.field(+s:String) -> bool {
+    !s.is_empty() && !s.contains("|") && !s.contains("\n") && !s.contains("\r")
+}
+
+fn Ir.Guarantee.hex(c:u64) -> bool {
+    (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+}
+
+fn Ir.Guarantee.hex16(+s:String,i:u64) -> bool {
+    Ir.Guarantee.hex4(s,i)
+    && Ir.Guarantee.hex4(s,i.wrap_add(4))
+    && Ir.Guarantee.hex4(s,i.wrap_add(8))
+    && Ir.Guarantee.hex4(s,i.wrap_add(12))
+}
+
+fn Ir.Guarantee.hex4(+s:String,i:u64) -> bool {
+    Ir.Guarantee.hex(s.byte_at(i))
+    && Ir.Guarantee.hex(s.byte_at(i.wrap_add(1)))
+    && Ir.Guarantee.hex(s.byte_at(i.wrap_add(2)))
+    && Ir.Guarantee.hex(s.byte_at(i.wrap_add(3)))
+}
+
+fn Ir.Guarantee.hex64(+s:String) -> bool {
+    Ir.Guarantee.hex16(s,0)
+    && Ir.Guarantee.hex16(s,16)
+    && Ir.Guarantee.hex16(s,32)
+    && Ir.Guarantee.hex16(s,48)
+}
+
+fn Ir.Guarantee.kind(+s:String) -> bool {
+    s == "assumed" || s == "proved" || s == "restricted" || s == "tested" || s == "unverified"
+}
+
+fn Ir.Guarantee.line(+r:Ir.Guarantee.Entry) -> String {
+    f";GUARANTEE:1|${r.name}|${r.digest}|${r.layer}|${r.evidence}"
+}
+
+fn Ir.Guarantee.matches(+item:Option<Ir.Guarantee.Entry>,+name:String) -> bool {
+    match item { Some(r) => r.name == name, None => false }
+}
+
+fn Ir.Guarantee.read(+line:String,+r:Ir.Guarantee.Entry) -> Option<Ir.Guarantee.Entry> {
+    if Ir.Guarantee.valid(r) && line == Ir.Guarantee.line(r) { Some(r) } else { None }
+}
+
+@public fn Ir.Guarantee.reverse(+names:Vec<String>,+scripts:Vec<String>,+name:String) -> Option<Vec<String>> {
+    if names.len() != scripts.len() { None } else {
+        let +matches = for hits = Vec::new(); i in 0..names.len() {
+            Ir.Guarantee.select(hits,names.get_str(i),Ir.Guarantee.depends(scripts.get_str(i).split("\n"),name))
+        };
+        Some(matches)
+    }
+}
+
+fn Ir.Guarantee.select(+matches:Vec<String>,+name:String,hit:bool) -> Vec<String> {
+    if hit { matches.push(name) } else { matches }
+}
+
+fn Ir.Guarantee.valid(+r:Ir.Guarantee.Entry) -> bool {
+    Ir.Guarantee.field(r.name) && Ir.Guarantee.field(r.layer) && Ir.Guarantee.kind(r.evidence) && r.digest.len() == 64 && Ir.Guarantee.hex64(r.digest)
+}
+
+law Ir.Guarantee.canonical(s:String,r:Ir.Guarantee.Entry) -> {
+    Ir.Guarantee.read(s,r) == (if Ir.Guarantee.valid(r) && s == Ir.Guarantee.line(r) { Some(r) } else { None })
+}
+
+law Ir.Guarantee.decode_spec(line:String) -> {
+    let +p = line.split("|");
+    let +r = Ir.Guarantee.Entry { name:p.get_str(1),digest:p.get_str(2),layer:p.get_str(3),evidence:p.get_str(4) };
+    Ir.Guarantee.decode(line) == Ir.Guarantee.read(line,r)
+}
+
+law Ir.Guarantee.digits(ok:bool) -> {
+    let +good = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    if ok {
+        Ir.Guarantee.hex64(good)
+        && !Ir.Guarantee.hex64("g123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        && !Ir.Guarantee.hex64("0123456789abcdefg123456789abcdef0123456789abcdef0123456789abcdef")
+    } else {
+        !Ir.Guarantee.hex64("0123456789abcdef0123456789abcdefg123456789abcdef0123456789abcdef")
+        && !Ir.Guarantee.hex64("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeG")
+        && !Ir.Guarantee.hex64("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde")
+    }
+}
+
+law Ir.Guarantee.emission(r:Ir.Guarantee.Entry) -> {
+    Ir.Guarantee.emit(r) == (if Ir.Guarantee.valid(r) { Some(Ir.Guarantee.line(r).concat("\n")) } else { None })
+}
+
+law Ir.Guarantee.empty_script(name:String) -> {
+    !Ir.Guarantee.depends(Core.Str.empty_strs(),name)
+}
+
+law Ir.Guarantee.encode_spec(name:String,s:String,layer:String,kind:String) -> {
+    Ir.Guarantee.encode(name,s,layer,kind) == Ir.Guarantee.emit(Ir.Guarantee.Entry { name:name,digest:s,layer:layer,evidence:kind })
+}
+
+law Ir.Guarantee.fields(s:String) -> { Ir.Guarantee.field(s) == (!s.is_empty() && !s.contains("|") && !s.contains("\n") && !s.contains("\r")) }
+
+law Ir.Guarantee.hex16_spec(s:String,i:u64) -> {
+    Ir.Guarantee.hex16(s,i) == (Ir.Guarantee.hex4(s,i) && Ir.Guarantee.hex4(s,i.wrap_add(4)) && Ir.Guarantee.hex4(s,i.wrap_add(8)) && Ir.Guarantee.hex4(s,i.wrap_add(12)))
+}
+
+law Ir.Guarantee.hex4_spec(s:String,i:u64) -> {
+    Ir.Guarantee.hex4(s,i) == (Ir.Guarantee.hex(s.byte_at(i)) && Ir.Guarantee.hex(s.byte_at(i.wrap_add(1))) && Ir.Guarantee.hex(s.byte_at(i.wrap_add(2))) && Ir.Guarantee.hex(s.byte_at(i.wrap_add(3))))
+}
+
+law Ir.Guarantee.hex_spec(c:u64) -> { Ir.Guarantee.hex(c) == ((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) }
+
+law Ir.Guarantee.hit(ok:bool) -> {
+    let +row = ";GUARANTEE:1|E.id|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|First|unverified";
+    Ir.Guarantee.depends(Vec::new().push(row),if ok { "E.id" } else { "E.other" }) == ok
+}
+
+law Ir.Guarantee.kinds(s:String) -> { Ir.Guarantee.kind(s) == (s == "assumed" || s == "proved" || s == "restricted" || s == "tested" || s == "unverified") }
+
+law Ir.Guarantee.matching(r:Ir.Guarantee.Entry,name:String) -> {
+    Ir.Guarantee.matches(Some(r),name) == (r.name == name) && !Ir.Guarantee.matches(None,name)
+}
+
+law Ir.Guarantee.no_candidates(name:String) -> {
+    let +a = match Ir.Guarantee.reverse(Core.Str.empty_strs(),Vec::new().push(name),name) { None => true, Some(_) => false };
+    let +b = match Ir.Guarantee.reverse(Vec::new().push(name),Core.Str.empty_strs(),name) { None => true, Some(_) => false };
+    a && b && Ir.Guarantee.reverse(Core.Str.empty_strs(),Core.Str.empty_strs(),name) == Some(Core.Str.empty_strs())
+}
+
+law Ir.Guarantee.roundtrip(ok:bool) -> {
+    let +d = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let +r = Ir.Guarantee.Entry { name:"E.id",digest:d,layer:if ok { "First" } else { "abstract" },evidence:if ok { "proved" } else { "assumed" } };
+    let +line = Ir.Guarantee.line(r);
+    let +bad_extra = match Ir.Guarantee.decode(line.concat("|x")) { None => true, Some(_) => false };
+    let +bad_ver = match Ir.Guarantee.decode(line.replace(":1|",":2|")) { None => true, Some(_) => false };
+    Ir.Guarantee.valid(r) && Ir.Guarantee.decode(line) == Some(r) && bad_extra && bad_ver
+}
+
+law Ir.Guarantee.selection(name:String) -> {
+    let +empty = Vec::new();
+    Ir.Guarantee.select(empty,name,true).get_str(0) == name && Ir.Guarantee.select(empty,name,false).len() == 0
+}
+
+law Ir.Guarantee.singleton(name:String) -> {
+    let +row = ";GUARANTEE:1|E.id|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|First|unverified";
+    Ir.Guarantee.reverse(Vec::new().push(name),Vec::new().push(row),"E.id") == Some(Vec::new().push(name))
+}
+
+law Ir.Guarantee.validity(r:Ir.Guarantee.Entry) -> {
+    Ir.Guarantee.valid(r) == (Ir.Guarantee.field(r.name) && Ir.Guarantee.field(r.layer) && Ir.Guarantee.kind(r.evidence) && r.digest.len() == 64 && Ir.Guarantee.hex64(r.digest))
+}
+
+law Ir.Guarantee.version(r:Ir.Guarantee.Entry) -> { Ir.Guarantee.line(r) == f";GUARANTEE:1|${r.name}|${r.digest}|${r.layer}|${r.evidence}" }
+

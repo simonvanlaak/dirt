@@ -1,0 +1,108 @@
+fn Db.Moves.called(+token: String) -> String {
+    let +core = token.replace("(", "").replace(")", "");
+    if core.starts_with("fn__") { core.slice(4, core.len()) } else { "" }
+}
+
+fn Db.Moves.carry(+db: String, +st: String, +deps: String, +goal: String) -> (String, String) needs { Sqlite } {
+    let +moves = Db.Moves.load(db, st);
+    if moves.len() == 0 { (deps, goal) }
+    else if moves.get_str(0).starts_with("ERROR") { ("", "") }
+    else { (Db.Moves.deps(db, st, moves, deps), Db.Moves.goal(db, st, moves, goal)) }
+}
+
+fn Db.Moves.code(+db: String, +st: String, +moves: Vec<String>, +part: String) -> String needs { Sqlite } {
+    let +tokens = part.split(" ");
+    for out = ""; i in 0..tokens.len() {
+        let +token = tokens.get_str(i);
+        let +name = Db.Moves.called(token);
+        out.concat(Db.Moves.sep(i, " ")).concat(Db.Moves.renamed(token, name, if name == "" { name } else { Db.Moves.target(db, st, moves, name) }))
+    }
+}
+
+fn Db.Moves.copy(+db: String, +tx: DbQuery, +from: String, +to: String) -> DbQuery needs { Sqlite } {
+    let +rows = Core.Sql.from("def_moves").select(f"${Core.Query.sql_quote(to)}, old_name, new_name").where_eq("branch", from).order_by("id", "");
+    let +clean = Db.Moves.forget(db, tx, to);
+    if Db.Compact.has_table(db, "def_moves") { clean.push(Core.Sql.insert_into("def_moves").from_select("branch, old_name, new_name", rows)) } else { clean }
+}
+
+fn Db.Moves.deps(+db: String, +st: String, +moves: Vec<String>, +deps: String) -> String needs { Sqlite } {
+    let +names = deps.split("\n");
+    for out = ""; i in 0..names.len() { out.concat(Db.Moves.sep(i, "\n")).concat(Db.Moves.target(db, st, moves, names.get_str(i))) }
+}
+
+fn Db.Moves.follow(+name: String, +old: String, +new: String) -> String { if name == old { new } else { name } }
+
+fn Db.Moves.forget(+db: String, +tx: DbQuery, +branch: String) -> DbQuery needs { Sqlite } {
+    if Db.Compact.has_table(db, "def_moves") { tx.push(Core.Sql.delete_from("def_moves").where_eq("branch", branch)) } else { tx }
+}
+
+fn Db.Moves.goal(+db: String, +st: String, +moves: Vec<String>, +goal: String) -> String needs { Sqlite } {
+    // WHY: Splitting at quotes leaves string values at odd positions. They must stay as recorded.
+    let +parts = goal.split("\"");
+    for out = ""; i in 0..parts.len() {
+        let +part = parts.get_str(i);
+        out.concat(Db.Moves.sep(i, "\"")).concat(if i.wrap_rem(2) == 1 { part } else { Db.Moves.code(db, st, moves, part) })
+    }
+}
+
+fn Db.Moves.key(+id: String, +goal: String) -> String {
+    let +parts = id.split("@");
+    parts.get_str(0).concat("@").concat(Core.Hash.content_hash(goal))
+}
+
+fn Db.Moves.load(+db: String, +st: String) -> Vec<String> needs { Sqlite } {
+    let +has = Core.Sql.run_ro(db, Core.Sql.from("sqlite_master").select("1").where_eq("type", "table").where_eq("name", "def_moves"));
+    let +rows = if Db.Moves.none(has) { "" } else {
+        Core.Sql.run_ro(db, Core.Sql.from("def_moves").select("old_name || '|' || new_name").where_eq("branch", Db.Moves.owner(st)).order_by("id", ""))
+    };
+    if Db.Moves.none(rows) { Core.Str.empty_strs() } else { rows.split("\n") }
+}
+
+fn Db.Moves.none(+rows: String) -> bool { rows == "" || rows == "OK" || rows.starts_with("ERROR") }
+
+fn Db.Moves.owner(+st: String) -> String { if st.starts_with("_m_") { st.slice(3, st.len()) } else { st } }
+
+fn Db.Moves.record(+db: String, +branch: String, +old: String, +new: String) -> bool needs { Sqlite } {
+    // WHY: Recorded examples name a definition. Only a logged move may carry them to another name.
+    let +table = Core.Sql.create_table("def_moves").col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT").col("branch", "TEXT", "NOT NULL").col("old_name", "TEXT", "NOT NULL").col("new_name", "TEXT", "NOT NULL");
+    let +row = Core.Sql.insert_into("def_moves").set("branch", branch).set("old_name", old).set("new_name", new);
+    Core.Sql.run_tx(db, Core.Sql.tx().push(table).push(row)).starts_with("ERROR") == false
+}
+
+fn Db.Moves.renamed(+token: String, +old: String, +new: String) -> String {
+    if old == new { token } else { token.replace("fn__".concat(old), "fn__".concat(new)) }
+}
+
+fn Db.Moves.sep(i: u64, +mark: String) -> String { if i == 0 { "" } else { mark } }
+
+fn Db.Moves.settle(+db: String, +st: String, +tx: DbQuery) -> DbQuery needs { Sqlite } {
+    let +has = Core.Sql.run_ro(db, Core.Sql.from("sqlite_master").select("1").where_eq("type", "table").where_eq("name", "example_obligations"));
+    let +keys = if has != "1" || Db.Moves.load(db, st).len() == 0 { "" } else { Core.Sql.run_ro(db, Core.Sql.from("example_obligations").select("id").order_by("id", "")) };
+    let +batch = if Db.Moves.none(keys) { tx } else {
+        for acc = tx; key in keys.split("\n") {
+            let +row = Core.Sql.from("example_obligations").where_eq("id", key);
+            let +goal = Core.Sql.run_ro(db, row.select("goal"));
+            let +old = Core.Sql.run_ro(db, row.select("deps"));
+            let (deps, next) = Db.Moves.carry(db, st, old, goal);
+            if deps == old && next == goal { acc } else {
+                acc.push(Core.Sql.delete_from("example_obligations").where_eq("id", key))
+                    .push(Core.Sql.insert_or_ignore("example_obligations").set("id", Db.Moves.key(key, next)).set("deps", deps).set("goal", next))
+            }
+        }
+    };
+    Db.Moves.forget(db, batch, Db.Moves.owner(st))
+}
+
+fn Db.Moves.target(+db: String, +st: String, +moves: Vec<String>, +name: String) -> String needs { Sqlite } {
+    // WHY: A restored branch keeps its log. A move whose result is gone no longer applies.
+    let +last = Db.Moves.trail(moves.len(), moves, 0, name);
+    if last == name || Core.Sql.run_ro(db, Core.Sql.from("defs").select("1").where_eq("branch", st).where_eq("name", last)) == "1" { last } else { name }
+}
+
+fn Db.Moves.trail(rem: u64, +moves: Vec<String>, i: u64, +name: String) -> String {
+    if rem == 0 || i >= moves.len() { name } else {
+        let +move = moves.get_str(i).split("|");
+        Db.Moves.trail(rem.sat_sub(1), moves, i.wrap_add(1), Db.Moves.follow(name, move.get_str(0), move.get_str(1)))
+    }
+}
+

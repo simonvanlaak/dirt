@@ -98,7 +98,11 @@ fn Db.Queue.enqueue(+db: String, +target: String, +mode: String, keep: bool, do_
 
 fn Db.Queue.enqueue_and_wait(+exe: String, +db: String, +target: String, +mode: String, keep: bool, do_push: bool, sync_mirror: bool, detached: bool, front: bool) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
     let +proposal = target.starts_with("p") && target.len() > 1 && Syntax.Ascii.is_digit(target.byte_at(1)) && Db.Store.branch_exists(db, target) == false;
-    let +rc = if mode == "" && proposal == false { Db.Merge.preflight_conflicts(db, target) } else { 0 };
+    let +clean = if mode == "" && proposal == false { Db.Merge.preflight_conflicts(db, target) } else { 0 };
+    let +rc = if clean != 0 || proposal { clean } else if !mode.is_empty() {
+        let _n = Io.println(f"merge_tests_first: skipped, because --${mode} still changes ${target} in the queue");
+        0
+    } else { Db.MergeTests.first(exe, db, target, 45, 600) };
     let +jid = if rc == 0 { Db.Queue.submit(db, target, mode, keep, do_push, Db.QueueBudget.read_ask(), front) } else { 0 };
     let _note = if Env.get("DIRT_MERGE_CONCURRENCY") == "" { true } else { Io.println("note: DIRT_MERGE_CONCURRENCY is ignored. The queue sizes itself. Use --memory-mb and --jobs for this job.") };
     if rc != 0 { rc } else if jid == 0 {
@@ -419,7 +423,7 @@ fn Db.Queue.run_wave_seq_loop(rem: u64, +db: String, +ids: Vec<String>, +wave: V
 
 fn Db.Queue.run_worker(+db: String, +job_id_s: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
     let +claim = job_id_s == "refill";
-    let +row = if claim || job_id_s.starts_with("wait ") { "" } else { Core.Sql.run(
+    let +row = if claim || job_id_s.starts_with("wait ") || job_id_s.starts_with("gate ") { "" } else { Core.Sql.run(
         db,
         Core.Sql.from("merge_queue")
             .select("branch || '\t' || mode || '\t' || keep || '\t' || do_push || '\t' || is_barrier")
@@ -427,7 +431,7 @@ fn Db.Queue.run_worker(+db: String, +job_id_s: String) -> u64 needs { Fs, Proces
             .limit(1)
     ) };
     let +ps = row.split("\t");
-    if job_id_s.starts_with("wait ") { Db.QueueRun.note_wait(db, job_id_s.strip_prefix("wait ")) } else if claim { Db.Queue.refill(db, Db.Queue.lanes(), Db.QueueHost.free_mb()) } else if ps.len() < 5 {
+    if job_id_s.starts_with("wait ") { Db.QueueRun.note_wait(db, job_id_s.strip_prefix("wait ")) } else if job_id_s.starts_with("gate ") { Db.GatePair.side(job_id_s.split(" ").get_str(1), job_id_s.split(" ").get_str(2)) } else if claim { Db.Queue.refill(db, Db.Queue.lanes(), Db.QueueHost.free_mb()) } else if ps.len() < 5 {
         1
     } else {
         let +br = ps.get_str(0);
@@ -440,7 +444,7 @@ fn Db.Queue.run_worker(+db: String, +job_id_s: String) -> u64 needs { Fs, Proces
         if Db.Store.branch_exists(db, resolved) && Db.QueueRun.matches_source(db, job_id_s, resolved, Db.Identity.source(db, resolved)) == false {
             Db.QueueRun.finish_worker(db, job_id_s, 9, "error: MergeSourceChanged (branch changed after submission)")
         } else if exe != "" && Db.Runner.is_test_bin(exe) == false {
-            let +small = Db.QueueBudget.small(db, job_id_s, resolved, bar);
+            let +small = Db.QueueBudget.small(db, job_id_s, resolved);
             // WHY: Nested fixture queues inherit the lock to avoid deadlock when both slots are busy.
             let +av0 = Core.Str.empty_strs()
                 .push(f"DIRT_SLOT_JOB=${job_id_s}").push(f"DIRT_SLOT_DB=${db}").push(f"DIRT_SLOT_EXE=${exe}")
@@ -489,7 +493,7 @@ fn Db.Queue.status_cli(+db: String) -> u64 needs { Fs, Sqlite, Io } {
         rows0
     };
     let +room = Db.QueueHost.free_mb();
-    let +need = Db.QueueBudget.tree_mb(0, Db.QueueBudget.peak(db, "tree_mb", "0"));
+    let +need = Db.QueueBudget.tree_mb(0, Db.QueueBudget.peak(db, "tree_mb"));
     let +calm = if Core.Str.str_to_u64(Db.Schema.get_meta(db, "merge_queue_oom")) == 0 { "" } else { " recovering=1" };
     let _p0 = Io.println(f"queue_capacity: lanes=${Db.Queue.lanes().to_string()}/2 idle_cpus=${Db.QueueHost.idle_cpus().to_string()} free_mb=${room.to_string()} next_job_mb=${need.to_string()} reserve_mb=2048${calm}");
     let _p1 = Io.println(if rows == "" || rows == "OK" || rows.starts_with("ERROR") { "merge_queue: (empty)" } else { rows });

@@ -76,32 +76,9 @@ fn Smt.emit_smt_expr(
 }
 
 fn Smt.fast_add_hyp(+hyp:String,+h:Map<String,String>) -> Map<String,String> {
-    let p = Core.Util.sexp_args(hyp);
-    let neg = p.len()==2 && p.get_str(0)=="not";
-    let q = if neg { Core.Util.sexp_args(p.get_str(1)) } else { p };
-    let op = q.get_str(0);
-    let x = q.get_str(1);
-    let y = q.get_str(2);
-    let equality = op=="=";
-    if q.len()!=3 { h }
-    else if neg && equality {
-        if y=="0" && h.contains(x) { Smt.Native.tighten_lb(x,1,h) }
-        else if x=="0" && h.contains(y) { Smt.Native.tighten_lb(y,1,h) }
-        else { h }
-    } else {
-        let a = Smt.Native.fast_norm_expr(8,x);
-        let b = Smt.Native.fast_norm_expr(8,y);
-        let gt = q.get_str(0)==">" || q.get_str(0)==">=";
-        let lt = q.get_str(0)=="<" || q.get_str(0)=="<=";
-        let key = if gt!=neg { f"${b}|${a}" } else { f"${a}|${b}" };
-        let strict = (op.len()==1)!=neg;
-        let m = if lt || gt { h.insert(if strict { f"lt:${key}" } else { f"le:${key}" },"1") }
-            else if equality { h.insert(f"eq:${key}","1") } else { h };
-        if neg { m } else {
-            let bounds = if gt && Smt.Native.fast_is_nonneg(4,b,m) { m.insert(a,"1") } else { m };
-            Smt.Bounds.constrain(op,a,b,bounds)
-        }
-    }
+let p=Core.Util.sexp_args(hyp);let neg=p.len()==2&&p.get_str(0)=="not";let q=if neg {Core.Util.sexp_args(p.get_str(1))} else {p};let op=q.get_str(0);let x=q.get_str(1);let y=q.get_str(2);let eq=op=="=";
+if q.len()!=3 {h} else if neg&&eq {if y=="0"&&h.contains(x) {Smt.Native.tighten_lb(x,1,h)} else if x=="0"&&h.contains(y) {Smt.Native.tighten_lb(y,1,h)} else {h}}
+else {let a=Smt.Native.fast_norm_expr(8,x);let b=Smt.Native.fast_norm_expr(8,y);let gt=q.get_str(0)==">"||q.get_str(0)==">=";let lt=q.get_str(0)=="<"||q.get_str(0)=="<=";let k=if gt!=neg {f"${b}|${a}"} else {f"${a}|${b}"};let st=(op.len()==1)!=neg;let m=if lt||gt {h.insert(if st {f"lt:${k}"} else {f"le:${k}"},"1")} else if eq {h.insert(f"eq:${k}","1")} else {h};if !neg {let bd=if gt&&Smt.Native.fast_is_nonneg(4,b,m) {m.insert(a,"1")} else {m};Smt.Bounds.constrain(op,a,b,bd)} else {m}}
 }
 
 fn Smt.fast_extract_defs_loop(rem:u64,+lines:Vec<String>,idx:u64,+acc:Map<String,String>) -> Map<String,String> {
@@ -334,13 +311,13 @@ fn Smt.validate_manual_proof(rem: u64, +ts: TokStream, pos: u64, end_pos: u64, +
         let +k = ts.kinds.get_u64(pos);
         let +txt = ts.texts.get_str(pos);
         if k == 28 {
-            Core.Fmt.fmt_diag("InvalidProof", ts, pos, "typed hole forbidden inside proof", "complete the proof term")
+            Smt.Hole.proof(ts, pos, lname)
         } else if txt == "provide" && ts.kinds.get_u64(pos.wrap_add(1)) == 6 && Smt.has_extern_provide(end_pos.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(2), syms, 0) {
             Core.Fmt.fmt_diag("InvalidProof", ts, pos, "extern layer forbidden inside proof", "use a pure layer")
         } else if k == 1 && txt == lname {
-            Core.Fmt.fmt_diag("CircularProof", ts, pos, f"proof for '${lname}' cannot invoke its own law", "use structural induction or an earlier lemma")
+            Core.Fmt.fmt_diag("CircularProof", ts, pos, f"proof for '${lname}' cannot invoke its own law", "use IH for the induction hypothesis, see dirt guide proof")
         } else {
-            let +nw = has_witness || (k == 6 && ts.kinds.get_u64(pos.wrap_add(1)) == 18 && ts.kinds.get_u64(pos.wrap_add(2)) == 7) || txt == "rewrite" || txt == "match" || txt == "use";
+            let +nw = has_witness || (k == 6 && ts.kinds.get_u64(pos.wrap_add(1)) == 18 && ts.kinds.get_u64(pos.wrap_add(2)) == 7) || Smt.ProofAst.step_kind(txt.concat(" _")) > 1;
             Smt.validate_manual_proof(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, lname, syms, nw)
         }
     }
@@ -420,8 +397,11 @@ fn Smt.verify_laws_loop(
         0
     } else {
         let +z3_ver = Core.Hash.probe_z3_version();
-        let +comp_h = if db_path != "" { Core.Hash.compiler_id() } else { "" };
-        Smt.verify_laws_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, comp_h, Core.Sql.tx(), 0, 0, "", Core.Str.empty_strs(), 0)
+        // WHY: These callers build other programs. Their verdicts stay with this exact executable.
+        let +comp_h = if db_path != "" { Core.Identity.process() } else { "" };
+        if db_path != "" && comp_h == "" { Core.Identity.refuse() } else {
+            Smt.verify_laws_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, comp_h, Core.Sql.tx(), 0, 0, "", Core.Str.empty_strs(), 0)
+        }
     }
 }
 

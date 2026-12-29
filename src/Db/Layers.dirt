@@ -1,0 +1,195 @@
+fn Db.Layers.added(+kind: String, +name: String, +src: String) -> bool {
+    kind == "fn" && (name == "main" || src.contains("Rpc.run")) && Db.Layers.granted(src) != ""
+}
+
+fn Db.Layers.contract(+src: String) -> String {
+    let +sig = Db.Canon.extract_contract_sig(src);
+    Db.Layers.with(sig, Db.Layers.provided(sig, src))
+}
+
+fn Db.Layers.depth(+text: String, depth: u64) -> u64 {
+    if text == "(" || text == "[" || text == "{" {
+        depth.wrap_add(1)
+    } else if text == ")" || text == "]" || text == "}" {
+        depth.sat_sub(1)
+    } else { depth }
+}
+
+fn Db.Layers.granted(+src: String) -> String {
+    if src.contains("provide") || src.contains("Rpc.run") {
+        // WHY: An interpolation can hold a provide block too, so this reads the expanded tokens.
+        let +ts = Syntax.Lex.lex_source(src);
+        if ts.err != "" { Db.Layers.unreadable(src) } else {
+            let +found = Db.Layers.scan(ts.texts.len(), ts, 0, Vec::new());
+            Db.Layers.join(found.len(), Db.Layers.sort(found.len(), found, Vec::new()), 0, "", "")
+        }
+    } else { "" }
+}
+
+fn Db.Layers.items(rem: u64, +ts: TokStream, i: u64, depth: u64, +cur: String, +acc: Vec<String>) -> Vec<String> {
+    let +text = ts.texts.get_str(i);
+    let +next = i.wrap_add(1);
+    if rem == 0 || (depth == 0 && text == "}") {
+        acc.push(cur)
+    } else if depth == 0 && text == "," {
+        Db.Layers.items(rem.sat_sub(1), ts, next, 0, "", acc.push(cur))
+    } else {
+        Db.Layers.items(rem.sat_sub(1), ts, next, Db.Layers.depth(text, depth), Db.Layers.word(cur, text), acc)
+    }
+}
+
+fn Db.Layers.join(rem: u64, +xs: Vec<String>, i: u64, +last: String, +acc: String) -> String {
+    // WHY: The names are sorted, so equal ones are neighbours. A trailing comma leaves an empty name.
+    if rem == 0 { acc } else {
+        let +cur = xs.get_str(i);
+        let +out = if cur == "" || cur == last { acc } else if acc == "" { cur } else { acc.concat(", ").concat(cur) };
+        Db.Layers.join(rem.sat_sub(1), xs, i.wrap_add(1), cur, out)
+    }
+}
+
+fn Db.Layers.provided(+sig: String, +src: String) -> String {
+    // WHY: Other kinds use their whole normalized source as signature. That names the layers already.
+    if sig.starts_with("v1|") { "" } else { Db.Layers.granted(src) }
+}
+
+fn Db.Layers.same_contract(+db: String, +br1: String, +br2: String, +name: String, +s1: String, +s2: String) -> bool needs { Sqlite } {
+    if Db.Grants.holds(name, s1) == false && Db.Grants.holds(name, s2) == false { Db.Store.iface_hash_of(s1) == Db.Store.iface_hash_of(s2) } else {
+        let +e1 = Db.Grants.entries(db, br1);
+        let +e2 = Db.Grants.entries(db, br2);
+        e1.starts_with("ERROR") == false && e2.starts_with("ERROR") == false && Db.Grants.same(name, s1, e1.split("\n"), s2, e2.split("\n"))
+    }
+}
+
+fn Db.Layers.scan(rem: u64, +ts: TokStream, i: u64, +acc: Vec<String>) -> Vec<String> {
+    if rem == 0 {
+        acc
+    } else {
+        let +text = ts.texts.get_str(i);
+        let +next = i.wrap_add(1);
+        // WHY: The generated dispatcher can start a request, so its caller's contract names the Web effect.
+        let +found = if text == "provide" && ts.texts.get_str(next) == "{" {
+            Db.Layers.items(ts.texts.len(), ts, next.wrap_add(1), 0, "", acc)
+        } else if text == "Rpc.run" { acc.push("Web") } else { acc };
+        Db.Layers.scan(rem.sat_sub(1), ts, next, found)
+    }
+}
+
+fn Db.Layers.sort(rem: u64, +xs: Vec<String>, +acc: Vec<String>) -> Vec<String> {
+    if rem == 0 { acc } else {
+        Db.Layers.sort(rem.sat_sub(1), xs, Core.Str.insert_sorted_str_loop(acc.len().wrap_add(1), acc, 0, xs.get_str(rem.sat_sub(1)), false, Vec::new()))
+    }
+}
+
+fn Db.Layers.unreadable(+src: String) -> String {
+    // WHY: Nobody can tell what such code provides, so any edit to it must count as a change.
+    "unreadable ".concat(Core.Hash.content_hash(src))
+}
+
+fn Db.Layers.with(+sig: String, +layers: String) -> String {
+    if layers == "" { sig } else { f"${sig} provides { ${layers} }" }
+}
+
+fn Db.Layers.word(+cur: String, +text: String) -> String {
+    if cur == "" { text } else { cur.concat(" ").concat(text) }
+}
+
+law Db.Layers.added_spec(+kind: String, +name: String, +src: String) -> {
+    Db.Layers.added(kind, name, src) == (kind == "fn" && (name == "main" || src.contains("Rpc.run")) && Db.Layers.granted(src) != "")
+}
+
+law Db.Layers.depth_spec(+t: String, d: u64) -> {
+    Db.Layers.depth(t, d) == (if t == "(" || t == "[" || t == "{" { d.wrap_add(1) } else if t == ")" || t == "]" || t == "}" { d.sat_sub(1) } else { d })
+}
+
+law Db.Layers.granted_spec(+src: String) -> {
+    src.contains("provide") || src.contains("Rpc.run") || Db.Layers.granted(src) == ""
+}
+
+law Db.Layers.items_keep_arguments(+a: String) -> {
+    let +ts = TokStream { kinds: Vec::new(), texts: Vec::new().push(a), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let +got = Db.Layers.items(1, ts, 0, 1, "At", Vec::new());
+    got.len() == 1 && got.get_str(0) == "At ".concat(a)
+}
+
+law Db.Layers.items_split(+a: String) -> {
+    let +ts = TokStream { kinds: Vec::new(), texts: Vec::new().push(a), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let +got = Db.Layers.items(1, ts, 0, 0, "At", Vec::new());
+    got.get_str(0) == (if a == "}" || a == "," { "At" } else { "At ".concat(a) }) && got.len() == (if a == "," { 2 } else { 1 })
+}
+
+law Db.Layers.items_steps(comma: bool) -> {
+    let +ts = TokStream { kinds: Vec::new(), texts: Vec::new().push("At").push(if comma { "," } else { "}" }).push("Bt"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let +got = Db.Layers.items(3, ts, 0, 0, "", Vec::new());
+    got.get_str(0) == "At" && got.len() == (if comma { 2 } else { 1 })
+}
+
+law Db.Layers.join_dedupes(+a: String) -> {
+    Db.Layers.join(2, Vec::new().push(a).push(a), 0, "", "") == a
+}
+
+law Db.Layers.join_spec(+a: String, +last: String, +acc: String) -> {
+    Db.Layers.join(1, Vec::new().push(a), 0, last, acc) == (if a == "" || a == last { acc } else if acc == "" { a } else { acc.concat(", ").concat(a) })
+}
+
+law Db.Layers.join_steps(flip: bool) -> {
+    Db.Layers.join(2, Vec::new().push(if flip { "Bb" } else { "Aa" }).push("Cc"), 0, "", "") == (if flip { "Bb, Cc" } else { "Aa, Cc" }) && Db.Layers.join(0, Vec::new().push("Aa"), 0, "", "") == ""
+}
+
+law Db.Layers.provided_spec(+sig: String, +src: String) -> {
+    Db.Layers.provided(sig, src) == (if sig.starts_with("v1|") { "" } else { Db.Layers.granted(src) })
+}
+
+law Db.Layers.scan_finds_nested(fs: bool) -> {
+    let +inner = if fs { "RealFs" } else { "MemKv" };
+    let +ts = TokStream { kinds: Vec::new(), texts: Vec::new().push("Outer").push("(").push("provide").push("{").push(inner).push("}"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let +got = Db.Layers.scan(3, ts, 0, Vec::new());
+    got.get_str(0) == inner && got.len() == 1
+}
+
+law Db.Layers.scan_needs_block(+word: String) -> {
+    let +ts = TokStream { kinds: Vec::new(), texts: Vec::new().push(word).push("{").push("RealFs").push("}"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let +got = Db.Layers.scan(1, ts, 0, Vec::new());
+    word == "Rpc.run" || got.len() == (if word == "provide" { 1 } else { 0 })
+}
+
+law Db.Layers.scan_spec(+word: String) -> {
+    let +ts = TokStream { kinds: Vec::new(), texts: Vec::new().push(word), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let +got = Db.Layers.scan(1, ts, 0, Vec::new());
+    got.len() == (if word == "Rpc.run" { 1 } else { 0 }) && (word != "Rpc.run" || got.get_str(0) == "Web") && Db.Layers.scan(0, ts, 0, Vec::new()).len() == 0
+}
+
+law Db.Layers.scan_steps(+word: String) -> {
+    let +ts = TokStream { kinds: Vec::new(), texts: Vec::new().push("go").push(word), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Db.Layers.scan(2, ts, 0, Vec::new()).len() == (if word == "Rpc.run" { 1 } else { 0 })
+}
+
+law Db.Layers.scan_visits_outer_and_inner(+before: String) -> {
+    let +texts = Vec::new().push("provide").push("{").push("Outer").push("(").push("provide").push("{").push("RealFs").push("}").push(")").push("}");
+    let +ts = TokStream { kinds: Vec::new(), texts: texts, lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let +got = Db.Layers.scan(5, ts, 0, Vec::new().push(before));
+    got.get_str(0) == before && got.len() == 3 && got.get_str(2) == "RealFs"
+}
+
+law Db.Layers.shifts_contract(+sig: String, open: bool) -> {
+    let +ts = TokStream { kinds: Vec::new(), texts: Vec::new().push(if open { "provide" } else { "go" }).push("{").push("RealFs").push("}"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Db.Layers.with(sig, Db.Layers.join(1, Db.Layers.scan(1, ts, 0, Vec::new()), 0, "", "")) == (if open { sig.concat(" provides { RealFs }") } else { sig })
+}
+
+law Db.Layers.sort_orders(flip: bool) -> {
+    let +got = Db.Layers.sort(1, Vec::new().push(if flip { "Aa" } else { "Bb" }), Vec::new().push(if flip { "Bb" } else { "Aa" }));
+    got.len() == 2 && got.get_str(0) == "Aa" && got.get_str(1) == "Bb"
+}
+
+law Db.Layers.sort_spec(+a: String) -> {
+    let +got = Db.Layers.sort(1, Vec::new().push(a), Vec::new());
+    got.len() == 1 && got.get_str(0) == a && Db.Layers.sort(0, got, Vec::new()).len() == 0
+}
+
+law Db.Layers.with_spec(+sig: String, +layers: String) -> {
+    Db.Layers.with(sig, layers) == (if layers == "" { sig } else { sig.concat(" provides { ").concat(layers).concat(" }") })
+}
+
+law Db.Layers.word_spec(+cur: String, +text: String) -> {
+    Db.Layers.word(cur, text) == (if cur == "" { text } else { cur.concat(" ").concat(text) })
+}
+

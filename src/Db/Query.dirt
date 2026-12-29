@@ -30,6 +30,7 @@ fn Db.Query.check_result(+db: String, +branch: String, as_json: bool, reuse: boo
             (3, "", false)
         } else {
             let +ch = Core.Hash.content_hash(manifest);
+            let +proved = Db.ProvedLaws.key(db, branch, manifest);
             let +slot = if db.starts_with("postgres") == false { Db.Receipt.slot(db, branch, tools) } else { "" };
             // WHY: Forced checks derive every proof independently but can publish the verified result for later checks.
             let +trusted = if reuse { Db.Receipt.load(db, slot) } else { Core.Util.empty_u64_map() };
@@ -37,7 +38,7 @@ fn Db.Query.check_result(+db: String, +branch: String, as_json: bool, reuse: boo
             let +certs = if checked { Db.Receipt.certificates(db, branch) } else { "" };
             let +complete = certs != "" && trusted.contains(Db.Receipt.batch(ch, certs));
             let +empty = trusted.contains(Core.Hash.content_hash("empty:".concat(ch))) && Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", branch).where_eq("kind", "law")) == "0";
-            if reuse && (complete || empty) && Db.Identity.passed(db, manifest) {
+            if reuse && (complete || empty) && Db.Identity.passed(db, manifest) && Db.Ops.branch_check_is_cached(db, proved) {
                 if as_json {
                     let _p = Io.println(f"{\"ok\":true,\"cached\":true,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}");
                     (0, "", true)
@@ -51,8 +52,12 @@ fn Db.Query.check_result(+db: String, +branch: String, as_json: bool, reuse: boo
                     let _p = Io.println("check: ok");
                     (0, "", true)
                 }
+            } else if reuse && Db.ProvedLaws.reuse(db, branch, proved, as_json, profile) {
+                (0, "", true)
             } else {
-                Db.Build.run_check_body(db, branch, manifest, tools, as_json, reuse, slot, trusted, profile)
+                let (rc, diagnostics, covered) = Db.Build.run_check_body(db, branch, manifest, tools, as_json, reuse, slot, trusted, profile);
+                let _seal = rc == 0 && Db.ProvedLaws.seal(db, branch, proved, covered);
+                (rc, diagnostics, false)
             }
         }
     }
@@ -71,7 +76,7 @@ fn Db.Query.db_build_wasm(+db: String, +branch: String, +out_path: String) -> u6
     if src.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
-    } else {
+    } else if Db.Topology.src_check_topology(src) != 0 { 7 } else {
         let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(src);
         if im.err != "" {
             let _e = Io.println(Db.Query.db_explain_err(db, branch, im.err));
@@ -347,7 +352,9 @@ fn Db.Query.db_mutate(+db: String, +branch: String, +fn_name: String) -> u64 nee
             let _p = Io.println(f"mutation_gate: skipped survival_rate=n/a (no mutatable ops in ${fn_name})");
             0
         } else {
-            let (killed, equivalent) = Db.Mut.run_mutations_loop(total.wrap_add(1), 0, muts, 0, 0, src, fn_name);
+            let +marks = Db.Mut.run_mutations_loop(total.wrap_add(1), 0, muts, "", src, fn_name);
+            let +killed = total.sat_sub(marks.replace("k", "").len());
+            let +equivalent = total.sat_sub(marks.replace("e", "").len());
             let +survived = total.sat_sub(killed).sat_sub(equivalent);
             let +rate = survived.wrap_mul(10000).wrap_div(total);
             let _stats = Io.println(f"mutation_survival: ${survived}/${total} survival_rate_bps=${rate} equivalent=${equivalent}");
@@ -355,7 +362,11 @@ fn Db.Query.db_mutate(+db: String, +branch: String, +fn_name: String) -> u64 nee
                 let _p = Io.println(f"mutation_gate: killed=${killed.to_string()}/${total.to_string()} (${fn_name}, native)");
                 0
             } else {
-                let _e = Io.println(f"error: WeakLaw (${fn_name}): killed=${killed.to_string()}/${total.to_string()} | hint: operator/branch mutations of ${fn_name} survived; add law clauses constraining each arithmetic op and branch outcome");
+                let +top = for at = 0.to_u64(); i in 0..ts.texts.len() { if at == 0 && ts.texts.get_str(i) == "fn" && ts.texts.get_str(i.wrap_add(1)) == fn_name { ts.lines.get_u64(i) } else { at } };
+                let +left = for out = ""; i in 0..total {
+                    if marks.slice(i, i.wrap_add(1)) == "s" { Db.MutNote.grow(out, Db.MutNote.diff(ts, Syntax.Lex.lex_source(muts.get_str(i)), top)) } else { out }
+                };
+                let _e = Io.println(f"error: WeakLaw (${fn_name}): killed=${killed.to_string()}/${total.to_string()}${left} | hint: these changes to ${fn_name} still satisfy its laws; add a law that is false for each of them, then run dirt -b ${branch} test mutate ${fn_name} again");
                 6
             }
         }
@@ -462,9 +473,13 @@ fn Db.Query.import_passes(+db: String, +branch: String, +path: String, +sel: Str
             else { (a.push(name), b, c) }
         };
         if cli_ext == "ERROR" { 0 } else {
-            let +s1 = Db.Query.record_cov_loop_ex(plain.len().wrap_add(1), db, branch, plain, 0, 0, true, hfp);
-            let +s2 = Db.Query.record_cov_loop_ex(cli_bins.len().wrap_add(1), db, branch, cli_bins, 0, s1, true, hfp.concat(cli_st));
-            Db.Query.record_cov_loop_ex(comp_bins.len().wrap_add(1), db, branch, comp_bins, 0, s2, true, hfp.concat(comp_st))
+            // WHY: A test that runs the branch binary depends on all of it, so its stamp must describe the frozen inputs.
+            let +fixed = Db.TestInputs.same(db, branch, path);
+            let +s1 = Db.Query.record_run(plain.len().wrap_add(1), db, branch, plain, 0, 0, true, hfp, path);
+            if !fixed { s1 } else {
+                let +s2 = Db.Query.record_run(cli_bins.len().wrap_add(1), db, branch, cli_bins, 0, s1, true, hfp.concat(cli_st), path);
+                Db.Query.record_run(comp_bins.len().wrap_add(1), db, branch, comp_bins, 0, s2, true, hfp.concat(comp_st), path)
+            }
         }
     };
     let _rm = Core.Fs.rm_quiet(path);
@@ -480,19 +495,10 @@ fn Db.Query.record_cov_loop(rem: u64, +db: String, +branch: String, +lines: Vec<
 }
 
 fn Db.Query.record_cov_loop_ex(rem: u64, +db: String, +branch: String, +lines: Vec<String>, idx: u64, n: u64, update_shared: bool, +hfp: String) -> u64 needs { Sqlite } {
-    if rem == 0 || idx >= lines.len() {
-        n
-    } else if Db.Compact.has_cov_edges(db) {
-        let _ea = if idx == 0 { Db.Store.ensure_def_attrs(db, branch) } else { 0 };
-        let +add = Db.Query.record_pass(db, branch, lines.get_str(idx), update_shared, hfp);
-        Db.Query.record_cov_loop_ex(rem.sat_sub(1), db, branch, lines, idx.wrap_add(1), n.wrap_add(add), update_shared, hfp)
-    } else {
-        let _ea = Db.Store.ensure_def_attrs(db, branch);
-        Db.CovCompact.record_cov_batch_loop(rem, db, branch, lines, idx, n, update_shared, hfp, Core.Sql.tx(), 0)
-    }
+    Db.Query.record_run(rem, db, branch, lines, idx, n, update_shared, hfp, "")
 }
 
-fn Db.Query.record_pass(+db: String, +branch: String, +ln: String, update_shared: bool, +hfp: String) -> u64 needs { Sqlite } {
+fn Db.Query.record_pass(+db: String, +branch: String, +ln: String, update_shared: bool, +hfp: String, +run: String) -> u64 needs { Sqlite } {
     let +tab = Core.Str.find_sub_loop(ln.len().wrap_add(1), ln, "\t", 0);
     let +test = if tab < ln.len() { ln.slice(0, tab) } else { ln.trim() };
     if test == "" { 0 } else {
@@ -508,9 +514,22 @@ fn Db.Query.record_pass(+db: String, +branch: String, +ln: String, update_shared
             } else {
                 Db.CovCompact.record_cov_edges_tx(branch, test, csv, shared, ub, hfp)
             };
-            let +res = Core.Sql.run_tx(db, tx);
-            if res.starts_with("ERROR") { count } else { 1 }
+            let +who = if shared { "$shared" } else { branch };
+            if Db.TestInputs.record(db, branch, tx, who, test, hfp, run) { 1 } else { count }
         }
+    }
+}
+
+fn Db.Query.record_run(rem: u64, +db: String, +branch: String, +lines: Vec<String>, idx: u64, n: u64, update_shared: bool, +hfp: String, +run: String) -> u64 needs { Sqlite } {
+    if rem == 0 || idx >= lines.len() {
+        n
+    } else if Db.Compact.has_cov_edges(db) {
+        let _ea = if idx == 0 { Db.Store.ensure_def_attrs(db, branch) } else { 0 };
+        let +add = Db.Query.record_pass(db, branch, lines.get_str(idx), update_shared, hfp, run);
+        Db.Query.record_run(rem.sat_sub(1), db, branch, lines, idx.wrap_add(1), n.wrap_add(add), update_shared, hfp, run)
+    } else if run != "" && !Db.TestInputs.same(db, branch, run) { n } else {
+        let _ea = Db.Store.ensure_def_attrs(db, branch);
+        Db.CovCompact.record_cov_batch_loop(rem, db, branch, lines, idx, n, update_shared, hfp, Core.Sql.tx(), 0)
     }
 }
 
@@ -518,18 +537,24 @@ fn Db.Query.resume_tests(+db: String, +branch: String, +hfp: String, +sel: Strin
     let +src = Db.Store.db_load_branch_src(db, branch);
     if src.starts_with("ERROR") || src == "" { 3 } else {
         let +key = Core.Hash.content_hash(f"host-passes-v1|${hfp}\n${src}");
-        let +path = f"${db}.passes.${key}";
+        let +path = Db.Capture.checkpoint(db, key);
         let _gc = Db.Runner.prune_passes(db, path);
-        let +saved = Db.Query.import_passes(db, branch, path, sel, hfp);
+        let +fixed = Db.TestInputs.freeze(db, branch, path) && Db.Identity.source(db, branch) == Core.Hash.content_hash(src);
+        let +saved = if fixed { Db.Query.import_passes(db, branch, path, sel, hfp) } else { 0 };
         let +todo = if reuse && saved > 0 { Db.QueryCli.select_affected_tests(db, branch, hfp) } else { sel };
-        if todo.starts_with("ERROR") { 3 } else if todo == "" || todo == "OK" {
+        let +end = if !fixed { Db.TestInputs.changed(branch) } else if todo.starts_with("ERROR") { 3 } else if todo == "" || todo == "OK" {
             let _p = Io.println(f"host_tests: recovered ${saved} passes");
+            let _v = Db.MergeTests.tell("passed");
             0
         } else {
             let +rc = Db.Runner.run_test_dispatch(db, branch, todo, ht_total, path);
+            let +failed = if rc == 0 || !Db.TestInputs.same(db, branch, path) { "" } else { Db.MergeTests.failures(path) };
+            let _v = if rc == 0 { Db.MergeTests.tell("passed") } else if failed.is_empty() { false } else { Db.MergeTests.tell(f"failed ${failed}") };
             let _rec = Db.Query.import_passes(db, branch, path, todo, hfp);
             rc
-        }
+        };
+        let _drop = Db.TestInputs.drop(db, path);
+        end
     }
 }
 
@@ -540,7 +565,7 @@ fn Db.Query.shovel_jobs_loop(rem: u64, +db: String, +branch: String, +names: Vec
     } else {
         let +nm = names.get_str(idx);
         let +src = Db.Schema.get_def_src(db, branch, nm);
-        let +sig = Db.Canon.extract_contract_sig(src);
+        let +sig = Db.Layers.contract(src);
         let +jk = Db.Query.extract_reg_key(src, "Job");
         let _p = Io.println(f"${jk}\t${nm}\t${sig}");
         Db.Query.shovel_jobs_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), count.wrap_add(1))

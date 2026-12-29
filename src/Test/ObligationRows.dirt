@@ -1,0 +1,58 @@
+fn Test.ObligationRows.touch(+db: String, n: u64) -> String needs { Sqlite } {
+    // WHY: An unrelated edit makes the next check run in full, so it really looks up the obligations.
+    let +body = f"let _p = Io.println(\"${n}\"); 0 }";
+    f"${Db.Store.db_tee_src_core(db, "new", "note", "fn note() -> u64 needs { Io } { ".concat(body), "unrelated")}"
+}
+
+host_test Test.ObligationRows.selftest_each_obligation_keeps_its_verdict() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo, RealArena } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let +tag = "fn tag(n: u64) -> u64 { if n == 7 { 1 } else { 2 } }";
+            let +cap = "fn cap(n: u64) -> u64 { if n > 9 { 9 } else { n } }";
+            let _t0 = Db.Store.db_tee_src_core(db, "old", "tag", tag, "original");
+            let _c0 = Db.Store.db_tee_src_core(db, "old", "cap", cap, "original");
+            let _e1 = Db.Store.db_tee_src_core(db, "old", "Consumer.tags", "host_test Consumer.tags() { provide { RealIo } { let ok = tag(7) == 1; if ok { 0 } else { let _ = Io.println(\"failed\"); 1 } } }", "example");
+            let _e2 = Db.Store.db_tee_src_core(db, "old", "Consumer.caps", "host_test Consumer.caps() { provide { RealIo } { let ok = cap(10) == 9; if ok { 0 } else { let _ = Io.println(\"failed\"); 1 } } }", "example");
+            let _t1 = Db.Store.db_tee_src_core(db, "new", "tag", tag, "candidate");
+            let _c1 = Db.Store.db_tee_src_core(db, "new", "cap", cap, "candidate");
+            let _l1 = Db.Store.db_tee_src_core(db, "new", "tags", "law tags(n: u64) -> { tag(n) == (if n == 7 { 1 } else { 2 }) }", "exact");
+            let _l2 = Db.Store.db_tee_src_core(db, "new", "caps", "law caps(n: u64) -> { cap(n) == (if n > 9 { 9 } else { n }) }", "exact");
+            let (err, tx) = Db.Obligations.plan(db, "new", "old", Core.Sql.tx(), true);
+            let +stored = Core.Sql.run_tx(db, tx);
+            let +rows = Core.Sql.from("verdicts").select("COUNT(DISTINCT law_name)").where_eq("branch", "new").where("law_name", "LIKE", "$oblig:%").where_eq("status", "pass");
+            let +first = Test.Upgrade.invoke(job, "new", "check", "");
+            let +kept = Core.Sql.run_ro(db, rows);
+            let +marks = Core.Sql.from("verdicts").where("law_name", "LIKE", "$oblig:%");
+            // WHY: A hit leaves its row alone and a fresh proof writes one, so a dropped sibling row shows which happened.
+            let _drop = Core.Sql.run(db, Core.Sql.delete_from("verdicts").where_eq("branch", "new").where("law_name", "LIKE", "$oblig:%"));
+            let _touch0 = Test.ObligationRows.touch(db, 0);
+            let +hit = Test.Upgrade.invoke(job, "new", "check", "");
+            let +unwritten = Core.Sql.run_ro(db, marks.select("COUNT(*)").where_eq("branch", "new"));
+            let _other = Core.Sql.run(db, Core.Sql.update("verdicts").set("hash", "other compiler").where("law_name", "LIKE", "$oblig:%"));
+            let _touch1 = Test.ObligationRows.touch(db, 1);
+            let +upgraded = Test.Upgrade.invoke(job, "new", "check", "");
+            let +rewritten = Core.Sql.run_ro(db, marks.select("COUNT(*)").where_eq("branch", "new").where_ne("hash", "other compiler"));
+            let _forge = Core.Sql.run(db, Core.Sql.update("verdicts").set("status", "forged").where("law_name", "LIKE", "$oblig:%"));
+            let +second = Test.Upgrade.invoke(job, "new", "check", "--no-cache");
+            let +proved = Core.Sql.run_ro(db, marks.select("COUNT(*)").where_eq("branch", "new").where_eq("status", "pass"));
+            let +original = Core.Sql.run_ro(db, Core.Sql.from("example_obligations").select("goal").where_contains("id", "Consumer.caps"));
+            let _goal = Core.Sql.run(db, Core.Sql.update("example_obligations").set("goal", "false").where_contains("id", "Consumer.caps"));
+            let _touch2 = Test.ObligationRows.touch(db, 2);
+            let +wrong = Test.Upgrade.invoke(job, "new", "check", "");
+            let _restored = Core.Sql.run(db, Core.Sql.update("example_obligations").set("goal", original).where_contains("id", "Consumer.caps"));
+            let _weak = Db.Store.db_tee_src_core(db, "new", "tags", "law tags(n: u64) -> { tag(n) <= 2 }", "weaker");
+            let +lost = Test.Upgrade.invoke(job, "new", "check", "");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", job, "", "");
+            assert(err == "" && stored.starts_with("ERROR") == false && first.starts_with("0\n") && second.starts_with("0\n"), f"both obligations hold: ${err} ${first} ${second}")
+                .wrap_add(assert(hit.starts_with("0\n") && unwritten == "0", f"stored verdicts are used: ${unwritten} ${hit}"))
+                .wrap_add(assert(upgraded.starts_with("0\n") && rewritten == "2", f"another compiler proves again: ${rewritten}"))
+                .wrap_add(assert(proved == "2", f"a forced check proves again: ${proved}"))
+                .wrap_add(assert(wrong.starts_with("6\n") && wrong.contains("Consumer.caps"), f"a changed goal is proved again: ${wrong}"))
+                .wrap_add(assert(kept == "2", f"each obligation keeps its own row: ${kept}"))
+                .wrap_add(assert(lost.starts_with("6\n") && lost.contains("UnprovedExample") && lost.contains("Consumer.tags"), f"a weaker law is not served from the cache: ${lost}"))
+        }
+    }
+}
+

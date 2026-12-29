@@ -36,14 +36,14 @@ fn Smt.Replay.check(+script: String, +code: String) -> bool {
     }
 }
 
-fn Smt.Replay.check_one(+script: String, +code: String) -> bool {
-    if code == "FOLD64" { Smt.Fold.check(script) } else if code == "BV64" { Smt.Bv.prove(script) } else if code == "" || code.len() > 32768 { false } else {
-        let first = if !script.starts_with("Z3H:") && script.contains("(define-fun-rec ") { 0 } else { 1 };
-        for ok = false; i in first..2 {
-            let (g, h) = Smt.Replay.start(script, i == 0);
-            if g != "" && Smt.Replay.read(48, g, h, code, 0) == code.len() { break true } else { false }
-        }
-    }
+fn Smt.Replay.check_one(+s:String,+c:String) -> bool {
+if c=="STREAM64" {Smt.Stream.check(s)}
+else if c=="FOLD64" {Smt.Fold.check(s)}
+else if c=="BV64" {Smt.Bv.prove(s)}
+else if c.len()==0||c.len()>32768 {false} else {
+let (g0,h0)=if !s.starts_with("Z3H:")&&s.contains("(define-fun-rec ") {Smt.Replay.start(s,true)} else {("",Map::new())};
+if g0!=""&&Smt.Replay.read(48,g0,h0,c,0)==c.len() {true} else {let (g1,h1)=Smt.Replay.start(s,false);g1!=""&&Smt.Replay.read(48,g1,h1,c,0)==c.len()}
+}
 }
 
 fn Smt.Replay.cite(start: Vec<String>, +ls: Vec<String>, end: u64, +goal: String, +top: String) -> Vec<String> {
@@ -95,12 +95,6 @@ fn Smt.Replay.equality(tag: String, a: String, b: String, h: Map<String, String>
     else if tag == "F" && (a == "false" || b == "false") { (true, if a == "false" { f"(not ${b})" } else { f"(not ${a})" }, "", h) }
     else if tag == "P" { (Smt.Kernel.poly_eq(a, b), "", "", h) }
     else { (false, "", "", h) }
-}
-
-fn Smt.Replay.excluded_middle(a: String, b: String) -> bool {
-    let x = Core.Util.sexp_args(a);
-    let y = Core.Util.sexp_args(b);
-    x.len() == 3 && y.len() == 3 && x.get_str(0) == "=" && y.get_str(0) == "=" && x.get_str(1) == y.get_str(1) && Smt.Term.opposites(x.get_str(2), y.get_str(2))
 }
 
 fn Smt.Replay.flatten_sum(t: String, h: Map<String, String>) -> String {
@@ -163,15 +157,8 @@ fn Smt.Replay.induction(goal: String, line: String, defs: Map<String, String>, b
     }
 }
 
-fn Smt.Replay.logical(tag: String, op: String, a: String, b: String, h: Map<String, String>) -> (bool, String, String, Map<String, String>) {
-    let bad = (false, "", "", h);
-    if op == "and" && tag == "A" { (true, a, b, h) }
-    else if op == "or" && tag == "L" { (true, a, "", h) }
-    else if op == "or" && tag == "R" { (true, b, "", h) }
-    else if op == "or" && tag == "O" { (true, f"(=> ${Smt.Native.neg_cond(a)} ${b})", "", h) }
-    else if op == "=>" && tag == "H" { Smt.Replay.imp(a, b, h) }
-    else if op == "=>" && tag == "V" { (true, Smt.Native.neg_cond(a), "", h) }
-    else { bad }
+fn Smt.Replay.logical(t:String,o:String,a:String,b:String,h:Map<String,String>) -> (bool,String,String,Map<String,String>) {
+if o=="and"&&t=="A" {(true,a,b,h)} else if o=="or"&&t=="L" {(true,a,"",h)} else if o=="or"&&t=="R" {(true,b,"",h)} else if o=="or"&&t=="O" {(true,f"(=> ${Smt.Native.neg_cond_rec(16,a)} ${b})","",h)} else if o=="=>"&&t=="H" {Smt.Replay.imp(a,b,h)} else if o=="=>"&&t=="V" {(true,Smt.Native.neg_cond_rec(16,a),"",h)} else {(false,"","",h)}
 }
 
 fn Smt.Replay.obligations(script: String) -> Vec<String> {
@@ -225,14 +212,8 @@ fn Smt.Replay.sat_eq(a: String, b: String, h: Map<String, String>) -> bool {
     else { false }
 }
 
-fn Smt.Replay.split(g: String, h: Map<String, String>) -> (bool, String, String, Map<String, String>) {
-    let bad = (false, "", "", h);
-        let c = Smt.Native.find_ite_cond(12, g);
-        if c == "" { bad } else {
-            let t = Core.Sexp.subst_ite_cond(16, g, c, true);
-            let e = Core.Sexp.subst_ite_cond(16, g, c, false);
-            (t != g && e != g, f"(=> ${c} ${t})", f"(=> ${Smt.Native.neg_cond(c)} ${e})", h)
-        }
+fn Smt.Replay.split(g:String,h:Map<String,String>) -> (bool,String,String,Map<String,String>) {
+let c=Smt.Native.find_ite_cond(12,g);if c=="" {(false,"","",h)} else {let t=Core.Sexp.subst_ite_cond(16,g,c,true);let e=Core.Sexp.subst_ite_cond(16,g,c,false);(t!=g&&e!=g,f"(=> ${c} ${t})",f"(=> ${Smt.Native.neg_cond_rec(16,c)} ${e})",h)}
 }
 
 fn Smt.Replay.start(+script: String, shallow: bool) -> (String, Map<String, String>) {
@@ -279,22 +260,17 @@ fn Smt.Replay.sum_ge(a: String, b: String, h: Map<String, String>) -> bool {
     p.len() == 3 && p.get_str(0) == "+" && ((Smt.Native.fast_is_nonneg(8, x, h) && Smt.Native.lin_ge(y, b, h)) || (Smt.Native.fast_is_nonneg(8, y, h) && Smt.Native.lin_ge(x, b, h)))
 }
 
-fn Smt.Replay.unclamp(t: String) -> String {
-    let p = Core.Util.sexp_args(t);
-    let x = Core.Util.sexp_args(p.get_str(3)).get_str(3);
-    if x != "" && t == f"(ite (> ${x} 18446744073709551615) 18446744073709551615 (ite (< ${x} 0) 0 ${x}))" { x } else { "" }
+fn Smt.Replay.unclamp(t:String) -> String {
+let x=Core.Util.sexp_args(Core.Util.sexp_args(t).get_str(3)).get_str(3);if x!=""&&t==f"(ite (> ${x} 18446744073709551615) 18446744073709551615 (ite (< ${x} 0) 0 ${x}))" {x} else {""}
 }
 
-fn Smt.Replay.use_order_guard(goal: String, guard: String) -> String {
-    let reduced = Core.Sexp.subst_ite_cond(16, goal, guard, true);
-    let p = Core.Util.sexp_args(guard);
-    let op = p.get_str(0);
-    let reverse = if op == "<" { ">" } else if op == ">" { "<" }
-        else if op == "<=" { ">=" } else if op == ">=" { "<=" } else { "" };
-    if reverse == "" || p.len() != 3 || !reduced.contains("(ite ") { reduced }
-    else {
-        let flipped = f"(${reverse} ${p.get_str(2)} ${p.get_str(1)})";
-        if reduced.contains(flipped) { Core.Sexp.subst_ite_cond(16, reduced, flipped, true) } else { reduced }
-    }
+fn Smt.Replay.use_order_guard(g:String,c:String) -> String {
+let r=Core.Sexp.subst_ite_cond(16,g,c,true);
+if !r.contains("(ite ") {r} else {
+let p=Core.Util.sexp_args(c);
+let o=p.get_str(0);
+let v=if o=="<" {">"} else if o==">" {"<"} else if o=="<=" {">="} else if o==">=" {"<="} else {""};
+if v==""||p.len()!=3 {r} else {let f=f"(${v} ${p.get_str(2)} ${p.get_str(1)})";if r.contains(f) {Core.Sexp.subst_ite_cond(16,r,f,true)} else {r}}
+}
 }
 

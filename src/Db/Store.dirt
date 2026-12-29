@@ -1,21 +1,6 @@
-fn Db.Store.backfill_attrs_loop(rem: u64, +db: String, +branch: String, +names: Vec<String>, idx: u64) -> u64 needs { Sqlite } {
-    if rem == 0 || idx >= names.len() {
-        0
-    } else {
-        let +nm = names.get_str(idx);
-        let _x = if nm != "" && nm != "OK" {
-            let +src = Db.Schema.get_def_src(db, branch, nm);
-            Db.Store.index_def_attrs_loop(32, db, branch, nm, src, 0)
-        } else {
-            0
-        };
-        Db.Store.backfill_attrs_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1))
-    }
-}
-
-fn Db.Store.batch_apply_loop(rem: u64, +db: String, +tmp: String, +secs: Vec<String>, i: u64, +msg: String, +log: StrBuf) -> String needs { Sqlite } {
+fn Db.Store.batch_apply_loop(rem: u64, +db: String, +tmp: String, +secs: Vec<String>, i: u64, +msg: String, +log: StrBuf) -> (u64, String) needs { Sqlite } {
     if rem == 0 || i >= secs.len() {
-        f"ok\n${log.finish()}"
+        (0, log.finish())
     } else {
         let +sec = secs.get_str(i);
         let +nl = Core.Str.find_sub_loop(sec.len().wrap_add(1), sec, "\n", 0);
@@ -44,48 +29,47 @@ fn Db.Store.batch_apply_loop(rem: u64, +db: String, +tmp: String, +secs: Vec<Str
             f"error: UnknownBatchOp (${op}) | ops: patch <def> [--all], tee, rm <def>, mv <old|OldNs.> <new|NewNs.>"
         };
         if res.starts_with("error:") {
-            f"error: BatchAborted at op ${i.wrap_add(1)} (${header}): ${res}\n${log.finish()}"
+            (Core.Batch.exit_code(res), f"error: BatchAborted at op ${i.wrap_add(1)} (${header}): ${res}\n${log.finish()}")
         } else {
             Db.Store.batch_apply_loop(rem.sat_sub(1), db, tmp, secs, i.wrap_add(1), msg, if res == "skip" { log } else { log.push(f"  ${i.wrap_add(1)}. ${res}\n") })
         }
     }
 }
 
-fn Db.Store.batch_run_tmp(+db: String, +branch: String, +tmp: String, +secs: Vec<String>, +msg: String, dry: bool, run_check: bool) -> String needs { Sqlite } {
-    let +res = Db.Store.batch_apply_loop(secs.len().wrap_add(1), db, tmp, secs, 0, msg, StrBuf::new());
-    let +ok = res.starts_with("ok\n");
+fn Db.Store.batch_run_tmp(+db: String, +branch: String, +tmp: String, +secs: Vec<String>, +msg: String, dry: bool, run_check: bool) -> (u64, String) needs { Sqlite } {
+    let (code, res) = Db.Store.batch_apply_loop(secs.len().wrap_add(1), db, tmp, secs, 0, msg, StrBuf::new());
+    let ok = code == 0;
     let +changed = if ok && run_check {
         Core.Sql.run(db, Core.Sql.from_as("defs", "t").select("COALESCE(GROUP_CONCAT(t.name, ','), '')").left_join("defs", "o", f"o.branch = ${Core.Query.sql_quote(branch)} AND o.name = t.name").where_eq("t.branch", tmp).where_col("t.hash", "!=", "COALESCE(o.hash, '')"))
     } else {
         ""
     };
+    let +resigned = if changed == "" || changed == "OK" || changed.starts_with("ERROR") { "" } else { Db.Precheck.resigned(db, tmp, branch, changed) };
+    let +left = if ok && run_check { Db.Batch.broken(db, tmp, Db.Batch.gone(db, branch, tmp)) } else { "" };
     let +saved = if ok && dry == false { Db.Refactor.batch_commit_tmp(db, branch, tmp) } else { "OK" };
-    let +pc_err = if ok && run_check && changed != "" && changed != "OK" && changed.starts_with("ERROR") == false {
-        let +sl = Core.Scan.precheck_slice_src(db, if dry { tmp } else { branch }, f",${changed},");
-        if sl != "" { Db.Precheck.check_slice(db, if dry { tmp } else { branch }, sl) } else { "" }
+    let +warn_s = if ok && run_check && changed != "" && changed != "OK" && changed.starts_with("ERROR") == false {
+        Db.Precheck.report(db, if dry { tmp } else { branch }, f",${changed},", resigned)
     } else {
         ""
     };
     let _cl = Core.Sql.run_tx(db, Db.Schema.branch_drop_full_tx_ex(tmp, Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
-    let +pc_fmt = Db.Diag.actionable(pc_err).replace("\n@@ERR@@\n", "\ncheck_warn: ");
-    let +warn_s = if pc_fmt != "" { f"check_warn: ${pc_fmt}\n" } else { "" };
     if saved.starts_with("ERROR") {
-        "error: DbWriteFailed\nbatch: nothing applied"
+        (5, "error: DbWriteFailed\nbatch: nothing applied")
     } else if ok {
-        f"${warn_s}${Core.Batch.summary(secs.len(), dry)}\n${res.slice(3, res.len())}"
+        (0, f"${warn_s}${left}${Core.Batch.summary(secs.len(), dry)}\n${res}")
     } else {
-        f"${res}\nbatch: nothing applied"
+        (code, f"${res}\nbatch: nothing applied")
     }
 }
 
 fn Db.Store.batch_tee(+db: String, +branch: String, +src: String, +msg: String) -> String needs { Sqlite } {
     let +cs = Db.Ingest.normalize(db, branch, src, msg);
-    let +ts = Syntax.Lex.lex_source(cs.src);
+    let +ts = Syntax.List.checked(cs.src, Syntax.Lex.lex_source(cs.src));
     if ts.err != "" { f"error: ${ts.err}" } else {
         let +sr = Ir.Split.split_decls_loop(ts.kinds.len().wrap_add(2), cs.src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
         if sr.err != "" { f"error: ${sr.err}" } else {
             let +prev_needs_map = Db.History.snapshot_needs_map(db, branch, sr.names);
-            let _st = Db.Store.store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr);
+            let _st = Db.Store.store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr, cs.lifted_msg);
             let _rx = Db.Store.reindex_mentions_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, Db.Store.db_load_branch_names_map(db, branch), 0);
             let _rm = Core.Ast.store_rationale_loop(sr.names.len().wrap_add(1), 0, db, branch, sr.names, cs.lifted_msg);
             Db.History.fmt_batch_tee_out(db, branch, f"stored: ${sr.names.len()} defs", src, cs, sr, prev_needs_map)
@@ -116,24 +100,13 @@ fn Db.Store.db_batch_cli(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Sqlite,
 }
 
 fn Db.Store.db_batch_core(+db: String, +branch: String, +raw_in: String, +msg: String, dry: bool, run_check: bool) -> String needs { Sqlite } {
-    if branch == "main" {
-        "error: ProtectedBranch"
-    } else {
-        let +secs = Core.Patch.split_batch_secs(raw_in);
-        let +issue = Core.Batch.issue(Core.Batch.preamble(raw_in.len() +% 1, raw_in.split("\n"), 0), secs);
-        let +tmp = if issue == "" { Db.Batch.batch_tmp_name(db, branch) } else { "" };
-        if issue != "" {
-            f"${issue}\nbatch: nothing applied"
-        } else if tmp == "" || Db.Refactor.batch_copy_tmp(db, tmp, branch).starts_with("ERROR") {
-            "error: DbWriteFailed\nbatch: nothing applied"
-        } else { Db.Store.batch_run_tmp(db, branch, tmp, secs, msg, dry, run_check) }
-    }
+    Db.Batch.outcome(db, branch, raw_in, msg, dry, run_check).1
 }
 
 fn Db.Store.db_batch_src(+db: String, +branch: String, +raw_in: String, +msg: String, dry: bool, run_check: bool) -> u64 needs { Sqlite, Io } {
-    let +out = Db.Store.db_batch_core(db, branch, raw_in, msg, dry, run_check);
+    let (code, out) = Db.Batch.outcome(db, branch, raw_in, msg, dry, run_check);
     let _p = Io.println(out);
-    if out.contains("ProtectedBranch") || out.contains("RawSqlForbidden") { 7 } else if out.contains("batch: nothing applied") { 5 } else { 0 }
+    code
 }
 
 fn Db.Store.db_config(+db: String, +key: String, +val: String) -> u64 needs { Sqlite, Io } {
@@ -161,7 +134,7 @@ fn Db.Store.db_config(+db: String, +key: String, +val: String) -> u64 needs { Sq
 fn Db.Store.db_fill_cli(+db: String, +branch: String, +name: String, +hole: String, +repl: String, +msg: String) -> u64 needs { Fs, Process, Sqlite, Io } {
     let +out = Db.Store.db_fill_core(db, branch, name, hole, repl, msg);
     let _p = Io.println(out);
-    if out.starts_with("stored:") { 0 } else if out.contains("ProtectedBranch") || out.contains("RawSqlForbidden") { 7 } else { 5 }
+    if out.starts_with("stored:") { 0 } else { Core.Batch.exit_code(out) }
 }
 
 fn Db.Store.db_fill_core(+db: String, +branch: String, +name: String, +hole: String, +repl: String, +msg: String) -> String needs { Fs, Process, Sqlite } {
@@ -245,7 +218,7 @@ fn Db.Store.db_patch(+db: String, +branch: String, +name: String, +old_arg: Stri
         Db.Store.db_patch_core(db, branch, name, old_arg, new_arg, msg, allow_multi)
     };
     let _p = Io.println(res);
-    if res.starts_with("patched:") { 0 } else if res.contains("ProtectedBranch") || res.contains("RawSqlForbidden") { 7 } else { 5 }
+    if res.starts_with("patched:") { 0 } else { Core.Batch.exit_code(res) }
 }
 
 fn Db.Store.db_patch_cli(+db: String, +branch: String, +name: String, +old_arg: String, +new_arg: String, +msg: String, allow_multi: bool, dry: bool, run_check: bool) -> u64 needs { Sqlite, Io } {
@@ -357,7 +330,7 @@ fn Db.Store.db_tee(+db: String, +branch: String, +name: String, +file_path: Stri
         let _p = Io.println(res);
         let _hn = if res.starts_with("stored:") { Db.History.print_edit_notes(db, branch, f",${name},", Core.Str.empty_strs().push(name)) } else { 0 };
         let _pc = if run_check && res.starts_with("stored:") { Db.Inspect.db_fast_precheck(db, branch, f",${name},") } else { 0 };
-        if res.starts_with("stored:") { 0 } else if res.contains("SnapshotChanged") { 9 } else if res.contains("ProtectedBranch") || res.contains("RawSqlForbidden") { 7 } else if res.contains("CommentsForbidden") { 2 } else if res.contains("DbWriteFailed") { 3 } else { 5 }
+        if res.starts_with("stored:") { 0 } else if res.contains("SnapshotChanged") { 9 } else if Core.Batch.exit_code(res) == 7 { 7 } else if res.contains("CommentsForbidden") { 2 } else if res.contains("DbWriteFailed") { 3 } else { 5 }
     }
 }
 
@@ -376,7 +349,7 @@ fn Db.Store.db_tee_batch_opt(+db: String, +branch: String, +file_path: String, +
         let +before = Db.Identity.source(db, branch);
         let +src = if file_path == "-" { Core.Util.read_stdin_all() } else { Core.Fs.read_or(file_path, "") };
         let +cs = Db.Ingest.normalize(db, branch, src, msg);
-        let +ts = Syntax.Lex.lex_source(cs.src);
+        let +ts = Syntax.List.checked(cs.src, Syntax.Lex.lex_source(cs.src));
         if before != Db.Identity.source(db, branch) {
             let _e = Io.println("error: SnapshotChanged (input changed while reading source)");
             9
@@ -397,7 +370,7 @@ fn Db.Store.db_tee_batch_opt(+db: String, +branch: String, +file_path: String, +
                 let +prev_needs_map = Db.History.snapshot_needs_map(db, branch, sr.names);
                 let _rt = Db.Schema.ensure_rationale(db);
                 let _b = Core.Sql.run(db, Core.Sql.insert_or_ignore("branches").set("name", branch));
-                let _st = Db.Store.store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr);
+                let _st = Db.Store.store_split_defs_loop(sr.names.len().wrap_add(1), 0, db, branch, ts, sr, cs.lifted_msg);
                 let _rx = Db.Store.reindex_mentions_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, Db.Store.db_load_branch_names_map(db, branch), 0);
                 Db.Build.finish_tee_batch(db, branch, src, cs, sr, prev_needs_map, run_check)
                 }
@@ -411,7 +384,7 @@ fn Db.Store.db_tee_src_core(+db: String, +branch: String, +name: String, +src: S
         "error: ProtectedBranch"
     } else {
         let +cs = Db.Ingest.normalize(db, branch, src, msg);
-        let +ts = Syntax.Lex.lex_source(cs.src);
+        let +ts = Syntax.List.checked(cs.src, Syntax.Lex.lex_source(cs.src));
         if ts.err != "" {
             "error: ".concat(ts.err)
         } else if Db.SqlPolicy.src_violates_raw_sql(name, cs.src) {
@@ -430,6 +403,7 @@ fn Db.Store.db_tee_src_core(+db: String, +branch: String, +name: String, +src: S
             let +r2b = "OK";
             let +r3 = "OK";
             let _ti0 = Db.Schema.ensure_def_iface(db);
+            let +marks = Db.Store.index_def_attrs(db, branch, name);
             let +prev_ih = Core.Sql.run(db, Core.Sql.from("def_iface").select("iface_hash").where_eq("branch", branch).where_eq("name", name));
             let _ih = Db.Store.db_record_iface(db, branch, name, cs.src, h);
             let +cur_ih = Core.Sql.run(db, Core.Sql.from("def_iface").select("iface_hash").where_eq("branch", branch).where_eq("name", name));
@@ -440,7 +414,7 @@ fn Db.Store.db_tee_src_core(+db: String, +branch: String, +name: String, +src: S
             let _rm = if cs.lifted_msg != "" { Core.Sql.run(db, Core.Sql.insert_or_replace("rationale").set("branch", branch).set("def_name", name).set("msg", cs.lifted_msg)) } else { "OK" };
             let +det = if cs.lifted_msg == "" { name } else { f"${name} | ${cs.lifted_msg}" };
             let _s = Core.Sql.run(db, Core.Sql.insert_into("snapshots").set("branch", branch).set("action", "tee").set("detail", det));
-            if r.starts_with("ERROR") || r2.starts_with("ERROR") || r2b.starts_with("ERROR") || r3.starts_with("ERROR") {
+            if marks != 0 || r.starts_with("ERROR") || r2.starts_with("ERROR") || r2b.starts_with("ERROR") || r3.starts_with("ERROR") {
                 "error: DbWriteFailed"
             } else {
                 Db.History.fmt_tee_out(db, branch, name, dkind, src, cs, prev_needs)
@@ -450,59 +424,18 @@ fn Db.Store.db_tee_src_core(+db: String, +branch: String, +name: String, +src: S
 }
 
 fn Db.Store.ensure_def_attrs(+db: String, +branch: String) -> u64 needs { Sqlite } {
-    let _ct = Db.Schema.ensure_def_attrs(db);
-    if Core.Sql.run(db, Core.Sql.from("def_attrs").select("1").where_eq("branch", branch).limit(1)) == "1" {
-        0
-    } else {
-        let +raw = Core.Sql.run(db, Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("substr(ltrim(src), 1, 1)", "@").order_by("name", ""));
-        if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
-            0
-        } else {
-            let +names = raw.split("\n");
-            Db.Store.backfill_attrs_loop(names.len().wrap_add(1), db, branch, names, 0)
-        }
-    }
+    // WHY: Gates decide by these rows, and a writer may miss them. So they are compared with the source on every use.
+    let _table = Db.Schema.ensure_def_attrs(db);
+    if Db.Attrs.sync(6, db, branch, "").starts_with("ERROR") { 1 } else { 0 }
 }
 
 fn Db.Store.iface_hash_of(+src: String) -> String {
-    Core.Hash.content_hash("iface-v1\n".concat(Db.Canon.extract_contract_sig(src)))
+    Core.Hash.content_hash("iface-v1\n".concat(Db.Layers.contract(src)))
 }
 
-fn Db.Store.index_def_attrs(+db: String, +branch: String, +dname: String, +src: String) -> u64 needs { Sqlite } {
-    let _ct = Db.Schema.ensure_def_attrs(db);
-    let _del = Core.Sql.run(db, Core.Sql.delete_from("def_attrs").where_eq("branch", branch).where_eq("def_name", dname));
-    Db.Store.index_def_attrs_loop(src.len().wrap_add(32), db, branch, dname, src, 0)
-}
-
-fn Db.Store.index_def_attrs_loop(rem: u64, +db: String, +branch: String, +dname: String, +src: String, pos: u64) -> u64 needs { Sqlite } {
-    if rem == 0 || pos >= src.len() {
-        0
-    } else {
-        let +b = src.byte_at(pos);
-        if Syntax.Ascii.is_ws(b) {
-            Db.Store.index_def_attrs_loop(rem.sat_sub(1), db, branch, dname, src, pos.wrap_add(1))
-        } else if Core.Doc.is_doc_prefix(src, pos) || Core.Doc.is_why_prefix(src, pos) {
-            let +nl = Core.Doc.line_end(src, pos);
-            Db.Store.index_def_attrs_loop(rem.sat_sub(1), db, branch, dname, src, if nl < src.len() { nl.wrap_add(1) } else { nl })
-        } else if b != 64 {
-            0
-        } else {
-            let +a_end = Syntax.Scan.Util.scan_ident(src.len().sat_sub(pos).wrap_add(1), src, pos.wrap_add(1));
-            let +attr = src.slice(pos.wrap_add(1), a_end);
-            if a_end < src.len() && src.byte_at(a_end) == 40 {
-                let +cp = Core.Str.find_sub_loop(src.len().sat_sub(a_end).wrap_add(1), src, ")", a_end.wrap_add(1));
-                let +raw_args = if cp < src.len() { src.slice(a_end.wrap_add(1), cp) } else { "" };
-                let +cm = Core.Str.find_sub_loop(raw_args.len().wrap_add(1), raw_args, ",", 0);
-                let +arg = (if cm < raw_args.len() { raw_args.slice(0, cm) } else { raw_args }).trim();
-                let _ins = Core.Sql.run(db, Core.Sql.insert_or_ignore("def_attrs").set("branch", branch).set("def_name", dname).set("attr", attr).set("arg", arg));
-                let +npos = if cp < src.len() { cp.wrap_add(1) } else { src.len() };
-                Db.Store.index_def_attrs_loop(rem.sat_sub(1), db, branch, dname, src, npos)
-            } else {
-                let _ins = Core.Sql.run(db, Core.Sql.insert_or_ignore("def_attrs").set("branch", branch).set("def_name", dname).set("attr", attr).set_str_lit("arg", ""));
-                Db.Store.index_def_attrs_loop(rem.sat_sub(1), db, branch, dname, src, a_end)
-            }
-        }
-    }
+fn Db.Store.index_def_attrs(+db: String, +branch: String, +dname: String) -> u64 needs { Sqlite } {
+    let _table = Db.Schema.ensure_def_attrs(db);
+    if Db.Attrs.sync(6, db, branch, dname).starts_with("ERROR") { 1 } else { 0 }
 }
 
 fn Db.Store.index_def_deps_loop(
@@ -552,7 +485,7 @@ fn Db.Store.reindex_def(+db: String, +branch: String, +dname: String, +nset: Map
         0
     } else {
         let +ts = Syntax.Lex.lex_source(src);
-        let _a = Db.Store.index_def_attrs(db, branch, dname, src);
+        let _a = Db.Store.index_def_attrs(db, branch, dname);
         let _d = Core.Sql.run(db, Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_eq("def_name", dname));
         Db.Store.index_def_deps_loop(ts.kinds.len().wrap_add(1), db, branch, dname, ts, 0, ts.kinds.len(), nset, Core.Util.empty_u64_map())
     }
@@ -592,6 +525,7 @@ fn Db.Store.store_split_defs_loop(
     +branch: String,
     +ts: TokStream,
     +sr: SplitRes,
+    +msg: String,
 ) -> u64 needs { Sqlite } {
     if rem == 0 || idx >= sr.names.len() {
         0
@@ -603,13 +537,16 @@ fn Db.Store.store_split_defs_loop(
         let +ord_s = Db.Store.db_next_or_keep_ord(db, branch, dname);
         let +wtx = Db.Compact.upsert_def_tx(branch, dname, dkind, dh, ord_s, dsrc, Db.Compact.has_defs_blobs(db));
         let _r1 = Core.Sql.run(db, wtx);
-        let _ia = Db.Store.index_def_attrs(db, branch, dname, dsrc);
+        let _ia = Db.Store.index_def_attrs(db, branch, dname);
+        let +iface = Core.Sql.from("def_iface").select("iface_hash").where_eq("branch", branch).where_eq("name", dname);
+        let +was = Core.Sql.run(db, iface);
         let _ih = Db.Store.db_record_iface(db, branch, dname, dsrc, dh);
+        let _pv = Db.Store.db_record_provenance(db, branch, dname, dh, Core.Sql.run(db, iface), was, msg);
         let +t0 = sr.tstarts.get_u64(idx);
         let +t1 = sr.tends.get_u64(idx);
         let +full_set = Db.Store.db_load_branch_names_map(db, branch);
         let _ix = Db.Store.index_def_deps_loop(t1.sat_sub(t0).wrap_add(1), db, branch, dname, ts, t0, t1, full_set, Core.Util.empty_u64_map());
-        Db.Store.store_split_defs_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, ts, sr)
+        Db.Store.store_split_defs_loop(rem.sat_sub(1), idx.wrap_add(1), db, branch, ts, sr, msg)
     }
 }
 

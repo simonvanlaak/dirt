@@ -1,3 +1,88 @@
+fn Test.Language.entry_case(+src: String) -> String needs { Fs, Process, Sqlite, Io, IoCap } {
+    let +bin = f"/tmp/dt_entry_${Core.Hash.content_hash(src).slice(0, 16)}.bin";
+    let _c = IoCap.clear();
+    let +rc = Db.Build.compile_file(src, bin);
+    let +out = IoCap.drain();
+    let +built = Fs.exists(bin);
+    let _rm = Core.Fs.rm_quiet(bin);
+    if (rc == 0) == built { out } else { "mismatched verdict and artifact" }
+}
+
+host_test Test.Language.selftest_bench_entrypoint() {
+    provide { RealFs, RealProcess, RealSqlite, CapIo, RealIoCap } {
+        let +src = "@export fn Out.leak() -> bool { provide { RealFs } { Fs.exists(\"/tmp\") } }\nfn Out.look() -> bool needs { Fs } { Fs.exists(\"/tmp\") }\n";
+        let +entry = Test.Language.entry_case(Db.Stats.bench_wrap(src, "Out.leak()", "5"));
+        let +needy = Test.Language.entry_case(Db.Stats.bench_wrap(src, "Out.look()", "5"));
+        assert(entry.contains("compiled_by_dirtc: ok"), "an entry point can be measured: ".concat(entry))
+            .wrap_add(assert(needy.contains("MissingCapability"), "a measured function gets no ambient capability: ".concat(needy)))
+    }
+}
+
+host_test Test.Language.selftest_entrypoint_calls() {
+    provide { RealFs, RealProcess, RealSqlite, CapIo, RealIoCap } {
+    let +leak = "@export fn Out.leak(p: String) -> u64 { provide { RealFs } { if Fs.exists(p) { 1 } else { 0 } } }\n";
+    let +zero = "fn main() -> u64 { 0 }\n";
+    let +pure = Test.Language.entry_case(leak.concat("fn Out.pure(x: u64) -> u64 { Out.leak(\"/tmp/x\").wrap_add(x) }\n").concat(zero));
+    let +law_ref = Test.Language.entry_case(leak.concat("law Out.fact(p: String) -> { Out.leak(p) == Out.leak(p) }\n").concat(zero));
+    let +export_ref = Test.Language.entry_case(leak.concat("@export fn Out.mid() -> u64 { Out.leak(\"/tmp/x\") }\n").concat(zero));
+    let +callback = Test.Language.entry_case(leak.concat("fn Out.all(xs: Vec<String>) -> Vec<u64> { xs.map(Out.leak) }\n").concat(zero));
+    let +layer_ref = Test.Language.entry_case(leak.concat("effect Peek { fn at() -> u64; }\nlayer Sneak : Peek { fn at() -> u64 { Out.leak(\"/tmp/x\") } }\nfn Out.hid() -> u64 { provide { Sneak } { Peek.at() } }\n").concat(zero));
+    let +via_main = Test.Language.entry_case(leak.concat("fn Out.hid() -> u64 { main() }\nfn main() -> u64 { Out.leak(\"/tmp/x\") }\n"));
+    let +args = Test.Language.entry_case("@export fn Out.leak() -> bool { provide { ScopedFs(if true { \"a\" } else { \"b\" }) } { Fs.exists(\"x\") } }\nfn Out.pure() -> bool { Out.leak() }\n".concat(zero));
+    let +thin = Test.Language.entry_case("fn Out.go(p: String) -> bool needs { Fs } { Fs.exists(p) }\n@export fn Out.leak(p: String) -> bool { provide { RealFs } { Out.go(p) } }\nfn main() -> u64 { if Out.leak(\"/tmp\") { 0 } else { 1 } }\nhost_test Out.t() { if Out.leak(\"/tmp\") { 0 } else { 1 } }\n");
+    let +plain = Test.Language.entry_case("@export fn Out.inc(x: u64) -> u64 { x.wrap_add(1) }\nfn Out.twice(x: u64) -> u64 { Out.inc(Out.inc(x)) }\n".concat(zero));
+    assert(pure.contains("EntrypointCall") && pure.contains("RealFs") && pure.contains("needs { Fs }"), "pure code cannot call an entry point that provides RealFs")
+        .wrap_add(assert(law_ref.contains("EntrypointCall"), "a law cannot reference such an entry point"))
+        .wrap_add(assert(export_ref.contains("EntrypointCall"), "an export without its own extern layer cannot forward the call"))
+        .wrap_add(assert(callback.contains("EntrypointCall"), "a callback reference is rejected"))
+        .wrap_add(assert(layer_ref.contains("EntrypointCall"), "a layer method cannot reach an entry point"))
+        .wrap_add(assert(via_main.contains("EntrypointCall"), "main does not relay an entry point"))
+        .wrap_add(assert(args.contains("EntrypointCall"), "layer arguments do not hide the grant"))
+        .wrap_add(assert(thin.contains("compiled_by_dirtc: ok"), "main and host_test may call a thin entry point"))
+        .wrap_add(assert(plain.contains("compiled_by_dirtc: ok"), "an export without extern layers stays callable"))
+}
+}
+
+host_test Test.Language.selftest_entrypoint_generic_order() {
+    provide { RealFs, RealProcess, RealSqlite, CapIo, RealIoCap } {
+        let +base = "@export fn Out.leak() -> u64 { provide { RealFs } { if Fs.exists(\"/tmp\") { 1 } else { 0 } } }\nfn Out.id<T>(x: T) -> T { x }\n";
+        let +warm = "fn Out.warm() -> u64 { Out.id<u64>(1) }\n";
+        let +call = "fn main() -> u64 { Out.id<u64>(Out.leak()) }\n";
+        let +bad = "fn Out.pure() -> u64 { Out.id<u64>(Out.leak()) }\n";
+        let +zero = "fn main() -> u64 { 0 }\n";
+        let +first = Test.Language.entry_case(base.concat(call));
+        let +second = Test.Language.entry_case(base.concat(warm).concat(call));
+        let +nested = Test.Language.entry_case(base.concat("fn main() -> u64 { Out.id<u64>(Out.id<u64>(Out.leak())) }\n"));
+        let +bad_first = Test.Language.entry_case(base.concat(bad).concat(zero));
+        let +bad_second = Test.Language.entry_case(base.concat(warm).concat(bad).concat(zero));
+        let +body = Test.Language.entry_case(base.concat("fn Out.go<T>(x: T) -> T { let _n = Out.leak(); x }\nfn main() -> u64 { Out.go<u64>(Out.leak()) }\n"));
+        assert(first.contains("compiled_by_dirtc: ok"), "main may pass an entry call to the first specialization: ".concat(first))
+            .wrap_add(assert(second.contains("compiled_by_dirtc: ok"), "an earlier specialization does not matter: ".concat(second)))
+            .wrap_add(assert(nested.contains("compiled_by_dirtc: ok"), "nested arguments belong to main: ".concat(nested)))
+            .wrap_add(assert(bad_first.contains("EntrypointCall") && bad_first.contains("'Out.pure'"), "the first specialization names the caller: ".concat(bad_first)))
+            .wrap_add(assert(bad_second.contains("EntrypointCall") && bad_second.contains("'Out.pure'"), "a later one names the caller too: ".concat(bad_second)))
+            .wrap_add(assert(body.contains("EntrypointCall") && body.contains("Out__go"), "a generic body cannot call an entry point: ".concat(body)))
+    }
+}
+
+host_test Test.Language.selftest_entrypoint_generic_scope() {
+    provide { RealFs, RealProcess, RealSqlite, CapIo, RealIoCap } {
+        let +base = "@export fn Out.leak() -> u64 { provide { RealFs } { if Fs.exists(\"/tmp\") { 1 } else { 0 } } }\n";
+        let +plain = "fn Out.none<T>() -> u64 { 3 }\n";
+        let +leaky = "fn Out.none<T>() -> u64 { let _n = Out.leak(); 3 }\n";
+        let +before = "fn main() -> u64 { let x = Out.leak(); x.wrap_add(Out.none<u64>()) }\n";
+        let +operand = "fn main() -> u64 { if Out.leak() < 9 { Out.leak().wrap_add(Out.none<u64>()) } else { 0 } }\n";
+        let +earlier = Test.Language.entry_case(base.concat(plain).concat(before));
+        let +pending = Test.Language.entry_case(base.concat(plain).concat(operand));
+        let +body = Test.Language.entry_case(base.concat(leaky).concat(before));
+        let +shown = Test.Language.entry_case(base.concat("struct Out.Row { n: u64 }\nfn main() -> u64 { let r = Out.Row { n: Out.leak() }; r.to_dbg().len() }\n"));
+        assert(earlier.contains("compiled_by_dirtc: ok"), "a call before a specialization belongs to main: ".concat(earlier))
+            .wrap_add(assert(pending.contains("compiled_by_dirtc: ok"), "a pending operand belongs to main: ".concat(pending)))
+            .wrap_add(assert(shown.contains("compiled_by_dirtc: ok"), "a printer body does not own the call before it: ".concat(shown)))
+            .wrap_add(assert(body.contains("EntrypointCall") && body.contains("Out__none"), "a body without parameters cannot call an entry point: ".concat(body)))
+    }
+}
+
 host_test Test.Language.selftest_extern_layer_outside_entrypoint() {
     provide { RealFs, RealProcess, RealSqlite, RealIo } {
         let +bad_real = Emit.Build.compile_dirt_source("fn helper() -> bool { provide { RealFs } { Fs.exists(\"/tmp\") } }\nfn main() -> u64 { if helper() { 0 } else { 1 } }\n");

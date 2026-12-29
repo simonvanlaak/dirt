@@ -1,0 +1,80 @@
+fn Db.PrecheckSlice.effects(+db: String, +branch: String) -> String needs { Sqlite } {
+    // WHY: A small slice rarely holds the layer that brings a standard effect in, so look where the branch provides it.
+    let +own = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", branch).where_in("kind", Core.Query.decl_kinds()));
+    let +given = Core.Sql.run(db, Core.Sql.from("defs").select("SUBSTR(src, INSTR(src, 'provide' || ' ' || char(123)), 200)").where_eq("branch", branch).where_col("INSTR(src, 'provide' || ' ' || char(123))", ">", "0"));
+    if own.starts_with("ERROR") || given.starts_with("ERROR") { "" } else { Emit.Core.std_prelude_for(f"${own}\n${given}") }
+}
+
+fn Db.PrecheckSlice.loops(+db: String, +branch: String, +focus: String) -> String needs { Sqlite } {
+    // WHY: A recursion error needs the whole cycle, so find every definition on a call path from focus back to focus.
+    let +down = Core.Sql.pred().where_eq("d.branch", branch).where_col("d.def_name", "=", "r.name");
+    let +deps = Core.QueryDdl.join_on(Core.Sql.from_as("reach", "r").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", down);
+    let +pair = Core.Sql.pred().where_eq("d.branch", branch).where_col("d.def_name", "=", "r.name");
+    let +edges = Core.QueryDdl.join_on(Core.Sql.from_as("reach", "r").select("d.def_name, d.dep_name"), "CROSS JOIN", "def_deps", "d", pair).limit(9223372036854775807);
+    let +back = Core.Query.with_join(Core.Sql.from_as("back", "k").select("e.a"), "CROSS JOIN", "edges", "e", "e.b = k.name");
+    let +from = Core.Query.with_where(Core.Sql.from("defs").select("name").where_eq("branch", branch), "AND", "',' || name || ','", "", "INSTR", focus);
+    let +to = Core.Query.with_where(Core.Sql.from("defs").select("name").where_eq("branch", branch), "AND", "',' || name || ','", "", "INSTR", focus);
+    let +q = Core.Sql.from("back").with_recursive("reach", "name", from, deps).with_cte("edges", "a, b", edges).with_recursive("back", "name", to, back);
+    Core.Sql.run(db, q.select("COALESCE(GROUP_CONCAT(name, ','), '')"))
+}
+
+fn Db.PrecheckSlice.near(+db: String, +branch: String, +edited: String, +focus: String, +loops: String, +cols: String) -> String needs { Sqlite } {
+    // WHY: Only checked definitions need their callees. Every other function gives just its signature.
+    let +all = 9223372036854775807;
+    let +bodies = Core.Str.empty_strs().push("layer").push("const").push("impl");
+    let +wanted = Core.Sql.pred().where_col(f"INSTR(${Core.Query.sql_quote(focus)}, ',' || n.name || ',')", ">", "0")
+        .where_in_sub("n.name", Core.Sql.from("bodies").select("name"))
+        .where_in_sub("d.dep_name", Core.Sql.from("types").select("name"));
+    let +edge = Core.Query.where_group(Core.Sql.pred().where_eq("d.branch", branch).where_col("d.def_name", "=", "n.name"), "AND", wanted, "OR");
+    let +deps = Core.QueryDdl.join_on(Core.Sql.from_as("need", "n").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", edge);
+    let +rec = deps.union(Core.Query.with_join(Core.Sql.from_as("need", "n").select("i.name"), "CROSS JOIN", "impls", "i", "i.name LIKE ('%' || n.name || '__%')"));
+    let +keep = Core.Sql.pred().where_in("kind", Core.Query.decl_kinds()).where_in_sub("name", Core.Sql.from("need").select("name"));
+    // WHY: The slice always holds every impl, layer and constant, so it always needs what they call.
+    let +impls = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("kind", "impl").limit(all);
+    let +types = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_in("kind", Core.Query.decl_kinds()).limit(all);
+    let +whole = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_in("kind", bodies).limit(all);
+    let +start = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_or(Core.Query.with_where(Core.Sql.pred().where_in("kind", bodies), "AND", "',' || name || ','", "", "INSTR", f"${focus}${loops},"));
+    Core.Sql.run(db, Core.Sql.from("defs").select(cols)
+        .with_cte("impls", "name", impls)
+        .with_cte("types", "name", types)
+        .with_cte("bodies", "name", whole)
+        .with_recursive("need", "name", start, Db.Runner.registry_steps(db, branch, rec))
+        .where_eq("branch", branch)
+        .where_ne("kind", "law")
+        .where_ne("kind", "host_test")
+        .where_or(keep)
+        .order_by(f"CASE WHEN INSTR(${Core.Query.sql_quote(edited)}, ',' || name || ',') > 0 THEN 0 WHEN INSTR(${Core.Query.sql_quote(focus)}, ',' || name || ',') > 0 THEN 1 ELSE 2 END", "")
+        .order_by(Core.Query.decl_kind_order(), "")
+        .order_by("ord", "")
+        .order_by("name", ""))
+}
+
+fn Db.PrecheckSlice.rows(+db: String, +branch: String, +seeds: String, +cols: String, skip_main: bool) -> String needs { Sqlite } {
+    // WHY: LIMIT builds each list once, and CROSS JOIN keeps need outermost, so every step is an index or tiny scan.
+    let +all = 9223372036854775807;
+    let +of = Core.Sql.from("defs").select("name").where_eq("branch", branch);
+    let +bodies = Core.Str.empty_strs().push("layer").push("const");
+    // WHY: The slice holds every layer and constant, so it needs what they call. A seed can also name a handler group.
+    let +start = of.where_or(Core.Query.with_where(Core.Sql.pred().where_in("kind", bodies), "AND", "',' || name || ','", "", "INSTR", seeds));
+    let +group = Core.Query.with_where(Core.Sql.from("def_attrs").select("def_name").where_eq("branch", branch).where_eq("attr", "register"), "AND", "',' || arg || ','", "", "INSTR", seeds);
+    let +deps = Core.QueryDdl.join_on(Core.Sql.from_as("need", "n").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", Core.Sql.pred().where_eq("d.branch", branch).where_col("d.def_name", "=", "n.name"));
+    let +impls = Core.Query.with_join(Core.Sql.from_as("need", "n").select("i.name"), "CROSS JOIN", "impls", "i", "i.name LIKE ('%' || n.name || '__%')");
+    let +keep = Core.Sql.pred().where_in("kind", Core.Query.decl_kinds()).where_in_sub("name", Core.Sql.from("need").select("name"));
+    let +q = Core.Sql.from("defs").select(cols)
+        .with_cte("impls", "name", of.where_eq("kind", "impl").limit(all))
+        .with_recursive("need", "name", start.union(group), Db.Runner.registry_steps(db, branch, deps.union(impls)))
+        .where_eq("branch", branch)
+        .where_ne("kind", "law")
+        .where_ne("kind", "host_test");
+    let +res = if Db.Store.ensure_def_attrs(db, branch) != 0 { "ERROR: attribute rows are unreadable" } else { Core.Sql.run(db, (if skip_main { q.where_ne("name", "main") } else { q }).where_or(keep)
+        .order_by(Core.Query.decl_kind_order(), "")
+        .order_by("ord", "")
+        .order_by("name", "")) };
+    if res == "OK" { "" } else { res }
+}
+
+fn Db.PrecheckSlice.source(+db: String, +branch: String, +names_csv: String) -> String needs { Sqlite } {
+    let +res = Db.PrecheckSlice.rows(db, branch, names_csv, "src || char(10)", false);
+    if res.starts_with("ERROR") { "" } else { res }
+}
+

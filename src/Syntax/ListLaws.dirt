@@ -1,0 +1,182 @@
+fn Syntax.ListLaws.state(f: u64, parent: u64, top: u64) -> Syntax.List.State {
+    let +none = Core.Util.empty_u64s();
+    Syntax.List.State { out: Syntax.ListLaws.stream(none, ""), frames: none.push(f), parents: none.push(parent), top: top }
+}
+
+fn Syntax.ListLaws.stream(+kinds: Vec<u64>, +err: String) -> TokStream {
+    TokStream { kinds: kinds, texts: Core.Str.empty_strs(), lines: Core.Util.empty_u64s(), cols: Core.Util.empty_u64s(), offsets: Core.Util.empty_u64s(), err: err }
+}
+
+law Syntax.ListLaws.brackets_are_rewritten(line: u64) -> {
+    let +none = Core.Util.empty_u64s();
+    Syntax.List.expand(TokStream { kinds: none.push(42), texts: Core.Str.empty_strs().push("["), lines: none.push(line), cols: none.push(1), offsets: none.push(0), err: "" }).kinds.len() == 5
+}
+
+law Syntax.ListLaws.discard_at_reads_neighbours(a: u64, b: u64, c: u64) -> {
+    let +k = Core.Util.empty_u64s().push(a).push(b).push(c);
+    Syntax.List.discard_at(0, k, 1) == Syntax.List.discard_step(0, a, b, c, 1)
+        && Syntax.List.discard_at(1, k, 1) == Syntax.List.discard_step(1, a, b, c, 1)
+}
+
+law Syntax.ListLaws.discard_keeps_first(state: u64, prev: u64, kind: u64, next: u64, i: u64) -> {
+    state < 4294967296 || Syntax.List.discard_step(state, prev, kind, next, i) == state
+}
+
+law Syntax.ListLaws.discard_marks_close(prev: u64, i: u64) -> {
+    Syntax.List.discard_step(1, prev, 43, 13, i) == i.sat_add(4294967297)
+}
+
+law Syntax.ListLaws.discard_opens_at_statement(prev: u64, kind: u64, next: u64, i: u64) -> {
+    Syntax.List.discard_step(0, prev, kind, next, i) == (if kind == 42 && (prev == 6 || prev == 13) { 1 } else { 0 })
+}
+
+law Syntax.ListLaws.discard_tracks_depth(state: u64, prev: u64, kind: u64, next: u64, i: u64) -> {
+    state == 0 || state >= 4294967296 || (kind == 43 && state == 1 && next == 13)
+        || Syntax.List.discard_step(state, prev, kind, next, i) == (if kind == 42 { state.sat_add(1) } else if kind == 43 { state.sat_sub(1) } else { state })
+}
+
+law Syntax.ListLaws.discarded_finds_statement(n: u64) -> {
+    n != 3 || Syntax.List.discarded(4, 0, Core.Util.empty_u64s().push(6).push(42).push(43).push(13), 0) == n
+}
+
+law Syntax.ListLaws.discarded_keeps_result(n: u64) -> {
+    n != 0 || Syntax.List.discarded(4, 0, Core.Util.empty_u64s().push(6).push(42).push(43).push(7), 0) == n
+}
+
+law Syntax.ListLaws.discarded_returns_position(n: u64, k: u64) -> {
+    n >= 4294967295 || Syntax.List.discarded(1, n.sat_add(4294967296), Core.Util.empty_u64s().push(k), 0) == n
+}
+
+law Syntax.ListLaws.discarded_stops(rem: u64, state: u64) -> {
+    Syntax.List.discarded(0, state, Core.Util.empty_u64s().push(43), 0) == state.sat_sub(4294967296)
+        && Syntax.List.discarded(rem, state, Core.Util.empty_u64s(), 0) == state.sat_sub(4294967296)
+}
+
+law Syntax.ListLaws.enter_sets_frame(f: u64, p: u64, top: u64, parent: u64, frame: u64) -> {
+    let +st = Syntax.List.enter(Syntax.ListLaws.state(f, p, top), parent, frame);
+    st.top == 2 && Syntax.List.frame(st) == frame && Syntax.List.parent(st) == parent
+}
+
+law Syntax.ListLaws.errors_pass_through(err: String) -> {
+    let +out = Syntax.List.expand(Syntax.ListLaws.stream(Core.Util.empty_u64s().push(42), err));
+    err == "" || (out.err == err && out.kinds.len() == 1)
+}
+
+law Syntax.ListLaws.expand_in_needs_bracket(src: String, line: u64) -> {
+    let +none = Core.Util.empty_u64s();
+    let +ts = TokStream { kinds: none.push(42), texts: Core.Str.empty_strs().push("["), lines: none.push(line), cols: none.push(1), offsets: none.push(0), err: "" };
+    (Syntax.List.expand_in(src, ts).kinds.len() == 1) == (src.contains("[") == false && src.contains("]") == false)
+}
+
+law Syntax.ListLaws.frame_reads_top(f: u64, p: u64) -> { Syntax.List.frame(Syntax.ListLaws.state(f, p, 1)) == f }
+
+law Syntax.ListLaws.lex_expands(src: String) -> {
+    Syntax.List.lex(src).err == Syntax.List.expand_in(src, Syntax.Lex.lex_source(src)).err
+}
+
+law Syntax.ListLaws.parent_reads_top(f: u64, p: u64) -> { Syntax.List.parent(Syntax.ListLaws.state(f, p, 1)) == p }
+
+law Syntax.ListLaws.plain_tokens_are_kept(k: u64, line: u64) -> {
+    let +none = Core.Util.empty_u64s();
+    let +out = Syntax.List.expand(TokStream { kinds: none.push(k), texts: Core.Str.empty_strs().push("x"), lines: none.push(line), cols: none.push(1), offsets: none.push(0), err: "" });
+    k != 1 || (out.kinds.len() == k && out.kinds.get_u64(0) == k && out.lines.get_u64(0) == line)
+}
+
+law Syntax.ListLaws.rewrite_keeps_error(err: String) -> { Syntax.List.rewrite(Syntax.ListLaws.stream(Core.Util.empty_u64s(), err)).err == err }
+
+law Syntax.ListLaws.rewrite_loop_stops(rem: u64, line: u64) -> {
+    let +ts = Syntax.ListLaws.stream(Core.Util.empty_u64s().push(line), "");
+    Syntax.List.rewrite_loop(0, Syntax.ListLaws.state(0, 0, 0), ts, 0).kinds.len() == 0
+        && Syntax.List.rewrite_loop(rem, Syntax.ListLaws.state(0, 0, 0), ts, 1).kinds.len() == 0
+}
+
+law Syntax.ListLaws.rewrite_loop_uses_fuel(line: u64) -> {
+    let +none = Core.Util.empty_u64s();
+    let +ts = TokStream { kinds: none.push(1).push(1), texts: Core.Str.empty_strs().push("a").push("b"), lines: none.push(7).push(line), cols: none.push(1).push(2), offsets: none.push(0).push(1), err: "" };
+    Syntax.List.rewrite_loop(1, Syntax.ListLaws.state(0, 0, 0), ts, 0).kinds.len() == 1
+        && Syntax.List.rewrite_loop(2, Syntax.ListLaws.state(0, 0, 0), ts, 0).lines.get_u64(1) == line
+}
+
+law Syntax.ListLaws.rewrite_visits_tokens(line: u64) -> {
+    let +none = Core.Util.empty_u64s();
+    let +ts = TokStream { kinds: none.push(4), texts: Core.Str.empty_strs().push("("), lines: none.push(line), cols: none.push(1), offsets: none.push(0), err: "" };
+    Syntax.List.rewrite(ts).lines.get_u64(0) == line
+}
+
+law Syntax.ListLaws.step_at_finds_indexing(p: u64, line: u64) -> {
+    let +none = Core.Util.empty_u64s();
+    let +ts = TokStream { kinds: none.push(3).push(42), texts: Core.Str.empty_strs().push("xs").push("["), lines: none.push(line).push(line), cols: none.push(1).push(3), offsets: none.push(0).push(2), err: "" };
+    Syntax.List.step_at(Syntax.ListLaws.state(0, p, 0), ts, 1).out.kinds.len() == 0
+}
+
+law Syntax.ListLaws.step_at_looks_ahead(p: u64, line: u64) -> {
+    let +none = Core.Util.empty_u64s();
+    let +ts = TokStream { kinds: none.push(43).push(16), texts: Core.Str.empty_strs().push("]").push("=>"), lines: none.push(line).push(line), cols: none.push(1).push(3), offsets: none.push(0).push(2), err: "" };
+    Syntax.List.step_at(Syntax.ListLaws.state(2, p, 1), ts, 0).out.kinds.len() == 0
+}
+
+law Syntax.ListLaws.step_at_opens_after_separator(p: u64, line: u64) -> {
+    let +none = Core.Util.empty_u64s();
+    let +ts = TokStream { kinds: none.push(17).push(42), texts: Core.Str.empty_strs().push("=").push("["), lines: none.push(line).push(line), cols: none.push(1).push(3), offsets: none.push(0).push(2), err: "" };
+    Syntax.List.step_at(Syntax.ListLaws.state(0, p, 0), ts, 1).out.kinds.len() == 5
+}
+
+law Syntax.ListLaws.step_at_reads_previous_word(p: u64, line: u64) -> {
+    let +none = Core.Util.empty_u64s();
+    let +ts = TokStream { kinds: none.push(1).push(42), texts: Core.Str.empty_strs().push("in").push("["), lines: none.push(line).push(line), cols: none.push(1).push(4), offsets: none.push(0).push(3), err: "" };
+    Syntax.List.step_at(Syntax.ListLaws.state(0, p, 0), ts, 1).out.kinds.len() == 5
+}
+
+law Syntax.ListLaws.step_at_reads_token(p: u64, line: u64) -> {
+    let +none = Core.Util.empty_u64s();
+    let +ts = TokStream { kinds: none.push(4), texts: Core.Str.empty_strs().push("("), lines: none.push(line), cols: none.push(p), offsets: none.push(0), err: "" };
+    let +st = Syntax.List.step_at(Syntax.ListLaws.state(0, p, 0), ts, 0);
+    st.out.kinds.get_u64(0) == 4 && st.out.lines.get_u64(0) == line && st.out.cols.get_u64(0) == p
+}
+
+law Syntax.ListLaws.step_at_stops_on_error(f: u64, p: u64, top: u64, err: String, i: u64) -> {
+    let +st = Syntax.ListLaws.state(f, p, top);
+    let +bad = Syntax.List.State { out: Syntax.ListLaws.stream(Core.Util.empty_u64s(), err), frames: st.frames, parents: st.parents, top: top };
+    err == "" || (Syntax.List.step_at(bad, Syntax.ListLaws.stream(Core.Util.empty_u64s().push(1), ""), i).out.err == err)
+}
+
+law Syntax.ListLaws.step_fault_keeps_tokens(f: u64, p: u64, next: u64, line: u64, col: u64) -> {
+    let +st = Syntax.List.step(Syntax.ListLaws.state(f, p, 0), 43, "]", next, false, line, col, 0);
+    st.out.kinds.len() == 0 && st.top == 0
+}
+
+law Syntax.ListLaws.step_keeps_plain_token(f: u64, p: u64, line: u64, col: u64) -> {
+    let +st = Syntax.List.step(Syntax.ListLaws.state(f, p, 0), 1, "x", 0, false, line, col, 0);
+    st.out.kinds.get_u64(0) == 1 && st.out.lines.get_u64(0) == line && st.top == 0
+}
+
+law Syntax.ListLaws.step_opens_vec(f: u64, p: u64, line: u64, col: u64) -> {
+    let +st = Syntax.List.step(Syntax.ListLaws.state(f, p, 0), 42, "[", 0, false, line, col, 0);
+    st.out.kinds.len() == 5 && Syntax.List.frame(st) == 1
+}
+
+law Syntax.ListLaws.top_level_has_no_parent(f: u64, p: u64) -> { Syntax.List.parent(Syntax.ListLaws.state(f, p, 0)) == 0 }
+
+law Syntax.ListLaws.top_level_is_plain(f: u64, p: u64) -> { Syntax.List.frame(Syntax.ListLaws.state(f, p, 0)) == 0 }
+
+law Syntax.ListLaws.track_call_is_plain(f: u64, p: u64) -> {
+    Syntax.List.frame(Syntax.List.track(Syntax.ListLaws.state(f, p, 0), 4, "a")) == 0
+}
+
+law Syntax.ListLaws.track_close_restores(f: u64, p: u64, kind: u64) -> {
+    (kind != 5 && kind != 7 && kind != 43) || Syntax.List.track(Syntax.ListLaws.state(f, p, 1), kind, "a").top == p
+}
+
+law Syntax.ListLaws.track_comma(p: u64) -> {
+    let +st = Syntax.List.track(Syntax.ListLaws.state(2, p, 1), 10, "a");
+    Syntax.List.frame(st) == 3 && Syntax.List.parent(st) == p
+}
+
+law Syntax.ListLaws.track_loop_header(p: u64) -> {
+    Syntax.List.frame(Syntax.List.track(Syntax.ListLaws.state(1, p, 1), 1, "for")) == 4
+}
+
+law Syntax.ListLaws.track_open_starts_list(f: u64, p: u64) -> {
+    Syntax.List.frame(Syntax.List.track(Syntax.ListLaws.state(f, p, 0), 42, "a")) == 1
+}
+

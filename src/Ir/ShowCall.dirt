@@ -1,0 +1,74 @@
+fn Ir.ShowCall.after(pos: u64) -> u64 { pos.wrap_add(4) }
+
+fn Ir.ShowCall.attach(r: IrLowRes, +name: String, value: u64, pos: u64, counter: u64) -> IrLowRes {
+    if r.err == "" {
+        let (ar1, args) = Ir.Arena.cons(r.arena, value, 0);
+        let (ar2, node) = Ir.Arena.push(ar1, 30, "String", name, "fn_u__".concat(name), "", args, 0, 0, 0);
+        Ir.Arena.low_ok(ar2, r.decls, node, pos, "String", counter)
+    } else { r }
+}
+
+fn Ir.ShowCall.base_type(+ty: String, +sf: Map<String, String>) -> String {
+    let +base = sf.get_str("$ref_base:".concat(ty));
+    if base == "" { ty } else { base }
+}
+
+fn Ir.ShowCall.call(fuel: u64, +ts: TokStream, pos: u64, +syms: SymTables, +vtypes: Map<String, String>, ar: IrArena, ds: IrDecls, counter: u64, value: u64, +ty: String) -> IrLowRes {
+    let +name = Ir.Show.symbol(ty);
+    Ir.ShowCall.resume(fuel, Ir.ShowCall.attach(Ir.ShowCall.ensure(fuel, name, ty, syms, ar, ds), name, value, pos, counter), ts, syms, vtypes)
+}
+
+fn Ir.ShowCall.close(+ts: TokStream, pos: u64) -> String { ts.texts.get_str(pos.wrap_add(3)) }
+
+fn Ir.ShowCall.define(fuel: u64, +name: String, +ty: String, +syms: SymTables, ar: IrArena, ds: IrDecls) -> IrLowRes {
+    let +ts = Syntax.Lex.lex_source(Ir.Show.body(ty, syms.struct_fields).concat(" }"));
+    let +first = ar.op.len();
+    let +env = Map::new().insert("x", ty).insert("$reuse:x", "1").insert("$cur_fn", name).insert("$cur_ret", "String").insert("$tail", "0");
+    Ir.ShowCall.finish(Ir.Low.expr(fuel, 0, ts, 0, syms, env, ar, Ir.Arena.decls_mark_mono(ds, name, first), 1, 0, "", 1), name, ty, syms.enum_set)
+}
+
+fn Ir.ShowCall.ensure(fuel: u64, +name: String, +ty: String, +syms: SymTables, ar: IrArena, ds: IrDecls) -> IrLowRes {
+    if ds.mono_names.contains(name) { Ir.Arena.low_ok(ar, ds, 0, 0, "String", 0) } else { Ir.ShowCall.define(fuel, name, ty, syms, ar, ds) }
+}
+
+fn Ir.ShowCall.finish(r: IrLowRes, +name: String, +ty: String, +enum_set: Map<String, u64>) -> IrLowRes {
+    if r.err == "" {
+        let +params = "(v__x ".concat(Smt.smt_sort_of(ty, enum_set)).concat(")").replace("(v__x )", "SKIP");
+        let +ds = Ir.Arena.decls_push(r.decls, "fn", name, "String", Check.Types.c_type_of(ty).concat(" x"), params, "", "", "x", r.node, 0);
+        Ir.Arena.low_ok(r.arena, ds, r.node, 0, "String", 0)
+    } else { r }
+}
+
+fn Ir.ShowCall.hit(+mname: String, +ty: String, +close: String) -> bool { close == ")" && Ir.Show.wants(mname, ty) }
+
+fn Ir.ShowCall.keep(+err: String, r: IrLowRes) -> IrLowRes {
+    if err == "" { r } else { Ir.Arena.low_err(r.arena, r.decls, r.pos, r.counter, err) }
+}
+
+fn Ir.ShowCall.method(fuel: u64, +ts: TokStream, pos: u64, +mname: String, +syms: SymTables, +vtypes: Map<String, String>, ar: IrArena, ds: IrDecls, counter: u64, lhs_id: u64, +lhs_ty: String) -> IrLowRes {
+    if Ir.ShowCall.hit(mname, lhs_ty, Ir.ShowCall.close(ts, pos)) { Ir.ShowCall.call(fuel, ts, Ir.ShowCall.after(pos), syms, vtypes, ar, ds, counter, lhs_id, lhs_ty) }
+    else if Ir.ShowCall.refused(mname, Ir.ShowCall.root_type(lhs_ty, syms.struct_fields)) { Ir.Arena.low_err(ar, ds, pos, counter, Ir.ShowCall.refusal(ts, pos.wrap_add(1), lhs_ty)) }
+    else { Ir.LowPost.method_call(fuel.sat_sub(1), ts, pos, mname, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty) }
+}
+
+fn Ir.ShowCall.one_text(+ty: String) -> bool {
+    // WHY: Other types once gave a memory address here, so unlisted types are refused. StrBuf has its own error.
+    ty == "String" || ty == "bool" || ty == "f64" || ty == "StrBuf" || Syntax.Types.is_int_type(ty)
+}
+
+fn Ir.ShowCall.refusal(+ts: TokStream, pos: u64, +ty: String) -> String {
+    Core.Fmt.fmt_diag("UnknownMethod", ts, pos, f"'${ty}' has no '.to_string()'", "use '.to_dbg()' to print the value for debugging, or build the text from its parts")
+}
+
+fn Ir.ShowCall.refused(+mname: String, +root: String) -> bool { mname == "to_string" && Ir.ShowCall.one_text(root) == false }
+
+fn Ir.ShowCall.resume(fuel: u64, r: IrLowRes, +ts: TokStream, +syms: SymTables, +vtypes: Map<String, String>) -> IrLowRes {
+    let +err = r.err;
+    Ir.ShowCall.keep(err, Ir.LowPost.postfix(fuel.sat_sub(1), ts, r.pos, syms, vtypes, r.arena, r.decls, r.counter, r.node, "String"))
+}
+
+fn Ir.ShowCall.root_type(+ty: String, +sf: Map<String, String>) -> String {
+    let +outer = Ir.ShowCall.base_type(Ir.ShowCall.base_type(ty, sf), sf);
+    Ir.ShowCall.base_type(Ir.ShowCall.base_type(outer, sf), sf)
+}
+

@@ -1,0 +1,62 @@
+fn Test.ProverIdentity.checked_key(+db: String, +exe: String) -> String needs { Process, Sqlite } {
+    let _clear = Core.Sql.run(db, Core.Sql.delete_from("verdicts"));
+    let _run = Core.Proc.run_out("sh", "-c", "env -u DIRT_HOST_TESTS DIRT_TELEMETRY=0 \"$0\" check \"$1\" main --no-tests --no-gates --no-cache", exe, db, "");
+    Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("hash").where_eq("law_name", "Smt.Core.rule_spec").where_eq("status", "pass").limit(1))
+}
+
+host_test Test.ProverIdentity.selftest_only_the_installed_prover_shares_verdicts() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-prover-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-prover-") == false { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _seed = Db.Vcs.db_branch_create(db, "seed");
+            let +base = "@@tee\nfn Emit.Build.compile_dirt_source(x: u64) -> u64 { x }\nfn Smt.Core.rule(x: u64) -> u64 { x }\nlaw Smt.Core.rule_spec(x: u64) -> { Smt.Core.rule(x) == x }\nfn Db.ProofPool.verdict(x: u64) -> u64 { Smt.Core.rule(x) }\n@runtime fn Rt.Core.rt__str_eq(x: u64) -> u64 { x }\nfn Db.Build.verify_laws_arena(x: u64) -> u64 { Db.ProofPool.verdict(x) }\nfn Db.App.other(x: u64) -> u64 { x }\n";
+            let _s = Db.Store.db_batch_core(db, "seed", base, "seed", false, false);
+            let _pm = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("seed", "seed", "_m0_seed", Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+            let _am = Db.Store.ensure_def_attrs(db, "main");
+            let _dev = Db.Vcs.db_branch_create(db, "dev");
+            let _ad = Db.Store.ensure_def_attrs(db, "dev");
+            let +entry = "Db.Build.verify_laws_arena";
+            let +engine = Db.Identity.engine_hash(db, "main", entry);
+            let +build = Core.Hash.compiler_id();
+            let +spare = Core.Hash.content_hash("whole compiler");
+            let +alone = Db.Identity.prover_key(db, "main");
+            let _mine = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "seed_prover").set("value", Db.ProverKey.row(build, spare, engine)));
+            let +installed = Db.Identity.prover_key(db, "main");
+            let +whole = Db.ProverKey.installed(db, 1);
+            let _app = Db.Store.db_tee_src_core(db, "dev", "Db.App.other", "fn Db.App.other(x: u64) -> u64 { x +| 1 }", "app");
+            let +app = Db.Identity.prover_key(db, "dev");
+            let +same = Db.Identity.engine_hash(db, "dev", entry);
+            let _pool = Db.Store.db_tee_src_core(db, "dev", "Db.ProofPool.verdict", "fn Db.ProofPool.verdict(x: u64) -> u64 { Smt.Core.rule(x) +| 1 }", "worker");
+            let +worker = Db.Identity.engine_hash(db, "dev", entry);
+            let _run = Db.Store.db_tee_src_core(db, "dev", "Rt.Core.rt__str_eq", "@runtime fn Rt.Core.rt__str_eq(x: u64) -> u64 { x +| 1 }", "runtime");
+            let +runtime = Db.Identity.engine_hash(db, "dev", entry);
+            let _rule = Db.Store.db_tee_src_core(db, "dev", "Smt.Core.rule", "fn Smt.Core.rule(x: u64) -> u64 { x +| 1 }", "prover");
+            let +edited = Db.Identity.prover_key(db, "dev");
+            let _next = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "seed_prover").set("value", Db.ProverKey.row(Core.Hash.content_hash("a newer compiler"), spare, runtime)));
+            let +stale = Db.ProverKey.installed(db, 1);
+            let +outdated = Db.Identity.prover_key(db, "main");
+            let +snap = Db.Identity.snap_key(db, "main");
+            let +own = Env.get("DIRT_BRANCH_BIN");
+            let +exe = if own != "" { own } else { Env.get("DIRT_SELF_BIN") };
+            let _cp = Core.Proc.run_out("cp", exe, dir.concat("/copy"), "", "", "");
+            let _cq = Core.Proc.run_out("cp", exe, dir.concat("/changed"), "", "", "");
+            // WHY: One more byte leaves the source stamp as it is but makes another executable.
+            let _ap = Core.Proc.run_out("sh", "-c", "printf x >> \"$0\"", dir.concat("/changed"), "", "");
+            let _pr = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "seed_prover").set("value", Db.ProverKey.row(Core.Hash.probe_file_hash(exe), spare, engine)));
+            let +real = Test.ProverIdentity.checked_key(db, exe);
+            let +copied = Test.ProverIdentity.checked_key(db, dir.concat("/copy"));
+            let +changed = Test.ProverIdentity.checked_key(db, dir.concat("/changed"));
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(build.len() == 64 && engine.len() == 64 && installed == Core.Hash.content_hash(f"${Db.ProverKey.VERSION}|${engine}") && app == installed && whole == spare, f"the installed build shares its verdicts: ${build} ${engine} ${installed} ${app}")
+                .wrap_add(assert(alone.len() == 64 && alone != installed && outdated == alone && stale == "", f"an unknown or replaced build keeps its verdicts to itself: ${alone} ${outdated}"))
+                .wrap_add(assert(same == engine && worker != engine && runtime != worker && runtime.len() == 64, f"worker and runtime code belong to the engine: ${same} ${worker} ${runtime}"))
+                .wrap_add(assert(real.len() == 64 && copied == real, f"a renamed copy of the promoted executable shares: ${real} ${copied}"))
+                .wrap_add(assert(changed.len() == 64 && changed != real, f"a changed executable with the same stamp shares nothing: ${changed}"))
+                .wrap_add(assert(snap.contains(build), f"a snapshot stays with its executable: ${snap}"))
+                .wrap_add(assert(edited != installed && edited != alone, f"a branch that edits the prover shares nothing: ${edited}"))
+        }
+    }
+}
+

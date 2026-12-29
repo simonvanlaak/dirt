@@ -1,0 +1,143 @@
+fn Test.Asset.png() -> String { "iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAYAAAC56t6BAAAAC0lEQVR42mNgwAUAABUAAQm9LFwAAAAASUVORK5CYII=" }
+
+law Test.Asset.png_is_base64(n: u64) -> { n != 0 || Test.Asset.png().len().wrap_rem(4) == n }
+
+host_test Test.Asset.selftest_command() {
+    provide { RealArena, RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-asset-test-XXXXXX", "", "", "")).trim();
+        let +db = f"${base}/a.db";
+        let +options = Core.Str.empty_str_map().insert("--msg", "why it is here");
+        let +none = Core.Str.empty_strs();
+        let _i = Db.Store.db_init(db);
+        let _w = Core.Fs.write_ok(f"${base}/one.txt", "one");
+        let +done = Cli.Asset.copy(Cli.Contract.Call { context: Cli.Execution.empty(), db: db, branch: "work", path: "cp", operands: none.push(f"${base}/one.txt").push("Brand.ONE"), options: options });
+        let +refused = Cli.Asset.copy(Cli.Contract.Call { context: Cli.Execution.empty(), db: db, branch: "work", path: "cp", operands: none.push(f"${base}/gone.txt").push("Brand.TWO"), options: options });
+        let +why = Core.Sql.run(db, Core.Sql.from("rationale").select("msg").where_eq("branch", "work").where_eq("def_name", "Brand.ONE"));
+        let +stored = Db.Literal.field(Db.Literal.read(db, "work", "Asset", "Brand.ONE"), "route");
+        let _r = Core.Proc.run_out("rm", "-rf", "--", base, "", "");
+        assert(done.status == 0 && done.code == "OK" && stored.starts_with("/assets/"), f"the command stores a file: ${done.code} ${stored}")
+            .wrap_add(assert_eq(why.trim(), "why it is here", "the reason is kept"))
+            .wrap_add(assert(refused.status != 0 && refused.code == "FileUnreadable", f"a missing file is refused with its code: ${refused.code}"))
+    } } } }
+}
+
+host_test Test.Asset.selftest_cp_round_trip() {
+    provide { RealArena, RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-asset-test-XXXXXX", "", "", "")).trim();
+        let +db = f"${base}/a.db";
+        let +file = f"${base}/dot it's.png";
+        let +copy = f"${base}/new/copy.png";
+        let +none = Core.Str.empty_strs();
+        let _i = Db.Store.db_init(db);
+        let _w = Core.Fs.write_ok(f"${base}/b64", Test.Asset.png());
+        let _d = Core.Proc.run_out("sh", "-c", "base64 -d < \"$1\" > \"$2\"", "_", f"${base}/b64", file);
+        let +added = Db.Asset.cp(db, "work", none.push(file).push("Brand.DOT"), "add the dot").0;
+        let +src = Db.Literal.read(db, "work", "Asset", "Brand.DOT");
+        let _k = Core.Proc.run_out("mkdir", "-p", f"${base}/new", "", "", "");
+        let _p = Core.Fs.write_ok(copy.concat(".part"), "keep");
+        let +copied = Db.Asset.cp(db, "work", none.push("Brand.DOT").push(copy), "").0;
+        let +kept = Core.Fs.read_or(copy.concat(".part"), "");
+        let +same = Core.Proc.run_out("cmp", file, copy, "", "", "").starts_with("0\n");
+        let +open = Db.Asset.gate(db, "work");
+        let _del = Core.Sql.run(db, Core.Sql.update("asset_blobs").set("data", "AAAA").where_eq("hash", Db.Literal.field(src, "sha256")));
+        let +lost = Db.Asset.missing(db, "work");
+        let +shut = Db.Asset.merge_gates(db, "work", "").0;
+        let +fixed = Db.Asset.cp(db, "work", none.push(file).push("Brand.DOT"), "restore the dot").0;
+        let +again = Db.Asset.gate(db, "work");
+        let _j = Core.Fs.write_ok(f"${base}/junk.db", "this file is not a database, so every query on it has to fail");
+        let +blind = Db.Asset.gate(f"${base}/junk.db", "work");
+        let _r = Core.Proc.run_out("rm", "-rf", "--", base, "", "");
+        assert(added == 0 && src.contains("\nwidth\n:\n2\n,\nheight\n:\n3\n") && Db.Literal.field(src, "mime") == "image/png", f"stored definition: ${src}")
+            .wrap_add(assert(copied == 0 && same && kept == "keep", "copied bytes are identical and neighbours stay"))
+            .wrap_add(assert(open == 0 && lost == "Brand.DOT" && shut == 6, f"a merge with damaged bytes is refused: ${open.to_string()} ${lost} ${shut.to_string()}"))
+            .wrap_add(assert(fixed == 0 && again == 0, "storing the file again repairs it"))
+            .wrap_add(assert(blind == 6, "an unreadable database is refused"))
+    } } } }
+}
+
+host_test Test.Asset.selftest_hydrate() {
+    provide { RealArena, RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-asset-test-XXXXXX", "", "", "")).trim();
+        let +db = f"${base}/a.db";
+        let _i = Db.Store.db_init(db);
+        let _w = Core.Fs.write_ok(f"${base}/one.txt", "one");
+        let _a = Db.Asset.cp(db, "work", Core.Str.empty_strs().push(f"${base}/one.txt").push("Brand.ONE"), "").0;
+        let +file = f"${base}/r/src/_assets/${Db.Literal.field(Db.Literal.read(db, "work", "Asset", "Brand.ONE"), "sha256")}.txt";
+        let _k = Core.Proc.run_out("mkdir", "-p", f"${base}/r/src/_assets", "", "", "");
+        let _b = Core.Fs.write_ok(f"${base}/r/src/_assets/banner.png", "keep");
+        let +exported = Db.Vcs.db_export_dir(db, "work", f"${base}/r/src/");
+        let +kept = Core.Fs.read_or(f"${base}/r/src/_assets/banner.png", "");
+        let +loaded = Db.Repo.hydrate_main_core(f"${base}/b.db", f"${base}/r/");
+        let +whole = Db.Asset.missing(f"${base}/b.db", "main");
+        let _x = Core.Fs.write_ok(file, "changed");
+        let +damaged = Db.Repo.hydrate_main_core(f"${base}/c.db", f"${base}/r/");
+        let _y = Core.Proc.run_out("rm", "-f", file, "", "", "");
+        let +gone = Db.Repo.hydrate_main_core(f"${base}/d.db", f"${base}/r/");
+        let +count = Core.Sql.run(f"${base}/c.db", Core.Sql.from("defs").select("count(*)").where_eq("branch", "main"));
+        let _r = Core.Proc.run_out("rm", "-rf", "--", base, "", "");
+        assert(exported == 0 && kept == "keep", "export leaves other files alone")
+            .wrap_add(assert(loaded.0 == 0 && whole == "", f"a checkout restores the bytes: ${loaded.1} ${whole}"))
+            .wrap_add(assert(damaged.0 != 0 && damaged.1.contains("AssetDamaged") && count == "0", f"changed bytes stop the import: ${damaged.1} ${count}"))
+            .wrap_add(assert(gone.0 != 0 && gone.1.contains("AssetMissing"), f"absent bytes stop the import: ${gone.1}"))
+    } } } }
+}
+
+host_test Test.Asset.selftest_refusals() {
+    provide { RealArena, RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-asset-test-XXXXXX", "", "", "")).trim();
+        let +db = f"${base}/a.db";
+        let +none = Core.Str.empty_strs();
+        let +one = none.push(f"${base}/one.txt");
+        let _i = Db.Store.db_init(db);
+        let _w = Core.Fs.write_ok(f"${base}/one.txt", "one");
+        let _v = Core.Fs.write_ok(f"${base}/two.txt", "two");
+        let +guarded = Db.Asset.cp(db, "main", one.push("Brand.ONE"), "").1;
+        let +unnamed = Db.Asset.cp(db, "work", one.push("Brand..ONE"), "").1;
+        let +absent = Db.Asset.cp(db, "work", none.push(f"${base}/nope.png").push("Brand.ONE"), "").1;
+        let _n = Db.Store.db_tee_src_core(db, "work", "Brand.LIMIT", "const Brand.LIMIT: u64 = 1;", "a number");
+        let +taken = Db.Asset.cp(db, "work", one.push("Brand.LIMIT"), "").1;
+        let _a = Db.Asset.cp(db, "work", one.push("Brand.ONE"), "").0;
+        let +hash = Db.Literal.field(Db.Literal.read(db, "work", "Asset", "Brand.ONE"), "sha256");
+        let _f = Db.Store.db_tee_src_core(db, "work", "Brand.ONE", Db.Asset.source("Brand.ONE", hash, "text/plain; charset=utf-8", 3, 0, 0, "/assets/logo.txt").replace("Asset {", "Asset{"), "choose a route");
+        let _b = Db.Asset.cp(db, "work", none.push(f"${base}/two.txt").push("Brand.ONE"), "").0;
+        let +kept = Db.Literal.field(Db.Literal.read(db, "work", "Asset", "Brand.ONE"), "route");
+        let _s = Db.Store.db_tee_src_core(db, "work", "Brand.TWO", Db.Asset.source("Brand.TWO", hash, "text/plain; charset=utf-8", 3, 0, 0, "/assets/logo.txt"), "take the same route");
+        let +clash = Db.Asset.cp(db, "work", none.push("Brand.").push(f"${base}/out/"), "").1;
+        let +other = f"${base}/b.db";
+        let _o = Db.Store.db_init(other);
+        let _t = Db.Store.db_tee_src_core(other, "work", "Asset", "struct Asset { id: u64 }", "own type");
+        let _u = Db.Store.db_tee_src_core(other, "work", "My.LOGO", "const My.LOGO: Asset = Asset { id: 1 };", "own value");
+        let +own = Db.Asset.gate(other, "work");
+        let +foreign = Db.Asset.cp(other, "work", one.push("Brand.ONE"), "").1;
+        let _r = Core.Proc.run_out("rm", "-rf", "--", base, "", "");
+        assert(guarded.contains("ProtectedBranch") && unnamed.contains("InvalidAssetName") && absent.contains("FileUnreadable") && taken.contains("NameTaken"), f"${guarded} ${unnamed} ${absent} ${taken}")
+            .wrap_add(assert_eq(kept, "/assets/logo.txt", "a chosen route survives a new file"))
+            .wrap_add(assert(clash.contains("AssetRouteTaken"), f"two files need two routes: ${clash}"))
+            .wrap_add(assert(own == 0 && foreign.contains("TypeTaken"), f"other Asset types are left alone: ${foreign}"))
+    } } } }
+}
+
+host_test Test.Asset.selftest_styles() {
+    provide { RealArena, RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-style-test-XXXXXX", "", "", "")).trim();
+        let +db = f"${base}/a.db";
+        let +sheet = ":root { --ink: #111; }\n.box:hover { color: var(--ink); content: \"}\"; } /* --inc: 1 */";
+        let _i = Db.Store.db_init(db);
+        let _w = Core.Fs.write_ok(f"${base}/ui.css", sheet);
+        let +none = Core.Str.empty_strs();
+        let +added = Db.Asset.cp(db, "work", none.push(f"${base}/ui.css").push("Ui.SHEET"), "").0;
+        let _c = Db.Store.db_tee_src_core(db, "work", "Card.BOX", "const Card.BOX: Style = Style{class:\"card-box\",css:\"color: var(--ink);\"};", "add a card style");
+        let +clean = Db.Style.check(db, "work");
+        let +saved = Db.Asset.cp(db, "work", none.push(".").push(f"${base}/all.css"), "").0;
+        let +all = Core.Fs.read_or(f"${base}/all.css", "");
+        let _b = Db.Store.db_tee_src_core(db, "work", "Card.BAD", "const Card.BAD: Style = Style { class: \"card-bad\", css: r#\"color: var(--inc);\"# };", "add a broken style");
+        let _u = Db.Store.db_tee_src_core(db, "work", "Card.LOST", "const Card.LOST: Style = Style { class: \"card-lost\", css: \"background: URL(./gone.png);\" };", "use a missing file");
+        let +found = Db.Style.check(db, "work");
+        let _r = Core.Proc.run_out("rm", "-rf", "--", base, "", "");
+        assert(added == 0 && clean == "", f"valid styles pass: ${clean}")
+            .wrap_add(assert_eq(all, sheet.concat("\n.card-box {\ncolor: var(--ink);\n}\n"), "one stylesheet, whole sheets first"))
+            .wrap_add(assert(saved == 0 && found.contains("UnknownCssVariable (Card.BAD: --inc)"), f"misspelled variables are reported: ${found}"))
+            .wrap_add(assert(found.contains("UnknownCssFile (Card.LOST: ./gone.png)"), f"missing files are reported: ${found}"))
+    } } } }
+}
+

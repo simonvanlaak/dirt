@@ -77,6 +77,37 @@ host_test Test.QueueBudget.host_capacity() {
     }
 }
 
+host_test Test.QueueBudget.selftest_first_limit_follows_recent_peaks() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-peak-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-peak-") == false { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _t = Db.Queue.ensure_tables(db);
+            let _failed = Core.Sql.run(db, Core.Sql.insert_into("merge_resources").set_int("job", "1").set_int("data_mb", "3900"));
+            let +none = Db.QueueBudget.plan(db, "50", "0", true);
+            let _other = Core.Sql.run(db, Core.Sql.insert_into("merge_resources").set_int("job", "2").set_int("barrier", "1").set_int("tree_mb", "9").set_int("data_mb", "2000"));
+            let +plain = Db.QueueBudget.plan(db, "51", "0", true);
+            let +compiler = Db.QueueBudget.plan(db, "52", "1", true);
+            let _asks = Core.Sql.run(db, Core.Sql.insert_into("merge_resources").set_int("job", "53").set_int("want", "3000"));
+            let +asked = Db.QueueBudget.plan(db, "53", "0", true);
+            let _caps = Core.Sql.run(db, Core.Sql.insert_into("merge_resources").set_int("job", "54").set_int("cap", "2100"));
+            let +capped = Db.QueueBudget.plan(db, "54", "0", true);
+            let _seven = Core.Sql.run_tx(db, for tx = Core.Sql.tx(); n in 0..7 {
+                tx.push(Core.Sql.insert_into("merge_resources").set_int("job", (n +% 10).to_string()).set_int("tree_mb", "9").set_int("data_mb", "100"))
+            });
+            let +kept = Db.QueueBudget.plan(db, "55", "0", true);
+            let _eighth = Core.Sql.run(db, Core.Sql.insert_into("merge_resources").set_int("job", "17").set_int("tree_mb", "9").set_int("data_mb", "100"));
+            let +aged = Db.QueueBudget.plan(db, "56", "0", true);
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(none.mb == 2048, f"a failed job shapes no limit: ${none.mb}")
+                .wrap_add(assert(plain.mb == 2500 && compiler.mb == 2500, f"both kinds of merge learn from each other: ${plain.mb} ${compiler.mb}"))
+                .wrap_add(assert(asked.mb == 3000 && capped.mb == 2100, f"a request and a ceiling still bind: ${asked.mb} ${capped.mb}"))
+                .wrap_add(assert(kept.mb == 2500 && aged.mb == 2048, f"a peak counts for eight merges only: ${kept.mb} ${aged.mb}"))
+        }
+    }
+}
+
 host_test Test.QueueBudget.selftest_oom_retry() {
     provide { RealFs, RealProcess, RealSqlite, RealIo } {
         let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-oom-XXXXXX", "", "", ""));

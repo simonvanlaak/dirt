@@ -1,0 +1,97 @@
+const Db.MergeTests.SLOT: String = r#"# The first line of the output is the verdict: failed NAMES, passed, wait, or none and a reason.
+exec 8>>"$1.merge-tests.lock" || { echo 'none cannot open the lock file'; exit; }
+flock -n 8 || { echo 'none another branch runs its tests now'; exit; }
+i=0
+while [ "$i" -lt "$slots" ]; do
+    exec 9>>"$1.test.$i.lock" || { echo 'none cannot open the lock file'; exit; }
+    if flock -n 9; then
+        v=$(mktemp "${TMPDIR:-/tmp}/dirt-merge-tests-XXXXXX") || { echo 'none cannot write the verdict'; exit; }
+        trap 'rm -f -- "$v" "$v.out"' EXIT
+        timeout --foreground -k 5 "$limit" env -u DIRT_HOST_TESTS "DIRT_TEST_LOCKED=$1" "DIRT_TEST_VERDICT=$v" "DIRT_MERGE_TESTS=$v" "DIRT_MAX_MEM_MB=$mb" "DIRT_TEST_JOBS=$jobs" "$0" test "$1" "$2" >"$v.out" 2>&1
+        rc=$?
+        if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then
+            # Each test leads its own process group, so find what is left by the name of this run.
+            for p in /proc/[0-9]*; do
+                grep -qszxF "DIRT_MERGE_TESTS=$v" "$p/environ" 2>/dev/null && kill -9 "${p#/proc/}" 2>/dev/null
+            done
+        fi
+        said=$(cat "$v")
+        [ "$rc" != 124 ] || said="none the tests took longer than $limit s"
+        printf '%s\n' "${said:-none exit $rc without a verdict}"
+        cat "$v.out"
+        exit
+    fi
+    i=$((i + 1))
+done
+echo wait"#;
+
+fn Db.MergeTests.failures(+path: String) -> String needs { Fs } {
+    let +lines = Core.Fs.read_or(path, "").split("\n");
+    for acc = ""; line in lines {
+        // WHY: A resumed run can hold an old failure next to a later pass.
+        let +name = line.strip_prefix("!");
+        if !line.starts_with("!") || Core.Args.has_flag(lines, name) || f",${acc},".contains(f",${name},") { acc } else if acc.is_empty() { name } else { f"${acc},${name}" }
+    }
+}
+
+fn Db.MergeTests.first(+exe: String, +db: String, +target: String, tries: u64, limit: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
+    let _t = Db.Queue.ensure_tables(db);
+    let +branch = Db.Queue.resolve_branch_name(db, target);
+    let +active = Core.Str.empty_strs().push("queued").push("verifying");
+    let +busy = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("COUNT(*)").where_in("status", active));
+    let +tests = if busy == "0" { "0" } else { Db.HostTests.available(db, branch) };
+    if Core.Str.str_to_u64(tests) == 0 { 0 } else {
+        let _n = Io.println(f"merge_tests_first: ${busy} active jobs, so the affected host tests of ${branch} run before it joins the queue");
+        let +start = Db.QueueRun.elapsed_ms();
+        let +out = Db.MergeTests.run(exe, db, branch, tries, limit);
+        let +sec = Db.QueueRun.elapsed_ms().sat_sub(start).wrap_div(1000);
+        let +nl = Core.Str.find_sub_loop(out.len().wrap_add(1), out, "\n", 0);
+        let +verdict = out.slice(0, nl);
+        let +body = out.slice(nl.wrap_add(1), out.len()).strip_suffix("\n");
+        let _b = if body.is_empty() { true } else { Io.println(body) };
+        // WHY: Only a test that reported a failure keeps the branch out. The queue decides everything else.
+        if verdict.starts_with("failed ") { Db.MergeTests.refuse(db, branch, verdict.strip_prefix("failed "), sec) } else {
+            let +said = if verdict.starts_with("wait") { "no verdict (no free test slot or memory)" } else if verdict.starts_with("none ") { f"no verdict (${verdict.strip_prefix("none ")})" } else { verdict };
+            let _j = Io.println(f"merge_tests_first: ${said} after ${sec}s, joining the queue");
+            0
+        }
+    }
+}
+
+fn Db.MergeTests.refuse(+db: String, +branch: String, +names: String, sec: u64) -> u64 needs { Sqlite, Io } {
+    let +bq = Core.Query.sql_quote(branch);
+    let +new = Core.Sql.from_as("defs", "m").select("m.name AS name").left_join("base_defs", "b", f"b.branch = ${bq} AND b.name = m.name").where_eq("m.branch", "main").where_col("m.hash", "!=", "COALESCE(b.hash, '')");
+    let +gone = Core.Sql.from_as("base_defs", "b").select("b.name AS name").left_join("defs", "m", "m.branch = 'main' AND m.name = b.name").where_eq("b.branch", branch).where_null("m.name");
+    let +moved = Core.Sql.run_ro(db, Core.Sql.from_sub(new.union(gone)).select("COUNT(*)"));
+    let +all = names.split(",");
+    let _e = Io.println(f"error: HostTestFailed (${branch} did not join the queue after ${sec}s: ${Core.Text.summarize_csv(all, 12)})");
+    // WHY: Passes are recorded, so without a list the same command runs only what failed.
+    let _r = Io.println(if all.len() > 5 { f"rerun: dirt -b ${branch} test" } else { f"rerun: dirt -b ${branch} test --only ${names}" });
+    let _h = if moved == "0" { true } else { Io.println(f"hint: ${branch} is behind main (${moved} definitions differ from its base). Run dirt -b ${branch} rebase first; main may already have the fix") };
+    1
+}
+
+fn Db.MergeTests.run(+exe: String, +db: String, +branch: String, tries: u64, limit: u64) -> String needs { Fs, Process, Sqlite, Env, Arena } {
+    // WHY: The slots of ordinary test runs. A merge never waits for them, and its growing memory stays reserved.
+    let +slots = Db.Runner.clamp_test_slots(Core.Str.str_to_u64(Env.get("DIRT_TEST_CONCURRENCY")), Db.Policy.is_self_hosting(db));
+    let +ask = Db.QueueBudget.read_ask();
+    let +seen = Db.QueueBudget.padded(Db.QueueBudget.peak(db, "data_mb"));
+    let +mb = if ask.want > 0 { ask.want } else if ask.cap > 0 { ask.cap } else if seen > 8192 { 8192 } else if seen > 4096 { seen } else { 4096 };
+    let +jobs = if ask.tests > 0 { ask.tests } else if mb >= 4096 { 4 } else if mb >= 2048 { 2 } else { 1 };
+    let +script = f"slots=${if slots == 0 { 1 } else { slots }} limit=${limit} mb=${mb} jobs=${jobs}\n".concat(Db.MergeTests.SLOT);
+    for out = "wait"; i in 0..tries {
+        let _pause = if i == 0 { "" } else { Core.Proc.run_out("sleep", "1", "", "", "", "") };
+        let +peak = Db.QueueBudget.peak(db, "tree_mb");
+        let +next = if Db.QueueBudget.fits(Db.QueueHost.free_mb(), Db.QueueBudget.growth(db, peak), mb) {
+            Core.Proc.run_out("sh", "-c", script, exe, db, branch).strip_prefix("0\n")
+        } else { "wait" };
+        if next.starts_with("wait") { next } else { break next }
+    }
+}
+
+fn Db.MergeTests.tell(+verdict: String) -> bool needs { Process } {
+    // WHY: The caller named this file. An exit code or the text cannot tell a failed test from a broken run.
+    let +cmd = r#"[ -z "$DIRT_TEST_VERDICT" ] || printf '%s\n' "$1" >"$DIRT_TEST_VERDICT""#;
+    Core.Proc.run_out("sh", "-c", cmd, "verdict", verdict, "").starts_with("0\n")
+}
+

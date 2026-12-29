@@ -288,7 +288,8 @@
             Rt.SysDb.rt_ht_kill_all(jobs.wrap_add(1), __dirt_ld64(st_buf, 32), jobs, 0, __dirt_ld64(st_buf, 48))
         } else { 0 };
         let +passed = __dirt_ld64(st_buf, 104);
-        let +failed = __dirt_ld64(st_buf, 112);
+        // WHY: A test that was started but never reaped has no verdict, so it counts as failed.
+        let +failed = __dirt_ld64(st_buf, 112).wrap_add(active);
         let +fd = __dirt_ld64(st_buf, 72);
         let _close = if fd < 9223372036854775808 { __dirt_sys6(3, fd, 0, 0, 0, 0, 0) } else { 0 };
         let +tot = passed.wrap_add(failed);
@@ -315,7 +316,7 @@
             let +sl = Rt.SysDb.rt_ht_find_slot(jobs.wrap_add(1), pids, jobs, 0, 0);
             let +fp = Rt.Core.rt__array_get_u64(fns, idx);
             let +cap = Rt.SysDb.rt_ht_cap_path(__dirt_ld64(st_buf, 120), sl);
-            let +pid = __dirt_sys6(57, 0, 0, 0, 0, 0, 0);
+            let +pid = Rt.Wait.spawn(0);
             if pid == 0 {
                 let _pg = __dirt_sys6(109, 0, 0, 0, 0, 0, 0);
                 let +cfd = __dirt_sys6(257, 18446744073709551516, cap, 577, 420, 0, 0);
@@ -362,7 +363,11 @@
     } else {
         __dirt_sys6(61, 0.wrap_sub(1), wstat, 0, 0, 0, 0)
     };
-    if wpid == 0 || wpid >= 18446744073709547520 {
+    if Rt.Wait.failed(1, wpid) == 1 {
+        // WHY: Without a status there is no verdict, and the pids may belong to others by now. Nothing more is started.
+        let _all = __dirt_st64(st_buf, 88, k);
+        Rt.Wait.drop_tests(jobs.wrap_add(1), st_buf, 0)
+    } else if wpid == 0 || wpid >= 18446744073709547520 {
         0
     } else {
         let +sl = Rt.SysDb.rt_ht_find_slot(jobs.wrap_add(1), pids, jobs, wpid, 0);
@@ -401,6 +406,8 @@
                 }
             } else { 0 };
             let _ul = __dirt_sys6(87, cap, 0, 0, 0, 0, 0);
+            // WHY: A test process ends with 1 only when the test itself reported a failure. A signal says nothing about it.
+            let _bad = if wcode == 256 { Rt.SysDb.rt_ht_record_failure(__dirt_ld64(st_buf, 152), nm) } else { 0 };
             let _rec = if ok == 1 && fd < 9223372036854775808 {
                 let +line = Rt.Core.rt__str_concat(nm, __dirt_str_ptr("\n"));
                 let +len = Rt.Core.rt__str_len(line);
@@ -416,6 +423,16 @@
             1
         }
     }
+}
+
+@runtime(sys) fn Rt.SysDb.rt_ht_record_failure(path: u64, nm: u64) -> u64 {
+    let +fd = if path != 0 { __dirt_sys6(257, 18446744073709551516, path, 656449, 384, 0, 0) } else { 0.wrap_sub(1) };
+    if fd < 9223372036854775808 {
+        let +line = Rt.Core.rt__str_concat(__dirt_str_ptr("!"), Rt.Core.rt__str_concat(nm, __dirt_str_ptr("\n")));
+        let +len = Rt.Core.rt__str_len(line);
+        let _w = Rt.Sys.rt_write_all_loop(len.wrap_add(1), fd, line, 0, len);
+        __dirt_sys6(3, fd, 0, 0, 0, 0, 0)
+    } else { 0 }
 }
 
 @runtime(sys) fn Rt.SysDb.rt_ht_replace_depth(rem: u64, envp: u64, i: u64, entry: u64) -> u64 {
@@ -475,6 +492,9 @@
         __dirt_sys6(257, 18446744073709551516, Rt.Sys.rt_tmp_remap(covout), 656961, 384, 0, 0)
     } else { 0.wrap_sub(1) };
     let _lock = if fd < 9223372036854775808 { __dirt_sys6(73, fd, 6, 0, 0, 0, 0) } else { 0 };
+    let +bad = if fd < 9223372036854775808 { Rt.Core.rt__str_concat(Rt.Sys.rt_tmp_remap(covout), __dirt_str_ptr(".failed")) } else { 0 };
+    let _old = if bad != 0 { __dirt_sys6(87, bad, 0, 0, 0, 0, 0) } else { 0 };
+    let _19 = __dirt_st64(st_buf, 152, bad);
     let _9 = __dirt_st64(st_buf, 72, fd);
     let _10 = __dirt_st64(st_buf, 80, k);
     let _11 = __dirt_st64(st_buf, 88, 0);
@@ -511,7 +531,7 @@
 @runtime(sys) fn Rt.SysDb.rt_ht_wait_next(rem: u64, st_buf: u64) -> u64 {
     let +wstat = __dirt_ld64(st_buf, 48);
     let +wpid = __dirt_sys6(61, 0.wrap_sub(1), wstat, 1, 0, 0, 0);
-    if wpid > 0 && wpid < 18446744073709547520 {
+    if (wpid > 0 && wpid < 18446744073709547520) || Rt.Wait.failed(1, wpid) == 1 {
         wpid
     } else if rem == 0 {
         0

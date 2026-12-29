@@ -19,6 +19,32 @@ host_test Test.Conform.compare() {
     }
 }
 
+host_test Test.Conform.evidence() {
+    provide { RealProcess,RealFs,RealEnv,RealIo,RealSqlite } {
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp","-d","/tmp/apparent-dev-evsuite-XXXXXX","","",""));
+        if !job.starts_with("/tmp/apparent-dev-evsuite-") { 1 } else {
+            let +b0 = Env.get("DIRT_BRANCH_BIN");
+            let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+            let +dirt = if b1 != "" { b1 } else { "dirt" };
+            let +db = job.concat("/fixture.db");
+            let +f_ok = job.concat("/pass.dirt");
+            let +f_bad = job.concat("/fail.dirt");
+            let +ok_src = "effect Clock { @infallible fn now() -> u64; law check(x:u64) -> { Clock.now().sat_add(x) >= x } }\nextern layer RealClock : Clock { fn now() -> u64; }\nfn main() -> u64 { 0 }\n";
+            let +bad_src = "effect Clock { @infallible fn now() -> u64; law check(x:u64) -> { Clock.now() == 0 && x > 0 } }\nextern layer RealClock : Clock { fn now() -> u64; }\nfn main() -> u64 { 0 }\n";
+            let _init = Core.Proc.run_out(dirt,"init",db,"","","");
+            let _b1 = Core.Proc.run_out(dirt,"branch","create",db,"pass_br","");
+            let _b2 = Core.Proc.run_out(dirt,"branch","create",db,"fail_br","");
+            let _s1 = if Core.Fs.write_ok(f_ok,ok_src) { Core.Proc.run_out("sh","-c","unset DIRT_HOST_TESTS; \"$0\" tee \"$1\" pass_br --no-check --msg ok < \"$2\"",dirt,db,f_ok) } else { "" };
+            let _s2 = if Core.Fs.write_ok(f_bad,bad_src) { Core.Proc.run_out("sh","-c","unset DIRT_HOST_TESTS; \"$0\" tee \"$1\" fail_br --no-check --msg bad < \"$2\"",dirt,db,f_bad) } else { "" };
+            let +pass_out = Core.Proc.run_out("sh","-c","unset DIRT_HOST_TESTS; \"$0\" test \"$1\" pass_br",dirt,db,"");
+            let +fail_out = Core.Proc.run_out("sh","-c","unset DIRT_HOST_TESTS; \"$0\" test \"$1\" fail_br",dirt,db,"");
+            let _clean = Core.Proc.run_out("rm","-rf",job,"","","");
+            assert(pass_out.starts_with("0\n") && pass_out.contains("host_test=Conformance.RealClock.Clock.check evidence=tested scope=current-run"),f"passing evidence missing: ${pass_out}")
+                .wrap_add(assert(fail_out.starts_with("6\n") && fail_out.contains("ConformanceFailed") && !fail_out.contains("evidence=tested"),f"failing run leaked evidence: ${fail_out}"))
+        }
+    }
+}
+
 host_test Test.Conform.fixture() {
     provide { RealProcess,RealFs,RealEnv,RealIo } {
         let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp","-d","/tmp/apparent-dev-conformance-XXXXXX","","",""));

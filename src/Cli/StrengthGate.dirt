@@ -26,31 +26,75 @@ fn Cli.StrengthGate.judge(+db: String, +st: String, +compiler: String) -> (u64, 
 
 fn Cli.StrengthGate.listed(+items: Vec<String>, on: bool, +item: String) -> Vec<String> { if on { items.push(item) } else { items } }
 
+fn Cli.StrengthGate.rate(+db: String, +branch: String, +part: Db.StrengthSlice.Part, +src: String, +key: String, +compiler: String) -> u64 needs { Sqlite, Io, Arena } {
+    // WHY: One lowered program holds gigabytes. Pass its outcomes through the database and release it before the next.
+    let mark = Arena.mark();
+    let (m, syms) = Emit.Build.lower_dirt_ir_opts(src, false, true);
+    let rc = if m.err != "" {
+        let _e = if part.whole { Io.println(f"error: ProofContext (${branch}: ${m.err})") } else { true };
+        5
+    } else {
+        let side = Cli.StrengthGate.side(db, branch, m, syms);
+        let lost = for gone = false; name in part.seeds { gone || !side.params.contains(name) };
+        if lost && !part.whole { 5 } else {
+            let rows = for out = StrBuf::new().push(part.settled); name in part.seeds {
+                if !side.params.contains(name) { out.push(f"${name}\tabsent\t\n") } else {
+                    let (quick, first) = Cli.ProofStrength.assess(db, compiler, true, name, side);
+                    // WHY: Only a stored proof is checked again on reuse. Any other stored answer could hide a vacuous law.
+                    let (row, note) = if quick.cached && quick.outcome != "pinned" { Cli.ProofStrength.assess(db, compiler, false, name, side) } else { (quick, first) };
+                    out.push(f"${name}\t${row.outcome}\t${Cli.ProofStrength.line(name, row).replace("\n", " ").replace("\t", " ")}${Cli.ProofStrength.below("\t", note)}\n")
+                }
+            };
+            Db.Ops.db_cache_put(db, key, "strength_gate", compiler, rows.finish(), "")
+        }
+    };
+    let _reset = Arena.reset(mark);
+    rc
+}
+
 fn Cli.StrengthGate.regressed(+was: String, +now: String) -> bool { was == "pinned" && now != "pinned" }
+
+fn Cli.StrengthGate.shifted(+weaker: String, +open: String, +first: String) -> String {
+    let a = if weaker == "" { "" } else { f"\nwarning: StrengthShift (${weaker}) | hint: the laws no longer fix one result. Restore the lost clause (dirt diff names the changed laws), or have the contract shift approved" };
+    let b = if open == "" { "" } else { f"\nwarning: StrengthShift (${open}) | hint: not decided, so this does not show weaker laws. Run dirt proof strength ${first} --all on this branch for the reason, then simplify the law or have the shift approved" };
+    a.concat(b)
+}
 
 fn Cli.StrengthGate.show(+db: String, +key: String, +names: Vec<String>, +edited: Map<String, u64>, +now: Map<String, String>, fresh: bool) -> (u64, bool, String) needs { Sqlite } {
     let before = Cli.StrengthGate.take(db, key);
     let blank = Core.Str.empty_strs();
-    let (counts, lines, vacuous, shifts) = for (counts, lines, vacuous, shifts) = (Core.Util.empty_u64_map(), blank, blank, blank); name in names {
+    let (counts, lines, rest, shifts) = for (counts, lines, rest, shifts) = (Core.Util.empty_u64_map(), blank, blank, blank); name in names {
         let outcome = now.get_str(name);
         let was = before.get_str(name);
         // WHY: A missing old answer proves no function was weaker, so it needs the same approval as a regression.
         let lost = !fresh && outcome != "pinned" && was == "";
-        if outcome == "absent" || Cli.StrengthGate.silent(edited.get_u64(name) == 1, was, outcome) { (counts, lines, vacuous, shifts) } else {
+        if outcome == "absent" || Cli.StrengthGate.silent(edited.get_u64(name) == 1, was, outcome) { (counts, lines, rest, shifts) } else {
+            let text = now.get_str(name.concat("\t")).replace("\t", "\n");
             let note = if lost { f"${name}: unreadable main -> ${outcome}" } else { f"${name}: pinned -> ${outcome}" };
             (counts.insert(outcome, counts.get_u64(outcome) +% 1),
-                Cli.StrengthGate.listed(lines, outcome != "pinned" && outcome != "unsupported", now.get_str(name.concat("\t"))),
-                Cli.StrengthGate.listed(vacuous, outcome == "vacuous", name),
+                Cli.StrengthGate.listed(lines, Cli.StrengthGate.weak(outcome), text),
+                Cli.StrengthGate.listed(rest, outcome != "pinned" && !Cli.StrengthGate.weak(outcome), text),
                 Cli.StrengthGate.listed(shifts, lost || Cli.StrengthGate.regressed(was, outcome), note))
         }
     };
-    let shown = if lines.len() > 12 { 12 } else { lines.len() };
+    let vacuous = for out = blank; line in lines {
+        let head = line.split("\n").get_str(0);
+        Cli.StrengthGate.listed(out, head.starts_with("vacuous "), head.slice(8, head.len()))
+    };
+    let (weaker, open) = for (sure, unsure) = (blank, blank); note in shifts {
+        let part = note.split(" -> ");
+        let known = part.get_str(0).ends_with(": pinned") && Cli.StrengthGate.weak(part.get_str(1));
+        (Cli.StrengthGate.listed(sure, known, note), Cli.StrengthGate.listed(unsure, !known, note))
+    };
+    let all = for out = lines; line in rest { out.push(line) };
+    let shown = if all.len() > 12 { 12 } else { all.len() };
     let sum = "strength: ".concat(Cli.ProofStrength.outcomes(counts));
-    let listed = for out = sum; i in 0..shown { f"${out}\n${lines.get_str(i)}" };
-    let more = if shown < lines.len() { f"\n... ${lines.len() -| shown} more | hint: dirt proof strength lists them" } else { "" };
-    let shift = if shifts.is_empty() { "" } else { f"\nwarning: StrengthShift (${Core.Text.summarize_csv(shifts, 12)}) | hint: the laws no longer fix one result. Restore the lost clause, or have the contract shift approved" };
+    let listed = for out = sum; i in 0..shown { f"${out}\n${all.get_str(i)}" };
+    let more = if shown < all.len() { f"\n... ${all.len() -| shown} more | hint: dirt proof strength --all lists them" } else { "" };
+    let next = if counts.get_u64("loose") == 0 { "" } else { "\nhint: a loose law passes. The results shown are examples, the laws may allow more. If one result is right, add a law that fixes it. If several are, check that the laws allow only those" };
+    let shift = Cli.StrengthGate.shifted(Core.Text.summarize_csv(weaker, 12), Core.Text.summarize_csv(open, 12), if open.is_empty() { "" } else { open.get_str(0).split(":").get_str(0) });
     let bad = if vacuous.is_empty() { "" } else { f"\nerror: VacuousLaw (${Core.Text.summarize_csv(vacuous, 12)}) | hint: the laws hold for every possible result. Add a law that relates the result to the inputs" };
-    (if vacuous.is_empty() { 0 } else { 6 }, !shifts.is_empty(), f"${listed}${more}${shift}${bad}")
+    (if vacuous.is_empty() { 0 } else { 6 }, !shifts.is_empty(), f"${listed}${more}${next}${shift}${bad}")
 }
 
 fn Cli.StrengthGate.side(+db: String, +branch: String, +m: IrMod, +syms: SymTables) -> Cli.StrengthGate.Side needs { Sqlite } {
@@ -64,26 +108,11 @@ fn Cli.StrengthGate.side(+db: String, +branch: String, +m: IrMod, +syms: SymTabl
 fn Cli.StrengthGate.silent(edited: bool, +was: String, +now: String) -> bool { !edited && (now == "pinned" || was == now) }
 
 fn Cli.StrengthGate.store(+db: String, +branch: String, +names: Vec<String>, +key: String, +compiler: String) -> u64 needs { Sqlite, Io, Arena } {
-    // WHY: One lowered program holds gigabytes. Pass its outcomes through the database and release it before the next.
-    let mark = Arena.mark();
-    let (m, syms) = Emit.Build.lower_dirt_ir_opts(Db.Store.db_load_branch_src(db, branch), false, true);
-    let rc = if m.err != "" {
-        let _e = Io.println(f"error: ProofContext (${branch}: ${m.err})");
-        5
-    } else {
-        let side = Cli.StrengthGate.side(db, branch, m, syms);
-        let rows = for out = StrBuf::new(); name in names {
-            if !side.params.contains(name) { out.push(f"${name}\tabsent\t\n") } else {
-                let quick = Cli.ProofStrength.assess(db, compiler, true, name, side);
-                // WHY: Only a stored proof is checked again on reuse. Any other stored answer could hide a vacuous law.
-                let row = if quick.cached && quick.outcome != "pinned" { Cli.ProofStrength.assess(db, compiler, false, name, side) } else { quick };
-                out.push(f"${name}\t${row.outcome}\t${Cli.ProofStrength.line(name, row).replace("\n", " ")}\n")
-            }
-        };
-        Db.Ops.db_cache_put(db, key, "strength_gate", compiler, rows.finish(), "")
-    };
-    let _reset = Arena.reset(mark);
-    rc
+    // WHY: Lowering everything takes half a minute. Rate on the laws that name these functions and all they depend on.
+    let (part, src) = Db.StrengthSlice.gather(db, branch, names);
+    let early = if part.whole { 5 } else { Cli.StrengthGate.rate(db, branch, part, src, key, compiler) };
+    let all = Db.StrengthSlice.Part { settled: "", seeds: names, whole: true };
+    if early == 0 { 0 } else { Cli.StrengthGate.rate(db, branch, all, Db.Store.db_load_branch_src(db, branch), key, compiler) }
 }
 
 fn Cli.StrengthGate.take(+db: String, +key: String) -> Map<String, String> needs { Sqlite } {
@@ -95,9 +124,26 @@ fn Cli.StrengthGate.take(+db: String, +key: String) -> Map<String, String> needs
     }
 }
 
+fn Cli.StrengthGate.weak(+outcome: String) -> bool { outcome == "loose" || outcome == "vacuous" }
+
 law Cli.StrengthGate.listed_spec(items: Vec<String>, on: bool, item: String) -> { Cli.StrengthGate.listed(items, on, item) == (if on { items.push(item) } else { items }) }
 
 law Cli.StrengthGate.regressed_spec(was: String, now: String) -> { Cli.StrengthGate.regressed(was, now) == (if was == "pinned" { now != "pinned" } else { false }) }
 
+law Cli.StrengthGate.shifted_both(weaker: String, open: String, first: String) -> {
+    weaker == "" || open == "" || Cli.StrengthGate.shifted(weaker, open, first) == Cli.StrengthGate.shifted(weaker, "", first).concat(Cli.StrengthGate.shifted("", open, first))
+}
+
+law Cli.StrengthGate.shifted_spec(weaker: String, open: String, first: String) -> {
+    (weaker != "" || open != "" || Cli.StrengthGate.shifted(weaker, open, first) == "")
+        && (weaker == "" || open != "" || Cli.StrengthGate.shifted(weaker, open, first) == f"\nwarning: StrengthShift (${weaker}) | hint: the laws no longer fix one result. Restore the lost clause (dirt diff names the changed laws), or have the contract shift approved")
+        && (weaker != "" || open == "" || Cli.StrengthGate.shifted(weaker, open, first) == f"\nwarning: StrengthShift (${open}) | hint: not decided, so this does not show weaker laws. Run dirt proof strength ${first} --all on this branch for the reason, then simplify the law or have the shift approved")
+}
+
 law Cli.StrengthGate.silent_spec(edited: bool, was: String, now: String) -> { Cli.StrengthGate.silent(edited, was, now) == (if edited { false } else { now == "pinned" || was == now }) }
+
+law Cli.StrengthGate.weak_spec(outcome: String) -> {
+    let weak = Cli.StrengthGate.weak(outcome);
+    (outcome != "loose" || weak) && (outcome != "vacuous" || weak) && (outcome == "loose" || outcome == "vacuous" || !weak)
+}
 

@@ -13,10 +13,18 @@ fn Core.Text.cap_line(+s: String, max_chars: u64) -> String {
     if max_chars == 0 || s.len() <= max_chars {
         s
     } else if max_chars <= 3 {
-        s.slice(0, max_chars)
+        s.slice(0, Core.Text.char_start(s, max_chars))
     } else {
-        s.slice(0, max_chars.sat_sub(3)).concat("...")
+        s.slice(0, Core.Text.char_start(s, max_chars.sat_sub(3))).concat("...")
     }
+}
+
+fn Core.Text.char_start(+s: String, at: u64) -> u64 {
+    // WHY: A UTF-8 character has at most three bytes after its first, so three steps back always reach it.
+    if !Core.Text.mid_byte(s.byte_at(at)) { at }
+    else if !Core.Text.mid_byte(s.byte_at(at.sat_sub(1))) { at.sat_sub(1) }
+    else if !Core.Text.mid_byte(s.byte_at(at.sat_sub(2))) { at.sat_sub(2) }
+    else { at.sat_sub(3) }
 }
 
 fn Core.Text.closest_line_loop(rem: u64, +ls: Vec<String>, i: u64, +words: Vec<String>, best_i: u64, best_s: u64) -> u64 {
@@ -177,6 +185,8 @@ fn Core.Text.locate_line_loop(rem: u64, +rows: Vec<String>, i: u64, start: u64, 
     }
 }
 
+fn Core.Text.mid_byte(b: u64) -> bool { b > 127 && b < 192 }
+
 fn Core.Text.octal_byte(b: u64) -> String {
     let +d0 = b.wrap_div(64);
     let +d1 = b.wrap_div(8).wrap_rem(8);
@@ -311,9 +321,19 @@ fn Core.Text.word_overlap_loop(rem: u64, +words: Vec<String>, i: u64, +line: Str
     }
 }
 
+law Core.Text.char_start_spec(s: String, at: u64) -> {
+    let r = Core.Text.char_start(s, at);
+    let a = Core.Text.mid_byte(s.byte_at(at));
+    let b = Core.Text.mid_byte(s.byte_at(at.sat_sub(1)));
+    let c = Core.Text.mid_byte(s.byte_at(at.sat_sub(2)));
+    (a || r == at) && (!a || b || r == at.sat_sub(1)) && (!a || !b || c || r == at.sat_sub(2)) && (!a || !b || !c || r == at.sat_sub(3))
+}
+
 law Core.Text.hex_nibble_bounds(b: u64) -> {
     if b < 48 || b > 102 { Core.Text.hex_nibble(b) == 0 } else { true }
 }
+
+law Core.Text.mid_byte_spec(b: u64) -> { Core.Text.mid_byte(b) == !(b < 128 || b > 191) }
 
 law Core.Text.sexp_str_end_cases(s: String, pos: u64, end_i: u64) -> {
     Core.Text.sexp_str_end(0, s, pos, end_i) == end_i

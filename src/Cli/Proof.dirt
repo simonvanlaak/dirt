@@ -5,6 +5,10 @@ fn Cli.Proof.all(+db: String, +br: String, +cr: CompileRes) -> (u64, String) nee
     else { Cli.Out.ok("proof", f"replayed ${n}/${n} certificates") }
 }
 
+fn Cli.Proof.bad_flag(+op:String,+extra:String) -> bool {
+    if op == "deps" { extra != "" && extra != "--reverse" } else { extra == "--reverse" }
+}
+
 fn Cli.Proof.checked(+db: String, +br: String, +cr: CompileRes, +name: String, +script: String, +op: String, +path: String) -> (u64, String) needs { Fs, Sqlite, Arena } {
     let open = if op == "deps" { "" } else { Proof.Replay.uncertified(db, br, cr, name) };
     if open == "" || open == name { Cli.Proof.one(db, br, name, script, op, path) }
@@ -39,6 +43,11 @@ fn Cli.Proof.cmd_show(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, 
     Cli.Proof.execute(c)
 }
 
+@register(CliCommand, "proof unverified")
+fn Cli.Proof.cmd_unverified(+c:Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Sqlite, Arena } {
+    Cli.Proof.execute(c)
+}
+
 @register(CliCommand, "proof verify")
 fn Cli.Proof.cmd_verify(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Sqlite, Arena } {
     Cli.Proof.execute(c)
@@ -48,7 +57,9 @@ fn Cli.Proof.execute(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, S
     let op = c.path.split(" ").get_str(1);
     let av = Core.Str.empty_strs().push("dirt").push("proof").push(c.db).push(c.branch).push(op);
     let args = Cli.Args.drop_prefix_loop(c.operands.len(), c.operands, 0, av);
-    let (rc, body) = Cli.Proof.run(if c.options.contains("--all") { args.push("--all") } else { args });
+    let with_all = if c.options.contains("--all") { args.push("--all") } else { args };
+    let full = if c.options.contains("--reverse") { with_all.push("--reverse") } else { with_all };
+    let (rc, body) = Cli.Proof.run(full);
     Cli.Result.text(rc, Cli.Result.code(rc), body)
 }
 
@@ -58,7 +69,11 @@ fn Cli.Proof.export_file(name: String, script: String, code: String, path: Strin
         else { Cli.Out.err(3, "proof", "error: ProofWriteFailed") }
 }
 
+fn Cli.Proof.is_audit(+op:String) -> bool { op == "unverified" }
+
 fn Cli.Proof.is_replay(op: String) -> bool { op == "replay" }
+
+fn Cli.Proof.is_reverse(+op:String,+flag:String) -> bool { op == "deps" && flag == "--reverse" }
 
 fn Cli.Proof.kernel_source(+db: String, +br: String, +path: String) -> (u64, String) needs { Fs, Sqlite } {
     let seed = Core.Sql.from("defs").select("name").where_eq("branch", br).where_eq("name", "Smt.Cert.portable");
@@ -76,8 +91,12 @@ fn Cli.Proof.one(+db: String, +br: String, +name: String, +script: String, +op: 
     let code = if path.len() > 0 && Cli.Proof.is_replay(op) {
         Proof.Certificate.unpack(name, script, Core.Fs.read_or(path, ""))
     } else { Smt.Cert.lookup(db, br, name, script) };
-    if op == "deps" { Cli.Out.ok("proof", Proof.Dependencies.describe(script)) }
-    else if Smt.Replay.check(script, code) == false { Cli.Out.err(6, "proof", f"error: InvalidProof (${name}) missing, stale or invalid certificate") }
+    if op == "deps" {
+        let +valid = Smt.Replay.check(script, code);
+        let +state = if valid { "proved" } else { f"no valid certificate | next: dirt check, then dirt proof explain ${name}" };
+        Cli.Out.ok("proof", f"status: ${state}\n${Ir.Trace.report(script.split("\n"), valid)}${Proof.Dependencies.basis(Proof.Dependencies.describe(script))}")
+    }
+    else if Smt.Replay.check(script, code) == false { Cli.Out.err(6, "proof", f"error: InvalidProof (${name}) missing, stale or invalid certificate | next: dirt check, then dirt proof explain ${name}") }
     else if op == "export" {
         Cli.Proof.export_file(name, script, code, path)
     } else if op == "show" {
@@ -93,10 +112,15 @@ fn Cli.Proof.run(+av: Vec<String>) -> (u64, String) needs { Fs, Sqlite, Arena } 
     let br = av.get_str(3);
     let op = av.get_str(4);
     let name = av.get_str(5);
+    let extra = av.get_str(6);
     let all = op == "verify" && name == "--all";
+    let reverse = Cli.Proof.is_reverse(op, extra);
+    let audit = Cli.Proof.is_audit(op);
+    let known = Core.Args.has_flag("show,deps,export,replay".split(","), op);
+    let bad = if audit { name != "" || extra != "" } else { name.len() == 0 || Cli.Proof.bad_flag(op, extra) || (all == false && known == false) };
     if op == "kernel" { Cli.Proof.kernel_source(db, br, name) }
-    else if name.len() == 0 || (all == false && op != "show" && op != "deps" && op != "export" && op != "replay") {
-        Cli.Out.err(1, "proof", "usage: dirt proof show|deps <law> | export <law> <new-file> | replay <law> [file] | verify --all | kernel <new-source-file>\nRun dirt check to issue certificates. Export the checker from the compiler branch with dirt proof kernel kernel.dirt, then compile it with dirt kernel.dirt kernel.\nRun ./kernel <trusted-subject> <file>. Pin the subject from dirt proof show on trusted source. Never trust a digest supplied by the file itself. A certificate assumes the laws on its ;CITE lines, so check their certificates too.")
+    else if bad {
+        Cli.Out.err(1, "proof", "usage: dirt proof show|deps <law> | deps <guarantee> --reverse | unverified | export <law> <new-file> | replay <law> [file] | verify --all | kernel <new-source-file>\nRun dirt check to issue certificates. Export the checker from the compiler branch with dirt proof kernel kernel.dirt, then compile it with dirt kernel.dirt kernel.\nRun ./kernel <trusted-subject> <file>. Pin the subject from dirt proof show on trusted source. Never trust a digest supplied by the file itself. A certificate assumes the laws on its ;CITE lines, so check their certificates too.")
     } else if Db.Store.branch_exists(db, br) == false {
         Cli.Out.err(3, "proof", f"error: UnknownBranch (${br})")
     } else {
@@ -107,16 +131,46 @@ fn Cli.Proof.run(+av: Vec<String>) -> (u64, String) needs { Fs, Sqlite, Arena } 
             let cr = Ir.EmitSmt.mod(im, syms);
             if cr.err != "" { Cli.Out.err(5, "proof", cr.err) }
             else if all { Cli.Proof.all(db, br, cr) }
+            else if audit { Cli.Proof.unverified(db, br, cr, syms.struct_fields.get_str("$host_tests")) }
+            else if reverse {
+                match Ir.Guarantee.reverse(cr.law_names, cr.law_smts, name) {
+                    None => Cli.Out.err(5, "proof", "error: MisalignedProofScripts"),
+                    Some(names) => {
+                        let +out = for acc = StrBuf::new(); n in names { acc.push(n).push("\n") };
+                        Cli.Out.ok("proof", out.finish().concat(Ir.Conform.inventory(syms.struct_fields.get_str("$host_tests").split(","), name)).trim())
+                    },
+                }
+            }
             else {
                 let idx = for found = cr.law_names.len(); i in 0..cr.law_names.len() {
                     if cr.law_names.get_str(i) == name { break i } else { found }
                 };
                 if idx >= cr.law_names.len() { Cli.Out.err(1, "proof", f"error: UnknownLaw (${name})") }
-                else { Cli.Proof.checked(db, br, cr, name, cr.law_smts.get_str(idx), op, av.get_str(6)) }
+                else { Cli.Proof.checked(db, br, cr, name, cr.law_smts.get_str(idx), op, extra) }
             }
         }
     }
 }
 
+fn Cli.Proof.unverified(+db:String,+br:String,+cr:CompileRes,+host_names:String) -> (u64,String) needs { Sqlite, Arena } {
+    let +rows = for out = StrBuf::new(); i in 0..cr.law_names.len() {
+        let +script = cr.law_smts.get_str(i);
+        if script.contains("\n;GUARANTEE:") {
+            let +name = cr.law_names.get_str(i);
+            let +replayed = Proof.Replay.uncertified(db,br,cr,name) == "";
+            out.push(Ir.Trace.pending(name,script.split("\n"),replayed))
+        } else { out }
+    };
+    Cli.Out.ok("proof",rows.push(Ir.Trace.hosts(host_names.split(","))).finish().trim())
+}
+
+law Cli.Proof.audit_spec(op:String) -> { Cli.Proof.is_audit(op) == (op == "unverified") }
+
+law Cli.Proof.bad_flag_spec(op:String,extra:String) -> {
+    Cli.Proof.bad_flag(op,extra) == (if op == "deps" { extra != "" && extra != "--reverse" } else { extra == "--reverse" })
+}
+
 law Cli.Proof.replay_spec(op: String) -> { Cli.Proof.is_replay(op) == (op == "replay") }
+
+law Cli.Proof.reverse_spec(op:String,flag:String) -> { Cli.Proof.is_reverse(op,flag) == (op == "deps" && flag == "--reverse") }
 

@@ -2,17 +2,31 @@ struct Cli.ProofStrength.Row { outcome: String, reason: String, laws: u64, examp
 
 struct Cli.ProofStrength.Tally { counts: Map<String, u64>, lines: Vec<String>, records: Vec<String>, cached: u64 }
 
-fn Cli.ProofStrength.assess(+db: String, +compiler: String, reuse: bool, +name: String, +side: Cli.StrengthGate.Side) -> Cli.ProofStrength.Row needs { Sqlite, Arena } {
+fn Cli.ProofStrength.actual(+p: Smt.UniqueSpec.Problem, +defs: String, +evidence: String) -> String needs { Arena } {
+    // WHY: Display only. A result that does not reduce to one plain value is left out, never guessed.
+    let ls = defs.split("\n");
+    let term = Smt.Term.instantiate(p.call.len() +% 1, p.call, Smt.UniqueModel.env(evidence));
+    if term.contains("v__$") { "" } else {
+        Core.Text.cap_line(Cli.ProofStrength.plain(p.shape, Smt.Native.fast_norm_expr(128, Smt.fast_inline_one(48, term, Smt.fast_extract_defs_loop(ls.len(), ls, 0, Map::new())))), 160)
+    }
+}
+
+fn Cli.ProofStrength.assess(+db: String, +compiler: String, reuse: bool, +name: String, +side: Cli.StrengthGate.Side) -> (Cli.ProofStrength.Row, String) needs { Sqlite, Arena } {
     let lost = side.lost.contains(name);
     let (at, laws) = Cli.ProofStrength.excluded(name, lost, side.index, side.syms);
     let blank = Smt.UniqueModel.Example { inputs: "", actual: "", other: "" };
-    if at != 0 { Cli.ProofStrength.Row { outcome: "unsupported", reason: Cli.ProofStrength.reasons().get_str(at), laws: laws, example: blank, cached: false } } else {
+    if at != 0 { (Cli.ProofStrength.Row { outcome: "unsupported", reason: Cli.ProofStrength.reasons().get_str(at), laws: laws, example: blank, cached: false }, "") } else {
         let p = Proof.Strength.problem(name, lost, side.index, side.syms);
         let (v, cached) = Cli.ProofStrength.settle(db, compiler, reuse, p);
-        let example = if v.outcome == "loose" { Smt.UniqueModel.example(p, Proof.Strength.slice(side.index.graph, p.call), side.params.get_str(name).split(","), v.evidence) } else { blank };
-        Cli.ProofStrength.Row { outcome: v.outcome, reason: v.reason, laws: laws, example: example, cached: cached }
+        let loose = v.outcome == "loose";
+        let defs = if loose { Proof.Strength.slice(side.index.graph, p.call) } else { "" };
+        let example = if loose { Smt.UniqueModel.example(p, defs, side.params.get_str(name).split(","), v.evidence) } else { blank };
+        let real = if loose && example.actual == "" { Cli.ProofStrength.actual(p, defs, v.evidence) } else { "" };
+        (Cli.ProofStrength.Row { outcome: v.outcome, reason: v.reason, laws: laws, example: example, cached: cached }, Cli.ProofStrength.note(loose || v.outcome == "vacuous", real, Core.Text.summarize_csv(p.laws, 4)))
     }
 }
+
+fn Cli.ProofStrength.below(+gap: String, +note: String) -> String { if note == "" { "" } else { f"${gap}  ${note}" } }
 
 fn Cli.ProofStrength.excluded(+name: String, lost: bool, +ix: Proof.Strength.Index, +syms: SymTables) -> (u64, u64) needs { Arena } {
     // WHY: Most functions end here. Keep only a table position so their large proof slices are released.
@@ -53,10 +67,25 @@ fn Cli.ProofStrength.mutated(+db: String) -> Map<String, u64> needs { Sqlite } {
     for out = Core.Util.empty_u64_map(); row in rows.split("\n") { out.insert(row.strip_prefix("$fn_mut:"), 1) }
 }
 
+fn Cli.ProofStrength.note(weak: bool, +real: String, +by: String) -> String {
+    if !weak { "" } else if real == "" { f"laws: ${by}" } else { f"returns ${real}, laws: ${by}" }
+}
+
 fn Cli.ProofStrength.noted(+out: String, +label: String, n: u64) -> String { if n == 0 { out } else { f"${out} ${label}=${n}" } }
+
+fn Cli.ProofStrength.noting(+record: String, +note: String) -> String {
+    let open = record.slice(0, record.len() -| 1);
+    if note == "" { record } else { f"${open},\"note\":\"${note.json_escape()}\"}" }
+}
 
 fn Cli.ProofStrength.outcomes(+c: Map<String, u64>) -> String {
     f"pinned=${c.get_u64("pinned")} loose=${c.get_u64("loose")} vacuous=${c.get_u64("vacuous")} unknown=${c.get_u64("unknown")} resource_exceeded=${c.get_u64("resource_exceeded")} unsupported=${c.get_u64("unsupported")}"
+}
+
+fn Cli.ProofStrength.plain(+shape: String, +got: String) -> String {
+    if shape != "v__$r" { "" }
+    else if Smt.UniqueModel.boolean(got) || Smt.UniqueModel.integer(got) || Smt.UniqueModel.quoted(got) || (got.starts_with("dt__") && !got.contains(" ")) { got }
+    else { "" }
 }
 
 fn Cli.ProofStrength.reasons() -> Vec<String> {
@@ -92,7 +121,7 @@ fn Cli.ProofStrength.report(+c: Cli.Contract.Call, +m: IrMod, +syms: SymTables) 
     let (t, total) = for (acc, n) = (empty, 0.to_u64()); i in 0..m.decls.names.len() {
         let name = m.decls.names.get_str(i);
         if m.decls.kinds.get_str(i) != "fn" || !name.starts_with(prefix) { (acc, n) } else {
-            let row = Cli.ProofStrength.assess(c.db, c.context.compiler, !c.options.contains("--no-cache"), name, side);
+            let (row, note) = Cli.ProofStrength.assess(c.db, c.context.compiler, !c.options.contains("--no-cache"), name, side);
             let hit = passed.contains(name);
             let why = f"unsupported:${row.reason}";
             let kept = f"mutated:${row.outcome}";
@@ -102,8 +131,8 @@ fn Cli.ProofStrength.report(+c: Cli.Contract.Call, +m: IrMod, +syms: SymTables) 
             let show = all || (row.reason.is_empty() && row.outcome != "pinned");
             (Cli.ProofStrength.Tally {
                 counts: counts, cached: if row.cached { acc.cached +% 1 } else { acc.cached },
-                lines: if show { acc.lines.push(Cli.ProofStrength.line(name, row)) } else { acc.lines },
-                records: if show { acc.records.push(Cli.ProofStrength.record(name, row, hit)) } else { acc.records }
+                lines: if show { acc.lines.push(Cli.ProofStrength.line(name, row).concat(Cli.ProofStrength.below("\n", note))) } else { acc.lines },
+                records: if show { acc.records.push(Cli.ProofStrength.noting(Cli.ProofStrength.record(name, row, hit), note)) } else { acc.records }
             }, n +% 1)
         }
     };

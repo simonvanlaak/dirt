@@ -1,0 +1,53 @@
+// WHY: Code generation is not part of the engine hash. A fix of a miscompile must raise this to drop old verdicts.
+const Db.ProverKey.VERSION: String = "prover-v3";
+
+fn Db.ProverKey.bind(+own: String, shared: String, +engine: String) -> String {
+    // WHY: A branch that edits the prover is still checked by the running one. Its verdicts stay apart.
+    if engine == "" || own == shared { engine } else { Core.Hash.content_hash(f"${own}|${engine}") }
+}
+
+fn Db.ProverKey.installed(+db: String, field: u64) -> String needs { Process, Sqlite } {
+    // WHY: A source stamp survives a changed build. One row binds the engines to the bytes that were promoted.
+    let +row = if db == "" { "" } else { Db.Schema.get_meta(db, "seed_prover") };
+    let +parts = row.split(":");
+    if parts.len() != 3 { "" } else { Db.ProverKey.own_field(Core.Identity.process(), parts.get_str(0), parts.get_str(field)) }
+}
+
+fn Db.ProverKey.own_field(mine: String, seed: String, +field: String) -> String {
+    if mine.len() == 64 && mine == seed && field.len() == 64 { field } else { "" }
+}
+
+fn Db.ProverKey.row(executable: String, engine: String, search: String) -> String {
+    f"${executable}:${engine}:${search}"
+}
+
+fn Db.ProverKey.running(+db: String) -> String needs { Process, Sqlite } {
+    // WHY: A verdict is only as good as the prover that ran, so the key names that prover. Empty means unknown.
+    let +search = Db.ProverKey.installed(db, 2);
+    if search == "" { Core.Identity.process() } else { Core.Hash.content_hash(f"${Db.ProverKey.VERSION}|${search}") }
+}
+
+law Db.ProverKey.edited_prover_is_apart(own: String, shared: String, engine: String) -> {
+    own == shared || engine == "" || Db.ProverKey.bind(own, shared, engine) == Core.Hash.content_hash(f"${own}|${engine}")
+}
+
+law Db.ProverKey.installed_build_reads_its_row(mine: String, field: String) -> {
+    mine.len() != 64 || field.len() != 64 || Db.ProverKey.own_field(mine, mine, field) == field
+}
+
+law Db.ProverKey.other_builds_get_nothing(mine: String, seed: String, field: String) -> {
+    (mine.len() == 64 && mine == seed) || Db.ProverKey.own_field(mine, seed, field) == ""
+}
+
+law Db.ProverKey.row_spec(executable: String, engine: String, search: String) -> {
+    Db.ProverKey.row(executable, engine, search) == executable.concat(":").concat(engine).concat(":").concat(search)
+}
+
+law Db.ProverKey.same_prover_uses_engine(own: String, engine: String) -> {
+    Db.ProverKey.bind(own, own, engine) == engine
+}
+
+law Db.ProverKey.unknown_stays_unknown(own: String, shared: String) -> {
+    Db.ProverKey.bind(own, shared, "") == ""
+}
+

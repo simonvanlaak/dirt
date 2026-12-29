@@ -152,3 +152,29 @@ host_test Test.StrengthGate.selftest_verdicts() {
     }
 }
 
+host_test Test.StrengthGate.selftest_weak_law_names_the_next_step() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let job = Test.StrengthGate.landed("fn one(x: u64) -> u64 { x }\nlaw one_ok(x: u64) -> { one(x) == x }", "1");
+        if job == "" { 1 } else {
+            let db = job.concat("/dirt.db");
+            let _tier = Db.Store.db_tee_src_core(db, "next", "tier", "fn tier(n: u64) -> u64 { if n > 5 { 9 } else { 3 } }", "real result outside the witness");
+            let _law = Db.Store.db_tee_src_core(db, "next", "tier_ok", "law tier_ok(n: u64) -> { tier(n) <= 9 }", "loose law");
+            let loose = Test.Upgrade.invoke(job, "next", "check", "--gates");
+            let audit = Core.Proc.run_out(job.concat("/dirt"), "test", "mutate", db, "next", "tier");
+            let _say = Db.Store.db_tee_src_core(db, "next", "say", "fn say(n: u64) -> String { if n > 5 { \"abcdefghijklmnopqrstuvwxyzabcdefghiééééé\" } else { \"a | hint: b\" } }", "text that a cut or a split can break");
+            let _slaw = Db.Store.db_tee_src_core(db, "next", "say_ok", "law say_ok(n: u64) -> { say(n) != \"\" }", "loose law");
+            let text = Core.Proc.run_out("sh", "-c", f"cd ${job} && DIRT_DB=${db} env -u DIRT_HOST_TESTS ./dirt -b next test mutate say --json", "", "", "");
+            let _one = Db.Store.db_tee_src_core(db, "next", "one_ok", "law one_ok(x: u64) -> { one(x *% 2) == x *% 2 }", "not decidable for every input");
+            let _any = Db.Store.db_tee_src_core(db, "next", "any", "fn any(x: u64) -> u64 { x }", "new function");
+            let _alaw = Db.Store.db_tee_src_core(db, "next", "any_ok", "law any_ok(x: u64) -> { any(x) >= 0 }", "vacuous law");
+            let bad = Core.Proc.run_out(job.concat("/dirt"), "check", db, "next", "--gates", "--json");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(loose.starts_with("0\n") && loose.contains("\nloose tier(n=0): its laws allow 0 or 1\n  returns 3, laws: tier_ok\n") && loose.contains("\nhint: a loose law passes."), f"a loose law shows the real result, its law and the next step ${loose}")
+                .wrap_add(assert(audit.starts_with("6\n") && audit.contains("WeakLaw (tier): killed=") && audit.contains(", survivors: 1:") && audit.contains("'>' -> '"), f"the audit names each surviving change ${audit}"))
+                .wrap_add(assert(text.starts_with("6\n") && text.is_valid_utf8() && text.contains("{\"code\":\"WeakLaw\"") && text.contains("abcdefghi...'") && text.contains("a | hint: b") && text.contains("dirt -b next test mutate say again\""), f"the JSON audit keeps quoted text whole ${text}"))
+                .wrap_add(assert(bad.contains("StrengthShift (one: pinned -> unsupported) | hint: not decided") && bad.contains("unsupported one: computed_args"), f"an undecided law is not called weaker ${bad}"))
+                .wrap_add(assert(bad.starts_with("6\n") && bad.contains("{\"code\":\"VacuousLaw\",\"message\":\"VacuousLaw (any)\",\"hint\":\"the laws hold for every possible result.") && bad.contains("vacuous any") && bad.contains("laws: any_ok"), f"the JSON diagnostic names the failed gate ${bad}"))
+        }
+    }
+}
+

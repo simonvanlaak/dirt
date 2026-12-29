@@ -295,6 +295,82 @@ fn main() -> String {
     } }
 }
 
+host_test Test.VirtualThreads.selftest_idle_scope_ends_at_its_deadline() {
+    provide { RealFs, RealProcess } {
+        let +src = r#"fn ended(+name: String, t0: u64, +out: String) -> String needs { Clock } {
+    let +ms = Clock.now().sat_sub(t0);
+    if ms >= 190 && ms < 10000 { f"${name}=${out};" } else { f"${name} took ${ms.to_string()} ms;" }
+}
+
+fn idle_accept() -> String needs { Http, Async, Clock } {
+    let +t0 = Clock.now();
+    let +sh = match Http.listen(0) { Result::Ok(h) => h, Result::Err(_e) => 0 };
+    let +sc = Async.scope_new(200);
+    let +t = Async.scope_spawn(sc, || { match Http.accept(sh) { Result::Ok(_c) => "got", Result::Err(_e) => "stopped" } });
+    let +out = Async.scope_await(sc, t);
+    let _c = Async.scope_close(sc);
+    let _h = match Http.close(sh) { Result::Ok(b) => b, Result::Err(_e) => false };
+    if sh == 0 { "no listener;" } else { ended("accept", t0, out) }
+}
+
+fn idle_sleep() -> String needs { Async, Clock } {
+    let +t0 = Clock.now();
+    let +sc = Async.scope_new(200);
+    let _t = Async.scope_spawn(sc, || { let _s = Clock.sleep_ms(12000); "slept" });
+    let _c = Async.scope_close(sc);
+    ended("sleep", t0, Async.scope_is_cancelled(sc).to_string())
+}
+
+fn idle_channel() -> String needs { Async, Clock } {
+    let +t0 = Clock.now();
+    let +ch = Async.chan_new(1);
+    let +sc = Async.scope_new(200);
+    let _t = Async.scope_spawn(sc, || { Async.chan_recv(ch) });
+    let _c = Async.scope_close(sc);
+    ended("channel", t0, Async.scope_is_cancelled(sc).to_string())
+}
+
+fn idle_child() -> String needs { Async, Clock } {
+    let +t0 = Clock.now();
+    let +sc = Async.scope_new(200);
+    let _t = Async.scope_spawn(sc, || {
+        let +inner = Async.scope_new(0);
+        let _u = Async.scope_spawn(inner, || { let _s = Clock.sleep_ms(12000); "slept" });
+        let _c = Async.scope_close(inner);
+        "closed"
+    });
+    let _c = Async.scope_close(sc);
+    ended("child", t0, Async.scope_is_cancelled(sc).to_string())
+}
+
+fn own_cancel() -> String needs { Async } {
+    let +sc = Async.scope_new(5000);
+    let +ch = Async.chan_new(2);
+    let _t = Async.scope_spawn(sc, || {
+        let _x = Async.scope_cancel(sc);
+        let _s = Async.chan_send(ch, "ran on");
+        "done"
+    });
+    let _c = Async.scope_close(sc);
+    let _n = Async.chan_send(ch, "nothing");
+    f"own=${Async.scope_is_cancelled(sc).to_string()},${Async.chan_recv(ch)}"
+}
+
+fn main() -> String {
+    provide { RealClock } { provide { RealHttp } { provide { RealAsync } {
+        f"${idle_sleep()}${idle_channel()}${idle_child()}${idle_accept()}${own_cancel()}"
+    } } }
+}
+"#;
+        let +bin = "/tmp/dt_vt_idle_scope.bin";
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, bin) == 0;
+        let +out = if ok_c { Core.Proc.run_out("timeout", "60", bin, "", "", "") } else { cr.err };
+        let _rm = Core.Fs.rm_quiet(bin);
+        assert(out == "0\nsleep=1;channel=1;child=1;accept=TIMEOUT;own=1,nothing\n" || out == "0\nsleep=1;channel=1;child=1;accept=TIMEOUT;own=1,nothing", f"a scope whose only fiber waits ends at its deadline: ${out}")
+    }
+}
+
 host_test Test.VirtualThreads.selftest_max_concurrency_channels_and_memasync() {
     provide { RealFs } { provide { RealProcess } {
         let +src = r#"fn spawn_bounded(rem: u64, sc: u64, ch: u64, i: u64) -> u64 needs { Async, Clock } {
@@ -356,5 +432,110 @@ fn main() -> String {
             .wrap_add(assert(out.contains("dt=300|tmo=TIMEOUT|closed=|"), f"virtual time bounded max_concurrency=2 (6 tasks*100ms/2=300ms): ${out}"))
             .wrap_add(assert(out.contains("0:1000->1100,1:1000->1100,2:1100->1200,3:1100->1200,4:1200->1300,5:1200->1300"), f"deterministic virtual-time wave schedule: ${out}"))
     } }
+}
+
+host_test Test.VirtualThreads.selftest_wakes_and_cancels_reach_everyone() {
+    provide { RealFs, RealProcess } {
+        let +src = r#"fn blocked(rem: u64, sc: u64, ch: u64, sends: bool) -> u64 needs { Async } {
+    if rem == 0 { 0 } else {
+        let _t = Async.scope_spawn(sc, || { if sends { let _s = Async.chan_send(ch, "dead"); "" } else { Async.chan_recv(ch) } });
+        blocked(rem.sat_sub(1), sc, ch, sends)
+    }
+}
+
+fn receiver(n: u64) -> String needs { Async } {
+    let +ch = Async.chan_new(1);
+    let +sc = Async.scope_new(0);
+    let _d = blocked(n, sc, ch, false);
+    let _s1 = Async.yield_now();
+    let +live = Async.scope_new(8000);
+    let +t = Async.scope_spawn(live, || { Async.chan_recv(ch) });
+    let _s2 = Async.yield_now();
+    let _c = Async.scope_cancel(sc);
+    let _m = Async.chan_send(ch, "msg");
+    let +out = Async.scope_await(live, t);
+    let _c1 = Async.scope_close(live);
+    let _c2 = Async.scope_close(sc);
+    f"receiver=${out};"
+}
+
+fn sender(n: u64) -> String needs { Async } {
+    let +ch = Async.chan_new(1);
+    let _f = Async.chan_send(ch, "first");
+    let +sc = Async.scope_new(0);
+    let _d = blocked(n, sc, ch, true);
+    let _s1 = Async.yield_now();
+    let +live = Async.scope_new(8000);
+    let +t = Async.scope_spawn(live, || { let _s = Async.chan_send(ch, "second"); "sent" });
+    let _s2 = Async.yield_now();
+    let _c = Async.scope_cancel(sc);
+    let +one = Async.chan_recv(ch);
+    let +out = Async.scope_await(live, t);
+    let +two = if out == "sent" { Async.chan_recv(ch) } else { "nothing" };
+    let _c1 = Async.scope_close(live);
+    let _c2 = Async.scope_close(sc);
+    f"sender=${out},${one},${two};"
+}
+
+fn children(rem: u64, top: u64) -> u64 needs { Async, Clock } {
+    if rem == 0 { 0 } else {
+        let _t = Async.scope_spawn(top, || {
+            let +child = Async.scope_new(0);
+            let _u = Async.scope_spawn(child, || { let _s = Clock.sleep_ms(12000); "slept" });
+            let _c = Async.scope_close(child);
+            "closed"
+        });
+        children(rem.sat_sub(1), top)
+    }
+}
+
+fn settle(rem: u64) -> u64 needs { Async } {
+    if rem == 0 { 0 } else {
+        let _y = Async.yield_now();
+        settle(rem.sat_sub(1))
+    }
+}
+
+fn handover() -> String needs { Async } {
+    let +ch = Async.chan_new(1);
+    let _f = Async.chan_send(ch, "first");
+    let +gone = Async.scope_new(0);
+    let _a = Async.scope_spawn(gone, || { let _s = Async.chan_send(ch, "gone"); "" });
+    let _y1 = Async.yield_now();
+    let +live = Async.scope_new(8000);
+    let +t = Async.scope_spawn(live, || { let _s = Async.chan_send(ch, "second"); "sent" });
+    let _y2 = Async.yield_now();
+    let +one = Async.chan_recv(ch);
+    let _c = Async.scope_cancel(gone);
+    let +out = Async.scope_await(live, t);
+    let _c1 = Async.scope_close(live);
+    let _c2 = Async.scope_close(gone);
+    f"handover=${out},${one};"
+}
+
+fn cancel_all(n: u64) -> String needs { Async, Clock } {
+    let +top = Async.scope_new(0);
+    let _k = children(n, top);
+    let _s = settle(8);
+    let +t0 = Clock.now();
+    let _x = Async.scope_cancel(top);
+    let _c = Async.scope_close(top);
+    let +ms = Clock.now().sat_sub(t0);
+    if ms < 8000 { "children=stopped" } else { f"children ran on for ${ms} ms" }
+}
+
+fn main() -> String {
+    provide { RealClock } { provide { RealAsync } {
+        f"${receiver(200)}${sender(200)}${handover()}${cancel_all(200)}"
+    } }
+}
+"#;
+        let +bin = "/tmp/dt_vt_reach.bin";
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, bin) == 0;
+        let +out = if ok_c { Core.Proc.run_out("timeout", "60", bin, "", "", "") } else { cr.err };
+        let _rm = Core.Fs.rm_quiet(bin);
+        assert_eq(out.trim(), "0\nreceiver=msg;sender=sent,first,second;handover=sent,first;children=stopped", "neither a wakeup nor a cancel gives up behind many others")
+    }
 }
 

@@ -1,0 +1,339 @@
+fn Ir.Share.arms(rem: u64, +cx: Ir.Mention.Scope, head: u64, +k: String, +env: String, want: u64, +tab: Map<String, String>, +acc: String) -> String {
+    if rem == 0 { "!" } else if head == 0 || acc == "!" { acc } else {
+        let +arm = cx.ar.list_val.get_u64(head);
+        let +inner = Ir.Share.bind_arm(cx.ar, arm, env, k);
+        let +near = if k == "-" { want } else { Ir.Mention.also(want, Ir.Share.names(cx.ar, arm)) };
+        let +guard = Ir.Share.walk(rem.sat_sub(1), cx, cx.ar.a.get_u64(arm), inner, near, tab, acc);
+        let +st = Ir.Share.walk(rem.sat_sub(1), cx, cx.ar.b.get_u64(arm), inner, near, tab, guard);
+        let +next = cx.ar.list_nxt.get_u64(head);
+        if next == 0 { st } else { Ir.Share.join(st, Ir.Share.arms(rem.sat_sub(1), cx, next, k, env, want, tab, guard)) }
+    }
+}
+
+fn Ir.Share.bind(+env: String, +name: String, +k: String) -> String {
+    if name == "" || (k == "-" && Ir.Share.slot(env, name) == 0) { env } else { f"|${name}=${k}${env}" }
+}
+
+fn Ir.Share.bind_arm(+ar: IrArena, arm: u64, +env: String, +k: String) -> String {
+    let +kind = ar.s1.get_str(arm);
+    if kind == "enum_pay" {
+        let (out, _end) = for (e, head) = (env, ar.c.get_u64(arm)); _i in 0..ar.list_val.len() {
+            if head == 0 { break (e, head) } else {
+                let +name = ar.s2.get_str(ar.list_val.get_u64(head));
+                (Ir.Share.bind(e, name, if k == "*" { "#".concat(name) } else { k }), ar.list_nxt.get_u64(head))
+            }
+        };
+        out
+    } else if kind == "var" { Ir.Share.bind(env, ar.s2.get_str(arm), k) }
+    else if "|opt_some|res_ok|res_err|res_ok_some|res_err_some|".contains(f"|${kind}|") { Ir.Share.bind(env, ar.s2.get_str(arm), Ir.Share.inside(k, "#p")) }
+    else { env }
+}
+
+fn Ir.Share.both(+a: String, +b: String) -> String {
+    if Ir.Share.then(b, a) == "!" { "!" } else { Ir.Share.then(a, b) }
+}
+
+fn Ir.Share.clash_from(rem: u64, +a: String, +parts: Vec<String>, at: u64) -> bool {
+    if rem == 0 { false } else {
+        let +e = parts.get_str(at);
+        (e != "" && Ir.Share.clashes(a, e)) || Ir.Share.clash_from(rem.sat_sub(1), a, parts, at.wrap_add(1))
+    }
+}
+
+fn Ir.Share.clashes(+state: String, +e: String) -> bool {
+    let +k = e.strip_prefix("?");
+    if k == "*" { Ir.Share.takes(state) } else { state.contains(",*,") || state.contains(f",${k},") }
+}
+
+fn Ir.Share.group(rem: u64, +cx: Ir.Mention.Scope, node: u64, +env: String, want: u64, +tab: Map<String, String>, +acc: String, +first: String, +rest: String) -> String {
+    if rem == 0 { "!" } else {
+        let +a = cx.ar.a.get_u64(node);
+        let +b = cx.ar.b.get_u64(node);
+        let +op = cx.ar.op.get_u64(node);
+        let +c = if op == 55 || op == 36 { cx.ar.c.get_u64(node) } else { 0 };
+        let +s1 = Ir.Share.operand(rem.sat_sub(1), cx, a, env, want, tab, acc);
+        let +s2 = Ir.Share.operand(rem.sat_sub(1), cx, b, env, want, tab, s1);
+        let +s3 = Ir.Share.operand(rem.sat_sub(1), cx, c, env, want, tab, s2);
+        let +d1 = Ir.Share.both(Ir.Share.use(cx, a, env, first), if b == 0 { "" } else { Ir.Share.use(cx, b, env, rest) });
+        Ir.Share.then(s3, if c == 0 { d1 } else { Ir.Share.both(d1, Ir.Share.use(cx, c, env, rest)) })
+    }
+}
+
+fn Ir.Share.holds(+tab: Map<String, String>, +ty: String) -> bool {
+    if ty == "" || ty == "u64" || ty == "String" || ty == "bool" { false } else {
+        let +k = tab.get_str("$holds:".concat(ty));
+        if k == "" { Ir.Share.reach(64, tab, ty, "") == "!" } else { k == "1" }
+    }
+}
+
+fn Ir.Share.inside(+k: String, +part: String) -> String { if k == "*" { part } else { k } }
+
+fn Ir.Share.join(+a: String, +b: String) -> String {
+    if a == "!" || b == "!" { "!" } else if a == "" || a == b { b } else if b == "" { a } else {
+        let +parts = b.split(",");
+        Ir.Share.join_from(parts.len(), parts, 0, a)
+    }
+}
+
+fn Ir.Share.join_from(rem: u64, +parts: Vec<String>, at: u64, +all: String) -> String {
+    if rem == 0 { all } else {
+        let +e = parts.get_str(at);
+        Ir.Share.join_from(rem.sat_sub(1), parts, at.wrap_add(1), if e == "" || all.contains(f",${e},") { all } else { f"${all}${e}," })
+    }
+}
+
+fn Ir.Share.known(+env: String, +name: String) -> String {
+    let +from = Ir.Share.slot(env, name);
+    if from == 0 || env.byte_at(from) == 45 { "-" } else if env.byte_at(from) == 42 { "*" } else {
+        env.slice(from, for end = env.len(); i in from..env.len() { if env.byte_at(i) == 124 { break i } else { end } })
+    }
+}
+
+fn Ir.Share.list(rem: u64, +cx: Ir.Mention.Scope, head: u64, +env: String, want: u64, +tab: Map<String, String>, +acc: String, +sym: String, idx: u64, +direct: String) -> String {
+    // WHY: Plain arguments only copy a pointer. They act at the call, after every nested argument has run.
+    if rem == 0 { "!" } else if head == 0 || acc == "!" || direct == "!" { Ir.Share.then(acc, direct) } else {
+        let +n0 = cx.ar.list_val.get_u64(head);
+        let +n = if cx.ar.op.get_u64(n0) == 41 { cx.ar.a.get_u64(n0) } else { n0 };
+        let +next = cx.ar.list_nxt.get_u64(head);
+        if Ir.Share.path(16, cx.ar, n, env) == "-" {
+            let +st = Ir.Share.walk(rem.sat_sub(1), cx, n, env, want, tab, acc);
+            Ir.Share.list(rem.sat_sub(1), cx, next, env, want, tab, st, sym, idx.wrap_add(1), direct)
+        } else {
+            let +k = f"$p:${sym}:${idx.to_string()}";
+            let +how = if sym != "" && tab.contains(k) { tab.get_str(k) } else { "*" };
+            Ir.Share.list(rem.sat_sub(1), cx, next, env, want, tab, acc, sym, idx.wrap_add(1), Ir.Share.both(direct, Ir.Share.use(cx, n, env, how)))
+        }
+    }
+}
+
+fn Ir.Share.loop(rem: u64, +cx: Ir.Mention.Scope, first: u64, body: u64, +env: String, want: u64, +tab: Map<String, String>, +acc: String) -> String {
+    if rem == 0 { "!" } else {
+        let +s1 = Ir.Share.walk(rem.sat_sub(1), cx, body, env, want, tab, Ir.Share.walk(rem.sat_sub(1), cx, first, env, want, tab, acc));
+        if s1 == acc || Ir.Share.takes(s1) == false { s1 } else {
+            Ir.Share.walk(rem.sat_sub(1), cx, body, env, want, tab, Ir.Share.walk(rem.sat_sub(1), cx, first, env, want, tab, s1))
+        }
+    }
+}
+
+fn Ir.Share.names(+ar: IrArena, arm: u64) -> Vec<String> {
+    if ar.s1.get_str(arm) == "enum_pay" {
+        let (out, _end) = for (ns, head) = (Core.Str.empty_strs(), ar.c.get_u64(arm)); _i in 0..ar.list_val.len() {
+            if head == 0 { break (ns, head) } else { (ns.push(ar.s2.get_str(ar.list_val.get_u64(head))), ar.list_nxt.get_u64(head)) }
+        };
+        out
+    } else if "|var|opt_some|res_ok|res_err|res_ok_some|res_err_some|".contains(f"|${ar.s1.get_str(arm)}|") { Core.Str.empty_strs().push(ar.s2.get_str(arm)) }
+    else { Core.Str.empty_strs() }
+}
+
+fn Ir.Share.operand(rem: u64, +cx: Ir.Mention.Scope, node: u64, +env: String, want: u64, +tab: Map<String, String>, +acc: String) -> String {
+    if rem == 0 { "!" } else if node == 0 || Ir.Share.path(16, cx.ar, node, env) != "-" { acc } else { Ir.Share.walk(rem.sat_sub(1), cx, node, env, want, tab, acc) }
+}
+
+fn Ir.Share.parts(+sf: Map<String, String>, +t: String) -> String {
+    let +base = Ir.Layout.base_type(t);
+    let +all = if sf.contains("$enum_variants:".concat(t)) { sf.get_str("$enum_variants:".concat(t)) } else { sf.get_str("$enum_variants:".concat(base)) };
+    if sf.contains("$fields:".concat(t)) { sf.get_str("$fields:".concat(t)) }
+    else if sf.contains("$ref_base:".concat(t)) { sf.get_str("$ref_base:".concat(t)) }
+    else if all != "" { for acc = ""; v in all.split(",") { acc.concat(",").concat(sf.get_str(f"$fields:${base}::${v}")) } }
+    else if base != t { sf.get_str("$fields:".concat(base)) } else { "" }
+}
+
+fn Ir.Share.path(rem: u64, +ar: IrArena, node: u64, +env: String) -> String {
+    let +op = ar.op.get_u64(node);
+    if op == 6 { Ir.Share.known(env, ar.s2.get_str(node)) }
+    else if rem == 0 || (op != 42 && op != 45 && op != 52) { "-" } else {
+        let +k = Ir.Share.path(rem.sat_sub(1), ar, ar.a.get_u64(node), env);
+        if k != "*" || op == 52 { k } else if op == 42 { ar.s1.get_str(node) } else { "#".concat(ar.c.get_u64(node).to_string()) }
+    }
+}
+
+fn Ir.Share.reach(rem: u64, +sf: Map<String, String>, +ty: String, +seen: String) -> String {
+    // WHY: ! means a growable collection is reachable. Otherwise the result lists the named types already searched.
+    if rem == 0 || seen == "!" { "!" } else {
+        let +flat = ty.replace("<", ",").replace(">", ",").replace("|", ",").replace(" ", "");
+        for acc = seen; part in flat.split(",") {
+            let +t = if part.contains(":") && part.contains("::") == false { part.split(":").get_str(1) } else { part };
+            if t == "" || t == "u64" || t == "String" || acc.contains(f"|${t}|") { acc }
+            else if "|Vec|Map|Set|StrBuf|".contains(f"|${t}|") { break "!" }
+            else {
+                let +next = Ir.Share.reach(rem.sat_sub(1), sf, Ir.Share.parts(sf, t), f"${acc}|${t}|");
+                if next == "!" { break next } else { next }
+            }
+        }
+    }
+}
+
+fn Ir.Share.reads(+m: String) -> bool {
+    m == "len" || m == "is_empty" || m == "get" || m == "get_u64" || m == "get_str" || m == "get_opt_u64" || m == "get_opt_str"
+        || m == "contains" || m == "byte_at" || m == "starts_with" || m == "ends_with" || m == "slice" || m == "finish" || m == "is_some"
+        || m == "is_none" || m == "is_ok" || m == "is_err" || m == "to_json" || m == "to_dbg" || m == "to_string"
+}
+
+fn Ir.Share.root(+ar: IrArena, node: u64) -> String {
+    let (at, _r) = for (at, r) = (node, 0.to_u64()); i in 0..16 {
+        let +op = ar.op.get_u64(at);
+        if op == 42 || op == 45 || op == 52 { (ar.a.get_u64(at), i) } else { break (at, r) }
+    };
+    if ar.op.get_u64(at) == 6 { ar.s2.get_str(at) } else { "" }
+}
+
+fn Ir.Share.scan(+cx: Ir.Mention.Scope, node: u64, +v: String, +tab: Map<String, String>) -> String {
+    Ir.Share.walk(cx.ar.op.len().wrap_mul(4).wrap_add(64), cx, node, f"|${v}=*|", Ir.Mention.bit(v), tab, "")
+}
+
+fn Ir.Share.slot(+env: String, +name: String) -> u64 {
+    // WHY: This runs for every variable read in every scan, so it must not allocate. Zero means unbound.
+    if env.contains(name) == false { 0 } else {
+        for at = 0; i in 0..env.len() {
+            let +end = i.wrap_add(name.len()).wrap_add(1);
+            if env.byte_at(i) != 124 || env.byte_at(end) != 61 { at } else {
+                let +same = for ok = true; j in 0..name.len() { if env.byte_at(i.wrap_add(j).wrap_add(1)) == name.byte_at(j) { ok } else { break false } };
+                if same { break end.wrap_add(1) } else { at }
+            }
+        }
+    }
+}
+
+fn Ir.Share.takes(+state: String) -> bool { state == "!" || Ir.Share.takes_from(state.len(), state, 1) }
+
+fn Ir.Share.takes_from(rem: u64, +state: String, at: u64) -> bool {
+    // WHY: An entry marked with ? was only read. Any other entry may be changed in place or kept by its new holder.
+    if rem == 0 || at >= state.len() { false } else if state.byte_at(at.sat_sub(1)) == 44 && state.byte_at(at) != 63 { true }
+    else { Ir.Share.takes_from(rem.sat_sub(1), state, at.wrap_add(1)) }
+}
+
+fn Ir.Share.then(+a: String, +b: String) -> String {
+    if a == "!" || b == "!" { "!" } else if a == "" || b == "" { a.concat(b) } else {
+        let +parts = b.split(",");
+        if Ir.Share.takes(a) && Ir.Share.clash_from(parts.len(), a, parts, 0) { "!" } else { Ir.Share.join(a, b) }
+    }
+}
+
+fn Ir.Share.types(+ar: IrArena, +sf: Map<String, String>) -> Map<String, String> {
+    for tab = sf; i in 0..ar.op.len() {
+        let +op = ar.op.get_u64(i);
+        let +ty = if op == 6 || op == 15 || op == 42 || op == 45 { ar.ty.get_str(i) } else if op == 10 { ar.s3.get_str(i) } else { "" };
+        if ty == "" || ty == "u64" || ty == "String" || ty == "bool" || tab.contains("$holds:".concat(ty)) { tab } else {
+            tab.insert("$holds:".concat(ty), if Ir.Share.reach(64, tab, ty, "") == "!" { "1" } else { "0" })
+        }
+    }
+}
+
+fn Ir.Share.use(+cx: Ir.Mention.Scope, node: u64, +env: String, +how: String) -> String {
+    let +k = Ir.Share.path(16, cx.ar, node, env);
+    if k == "-" || how == "" || cx.grows.get_u64(node) == 0 { "" }
+    else if how == "?" { f",?${k}," }
+    else if how == "*" || how == "!" { f",${k}," }
+    else if k == "*" { how }
+    else if Ir.Share.takes(how) { f",${k}," } else { f",?${k}," }
+}
+
+fn Ir.Share.walk(rem: u64, +cx: Ir.Mention.Scope, node: u64, +env: String, want: u64, +tab: Map<String, String>, +acc: String) -> String {
+    if rem == 0 { "!" } else if cx.uses.get_u64(node).bit_and(want) == 0 || acc == "!" { acc } else {
+        let +op = cx.ar.op.get_u64(node);
+        let +a = cx.ar.a.get_u64(node);
+        let +b = cx.ar.b.get_u64(node);
+        if op <= 5 || op == 7 || op == 47 { acc }
+        else if op == 6 || op == 42 || op == 45 {
+            if op != 6 && Ir.Share.path(16, cx.ar, node, env) == "-" { Ir.Share.walk(rem.sat_sub(1), cx, a, env, want, tab, acc) }
+            else { Ir.Share.then(acc, Ir.Share.use(cx, node, env, "*")) }
+        } else if op == 10 {
+            let +k = Ir.Share.path(16, cx.ar, a, env);
+            let +held = k != "-" && tab.contains("$h:".concat(node.to_string()));
+            let +st = if k == "-" { Ir.Share.walk(rem.sat_sub(1), cx, a, env, want, tab, acc) } else if held { Ir.Share.then(acc, Ir.Share.use(cx, a, env, "?")) } else { acc };
+            Ir.Share.walk(rem.sat_sub(1), cx, b, Ir.Share.bind(env, cx.ar.s2.get_str(node), if held { "-" } else { k }), if k == "-" || held { want } else { want.bit_or(Ir.Mention.bit(cx.ar.s2.get_str(node))) }, tab, st)
+        } else if op == 14 {
+            let +st = Ir.Share.walk(rem.sat_sub(1), cx, a, env, want, tab, acc);
+            Ir.Share.join(Ir.Share.walk(rem.sat_sub(1), cx, b, env, want, tab, st), Ir.Share.walk(rem.sat_sub(1), cx, cx.ar.c.get_u64(node), env, want, tab, st))
+        } else if op == 30 { Ir.Share.list(rem.sat_sub(1), cx, a, env, want, tab, acc, cx.ar.s2.get_str(node), 0, "") }
+        else if op == 55 { Ir.Share.group(rem.sat_sub(1), cx, node, env, want, tab, acc, if Ir.Share.reads(cx.ar.s1.get_str(node)) { "?" } else { "*" }, "*") }
+        else if op == 21 || op == 23 || op == 25 || op == 36 { Ir.Share.group(rem.sat_sub(1), cx, node, env, want, tab, acc, "?", "?") }
+        else if op == 40 || op == 43 || op == 44 || op == 31 { Ir.Share.list(rem.sat_sub(1), cx, a, env, want, tab, acc, "", 0, "") }
+        else { Ir.Share.walk_more(rem.sat_sub(1), cx, node, env, want, tab, acc) }
+    }
+}
+
+fn Ir.Share.walk_loops(rem: u64, +cx: Ir.Mention.Scope, node: u64, +env: String, want: u64, +tab: Map<String, String>, +acc: String) -> String {
+    if rem == 0 { "!" } else {
+        let +op = cx.ar.op.get_u64(node);
+        let +a = cx.ar.a.get_u64(node);
+        let +b = cx.ar.b.get_u64(node);
+        let +c = cx.ar.c.get_u64(node);
+        let +d = cx.ar.d.get_u64(node);
+        let +s1 = cx.ar.s1.get_str(node);
+        let +s2 = cx.ar.s2.get_str(node);
+        if op == 18 {
+            let +st = Ir.Share.walk(rem.sat_sub(1), cx, d, env, want, tab, acc);
+            Ir.Share.loop(rem.sat_sub(1), cx, a, b, Ir.Share.bind(env, s1, "-"), want, tab, st)
+        } else if op == 19 {
+            let +st = Ir.Share.walk(rem.sat_sub(1), cx, c, env, want, tab, Ir.Share.walk(rem.sat_sub(1), cx, b, env, want, tab, Ir.Share.walk(rem.sat_sub(1), cx, a, env, want, tab, acc)));
+            Ir.Share.loop(rem.sat_sub(1), cx, 0, d, Ir.Share.bind(Ir.Share.bind(env, s1, "-"), s2, "-"), want, tab, st)
+        } else if op == 20 || op == 35 {
+            let +arr = if op == 20 { b } else { a };
+            let +init = if op == 20 { a } else { b };
+            let +st = Ir.Share.operand(rem.sat_sub(1), cx, arr, env, want, tab, Ir.Share.walk(rem.sat_sub(1), cx, init, env, want, tab, acc));
+            let +held = Ir.Share.then(st, Ir.Share.use(cx, arr, env, "?"));
+            let +inner = if op == 20 { Ir.Share.bind(Ir.Share.bind(env, s1, "-"), s2, "-") } else { for e = env; name in s2.split(",") { Ir.Share.bind(e, name, "-") } };
+            let +body = if op == 35 && d == 1 { 0 } else { c };
+            let +done = Ir.Share.loop(rem.sat_sub(1), cx, 0, body, inner, want, tab, held);
+            // WHY: The loop keeps reading the collection, so the body must not have taken it.
+            Ir.Share.then(done, Ir.Share.use(cx, arr, env, "?"))
+        } else { "!" }
+    }
+}
+
+fn Ir.Share.walk_more(rem: u64, +cx: Ir.Mention.Scope, node: u64, +env: String, want: u64, +tab: Map<String, String>, +acc: String) -> String {
+    if rem == 0 { "!" } else {
+        let +op = cx.ar.op.get_u64(node);
+        let +a = cx.ar.a.get_u64(node);
+        let +b = cx.ar.b.get_u64(node);
+        let +c = cx.ar.c.get_u64(node);
+        if op == 22 || op == 24 || op == 13 || op == 57 || op == 41 || op == 46 || op == 48 || op == 49 || op == 50 || op == 51 || op == 52 {
+            Ir.Share.walk(rem.sat_sub(1), cx, a, env, want, tab, acc)
+        } else if op == 15 {
+            let +k = Ir.Share.path(16, cx.ar, a, env);
+            let +st = if k == "-" { Ir.Share.walk(rem.sat_sub(1), cx, a, env, want, tab, acc) } else { acc };
+            Ir.Share.arms(rem.sat_sub(1), cx, b, k, env, want, tab, st)
+        } else if op == 11 || op == 12 {
+            let +k = Ir.Share.path(16, cx.ar, a, env);
+            let +st = if k == "-" { Ir.Share.walk(rem.sat_sub(1), cx, a, env, want, tab, acc) } else { acc };
+            if op == 11 {
+                let +e1 = Ir.Share.bind(Ir.Share.bind(env, cx.ar.s1.get_str(node), Ir.Share.inside(k, "#0")), cx.ar.s2.get_str(node), Ir.Share.inside(k, "#1"));
+                let +more = cx.ar.s3.get_str(node).split(",");
+                let +near = if k == "-" { want } else { Ir.Mention.also(want, more.push(cx.ar.s1.get_str(node)).push(cx.ar.s2.get_str(node))) };
+                let +e2 = if more.get_str(0) == "" { e1 } else {
+                    Ir.Share.bind(Ir.Share.bind(e1, more.get_str(0), Ir.Share.inside(k, "#2")), more.get_str(1), Ir.Share.inside(k, "#3"))
+                };
+                Ir.Share.walk(rem.sat_sub(1), cx, b, e2, near, tab, st)
+            } else {
+                let +bad = Ir.Share.walk(rem.sat_sub(1), cx, b, env, want, tab, st);
+                Ir.Share.join(bad, Ir.Share.walk(rem.sat_sub(1), cx, c, Ir.Share.bind(env, cx.ar.s2.get_str(node), Ir.Share.inside(k, "#p")), want.bit_or(Ir.Mention.bit(cx.ar.s2.get_str(node))), tab, st))
+            }
+        } else if op == 33 {
+            let +self = Ir.Share.operand(rem.sat_sub(1), cx, a, env, want, tab, acc);
+            Ir.Share.list(rem.sat_sub(1), cx, b, env, want, tab, self, cx.ar.s1.get_str(node), 1, Ir.Share.use(cx, a, env, if tab.contains(f"$p:${cx.ar.s1.get_str(node)}:0") { tab.get_str(f"$p:${cx.ar.s1.get_str(node)}:0") } else { "*" }))
+        } else if op == 32 {
+            Ir.Share.walk(rem.sat_sub(1), cx, a, env, want, tab, Ir.Share.list(rem.sat_sub(1), cx, b, env, want, tab, acc, "", 0, ""))
+        } else if op == 56 { Ir.Share.group(rem.sat_sub(1), cx, node, env, want, tab, acc, "*", "*") }
+        else { Ir.Share.walk_loops(rem.sat_sub(1), cx, node, env, want, tab, acc) }
+    }
+}
+
+law Ir.Share.join_spec(+a: String) -> {
+    Ir.Share.join(a, a) == a && Ir.Share.join("", a) == a && Ir.Share.join(a, "!") == "!" && Ir.Share.join("!", a) == "!"
+        && Ir.Share.join(",x,", ",?y,") == ",x,?y,"
+}
+
+law Ir.Share.name_spec(+k: String) -> {
+    Ir.Share.inside("*", k) == k && Ir.Share.inside("x", k) == "x" && Ir.Share.bind(k, "", "a") == k
+}
+
+law Ir.Share.state_spec(+k: String) -> {
+    Ir.Share.takes("!") && Ir.Share.takes("") == false && Ir.Share.takes_from(0, k, 1) == false
+}
+
+law Ir.Share.then_spec(+a: String) -> {
+    Ir.Share.then("!", a) == "!" && Ir.Share.then(a, "!") == "!" && Ir.Share.then(a, "") == a && Ir.Share.then("", a) == a
+        && Ir.Share.both(a, "!") == "!" && Ir.Share.both("!", a) == "!" && Ir.Share.clash_from(0, a, Vec::new(), 0) == false
+}
+

@@ -192,6 +192,74 @@ fn main()->u64 {
     }
 }
 
+host_test Rt.Worker.selftest_json_ranges() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +bin = Env.get("DIRT_BRANCH_BIN");
+        let +probe = r#"import os,subprocess as sp,sys,tempfile
+with tempfile.TemporaryDirectory(prefix="apparent-dev-jsonrange-",dir="/tmp") as tmp:
+ os.chdir(tmp)
+ def cli(*args,src=None):
+  p=sp.run([sys.argv[1],*args],input=src,text=True,stdout=sp.PIPE,stderr=sp.STDOUT)
+  assert p.returncode==0,p.stdout
+ top={'a':255,'b':4294967295,'c':18446744073709551615}
+ kind={'a':'u8','b':'u32','c':'u64'}
+ want={}
+ for k,m in top.items():
+  for v in ('0','7',str(m)): want['{"%s":%s}'%(k,v)]='%s=%s'%(k,v)
+  for v in (str(m+1),str(2**64),str(2**64+7),'-1','-0','1.0','1e0','2e2','"7"','null','true'): want['{"%s":%s}'%(k,v)]='%s/expected %s'%(k,kind[k])
+ want['{"a":01}']='/invalid json object'
+ want['{"i":{"a":300}}']='a/expected u8'
+ want['{"i":{"a":200}}']='i=200'
+ want['{"r":[{"a":1},{"a":256}]}']='a/expected u8'
+ want['{"r":[{"a":1},{"a":255}]}']='r=2'
+ docs=list(want)
+ src='''struct Ra { a:u8 }
+struct Rb { b:u32 }
+struct Rc { c:u64 }
+struct Ri { i:Ra }
+struct Rr { r:Vec<Ra> }
+fn no(e:JsonErr)->String { f"${e.field}/${e.reason}" }
+fn small(j:String)->String { match Ra::from_json(j) {Ok(x)=>f"a=${x.a}",Err(e)=>no(e)} }
+fn word(j:String)->String { match Rb::from_json(j) {Ok(x)=>f"b=${x.b}",Err(e)=>no(e)} }
+fn whole(j:String)->String { match Rc::from_json(j) {Ok(x)=>f"c=${x.c}",Err(e)=>no(e)} }
+fn inner(j:String)->String { match Ri::from_json(j) {Ok(x)=>f"i=${x.i.a}",Err(e)=>no(e)} }
+fn rows(j:String)->String { match Rr::from_json(j) {Ok(x)=>f"r=${x.r.len()}",Err(e)=>no(e)} }
+fn nested(k:String,j:String)->String { if k=="i" {inner(j)} else {rows(j)} }
+fn pick(j:String)->String { let k=j.slice(2,3); if k=="a" {small(j)} else if k=="b" {word(j)} else if k=="c" {whole(j)} else {nested(k,j)} }
+@export fn edge_fetch(input:String)->String { pick(input) }
+@export fn edge_scheduled(input:String)->String { input }
+fn main()->u64 {
+ provide {RealIo,RealFs} {
+  let src=match Fs.read_file("docs.txt") {Ok(x)=>x,Err(_)=>""};
+  for n=0; l in src.split("\\n") {
+   let _p=Io.println(pick(l));
+   n
+  }
+ }
+}'''
+ open('docs.txt','w').write('\n'.join(docs))
+ cli('init')
+ cli('branch','create','consumer')
+ cli('-b','consumer','tee','--msg','json',src=src)
+ cli('-b','consumer','build','native','--direct','--no-laws')
+ cli('-b','consumer','build','edge','--target','cf-worker')
+ native=sp.run(['./native'],text=True,stdout=sp.PIPE,check=True).stdout.splitlines()
+ edge=sp.run(['node','-e','''const fs=require("fs");
+ const ex=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync("edge/app.wasm")),{env:{call:()=>{throw Error()}}}).exports;
+ for(const l of fs.readFileSync("docs.txt","utf8").split("\\n")){
+  const b=Buffer.from(l+"\\0"),p=ex.dirt_wasm_alloc(BigInt(b.length));
+  new Uint8Array(ex.memory.buffer,Number(p),b.length).set(b);
+  const q=ex.edge_fetch(p);
+  console.log(Buffer.from(ex.memory.buffer,Number(q),Number(ex.dirt_wasm_str_len(q))).toString());
+ }'''],text=True,stdout=sp.PIPE,check=True).stdout.splitlines()
+ bad=[(d,want[d],n,e) for d,n,e in zip(docs,native,edge) if not want[d]==n==e]
+ assert len(native)==len(edge)==len(docs) and not bad,bad
+"#;
+        let +out = Core.Proc.run_out("python3","-c",probe,bin,"","");
+        assert(out.starts_with("0\n"),out)
+    }
+}
+
 host_test Rt.Worker.selftest_missing_strings() {
     provide { RealProcess, RealEnv, RealIo } {
         let +bin = Env.get("DIRT_BRANCH_BIN");

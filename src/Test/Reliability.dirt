@@ -2,6 +2,131 @@ fn Test.Reliability.rss() -> u64 needs { Fs } {
     Db.Stats.parse_proc_kb(Core.Fs.read_or("/proc/self/status", ""), "VmRSS:")
 }
 
+host_test Test.Reliability.concurrent_runs_report() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let +stamp = f"${job} cold";
+            let _t = Db.Store.db_tee_src_core(db, "dev", "Rt.Once.runs", f"host_test Rt.Once.runs() { provide { RealProcess } { let out = Core.Proc.run_out(\"echo\", \"${stamp}\", \"\", \"\", \"\", \"\"); assert(out.contains(\"cold\"), \"ran\") } }", "observed");
+            let _x = Db.Store.db_tee_src_core(db, "dev", "Core.Proc.run_out", "fn Core.Proc.run_out(+bin: String, +a1: String, +a2: String, +a3: String, +a4: String, +a5: String) -> String needs { Process } { match Process.run_bin_out(bin, a1, a2, a3, a4, a5) { Result::Ok(s) => s, Result::Err(_e) => \"127\\n\" } }", "process");
+            // WHY: Six cold runs share one uncached program and two slots, which exposes both shared paths.
+            let +script = "cd \"$0\" || exit 3; for i in 1 2 3 4 5 6; do env -u DIRT_HOST_TESTS -u DIRT_HT_DEPTH -u _DIRT_HT_CLEARED -u DIRT_DB -u DIRT_BRANCH -u DIRT_TEST_LOCKED -u DIRT_VERIFY_LOCKED -u DIRT_MERGE_LOCKED ./dirt test dirt.db dev --no-cache >run$i 2>&1 & done; wait; cat run*; grep -l 'host_tests: 1/1 passed' run* | wc -l | sed 's/^/verdicts=/'";
+            let +out = Core.Proc.run_out("sh", "-c", script, job, "", "");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(out.trim().ends_with("verdicts=6"), f"every concurrent run reports its verdict: ${out}")
+        }
+    }
+}
+
+host_test Test.Reliability.private_run_files() {
+    provide { RealArena, RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/x.db");
+            let _dead = Core.Fs.write_ok(db.concat(".passes.key.999999.abcdef"), "done\ntorn");
+            let +first = Db.Capture.checkpoint(db, "key");
+            let +text = Core.Fs.read_or(first, "missing");
+            let +second = Db.Capture.checkpoint(db, "key");
+            let +third = Core.Fs.read_or(second, "missing");
+            let +a = Db.Capture.temp(db);
+            let +b = Db.Capture.temp(db);
+            let +none = Db.Capture.temp(job.concat("/absent/out"));
+            let +lost = Db.Capture.checkpoint(job.concat("/absent/x.db"), "key");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(first != second && first.starts_with(db) && text.contains("done\n") && text.contains("torn\n") == false && third.contains("done") == false, f"a run takes over a dead run's finished tests, not a live one's: ${first} ${text} ${second} ${third}")
+                .wrap_add(assert(a != b && a.starts_with(db) && b.starts_with(db), f"each build has its own folder: ${a} ${b}"))
+                .wrap_add(assert(none == "/dev/null/bin" && lost == "/dev/null/passes", f"without a folder nothing is written elsewhere: ${none} ${lost}"))
+        }
+    }
+}
+
+host_test Test.Reliability.rename_by_role() {
+    provide { RealArena, RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let _branch = Db.Vcs.db_branch_create(db, "names");
+            let _a = Db.Store.db_tee_src_core(db, "names", "tag", "fn tag() -> u64 { 1 }", "target");
+            let _b = Db.Store.db_tee_src_core(db, "names", "Row", "struct Row { tag: u64, n: u64 }", "field");
+            let _c = Db.Store.db_tee_src_core(db, "names", "make", "fn make() -> Row { Row { tag: tag(), n: 2 } }", "label and call");
+            let _d = Db.Store.db_tee_src_core(db, "names", "param", "fn param(tag: u64) -> u64 { tag.wrap_add(1) }", "parameter");
+            let _e = Db.Store.db_tee_src_core(db, "names", "show", "fn show() -> String { f\"a\\tb ${\\ttag()}\" }", "call after an escape");
+            let +renamed = Db.Vcs.db_mv(db, "names", "tag", "classify");
+            let +made = Db.Schema.get_def_src(db, "names", "make").trim();
+            let +row = Db.Schema.get_def_src(db, "names", "Row").trim();
+            let +param = Db.Schema.get_def_src(db, "names", "param").trim();
+            let +show = Db.Schema.get_def_src(db, "names", "show").trim();
+            let _f = Db.Store.db_tee_src_core(db, "names", "mixed", "fn mixed() -> u64 { let +n = classify(); let +classify = n.wrap_add(1); classify }", "local clash");
+            let +clash = Db.Vcs.db_mv(db, "names", "classify", "other");
+            let +kept = Db.Schema.get_def_src(db, "names", "classify").trim();
+            let +after = Db.Schema.get_def_src(db, "names", "make").trim();
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(renamed == 0 && made == "fn make() -> Row { Row { tag: classify(), n: 2 } }" && row == "struct Row { tag: u64, n: u64 }" && param == "fn param(tag: u64) -> u64 { tag.wrap_add(1) }", f"fields and parameters keep their names (rc=${renamed}): ${made} ${row} ${param}")
+                .wrap_add(assert(show.contains("classify()") && show.contains("tag()") == false, f"a call after an escape is renamed: ${show}"))
+                .wrap_add(assert(clash == 3 && kept.starts_with("fn classify()") && after == made, f"a name that is also a local is refused and nothing changes (rc=${clash}): ${kept} ${after}"))
+        }
+    }
+}
+
+host_test Test.Reliability.rename_formatted_calls() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let +shape = r#"fn One.show(a: u64) -> String { f"One.count \" ${@().to_string()} ${"}".concat(@().to_string())} One.count".concat("One.count") }"#;
+            let _a = Db.Store.db_tee_src_core(db, "dev", "One.count", "fn One.count() -> u64 { 3 }", "callee");
+            let _b = Db.Store.db_tee_src_core(db, "dev", "One.show", shape.replace("@", "One.count"), "caller");
+            let _c = Db.Store.db_tee_src_core(db, "dev", "One.kept", "fn One.kept() -> u64 { 4 }", "existing target");
+            let +moved = Db.Vcs.db_mv(db, "dev", "One.count", "Two.total");
+            let +shown = Db.Schema.get_def_src(db, "dev", "One.show").trim();
+            let +clash = Db.Vcs.db_mv(db, "dev", "Two.total", "One.kept");
+            let +after = Db.Schema.get_def_src(db, "dev", "One.show").trim();
+            let +kept = Db.Schema.get_def_src(db, "dev", "One.kept").trim();
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(moved == 0 && shown == shape.replace("@", "Two.total"), f"rename reaches calls and keeps text (rc=${moved}): ${shown}")
+                .wrap_add(assert(clash == 3 && after == shown && kept == "fn One.kept() -> u64 { 4 }", f"existing target blocks the rename (rc=${clash}): ${kept}"))
+        }
+    }
+}
+
+host_test Test.Reliability.renamed_examples() {
+    provide { RealArena, RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let +data = "tag\n(= (fn__tag 7) 1)";
+            let +nm = Db.Portable.shard(Db.Portable.name(data));
+            let +law = "law tags(n: u64) -> { tag(n) == (if n == 7 { 1 } else { 2 }) }";
+            let _a = Db.Store.db_tee_src_core(db, "seed", "tag", "fn tag(n: u64) -> u64 { if n == 7 { 1 } else { 2 } }", "original");
+            let _b = Db.Store.db_tee_src_core(db, "seed", "tags", law, "proof");
+            let _c = Db.Store.db_tee_src_core(db, "seed", nm, f"const ${nm}: String = \"${data.json_escape()}\";", "portable goal");
+            let _t = Core.Sql.run(db, Core.Sql.create_table("example_obligations").col("id", "TEXT", "PRIMARY KEY").col("deps", "TEXT", "NOT NULL").col("goal", "TEXT", "NOT NULL"));
+            let _row = Core.Sql.run(db, Core.Sql.insert_into("example_obligations").set("id", "Old.t@0").set("deps", "tag").set("goal", "(= (fn__tag 7) 1)"));
+            let _main = Core.Sql.run(db, Db.Schema.copy_branch_tx_ex("main", "seed", false, Db.Compact.has_defs_blobs(db)));
+            let _branch = Db.Vcs.db_branch_create(db, "names");
+            let +before = Db.Obligations.replay(db, "names");
+            let +renamed = Db.Vcs.db_mv(db, "names", "tag", "classify");
+            let +carried = Db.Obligations.replay(db, "names");
+            // WHY: A new function under the old name must not satisfy goals recorded for the renamed one.
+            let _d = Db.Store.db_tee_src_core(db, "names", "classify", "fn classify(n: u64) -> u64 { if n == 8 { 1 } else { 2 } }", "broken");
+            let _e = Db.Store.db_tee_src_core(db, "names", "tags", "law tags(n: u64) -> { classify(n) == (if n == 8 { 1 } else { 2 }) }", "broken proof");
+            let _f = Db.Store.db_tee_src_core(db, "names", "tag", "fn tag(n: u64) -> u64 { if n == 7 { 1 } else { 2 } }", "reused name");
+            let _g = Db.Store.db_tee_src_core(db, "names", "newtags", law.replace("tags(", "newtags("), "reused proof");
+            let +portable = Db.Portable.check(db, "names");
+            let _del = Core.Sql.run(db, Core.Sql.delete_from("defs").where_eq("branch", "names").where("name", "LIKE", "DirtObligation.%"));
+            let +recorded = Db.Obligations.replay(db, "names");
+            let _save = Core.Sql.run_tx(db, Db.Moves.settle(db, "names", Core.Sql.tx()));
+            let +goal = Core.Sql.run_ro(db, Core.Sql.from("example_obligations").select("deps || ' ' || goal"));
+            let +moves = Core.Sql.run_ro(db, Core.Sql.from("def_moves").select("COUNT(*)").where_eq("branch", "names"));
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(before == "" && renamed == 0 && carried == "", f"recorded goals follow a rename: before=${before} rc=${renamed} after=${carried}")
+                .wrap_add(assert(portable != "" && recorded != "", f"a reused name does not satisfy the old goals: portable=${portable} recorded=${recorded}"))
+                .wrap_add(assert(goal == "classify (= (fn__classify 7) 1)" && moves == "0", f"a merge stores the renamed goal once: ${goal} moves=${moves}"))
+        }
+    }
+}
+
 host_test Test.Reliability.replay_frees_memory() {
     provide { RealArena, RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
         let +job = Test.Upgrade.fixture();
@@ -31,6 +156,27 @@ host_test Test.Reliability.replay_frees_memory() {
             let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
             assert(missing == "" && rows == "24" && replayed == "" && refused == "Z.false", f"recorded rows replay and a false last row is refused (missing=${missing}, rows=${rows}, replayed=${replayed}, refused=${refused})")
                 .wrap_add(assert(size > 0 && planned.wrap_mul(4) < raw && kept.wrap_mul(4) < raw, f"24 examples kept ${planned} KiB and their replay ${kept} KiB, the extractions alone need ${raw} KiB"))
+        }
+    }
+}
+
+host_test Test.Reliability.skipped_examples_free_memory() {
+    provide { RealArena, RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let +example = r#"host_test Consumer.t@() { provide { RealFs } { let ok = Fs.exists("/tmp/@"); if ok { 0 } else { 1 } } }"#;
+            let _added = for n = 0; i in 0..24 { n.wrap_add(Db.Store.db_tee_src_core(db, "old", f"Consumer.t${i}", example.replace("@", i.to_string()), "example")) };
+            let _new = Db.Store.db_tee_src_core(db, "new", "tag", "fn tag(n: u64) -> u64 { n }", "candidate");
+            let (_warm, _t) = Db.Obligations.plan(db, "new", "old", Core.Sql.tx(), true);
+            let +start = Test.Reliability.rss();
+            let (missing, _tx) = Db.Obligations.plan(db, "new", "old", Core.Sql.tx(), true);
+            let +kept = Test.Reliability.rss().sat_sub(start);
+            let +seen = for n = 0; i in 0..24 { if Db.Obligations.extract(db, "old", f"Consumer.t${i}") == "$host" { n +| 1 } else { n } };
+            let +raw = Test.Reliability.rss().sat_sub(start).sat_sub(kept);
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(missing == "" && seen == 24, f"host examples need no proof (missing=${missing}, seen=${seen})")
+                .wrap_add(assert(kept.wrap_mul(4) < raw, f"recording 24 skipped examples kept ${kept} KiB, their extractions alone need ${raw} KiB"))
         }
     }
 }

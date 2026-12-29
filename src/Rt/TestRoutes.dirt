@@ -1,0 +1,76 @@
+fn Rt.TestRoutes.run(+one: String) -> String needs { Process, Env } {
+    // WHY: The same program takes every route to a compiled or merged program, so no route can keep a rule of its own.
+    let +branch = Env.get("DIRT_BRANCH_BIN");
+    let +dirt = if branch != "" { branch } else { Db.Runner.self_exe_path() };
+    let +script = r#"dir=$(mktemp -d /tmp/apparent-dev-dirt-routes-XXXXXX) && cd "$dir" || exit 1
+trap 'rm -rf -- "$dir"' EXIT
+d() { env -u DIRT_HOST_TESTS -u DIRT_RESOURCE_CHILD -u DIRT_MERGE_ASK -u DIRT_QUEUE_WORKER -u DIRT_MERGE_JOB -u DIRT_TEST_JOBS -u DIRT_MAX_MEM_MB DIRT_SESSION=routes timeout 60 "$dirt" "$@"; }
+dirt=$1
+sed 's/^%%$/@@tee/' >p.batch <<END
+%%
+topology Rt = stream;
+%%
+topology Bb =
+  stream;
+%%
+fn Bb.two(x: u64) -> u64 { x }
+%%
+fn Rt.one(x: u64) -> u64 { $2 }
+%%
+law Rt.same(x: u64) -> { Rt.one(x) == $2 && Bb.two(x) == x }
+%%
+host_test Rt.checks() { provide { RealFs, RealIo } { assert_eq(if Fs.exists("/") { Bb.two(1) } else { 0 }, 1, "two") } }
+%%
+fn main() -> u64 { Rt.one(0) }
+END
+grep -v '^@@' p.batch >p.dirt
+{ d init p.db && d switch p.db w --create && d batch p.db w --msg x <p.batch; } >setup.out 2>&1 || cat setup.out
+route() { name=$1; shift; "$@" >out.$name 2>&1; echo "$name=$? $(grep -o 'TopologyViolation ([^)]*)' out.$name | sort -u)"; }
+route file d p.dirt file.out
+route build d build p.db w --out build.out --no-laws
+for target in wasm web coro-wasm aarch64-linux-gnu; do route $target d build p.db w --out $target.out --target $target; done
+route check d check p.db w --gates --no-tests
+route merge d merge p.db w"#;
+    Core.Proc.run_out("bash", "-c", script, "routes", dirt, one)
+}
+
+host_test Rt.TestRoutes.selftest_calls_inside_strings_count() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +want = "0\nfile=@\nbuild=@\nwasm=@\nweb=@\ncoro-wasm=@\naarch64-linux-gnu=@\ncheck=@\nmerge=@\n".replace("@", "7 TopologyViolation (CrossStreamDep: Rt.one -> Bb.two)");
+        let +inside = Rt.TestRoutes.run("f\"${Bb.two(x)}\".len()");
+        assert(inside == want, f"a call inside an interpolated string is refused on every route: ${inside}")
+    }
+}
+
+host_test Rt.TestRoutes.selftest_failed_reads_refuse() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-routes-XXXXXX", "", "", ""));
+        let +db = dir.concat("/broken.db");
+        let _w = Core.Fs.write_ok(db, "this file is not a database, so every query fails\n");
+        let +codes = f"${Db.Topology.db_check_topology(db, "b")} ${Db.Refactor.topology_whatif(db, "b", "Bb", "stream")} ${Db.Refactor.topology_cycles(db, "b", "")} ${Db.Topology.db_topology_cli(db, "list", "b", "", "")}";
+        let +names = Core.Str.empty_strs().push("Bb.two");
+        let +entry = Db.Topology.check_ep_db_loop(2, db, "b", names, 0, Core.Str.empty_str_map(), Core.Str.empty_strs()).len();
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        let +torn = Db.Topology.src_check_topology("topology Bb = stream;\nfn Bb.two(x: u64) -> u64 { \"open\n");
+        assert_eq(codes, "3 3 3 3", "an unreadable database never gives a clean topology verdict")
+            .wrap_add(assert_eq(entry, 1, "an entry point whose source cannot be read is reported"))
+            .wrap_add(assert_eq(torn, 7, "a source that cannot be split is refused"))
+    }
+}
+
+host_test Rt.TestRoutes.selftest_functions_stay_in_their_stream() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +want = "0\nfile=@\nbuild=@\nwasm=@\nweb=@\ncoro-wasm=@\naarch64-linux-gnu=@\ncheck=@\nmerge=@\n".replace("@", "7 TopologyViolation (CrossStreamDep: Rt.one -> Bb.two)");
+        let +plain = Rt.TestRoutes.run("Bb.two(x)");
+        assert(plain == want, f"a function that calls a sibling stream is refused on every route: ${plain}")
+    }
+}
+
+host_test Rt.TestRoutes.selftest_tests_and_laws_cross_streams() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +want = "0\nfile=@\nbuild=@\nwasm=@\nweb=@\ncoro-wasm=@\naarch64-linux-gnu=@\ncheck=@\nmerge=@\n".replace("@", "0 ");
+        let +out = Rt.TestRoutes.run("x");
+        assert(out == want, f"a host test and a law may call a sibling stream on every route: ${out}")
+    }
+}
+

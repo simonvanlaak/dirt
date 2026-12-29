@@ -1,0 +1,39 @@
+fn Ir.Loaded.arg(+ty: String, idx: u64) -> String {
+    let +from = Core.Str.find_sub_loop(ty.len().wrap_add(1), ty, "<", 0).wrap_add(1);
+    if from >= ty.len() { "" } else { Ir.Loaded.arg_from(ty.len(), ty, from, from, 0, idx) }
+}
+
+fn Ir.Loaded.arg_from(rem: u64, +ty: String, start: u64, at: u64, depth: u64, left: u64) -> String {
+    // WHY: Splits the type arguments of Option, Result, Tuple, Vec, Map and Box at the top nesting level.
+    let +c = ty.byte_at(at);
+    if rem == 0 { "" }
+    else if depth == 0 && (c == 44 || c == 62) {
+        if left == 0 { ty.slice(start, at).trim() } else if c == 62 { "" } else { Ir.Loaded.arg_from(rem.sat_sub(1), ty, at.wrap_add(1), at.wrap_add(1), 0, left.sat_sub(1)) }
+    } else { Ir.Loaded.arg_from(rem.sat_sub(1), ty, start, at.wrap_add(1), if c == 60 { depth.wrap_add(1) } else if c == 62 { depth.sat_sub(1) } else { depth }, left) }
+}
+
+fn Ir.Loaded.element(ctx: DirectCtx, +syms: SymTables, +mname: String, +ty: String) -> DirectCtx {
+    // WHY: An element read from a collection stays inside it, so the copy handed out must count as shared.
+    if mname != "get" || Ir.Share.holds(syms.struct_fields, ty) == false { ctx } else {
+        let (c1, s) = Ir.Bin.alloc_slot(ctx);
+        let +c2 = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c1, Ir.Amd64Ext.ld_off(Ir.Amd64.st_rax(c1.buf, s), 8)), "__dirt_rc_retain");
+        Ir.Bin.with_buf(c2, Ir.Amd64.ld_rax(c2.buf, s))
+    }
+}
+
+fn Ir.Loaded.load(+tab: Map<String, String>, +buf: Vec<u64>, off: u64, +ty: String) -> Vec<u64> {
+    if Ir.Share.holds(tab, ty) { Ir.Amd64Ext.ld_off_retain_shared(buf, off) } else { Ir.Amd64Ext.ld_off(buf, off) }
+}
+
+fn Ir.Loaded.payload(+ty: String, +kind: String) -> String {
+    if kind == "res_err" { Ir.Loaded.arg(ty, 1) }
+    else if kind == "opt_some" || kind == "res_ok" { Ir.Loaded.arg(ty, 0) }
+    else if kind == "res_ok_some" { Ir.Loaded.arg(Ir.Loaded.arg(ty, 0), 0) }
+    else if kind == "res_err_some" { Ir.Loaded.arg(Ir.Loaded.arg(ty, 1), 0) }
+    else { "" }
+}
+
+law Ir.Loaded.arg_spec(+ty: String, +left: u64) -> {
+    Ir.Loaded.arg_from(0, ty, 0, 0, 0, left) == "" && Ir.Loaded.payload(ty, "enum") == ""
+}
+

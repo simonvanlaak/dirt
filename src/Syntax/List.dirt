@@ -1,0 +1,147 @@
+struct Syntax.List.State { out: TokStream, frames: Vec<u64>, parents: Vec<u64>, top: u64 }
+
+fn Syntax.List.advance(frame: u64, kind: u64, +word: String) -> u64 {
+    // WHY: Frame 4 is an element whose loop header still needs its semicolon.
+    if frame == 0 { 0 } else if kind == 10 { 3 } else if (kind == 1 && word == "for" && frame != 2) || (frame == 4 && kind != 13) { 4 } else { 2 }
+}
+
+fn Syntax.List.after_value(kind: u64, +word: String) -> bool {
+    let +opens = word == "in" || word == "return" || word == "break" || word == "match" || word == "if" || word == "while" || word == "else";
+    kind == 5 || kind == 43 || kind == 2 || kind == 3 || kind == 28 || (kind == 1 && opens == false)
+}
+
+fn Syntax.List.checked(+src: String, +ts: TokStream) -> TokStream {
+    // WHY: Saved text keeps its brackets, so this reports list mistakes without expanding the tokens.
+    let +named = Syntax.Names.checked(ts);
+    if named.err != "" { named } else {
+        TokStream { kinds: ts.kinds, texts: ts.texts, lines: ts.lines, cols: ts.cols, offsets: ts.offsets, err: Syntax.List.expand_in(src, ts).err }
+    }
+}
+
+fn Syntax.List.discard_at(state: u64, +kinds: Vec<u64>, i: u64) -> u64 {
+    Syntax.List.discard_step(state, kinds.get_u64(i.sat_sub(1)), kinds.get_u64(i), kinds.get_u64(i.sat_add(1)), i)
+}
+
+fn Syntax.List.discard_step(state: u64, prev: u64, kind: u64, next: u64, i: u64) -> u64 {
+    // WHY: Below 2^32 the state is the bracket depth. From there on it holds the position after the unused list.
+    if state >= 4294967296 { state }
+    else if state == 0 { if kind == 42 && (prev == 6 || prev == 13) { 1 } else { 0 } }
+    else if kind == 42 { state.sat_add(1) }
+    else if kind == 43 && state == 1 && next == 13 { i.sat_add(4294967297) }
+    else if kind == 43 { state.sat_sub(1) }
+    else { state }
+}
+
+fn Syntax.List.discarded(rem: u64, state: u64, +kinds: Vec<u64>, i: u64) -> u64 {
+    if rem == 0 || i >= kinds.len() { state.sat_sub(4294967296) } else {
+        Syntax.List.discarded(rem.sat_sub(1), Syntax.List.discard_at(state, kinds, i), kinds, i.sat_add(1))
+    }
+}
+
+fn Syntax.List.emit(+out: TokStream, kind: u64, frame: u64, +word: String, line: u64, col: u64, off: u64) -> TokStream {
+    if kind == 43 {
+        if frame == 2 || frame == 4 { Core.Fmt.ts_tok(out, 5, ")", line, col, off) } else { out }
+    } else if kind == 10 && frame != 0 {
+        Core.Fmt.ts_tok(out, 5, ")", line, col, off)
+    } else {
+        let +pre = if frame == 1 || frame == 3 {
+            Core.Fmt.ts_tok(Core.Fmt.ts_tok(Core.Fmt.ts_tok(out, 14, ".", line, col, off), 1, "push", line, col, off), 4, "(", line, col, off)
+        } else { out };
+        if kind == 42 {
+            Core.Fmt.ts_tok(Core.Fmt.ts_tok(Core.Fmt.ts_tok(Core.Fmt.ts_tok(Core.Fmt.ts_tok(pre, 1, "Vec", line, col, off), 12, "::", line, col, off), 1, "new", line, col, off), 4, "(", line, col, off), 5, ")", line, col, off)
+        } else {
+            Core.Fmt.ts_tok(pre, kind, word, line, col, off)
+        }
+    }
+}
+
+fn Syntax.List.enter(+st: Syntax.List.State, parent: u64, frame: u64) -> Syntax.List.State {
+    let +frames = st.frames.push(frame);
+    Syntax.List.State { out: st.out, frames: frames, parents: st.parents.push(parent), top: frames.len() }
+}
+
+fn Syntax.List.expand(+ts: TokStream) -> TokStream {
+    if ts.err != "" { ts } else {
+        let +at = Syntax.List.discarded(ts.kinds.len(), 0, ts.kinds, 0);
+        if at == 0 { Syntax.List.rewrite(ts) } else {
+            let +err = f"SyntaxError at ${ts.lines.get_u64(at.sat_sub(1)).to_string()}:${ts.cols.get_u64(at.sat_sub(1)).to_string()}: this list is never used | hint: bind it with 'let xs = [a, b];' or build it with Vec::new().push(a)";
+            TokStream { kinds: ts.kinds, texts: ts.texts, lines: ts.lines, cols: ts.cols, offsets: ts.offsets, err: err }
+        }
+    }
+}
+
+fn Syntax.List.expand_in(+src: String, +ts: TokStream) -> TokStream {
+    if src.contains("[") || src.contains("]") { Syntax.List.expand(ts) } else { ts }
+}
+
+fn Syntax.List.fault(frame: u64, kind: u64, next: u64, +word: String, indexed: bool) -> String {
+    if kind == 42 && indexed { "indexing xs[i] is not part of Dirt | hint: use xs.get(i) (-> Option<T>)" }
+    else if kind == 43 && frame == 0 { "unexpected ']' | hint: every ']' closes a list literal opened by '['" }
+    else if kind == 43 && (next == 16 || next == 17) { "list patterns are not part of Dirt | hint: match on xs.get(i) or loop with 'for acc = init; x in xs { ... }'" }
+    else if frame == 0 { "" }
+    else if kind == 0 || kind == 5 || kind == 7 { "unclosed list literal | hint: add ']' after the last element" }
+    else if kind == 13 && frame != 4 { "';' inside a list literal | hint: separate elements with ','" }
+    else if kind == 10 && frame != 2 && frame != 4 { "missing list element before ',' | hint: write [a, b]" }
+    else if kind == 1 && word == "for" && frame == 2 { "this comprehension is not supported | hint: use xs.filter(|x| ...).map(|x| ...)" }
+    else { "" }
+}
+
+fn Syntax.List.frame(+st: Syntax.List.State) -> u64 {
+    if st.top == 0 { 0 } else { st.frames.get_u64(st.top.sat_sub(1)) }
+}
+
+fn Syntax.List.lex(+src: String) -> TokStream {
+    // WHY: Only the parser needs lists expanded. Tools that rewrite source text keep the brackets as written.
+    Syntax.List.expand_in(src, Syntax.Lex.lex_source(src))
+}
+
+fn Syntax.List.parent(+st: Syntax.List.State) -> u64 {
+    if st.top == 0 { 0 } else { st.parents.get_u64(st.top.sat_sub(1)) }
+}
+
+fn Syntax.List.rewrite(+ts: TokStream) -> TokStream {
+    let +none = Core.Util.empty_u64s();
+    let +init = Syntax.List.State { out: TokStream { kinds: none, texts: Core.Str.empty_strs(), lines: none, cols: none, offsets: none, err: ts.err }, frames: none, parents: none, top: 0 };
+    Syntax.List.rewrite_loop(ts.kinds.len(), init, ts, 0)
+}
+
+fn Syntax.List.rewrite_loop(rem: u64, +st: Syntax.List.State, +ts: TokStream, i: u64) -> TokStream {
+    if rem == 0 || i >= ts.kinds.len() { st.out } else {
+        Syntax.List.rewrite_loop(rem.sat_sub(1), Syntax.List.step_at(st, ts, i), ts, i.sat_add(1))
+    }
+}
+
+fn Syntax.List.step(+st: Syntax.List.State, kind: u64, +word: String, next: u64, indexed: bool, line: u64, col: u64, off: u64) -> Syntax.List.State {
+    let +frame = Syntax.List.frame(st);
+    let +fault = Syntax.List.fault(frame, kind, next, word, indexed);
+    if fault != "" {
+        let +err = f"SyntaxError at ${line.to_string()}:${col.to_string()}: ${fault}";
+        Syntax.List.State { out: TokStream { kinds: st.out.kinds, texts: st.out.texts, lines: st.out.lines, cols: st.out.cols, offsets: st.out.offsets, err: err }, frames: st.frames, parents: st.parents, top: st.top }
+    } else {
+        let +out = Syntax.List.emit(st.out, kind, frame, word, line, col, off);
+        Syntax.List.track(Syntax.List.State { out: out, frames: st.frames, parents: st.parents, top: st.top }, kind, word)
+    }
+}
+
+fn Syntax.List.step_at(+st: Syntax.List.State, +ts: TokStream, i: u64) -> Syntax.List.State {
+    if st.out.err != "" { st } else {
+        // WHY: at i = 0 this reads the token itself, and no token that opens a list is also a value.
+        let +indexed = Syntax.List.after_value(ts.kinds.get_u64(i.sat_sub(1)), ts.texts.get_str(i.sat_sub(1)));
+        Syntax.List.step(st, ts.kinds.get_u64(i), ts.texts.get_str(i), ts.kinds.get_u64(i.sat_add(1)), indexed, ts.lines.get_u64(i), ts.cols.get_u64(i), ts.offsets.get_u64(i))
+    }
+}
+
+fn Syntax.List.track(+st: Syntax.List.State, kind: u64, +word: String) -> Syntax.List.State {
+    let +frame = Syntax.List.frame(st);
+    let +parent = Syntax.List.parent(st);
+    if kind == 43 || kind == 5 || kind == 7 {
+        Syntax.List.State { out: st.out, frames: st.frames, parents: st.parents, top: parent }
+    } else {
+        let +now = Syntax.List.advance(frame, kind, word);
+        let +moved = if now == frame { st } else { Syntax.List.enter(st, parent, now) };
+        if kind == 42 { Syntax.List.enter(moved, moved.top, 1) }
+        else if kind == 4 || kind == 6 { Syntax.List.enter(moved, moved.top, 0) }
+        else { moved }
+    }
+}
+

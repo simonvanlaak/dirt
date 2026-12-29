@@ -1,0 +1,282 @@
+struct Ir.Hold.Plan {
+    node: Vec<u64>,
+    slot: Vec<u64>,
+    name: Vec<String>,
+}
+
+struct Ir.Hold.Calls {
+    node: Vec<u64>,
+    decl: Vec<u64>,
+}
+
+fn Ir.Hold.affected(+ar: IrArena, +cs: Ir.Hold.Calls, +ups: Vec<String>, n: u64) -> Vec<u64> {
+    let +hot = for m = Core.Util.empty_u64_map(); i in 0..ups.len() { if i.wrap_rem(3) == 2 { m.insert(ups.get_str(i), 1) } else { m } };
+    for out = Ir.Hold.fill(n, 0); i in 0..cs.node.len() {
+        if hot.contains(ar.s2.get_str(cs.node.get_u64(i))) { out.set(cs.decl.get_u64(i), 1) } else { out }
+    }
+}
+
+fn Ir.Hold.alias(+cx: Ir.Mention.Scope, i: u64, +tab: Map<String, String>) -> bool {
+    let +ar = cx.ar;
+    // WHY: Marking only the name given to a part keeps the other parts writable. Holding the whole is a last resort.
+    let +a = ar.a.get_u64(i);
+    let +v = if ar.op.get_u64(i) == 10 && cx.grows.get_u64(i) == 1 { Ir.Share.root(ar, a) } else { "" };
+    if v == "" || v == "__env" { false } else {
+        let +x = ar.s2.get_str(i);
+        let +b = ar.b.get_u64(i);
+        let +k = Ir.Share.path(16, ar, a, f"|${v}=*|");
+        let +fuel = ar.op.len().wrap_mul(4).wrap_add(64);
+        k != "-" && Ir.Share.walk(fuel, cx, b, f"|${x}=${k}|${v}=*|", Ir.Mention.bit(x).bit_or(Ir.Mention.bit(v)), tab, "") == "!"
+            && (x == v || Ir.Share.scan(cx, b, v, tab) != "!")
+    }
+}
+
+fn Ir.Hold.aliases(+cx: Ir.Mention.Scope, +ds: IrDecls, tab: Map<String, String>, +active: Vec<u64>) -> (Map<String, String>, Map<String, u64>) {
+    let +ar = cx.ar;
+    let (out, new, _s) = for (out, new, from) = (tab, Core.Util.empty_u64_map(), 1.to_u64()); d in 0..ds.kinds.len() {
+        let +root = ds.roots.get_u64(d);
+        if root < from { (out, new, from) } else if active.get_u64(d) == 0 { (out, new, root.wrap_add(1)) } else {
+            let (o, n) = for (o, n) = (out, new); i in from..root.wrap_add(1) {
+                if ar.op.get_u64(i) != 10 || cx.grows.get_u64(i) == 0 { (o, n) } else {
+                    let +k = "$h:".concat(i.to_string());
+                    if o.contains(k) || Ir.Hold.alias(cx, i, o) == false { (o, n) } else { (o.insert(k, "1"), n.insert(k, d)) }
+                }
+            };
+            (o, n, root.wrap_add(1))
+        }
+    };
+    (out, new)
+}
+
+fn Ir.Hold.apply(ar: IrArena, roots: Vec<u64>, +p: Ir.Hold.Plan) -> (IrArena, Vec<u64>) {
+    for (out, rs) = (ar, roots); i in 0..p.node.len() {
+        let +node = p.node.get_u64(i);
+        let +slot = p.slot.get_u64(i);
+        let +body = if slot == 0 { rs.get_u64(node) } else { Ir.Hold.kid(out, node, slot) };
+        let (ar1, w) = Ir.Hold.wrap(out, body, p.name.get_str(i), if slot == 0 { 16 } else { 19 });
+        if slot == 0 { (ar1, rs.set(node, w)) } else { (Ir.Hold.set_kid(ar1, node, slot, w), rs) }
+    }
+}
+
+fn Ir.Hold.arm(p: Ir.Hold.Plan, +cx: Ir.Mention.Scope, node: u64, +tab: Map<String, String>) -> Ir.Hold.Plan {
+    let +ar = cx.ar;
+    let +g = ar.a.get_u64(node);
+    // WHY: A guard can fail after it took the payload, and the next arm still reads the matched value.
+    for q = p; name in Ir.Share.names(ar, node) {
+        let +taken = g > 0 && Ir.Share.takes(Ir.Share.scan(cx, g, name, tab));
+        Ir.Hold.binder(q, cx, node, if g > 0 { 1 } else { 2 }, name, g, ar.b.get_u64(node), taken, tab)
+    }
+}
+
+fn Ir.Hold.binder(p: Ir.Hold.Plan, +cx: Ir.Mention.Scope, node: u64, slot: u64, +name: String, first: u64, body: u64, taken: bool, +tab: Map<String, String>) -> Ir.Hold.Plan {
+    if "||_|".contains(f"|${name}|") { p } else {
+        let +s0 = Ir.Share.scan(cx, first, name, tab);
+        let +st = if s0 == "!" { s0 } else { Ir.Share.then(s0, Ir.Share.scan(cx, body, name, tab)) };
+        if st == "!" || (taken && Ir.Share.takes(st)) { Ir.Hold.note(p, node, slot, name) } else { p }
+    }
+}
+
+fn Ir.Hold.calls(+ar: IrArena, +ds: IrDecls) -> Ir.Hold.Calls {
+    // WHY: Nodes are lowered declaration by declaration, so the next root names the owner. A last full round covers thunks.
+    let (ns, os, _d) = for (ns, os, d) = (Core.Util.empty_u64s(), Core.Util.empty_u64s(), 0.to_u64()); i in 1..ar.op.len() {
+        if ar.op.get_u64(i) != 30 { (ns, os, d) } else {
+            let +own = for at = ds.roots.len(); j in d..ds.roots.len() { if ds.roots.get_u64(j) >= i { break j } else { at } };
+            (ns.push(i), os.push(own), own)
+        }
+    };
+    Ir.Hold.Calls { node: ns, decl: os }
+}
+
+fn Ir.Hold.fill(n: u64, v: u64) -> Vec<u64> { for out = Core.Util.empty_u64s(); _i in 0..n { out.push(v) } }
+
+fn Ir.Hold.give_up(+ds: IrDecls, +tab: Map<String, String>) -> Map<String, String> {
+    for out = tab; i in 0..ds.kinds.len() {
+        if Ir.Hold.is_code(ds.kinds.get_str(i)) == false || ds.roots.get_u64(i) == 0 { out } else {
+            let +cn = Ir.Bin.decl_cname(ds, i);
+            let +parts = ds.c_params.get_str(i).split(",");
+            let +pns = Ir.Bin.param_names(ds.c_params.get_str(i));
+            for m = out; j in 0..pns.len() {
+                let +pt = parts.get_str(j).trim();
+                if Ir.Hold.scalar(pt.slice(0, pt.len().sat_sub(pns.get_str(j).len())).trim()) { m } else { m.insert(f"$p:${cn}:${j.to_string()}", "!") }
+            }
+        }
+    }
+}
+
+fn Ir.Hold.is_code(+kind: String) -> bool { kind == "fn" || kind == "mono_fn" || kind == "layer_method" || kind == "impl_method" }
+
+fn Ir.Hold.kid(+ar: IrArena, node: u64, slot: u64) -> u64 {
+    if slot == 1 { ar.a.get_u64(node) } else if slot == 2 { ar.b.get_u64(node) } else if slot == 3 { ar.c.get_u64(node) } else { ar.d.get_u64(node) }
+}
+
+fn Ir.Hold.lets(+cx: Ir.Mention.Scope, +tab: Map<String, String>) -> Vec<u64> {
+    let +ar = cx.ar;
+    // WHY: Flags 1 and 2 together mark a binding as shared, so later writes through any alias copy first.
+    for out = Core.Util.empty_u64s(); i in 1..ar.op.len() {
+        if ar.op.get_u64(i) != 10 { out } else {
+            let +d = ar.d.get_u64(i);
+            let +a = ar.a.get_u64(i);
+            let +st = if cx.grows.get_u64(i) == 1 { Ir.Share.scan(cx, ar.b.get_u64(i), ar.s2.get_str(i), tab) } else { "" };
+            let +env = ar.op.get_u64(a) == 45 && ar.s2.get_str(ar.a.get_u64(a)) == "__env";
+            let +nd = if st == "!" || (cx.grows.get_u64(i) == 1 && tab.contains("$h:".concat(i.to_string()))) || (env && Ir.Share.takes(st)) { d.bit_or(3) } else { d.bit_and(18446744073709551613) };
+            if nd == d { out } else { out.push(i).push(nd) }
+        }
+    }
+}
+
+fn Ir.Hold.loops(p: Ir.Hold.Plan, +cx: Ir.Mention.Scope, i: u64, +tab: Map<String, String>) -> Ir.Hold.Plan {
+    let +ar = cx.ar;
+    let +op = ar.op.get_u64(i);
+    let +s1 = ar.s1.get_str(i);
+    let +s2 = ar.s2.get_str(i);
+    let +c = ar.c.get_u64(i);
+    if op == 18 {
+        let +st = Ir.Share.scan(cx, ar.a.get_u64(i), s1, tab);
+        if s1 != "" && Ir.Share.takes(st) { Ir.Hold.note(p, i, 1, s1) } else { Ir.Hold.binder(p, cx, i, 1, s1, ar.a.get_u64(i), ar.b.get_u64(i), false, tab) }
+    } else if op == 19 { Ir.Hold.binder(p, cx, i, 4, s1, 0, ar.d.get_u64(i), false, tab) }
+    else if op == 20 { Ir.Hold.binder(Ir.Hold.binder(p, cx, i, 3, s1, 0, c, false, tab), cx, i, 3, s2, 0, c, true, tab) }
+    else if op == 35 && ar.d.get_u64(i) != 1 {
+        let +vs = s2.split(",");
+        if ar.s1.get_str(i) == "fold" { Ir.Hold.binder(Ir.Hold.binder(p, cx, i, 3, vs.get_str(0), 0, c, false, tab), cx, i, 3, vs.get_str(1), 0, c, true, tab) }
+        else { Ir.Hold.binder(p, cx, i, 3, s2, 0, c, true, tab) }
+    } else { p }
+}
+
+fn Ir.Hold.nodes(+cx: Ir.Mention.Scope, +tab: Map<String, String>) -> Ir.Hold.Plan {
+    let +ar = cx.ar;
+    for p = Ir.Hold.none(); i in 1..ar.op.len() {
+        let +op = ar.op.get_u64(i);
+        if op == 16 { Ir.Hold.arm(p, cx, i, tab) }
+        else if op == 11 {
+            let +b = ar.b.get_u64(i);
+            for q = p; name in f"${ar.s1.get_str(i)},${ar.s2.get_str(i)},${ar.s3.get_str(i)}".split(",") { Ir.Hold.binder(q, cx, i, 2, name, 0, b, false, tab) }
+        } else if op == 12 { Ir.Hold.binder(p, cx, i, 3, ar.s2.get_str(i), 0, ar.c.get_u64(i), false, tab) }
+        else if op == 18 || op == 19 || op == 20 || op == 35 { Ir.Hold.loops(p, cx, i, tab) }
+        else { p }
+    }
+}
+
+fn Ir.Hold.none() -> Ir.Hold.Plan { Ir.Hold.Plan { node: Core.Util.empty_u64s(), slot: Core.Util.empty_u64s(), name: Core.Str.empty_strs() } }
+
+fn Ir.Hold.note(p: Ir.Hold.Plan, node: u64, slot: u64, +name: String) -> Ir.Hold.Plan {
+    Ir.Hold.Plan { node: p.node.push(node), slot: p.slot.push(slot), name: p.name.push(name) }
+}
+
+fn Ir.Hold.params(p0: Ir.Hold.Plan, +cx: Ir.Mention.Scope, +ds: IrDecls, +tab: Map<String, String>) -> Ir.Hold.Plan {
+    let +ar = cx.ar;
+    // WHY: Slot 0 names a declaration. Its parameters are held on entry and again on every tail call.
+    for p = p0; i in 0..ds.kinds.len() {
+        if Ir.Hold.is_code(ds.kinds.get_str(i)) == false || ds.roots.get_u64(i) == 0 { p } else {
+            let +pns = Ir.Bin.param_names(ds.c_params.get_str(i));
+            let +cn = Ir.Bin.decl_cname(ds, i);
+            let +own = for q = p; j in 0..pns.len() {
+                let +k = f"$p:${cn}:${j.to_string()}";
+                if tab.get_str(k) == "!" { Ir.Hold.note(q, i, 0, pns.get_str(j)) } else { q }
+            };
+            if ds.kinds.get_str(i) == "layer_method" {
+                for q = own; name in ds.extra2.get_str(i).split(",") { Ir.Hold.binder(q, cx, i, 0, name, 0, ds.roots.get_u64(i), true, tab) }
+            } else { own }
+        }
+    }
+}
+
+fn Ir.Hold.round(+cx: Ir.Mention.Scope, +ds: IrDecls, +tab: Map<String, String>, +active: Vec<u64>) -> Vec<String> {
+    for out = Core.Str.empty_strs(); i in 0..ds.kinds.len() {
+        if active.get_u64(i) == 0 || Ir.Hold.is_code(ds.kinds.get_str(i)) == false || ds.roots.get_u64(i) == 0 { out } else {
+            let +cps = ds.c_params.get_str(i);
+            let +pns = Ir.Bin.param_names(cps);
+            let +parts = cps.split(",");
+            let +cn = Ir.Bin.decl_cname(ds, i);
+            for acc = out; j in 0..pns.len() {
+                let +pn = pns.get_str(j);
+                let +pt = parts.get_str(j).trim();
+                if Ir.Hold.scalar(pt.slice(0, pt.len().sat_sub(pn.len())).trim()) { acc } else {
+                    let +k = f"$p:${cn}:${j.to_string()}";
+                    let +old = tab.get_str(k);
+                    let +now = if old == "!" { "!" } else { Ir.Share.join(old, Ir.Share.scan(cx, ds.roots.get_u64(i), pn, tab)) };
+                    if now == old { acc } else { acc.push(k).push(now).push(cn) }
+                }
+            }
+        }
+    }
+}
+
+fn Ir.Hold.run(m: IrMod, +sf: Map<String, String>) -> IrMod {
+    if m.err != "" || m.decls.roots.len() == 0 { m } else {
+        let +ar = m.arena;
+        let +ds = m.decls;
+        let +types = Ir.Share.types(ar, sf);
+        let +cx = Ir.Mention.scope(ar, types);
+        let +tab = Ir.Hold.summaries(cx, ds, types);
+        let +plan = Ir.Hold.params(Ir.Hold.nodes(cx, tab), cx, ds, tab);
+        let +marks = Ir.Hold.lets(cx, tab);
+        let (out, roots) = Ir.Hold.apply(Ir.Opt.apply_d_updates(marks.len().wrap_add(1), ar, marks, 0), ds.roots, plan);
+        IrMod {
+            arena: out,
+            decls: IrDecls { kinds: ds.kinds, names: ds.names, ret_tys: ds.ret_tys, c_params: ds.c_params, smt_params: ds.smt_params, smt_decls: ds.smt_decls, extra: ds.extra, extra2: ds.extra2, roots: roots, flags: ds.flags, mono_names: ds.mono_names },
+            used_rt: m.used_rt,
+            err: "",
+        }
+    }
+}
+
+fn Ir.Hold.scalar(+cty: String) -> bool {
+    "|uint64_t|int64_t|uint32_t|uint8_t|double|bool|const char*|DirtBytes*|".contains(f"|${cty}|")
+}
+
+fn Ir.Hold.seed(+ds: IrDecls, tab: Map<String, String>) -> Map<String, String> {
+    for out = tab; i in 0..ds.kinds.len() {
+        if Ir.Hold.is_code(ds.kinds.get_str(i)) == false || ds.roots.get_u64(i) == 0 { out } else {
+            let +cn = Ir.Bin.decl_cname(ds, i);
+            for m = out; j in 0..Ir.Bin.param_names(ds.c_params.get_str(i)).len() { m.insert(f"$p:${cn}:${j.to_string()}", "") }
+        }
+    }
+}
+
+fn Ir.Hold.set_kid(ar: IrArena, node: u64, slot: u64, to: u64) -> IrArena {
+    IrArena {
+        op: ar.op, ty: ar.ty, s1: ar.s1, s2: ar.s2, s3: ar.s3,
+        a: if slot == 1 { ar.a.set(node, to) } else { ar.a },
+        b: if slot == 2 { ar.b.set(node, to) } else { ar.b },
+        c: if slot == 3 { ar.c.set(node, to) } else { ar.c },
+        d: if slot == 4 { ar.d.set(node, to) } else { ar.d },
+        list_val: ar.list_val, list_nxt: ar.list_nxt,
+    }
+}
+
+fn Ir.Hold.summaries(+cx: Ir.Mention.Scope, +ds: IrDecls, +tab: Map<String, String>) -> Map<String, String> {
+    let +ar = cx.ar;
+    // WHY: Summaries start optimistic and only grow. Without a stable result every argument counts as taken.
+    let +cs = Ir.Hold.calls(ar, ds);
+    let +n = ds.kinds.len();
+    let (out, _a, _f, done) = for (cur, active, full, done) = (Ir.Hold.seed(ds, tab), Ir.Hold.fill(n, 1), true, false); _r in 0..400 {
+        if done { break (cur, active, full, true) } else {
+            let (held, new) = Ir.Hold.aliases(cx, ds, cur, active);
+            let +ups = Ir.Hold.round(cx, ds, held, active);
+            if ups.len() == 0 { (held, Ir.Hold.fill(n, 1), true, full && new.len() == 0) } else {
+                let +next = for m = held; i in 0..ups.len() { if i.wrap_rem(3) == 0 { m.insert(ups.get_str(i), ups.get_str(i.wrap_add(1))) } else { m } };
+                (next, Ir.Hold.affected(ar, cs, ups, n), false, false)
+            }
+        }
+    };
+    if done { out } else { Ir.Hold.give_up(ds, tab) }
+}
+
+fn Ir.Hold.wrap(ar: IrArena, body: u64, +name: String, flag: u64) -> (IrArena, u64) {
+    let +ty = ar.ty.get_str(body);
+    let (ar1, v) = Ir.Arena.push(ar, 6, "", name, name, "", 0, 0, 0, 0);
+    Ir.Arena.push(ar1, 10, ty, name, name, "", v, body, 0, flag)
+}
+
+law Ir.Hold.kind_spec(+k: String) -> {
+    (Ir.Hold.is_code(k) == false || k == "fn" || k == "mono_fn" || k == "layer_method" || k == "impl_method")
+        && Ir.Hold.is_code("fn") && Ir.Hold.is_code("law") == false && Ir.Hold.scalar("uint64_t") && Ir.Hold.scalar("DirtVec*") == false
+}
+
+law Ir.Hold.note_spec(+node: u64, +slot: u64, +name: String) -> {
+    let +p = Ir.Hold.note(Ir.Hold.none(), node, slot, name);
+    p.node.get_u64(0) == node && p.slot.get_u64(0) == slot && p.name.get_str(0) == name && p.node.len() == 1
+}
+
+law Ir.Hold.refused_spec(+m: IrMod) -> { m.err == "" || Ir.Opt.run(m).err == m.err }
+

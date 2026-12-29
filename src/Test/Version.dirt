@@ -1,0 +1,75 @@
+fn Test.Version.agrees(+db: String, +name: String, +src: String, want: bool) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+    let +br = "edit_".concat(name.replace(".", "_"));
+    let _b = Db.Vcs.db_branch_create(db, br);
+    let _t = Db.Store.db_tee_src_core(db, br, name, src, "change");
+    let +approval = Db.Mirror.branch_has_contract_shift(db, br);
+    let +version = Db.Version.classify_boundary_semver(Db.Store.db_load_branch_src(db, "main"), Db.Store.db_load_branch_src(db, br));
+    assert(approval == want && (version == "boundary") == want, f"${name}: approval=${if approval { "yes" } else { "no" }} version=${version}")
+}
+
+fn Test.Version.bump(+old: String, +new: String) -> String needs { Fs, Sqlite, Io, IoCap } {
+    // WHY: A bump also writes the VERSION file next to the database, so it gets a directory of its own.
+    let +dir = "/tmp/dt_version_bump";
+    let +db = dir.concat("/main.db");
+    let _mk = Core.Fs.mkdir_ok(dir);
+    let _rm = Core.Fs.rm_quiet(db);
+    let _in = Db.Store.db_init(db);
+    let _c = IoCap.clear();
+    let _v = Db.Pkg.db_auto_bump_version(db, old, new);
+    IoCap.drain()
+}
+
+host_test Test.Version.selftest_agrees_with_approval() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, CapIo } {
+        let +db = "/tmp/dt_version_agrees.db";
+        let _rm = Core.Fs.rm_quiet(db);
+        let _in = Db.Store.db_init(db);
+        let +probe = "@export fn Out.probe() -> bool { provide { RealFs } { Fs.exists(\"x\") } }";
+        let _s1 = Db.Store.db_tee_src_core(db, "seed", "Out.read", "@export fn Out.read() -> bool { false }", "seed");
+        let _s2 = Db.Store.db_tee_src_core(db, "seed", "Out.probe", probe, "seed");
+        let _s3 = Db.Store.db_tee_src_core(db, "seed", "main", "fn main() -> u64 { 0 }", "seed");
+        let _m1 = Core.Sql.run(db, Core.Sql.update("defs").set("branch", "main").where_eq("branch", "seed"));
+        let _m2 = Core.Sql.run(db, Core.Sql.update("def_deps").set("branch", "main").where_eq("branch", "seed"));
+        let +res = Test.Version.agrees(db, "main", "fn main() -> u64 { if Out.probe() { 0 } else { 1 } }", true)
+            .wrap_add(Test.Version.agrees(db, "Out.read", "@export fn Out.read() -> bool { provide { RealFs } { Fs.exists(\"x\") } }", true))
+            .wrap_add(Test.Version.agrees(db, "Out.probe", probe.replace("RealFs", "ScopedFs(\"/\")"), true))
+            .wrap_add(Test.Version.agrees(db, "Out.extra", probe.replace("Out.probe", "Out.extra"), true))
+            .wrap_add(Test.Version.agrees(db, "Out.send", "fn Out.send(x: u64) -> u64 { Rpc.run(x) }", true))
+            .wrap_add(Test.Version.agrees(db, "Out.plain", "fn Out.plain(x: u64) -> u64 { x }", false));
+        let _cl = Core.Fs.rm_quiet(db);
+        res
+    }
+}
+
+host_test Test.Version.selftest_layer_change_is_boundary() {
+    provide { RealFs, RealProcess, RealSqlite, CapIo, RealIoCap } {
+        let +scoped = "@export fn Pay.scoped() -> u64 { provide { ScopedFs(\"/data\") } { if Fs.exists(\"/data/a\") { 1 } else { 0 } } }\n";
+        let +wide = "@export fn Pay.scoped() -> u64 { provide { RealFs } { if Fs.exists(\"/data/a\") { 1 } else { 0 } } }\n";
+        let +path = "@export fn Pay.scoped() -> u64 { provide { ScopedFs(\"/\") } { if Fs.exists(\"/data/a\") { 1 } else { 0 } } }\n";
+        let +none = "@export fn Pay.scoped() -> u64 { 0 }\n";
+        let +body = "@export fn Pay.scoped() -> u64 { provide { ScopedFs(\"/data\") } { if Fs.exists(\"/data/b\") { 1 } else { 0 } } }\n";
+        let +wider = "@export fn Pay.scoped(n: u64) -> u64 { provide { ScopedFs(\"/data\") } { if Fs.exists(\"/data/a\") { n } else { 0 } } }\n";
+        let +more = "fn Pay.other() -> u64 { 1 }\n";
+        let +t1 = "host_test Pay.check() { provide { RealFs } { if Fs.exists(\"/a\") { 0 } else { 1 } } }\n";
+        let +t2 = "host_test Pay.check() { provide { RealClock } { 0 } }\n";
+        let +idle = "fn main() -> u64 { 0 }\n";
+        let +busy = "fn main() -> u64 { 7 }\n";
+        let +relay = "fn main() -> u64 { Pay.scoped() }\n";
+        let +open = "fn Pay.text() -> String { \"never closed }\n";
+        assert(Test.Version.bump(scoped, wide).contains("(boundary)"), "a wider layer is a boundary change")
+            .wrap_add(assert(Test.Version.bump(scoped, path).contains("(boundary)"), "a wider scope is a boundary change"))
+            .wrap_add(assert(Test.Version.bump(none, scoped).contains("(boundary)"), "a function that starts to provide a layer is a boundary change"))
+            .wrap_add(assert(Test.Version.bump(scoped, none).contains("(boundary)"), "a function that stops providing a layer is a boundary change"))
+            .wrap_add(assert(Test.Version.bump(scoped, wider).contains("(boundary)"), "a new parameter of a function that provides layers is a boundary change"))
+            .wrap_add(assert(Test.Version.bump(scoped.concat(more), more).contains("(boundary)"), "removing a function that provides layers is a boundary change"))
+            .wrap_add(assert(Test.Version.bump(more, more.concat(scoped)).contains("(boundary)"), "a new function that provides layers is a boundary change"))
+            .wrap_add(assert(Test.Version.bump(more, more.concat("fn Pay.send(x: u64) -> u64 { Rpc.run(x) }\n")).contains("(boundary)"), "a new call to the generated dispatcher is a boundary change"))
+            .wrap_add(assert(Test.Version.bump(scoped.concat(idle), scoped.concat(relay)).contains("(boundary)"), "main gains the layers of an entry point it calls"))
+            .wrap_add(assert(Test.Version.bump(more.concat(open), more.concat(open).concat(scoped)).contains("(boundary)"), "nothing after a syntax error is known"))
+            .wrap_add(assert(Test.Version.bump(scoped, body).contains("(patch)"), "a body change with the same layers stays a patch"))
+            .wrap_add(assert(Test.Version.bump(scoped.concat(idle), scoped.concat(busy)).contains("(patch)"), "a body change of main without a new call stays a patch"))
+            .wrap_add(assert(Test.Version.bump(scoped, scoped.concat(more)).contains("(feature)"), "a new function without layers stays a feature"))
+            .wrap_add(assert(Test.Version.bump(none.concat(t1), none.concat(t2)).contains("(patch)"), "layers of a test do not count"))
+    }
+}
+

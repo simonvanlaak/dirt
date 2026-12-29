@@ -47,7 +47,7 @@ fn Ir.Amd64.arm_cond(scr_slot: u64, +pk: String, +p2: String, +p3: String, +syms
     }
 }
 
-fn Ir.Amd64.arms(fuel: u64, +ar: IrArena, lhead: u64, scr_slot: u64, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
+fn Ir.Amd64.arms(fuel: u64, +ar: IrArena, lhead: u64, scr_slot: u64, +sty: String, +syms: SymTables, ctx: DirectCtx, +epi: String) -> DirectCtx {
     if fuel == 0 || ctx.err != "" {
         ctx
     } else if lhead == 0 {
@@ -77,11 +77,13 @@ fn Ir.Amd64.arms(fuel: u64, +ar: IrArena, lhead: u64, scr_slot: u64, +syms: SymT
                 Ir.Bin.bind_local(c1b, p2, scr_slot)
             } else if pk == "opt_some" || pk == "res_ok" || pk == "res_err" {
                 let (cb, vs) = Ir.Bin.alloc_slot(c1b);
-                let +bv = Ir.Amd64.st_rax(Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(cb.buf, scr_slot), 8), vs);
+                let +bv = Ir.Amd64.st_rax(Ir.Loaded.load(syms.struct_fields, Ir.Amd64.ld_rax(cb.buf, scr_slot), 8, Ir.Loaded.payload(sty, pk)), vs);
                 Ir.Bin.bind_local(Ir.Bin.with_buf(cb, bv), p2, vs)
             } else if pk == "res_ok_some" || pk == "res_err_some" {
                 let (cb, vs) = Ir.Bin.alloc_slot(c1b);
-                let +bv = Ir.Amd64.st_rax(Ir.Amd64Ext.ld_off(Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(cb.buf, scr_slot), 8), 8), vs);
+                let +pty = Ir.Loaded.payload(sty, pk);
+                let +inner = Ir.Loaded.load(syms.struct_fields, Ir.Amd64.ld_rax(cb.buf, scr_slot), 8, pty);
+                let +bv = Ir.Amd64.st_rax(Ir.Loaded.load(syms.struct_fields, inner, 8, pty), vs);
                 Ir.Bin.bind_local(Ir.Bin.with_buf(cb, bv), p2, vs)
             } else if pk == "enum_pay" {
                 Ir.Amd64.bind_pay_fields(ar.list_val.len().wrap_add(1), ar, pfl, scr_slot, f"${p3}::${p2}", syms, c1b)
@@ -101,7 +103,7 @@ fn Ir.Amd64.arms(fuel: u64, +ar: IrArena, lhead: u64, scr_slot: u64, +syms: SymT
                 let +bp1 = Ir.Amd64.patch_rel(b_done, p_fail1, next_off);
                 let +bp2 = if gid > 0 { Ir.Amd64.patch_rel(bp1, p_fail2, next_off) } else { bp1 };
                 let +c4 = Ir.Bin.with_locals(Ir.Bin.with_buf(c3, bp2), saved, c3.n_locals, c3.tco_off);
-                let +c5 = Ir.Amd64.arms(fuel.sat_sub(1), ar, nxt, scr_slot, syms, c4, epi);
+                let +c5 = Ir.Amd64.arms(fuel.sat_sub(1), ar, nxt, scr_slot, sty, syms, c4, epi);
                 if c5.err != "" { c5 } else {
                     Ir.Bin.with_buf(c5, Ir.Amd64.patch_here(c5.buf, p_done))
                 }
@@ -120,7 +122,7 @@ fn Ir.Amd64.bind_pay_fields(rem: u64, +ar: IrArena, lhead: u64, scr_slot: u64, +
         let +bnm = ar.s2.get_str(pf);
         let +fidx = Ir.Layout.field_idx(syms, owner, fnm);
         let (c1, bs) = Ir.Bin.alloc_slot(ctx);
-        let +b1 = Ir.Amd64.st_rax(Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(c1.buf, scr_slot), fidx.wrap_add(1).wrap_mul(8)), bs);
+        let +b1 = Ir.Amd64.st_rax(Ir.Loaded.load(syms.struct_fields, Ir.Amd64.ld_rax(c1.buf, scr_slot), fidx.wrap_add(1).wrap_mul(8), ar.ty.get_str(pf)), bs);
         Ir.Amd64.bind_pay_fields(rem.sat_sub(1), ar, nxt, scr_slot, owner, syms, Ir.Bin.bind_local(Ir.Bin.with_buf(c1, b1), bnm, bs))
     }
 }
@@ -313,7 +315,7 @@ fn Ir.Amd64.expr_p1(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: Di
             let +c1 = Ir.Amd64.expr(fuel.sat_sub(1), ar, a, syms, ctx, epi);
             if c1.err != "" { c1 } else {
                 let (c2, scr) = Ir.Bin.alloc_slot(c1);
-                Ir.Amd64.arms(fuel.sat_sub(1), ar, b, scr, syms, Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, scr)), epi)
+                Ir.Amd64.arms(fuel.sat_sub(1), ar, b, scr, ar.ty.get_str(a), syms, Ir.Bin.with_buf(c2, Ir.Amd64.st_rax(c2.buf, scr)), epi)
             }
         } else if op == 18 {
             let +has_a = s1 != "";

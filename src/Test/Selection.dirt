@@ -82,6 +82,7 @@ host_test Test.Selection.selftest_external_evidence() {
             let +init = Db.Store.db_batch_core(db, "dev", seed, "seed", false, true);
             let _ea = Db.Store.ensure_def_attrs(db, "dev");
             let _journal = Core.Fs.write_ok(path, "plain\nprobe\nother\n");
+            let _in = Db.TestInputs.freeze(db, "dev", path);
             let +saved = Db.Query.import_passes(db, "dev", path, "plain,probe,other", "fp");
             let +hit = Db.QueryCli.select_affected_tests(db, "dev", "fp");
             let +cold = Db.QueryCli.select_affected_tests(db, "dev", "fp2");
@@ -91,6 +92,7 @@ host_test Test.Selection.selftest_external_evidence() {
             let _edit = Db.Store.db_tee_src_core(db, "dev", "leaf", "fn leaf() -> u64 { 1 }", "edit");
             let +changed = Db.QueryCli.select_affected_tests(db, "dev", "fp");
             let _journal2 = Core.Fs.write_ok(path, "plain\nprobe\n");
+            let _in2 = Db.TestInputs.freeze(db, "dev", path);
             let +saved2 = Db.Query.import_passes(db, "dev", path, "plain,probe", "fp");
             let _old = Db.Vcs.db_branch_create(db, "observer");
             let _seed2 = Db.Store.db_batch_core(db, "observer", seed, "seed", false, true);
@@ -98,7 +100,7 @@ host_test Test.Selection.selftest_external_evidence() {
             let _edit2 = Db.Store.db_tee_src_core(db, "observer", "leaf", "fn leaf() -> u64 { 2 }", "third input");
             let +miss = Db.QueryCli.select_affected_tests(db, "observer", "fp");
             let +partial = Db.Runner.select_test_slice(db, "dev", "plain,absent", false);
-            let _rt = Core.Sql.run(db, Core.Sql.insert_or_ignore("def_attrs").set("branch", "dev").set("def_name", "leaf").set("attr", "runtime").set("arg", "sys"));
+            let _rt = Db.Store.db_tee_src_core(db, "dev", "leaf", "@runtime(sys) fn leaf() -> u64 { 1 }", "runtime");
             let +runtime = Db.QueryCli.select_affected_tests(db, "dev", "fp");
             let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
             assert(saved == 3 && (hit == "" || hit == "OK") && hit == same, f"reuse after law edit: ${init} ${saved} ${hit} ${same}")
@@ -106,6 +108,37 @@ host_test Test.Selection.selftest_external_evidence() {
                 .wrap_add(assert(changed.contains("plain") && changed.contains("probe") && !changed.contains("other"), f"indirect and external changes: ${changed}"))
                 .wrap_add(assert(saved2 == 2 && previous == hit && miss.contains("plain") && miss.contains("probe"), f"prior evidence must match every input: ${previous} / ${miss}"))
                 .wrap_add(assert(partial == "", "partial slices must fall back"))
+        }
+    }
+}
+
+host_test Test.Selection.selftest_process_tests_follow_the_cli() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-buckets-XXXXXX", "", "", "");
+        if mk.starts_with("0\n/tmp/apparent-dev-dirt-buckets-") == false { 1 } else {
+            let +dir = Core.Text.first_out_line(mk);
+            let +db = dir.concat("/fixture.db");
+            let +path = dir.concat("/passes");
+            let _init = Db.Store.db_init(db);
+            let _sb = Db.Vcs.db_branch_create(db, "seed");
+            let +seed = "@@tee\nfn Emit.Build.compile_dirt_source(x: u64) -> u64 { x }\nfn Db.Ops.helper(x: u64) -> u64 { x }\nfn main() -> u64 { Emit.Build.compile_dirt_source(Db.Ops.helper(1)) }\nhost_test Rt.TestSLang.sub() { if \"DIRT_BRANCH_BIN\" != \"\" { 0 } else { 1 } }\nhost_test Rt.TestSpace.opens() { if \"DIRT_BRANCH_BIN RealProcess\" != \"\" { 0 } else { 1 } }\nfn Rt.TestSLang.runs() -> String { \"RealProcess\" }\nhost_test Rt.TestSLang.nested() { if \"DIRT_BRANCH_BIN\" != Rt.TestSLang.runs() { 0 } else { 1 } }\n";
+            let _s = Db.Store.db_batch_core(db, "seed", seed, "seed", false, true);
+            let _ea = Db.Store.ensure_def_attrs(db, "seed");
+            let _pm0 = Core.Sql.run_tx(db, Db.Merge.promote_meta_tx(Core.Sql.tx(), "seed"));
+            let _pm = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("seed", "seed", "_m0_seed", Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+            let _sn = Db.Inspect.db_save_check_snap(db, "main");
+            let _cv = Db.Schema.ensure_test_cov(db);
+            let _b = Db.Vcs.db_branch_create(db, "dev");
+            let +all = "Rt.TestSLang.sub,Rt.TestSpace.opens,Rt.TestSLang.nested";
+            let _w = Core.Fs.write_ok(path, all.replace(",", "\n").concat("\n"));
+            let _in = Db.TestInputs.freeze(db, "dev", path);
+            let +saved = Db.Query.import_passes(db, "dev", path, all, "fp");
+            let +hit = Db.QueryCli.select_affected_tests(db, "dev", "fp");
+            let _e = Db.Store.db_tee_src_core(db, "dev", "Db.Ops.helper", "fn Db.Ops.helper(x: u64) -> u64 { x.sat_add(1) }", "edit db");
+            let +after = Db.QueryCli.select_affected_tests(db, "dev", "fp");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(saved == 3 && (hit == "" || hit == "OK"), f"all passes cached: saved=${saved} hit=${hit}")
+                .wrap_add(assert(after.contains("Rt.TestSpace.opens") && after.contains("Rt.TestSLang.nested") && !after.contains("Rt.TestSLang.sub"), f"a Db edit reruns every test that can start a process: ${after}"))
         }
     }
 }

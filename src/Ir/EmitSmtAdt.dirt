@@ -49,15 +49,15 @@ fn Ir.EmitSmtAdt.decl_param(fuel: u64, +sym: String, +bty: String, +syms: SymTab
         ExprRes { pos: 0, stmts: "", expr: sym, ty: bty, counter: 0, err: "" }
     } else if bty.starts_with("Option<") {
         let +inner = Core.Ast.opt_inner(bty);
-        let +tag = f"${sym}__is_some";
-        let +vr = Ir.EmitSmtAdt.decl_param(fuel.sat_sub(1), f"${sym}__val", inner, syms);
+        let +tag = f"${sym}$is_some";
+        let +vr = Ir.EmitSmtAdt.decl_param(fuel.sat_sub(1), f"${sym}$val", inner, syms);
         ExprRes { pos: 0, stmts: f"(declare-const ${tag} Bool)\n${vr.stmts}", expr: f"(ite ${tag} (opt__some ${vr.expr}) opt__none)", ty: bty, counter: 0, err: "" }
     } else if bty.starts_with("Result<") {
         let +ok_ty = Core.Util.res_ok_ty(bty);
         let +err_ty = Core.Util.res_err_ty(bty);
-        let +tag = f"${sym}__is_ok";
-        let +okr = Ir.EmitSmtAdt.decl_param(fuel.sat_sub(1), f"${sym}__ok", ok_ty, syms);
-        let +errr = Ir.EmitSmtAdt.decl_param(fuel.sat_sub(1), f"${sym}__err", err_ty, syms);
+        let +tag = f"${sym}$is_ok";
+        let +okr = Ir.EmitSmtAdt.decl_param(fuel.sat_sub(1), f"${sym}$ok", ok_ty, syms);
+        let +errr = Ir.EmitSmtAdt.decl_param(fuel.sat_sub(1), f"${sym}$err", err_ty, syms);
         ExprRes { pos: 0, stmts: f"(declare-const ${tag} Bool)\n${okr.stmts}${errr.stmts}", expr: f"(ite ${tag} (res__ok ${okr.expr}) (res__err ${errr.expr}))", ty: bty, counter: 0, err: "" }
     } else if syms.struct_fields.contains(f"$fields:${bty}") {
         let +fl = syms.struct_fields.get_str(f"$fields:${bty}");
@@ -87,7 +87,7 @@ fn Ir.EmitSmtAdt.decl_struct_fields(fuel: u64, +sym: String, +parts: Vec<String>
             let +col = Core.Str.find_sub_loop(item.len().wrap_add(1), item, ":", 0);
             let +fname = item.slice(0, col);
             let +fty = item.slice(col.wrap_add(1), item.len());
-            let +dr = Ir.EmitSmtAdt.decl_param(fuel.sat_sub(1), f"${sym}__${fname}", fty, syms);
+            let +dr = Ir.EmitSmtAdt.decl_param(fuel.sat_sub(1), sym.concat("$").concat(fname), fty, syms);
             let +sep = if args_acc == "" { "" } else { " " };
             Ir.EmitSmtAdt.decl_struct_fields(fuel.sat_sub(1), sym, parts, idx.wrap_add(1), syms, stmts_acc.concat(dr.stmts), f"${args_acc}${sep}${dr.expr}")
         }
@@ -283,7 +283,13 @@ fn Ir.EmitSmtAdt.provide_smt(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +
             la_r
         } else {
             let +s1 = ar.s1.get_str(nid);
-            Ir.EmitSmt.expr(fuel.sat_sub(1), m, ar.a.get_u64(nid), syms, lmap.insert(s1, ar.s2.get_str(nid)).insert("$largs:".concat(s1), la_r.expr))
+            let +depth = lmap.get_str("$depth").len().to_string();
+            let (binds, names) = Ir.SmtNames.layer_scope(la_r.expr, depth);
+            let +inner = lmap.insert(s1, ar.s2.get_str(nid)).insert("$largs:".concat(s1), names).insert("$depth", lmap.get_str("$depth").concat("."));
+            let +body = Ir.EmitSmt.expr(fuel.sat_sub(1), m, ar.a.get_u64(nid), syms, inner);
+            if binds.is_empty() || body.err != "" { body } else {
+                ExprRes { pos: 0, stmts: "", expr: f"(let (${binds}) ${body.expr})", ty: body.ty, counter: 0, err: "" }
+            }
         }
     }
 }
@@ -338,7 +344,7 @@ fn Ir.EmitSmtAdt.zip_param_sd(rem: u64, +pnames: Vec<String>, +ptys: Vec<String>
         let +pt = ptys.get_str(idx).trim();
         let +nacc = if pn != "" && pt != "" {
             let +sep = if acc == "" { "" } else { ";" };
-            acc.concat(sep).concat(pn).concat(":").concat(pt)
+            Ir.SmtNames.hide(acc, pn).concat(sep).concat(pn).concat(":").concat(pt)
         } else {
             acc
         };

@@ -1,0 +1,76 @@
+fn Check.TypeEnd.diag(+ts: TokStream) -> String {
+    let at = Check.TypeEnd.find(ts.kinds.len(), ts, 0, 0);
+    if at == 0 { "" } else { Core.Fmt.fmt_diag("SyntaxError", ts, at, f"type '${ts.texts.get_str(at)}' must end with ';'", "add ';' after the type or its 'where' predicate") }
+}
+
+fn Check.TypeEnd.exact(+ts: TokStream, name: u64, end: u64, semi: u64) -> String {
+    // WHY: Declarations resume after the first semicolon, so a condition that ends elsewhere would lose part of itself.
+    let +who = ts.texts.get_str(name);
+    if semi != 0 && end == semi { "" }
+    else if ts.texts.get_str(end) == "where" { Core.Fmt.fmt_diag("SyntaxError", ts, end, f"type '${who}' has more than one 'where'", "join the conditions with '&&' in one 'where'") }
+    else { Core.Fmt.fmt_diag("SyntaxError", ts, end, f"type '${who}' must end with ';' right after its type or 'where' condition", "add ';' after the condition. A condition is one expression without ';'") }
+}
+
+fn Check.TypeEnd.find(rem: u64, +ts: TokStream, pos: u64, open: u64) -> u64 {
+    // WHY: Lowering resumes after the next semicolon, so a missing one would silently skip whole declarations.
+    let kind = ts.kinds.get_u64(pos);
+    if rem == 0 || kind == 0 { open }
+    else if kind == 13 { Check.TypeEnd.find(rem -| 1, ts, pos +% 1, 0) }
+    else if !Check.TypeEnd.starts(ts, pos) { Check.TypeEnd.find(rem -| 1, ts, pos +% 1, open) }
+    else if open > 0 { open }
+    else { Check.TypeEnd.find(rem -| 1, ts, pos +% 1, if ts.texts.get_str(pos) == "type" { pos +% 1 } else { 0 }) }
+}
+
+fn Check.TypeEnd.starts(+ts: TokStream, pos: u64) -> bool {
+    ts.kinds.get_u64(pos) == 1 && ts.kinds.get_u64(pos +% 1) == 1
+        && "|law|fn|type|struct|enum|error|effect|layer|extern|const|topology|trait|impl|proof|host_test|".contains(f"|${ts.texts.get_str(pos)}|")
+}
+
+law Check.TypeEnd.check_reports(+name: String) -> {
+    let texts = Vec::new().push("type").push(name);
+    Check.TypeEnd.diag(Check.TypeNames.sample(Vec::new().push(1).push(1).push(0), texts)).contains("SyntaxError")
+        && Check.TypeEnd.diag(Check.TypeNames.sample(Vec::new().push(1).push(1).push(13), texts)) == ""
+}
+
+law Check.TypeEnd.exact_hint(+name: String) -> {
+    let +twice = Check.TypeNames.sample(Vec::new().push(1).push(1), Vec::new().push(name).push("where"));
+    let +loose = Check.TypeNames.sample(Vec::new().push(1).push(1), Vec::new().push(name).push("self"));
+    Check.TypeEnd.exact(twice, 0, 1, 2) == Core.Fmt.fmt_diag("SyntaxError", twice, 1, f"type '${name}' has more than one 'where'", "join the conditions with '&&' in one 'where'")
+        && Check.TypeEnd.exact(loose, 0, 1, 2).starts_with("SyntaxError") && Check.TypeEnd.exact(loose, 0, 0, 0).starts_with("SyntaxError")
+}
+
+law Check.TypeEnd.exact_spec(+name: String, semi: u64) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1), Vec::new().push(name));
+    (semi == 0 || Check.TypeEnd.exact(ts, 0, semi, semi) == "")
+        && Check.TypeEnd.exact(ts, 0, 1, 3).starts_with("SyntaxError") && Check.TypeEnd.exact(ts, 0, 3, 1).starts_with("SyntaxError")
+}
+
+law Check.TypeEnd.find_declarations(+name: String) -> {
+    let kinds = Vec::new().push(1).push(1).push(13);
+    let port = Check.TypeNames.sample(kinds, Vec::new().push("type").push(name));
+    let rule = Check.TypeNames.sample(kinds, Vec::new().push("law").push(name));
+    Check.TypeEnd.find(2, port, 0, 0) == 1 && Check.TypeEnd.find(3, port, 0, 0) == 0 && Check.TypeEnd.find(1, port, 0, 0) == 1
+        && Check.TypeEnd.find(3, rule, 0, 5) == 5 && Check.TypeEnd.find(2, rule, 0, 0) == 0
+}
+
+law Check.TypeEnd.find_resumes(+name: String, open: u64) -> {
+    let next = Check.TypeNames.sample(Vec::new().push(13).push(1).push(1), Vec::new().push(";").push("type").push(name));
+    Check.TypeEnd.find(1, next, 0, open) == 0 && Check.TypeEnd.find(2, next, 0, open) == 2
+}
+
+law Check.TypeEnd.find_spec(open: u64) -> {
+    let name = Vec::new().push("Port");
+    Check.TypeEnd.find(0, Check.TypeNames.sample(Vec::new().push(13), name), 0, open) == open
+        && Check.TypeEnd.find(9, Check.TypeNames.sample(Vec::new().push(13).push(0), name), 1, open) == open
+        && Check.TypeEnd.find(1, Check.TypeNames.sample(Vec::new().push(13).push(12), name), 0, open) == 0
+        && Check.TypeEnd.find(2, Check.TypeNames.sample(Vec::new().push(12).push(13), name), 0, open) == 0
+        && Check.TypeEnd.find(1, Check.TypeNames.sample(Vec::new().push(12).push(13), name), 0, open) == open
+}
+
+law Check.TypeEnd.starts_spec(+name: String) -> {
+    let texts = Vec::new().push("law").push(name);
+    Check.TypeEnd.starts(Check.TypeNames.sample(Vec::new().push(1).push(1).push(12), texts), 0)
+        && !Check.TypeEnd.starts(Check.TypeNames.sample(Vec::new().push(1).push(1).push(12), texts), 1)
+        && !Check.TypeEnd.starts(Check.TypeNames.sample(Vec::new().push(2).push(1).push(12), texts), 0)
+}
+

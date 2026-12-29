@@ -1,0 +1,69 @@
+host_test Test.GatePair.sides() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/dt_pair_XXXXXX", "", "", "");
+        if mk.starts_with("0\n/tmp/dt_pair_") == false { 1 } else {
+            let +dir = Core.Text.first_out_line(mk);
+            let +child = dir.concat("/child");
+            let +script = r#"#!/bin/bash
+b=${0%/*}
+set -- $4
+d=$2; w=$3
+if [ "$w" = shown ]; then [ -e "$d/tests.rc" ] && echo shown >>"$b/log"; echo 0 >"$d/shown.rc"; exit 0; fi
+echo "$d" >>"$b/pairs"
+set -- "$w" $(head -n 1 "$d/args")
+act=$2; [ "$1" = stage2 ] && act=$3
+: >"$b/$4.$1"
+both() { n=0; while [ ! -e "$b/$1.tests" ] || [ ! -e "$b/$1.stage2" ]; do n=$((n+1)); [ "$n" -lt 600 ] || exit 9; sleep 0.1; done; }
+if [ "$act" = ok ]; then
+    both "$4"; while [ "$1" = stage2 ] && [ ! -e "$d/shown.rc" ]; do sleep 0.1; done
+    printf 0 >"$d/$1.rc"; exit 0
+fi
+sleep 77 & echo "$!" >>"$b/pids"
+bash -mc 'sleep 77 & echo "$!" >>"$0"' "$b/pids"
+echo "$$" >>"$b/pids"
+both "$4"
+case $act in
+    hang) sleep 77 ;;
+    die) kill -9 "$$" ;;
+    crash) printf 0 >"$d/$1.rc"; kill -9 "$$" ;;
+    after*) while [ ! -e "$d/tests.rc" ]; do sleep 0.1; done; printf %s "${act#after}" >"$d/$1.rc"; exit 0 ;;
+    exit*) exit "${act#exit}" ;;
+    build) x=$(mktemp -d /tmp/apparent-dev-dirt-stages-XXXXXX); : >"$x/stage1"; echo "$x" >"$b/built"; printf %s "$x" >"$DIRT_BUILD_NOTE"; : >"$b/noted"; sleep 77 ;;
+    late) while [ ! -e "$b/noted" ]; do sleep 0.1; done; exit 1 ;;
+    keeper) kill -9 "$PPID"; sleep 77 ;;
+    super*) [ "$act" = super ] || printf %s "${act#super}" >"$d/$1.rc"; kill -9 "$(cut -d' ' -f4 "/proc/$PPID/stat")"; sleep 77 ;;
+    *) printf %s "$act" >"$d/$1.rc"; exit 0 ;;
+esac
+"#;
+            let _w = Core.Fs.write_ok(child, script);
+            let _x = Core.Proc.run_out("chmod", "+x", child, "", "", "");
+            let +count = "n=0; for p in $(cat \"$1/pids\" 2>/dev/null); do s=$(sed 's/^.*) //' \"/proc/$p/stat\" 2>/dev/null | cut -c1); [ -z \"$s\" ] || [ \"$s\" = Z ] || n=$((n+1)); done; echo $n";
+            let +cases = "ok ok pass,1 hang tfail,hang 5 sfail,7 after5 both,exit6 ok noverdict,crash crash crash,die hang tlost,hang die slost,keeper hang keeper,super hang super,super6 hang superfail,late build build";
+            let +codes = for a = ""; c in cases.split(",") {
+                let +rc = Db.GatePair.start(child, c, "st", "");
+                let +left = Core.Proc.run_out("sh", "-c", count, "sh", dir, "").trim();
+                let +alive = if left == "0\n0" { "" } else { f"(still running: ${left})" };
+                f"${a}${c.split(" ").get_str(2)}=${rc}${alive} "
+            };
+            let +shown = Core.Fs.read_or(dir.concat("/log"), "");
+            let +built = Core.Fs.read_or(dir.concat("/built"), "").trim();
+            let +folders = Core.Proc.run_out("sh", "-c", "sort -u \"$1/pairs\" | wc -l; for d in $(cat \"$1/pairs\"); do [ ! -e \"$d\" ] || echo \"$d\"; done", "sh", dir, "").trim();
+            let +kill = r#": >"$1/pids"; mkdir "$1/kill"; echo 'hang hang kill' >"$1/kill/args"
+sh -c 'perl -e "$1" "$2" "$3"; :' sh "$2" "$1/child" "$1/kill" >/dev/null 2>&1 &
+v=$!; i=0
+while [ $(wc -l <"$1/pids") -lt 6 ] && [ $i -lt 600 ]; do i=$((i+1)); sleep 0.1; done
+kill -9 $v
+flock -w 60 "$1/kill/lock" true && echo "ended $(wc -l <"$1/pids")""#;
+            let +killed = Core.Proc.run_out("sh", "-c", kill, "sh", dir, Db.GatePair.RUN).trim();
+            let +after = Core.Proc.run_out("sh", "-c", count, "sh", dir, "").trim();
+            let _files = for z = true; f in "child log pairs pids built noted kill.tests kill.stage2 pass.tests pass.stage2 tfail.tests tfail.stage2 sfail.tests sfail.stage2 both.tests both.stage2 noverdict.tests noverdict.stage2 crash.tests crash.stage2 tlost.tests tlost.stage2 slost.tests slost.stage2 keeper.tests keeper.stage2 super.tests super.stage2 superfail.tests superfail.stage2 build.tests build.stage2 kill/args kill/lock kill/tests.out kill/stage2.out".split(" ") { Core.Fs.rm_quiet(f"${dir}/${f}") && z };
+            let _dirs = Core.Proc.run_out("rmdir", dir.concat("/kill"), dir, "", "", "");
+            assert_eq(codes, "pass=0 tfail=1 sfail=5 both=7 noverdict=6 crash=999 tlost=999 slost=999 keeper=999 super=999 superfail=6 build=1 ", "only two verdicts with two clean exits pass, every observed failure counts, and nothing still runs when the result is read")
+                .wrap_add(assert_eq(shown, "shown\n", "the next stage shows once, after the tests"))
+                .wrap_add(assert_eq(folders, "0\n12", "each run removes its own folder"))
+                .wrap_add(assert(built.starts_with("/tmp/apparent-dev-dirt-stages-") && Fs.exists(built) == false, f"a stopped build leaves no folder: ${built}"))
+                .wrap_add(assert(killed == "0\nended 6" && after == "0\n0", f"a killed merge leaves no process of either side: ${killed} ${after}"))
+        }
+    }
+}
+

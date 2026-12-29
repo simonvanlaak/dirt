@@ -17,41 +17,6 @@ fn Core.Scan.c_extern_multi_loop(rem: u64, +parts: Vec<String>, idx: u64, +ty: S
     }
 }
 
-fn Core.Scan.c_update_depth_loop(rem: u64, +s: String, i: u64, in_dq: bool, in_sq: bool, depth: u64) -> u64 {
-    if rem == 0 || i >= s.len() {
-        depth
-    } else {
-        let +c = s.byte_at(i);
-        if in_dq {
-            if c == 92 {
-                Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(2), true, false, depth)
-            } else if c == 34 {
-                Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth)
-            } else {
-                Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), true, false, depth)
-            }
-        } else if in_sq {
-            if c == 92 {
-                Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(2), false, true, depth)
-            } else if c == 39 {
-                Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth)
-            } else {
-                Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, true, depth)
-            }
-        } else if c == 34 {
-            Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), true, false, depth)
-        } else if c == 39 {
-            Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, true, depth)
-        } else if c == 123 {
-            Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth.wrap_add(1))
-        } else if c == 125 {
-            Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth.sat_sub(1))
-        } else {
-            Core.Scan.c_update_depth_loop(rem.sat_sub(1), s, i.wrap_add(1), false, false, depth)
-        }
-    }
-}
-
 fn Core.Scan.find_body_brace_loop(rem: u64, +ts: TokStream, idx: u64, pdepth: u64, after_needs: bool) -> u64 {
     if rem == 0 || idx >= ts.kinds.len() {
         ts.kinds.len()
@@ -143,32 +108,6 @@ fn Core.Scan.hex_idx(+h: String) -> u64 {
     } else {
         0
     }
-}
-
-fn Core.Scan.precheck_slice_src(+db: String, +branch: String, +names_csv: String) -> String needs { Sqlite } {
-    let +decl_kinds = Core.Query.decl_kinds();
-    let +proof_pred = Core.Sql.pred().where_eq("kind", "fn").where("name", "LIKE", "Proof.%");
-    let +keep_pred = Core.Query.where_group(Core.Sql.pred().where_in("kind", decl_kinds).where_in_sub("name", Core.Sql.from("need").select("name")), "AND", proof_pred, "AND");
-    // WHY: LIMIT materializes impls once, and CROSS JOIN keeps need outermost, so every step is an index or tiny scan.
-    let +impls = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("kind", "impl").limit(9223372036854775807);
-    let +base = Core.Query.with_where(Core.Sql.from("defs").select("name").where_eq("branch", branch), "AND", "',' || name || ','", "", "INSTR", names_csv);
-    let +deps = Core.QueryDdl.join_on(Core.Sql.from_as("need", "n").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", Core.Sql.pred().where_eq("d.branch", branch).where_col("d.def_name", "=", "n.name"));
-    let +rec = deps.union(Core.Query.with_join(Core.Sql.from_as("need", "n").select("i.name"), "CROSS JOIN", "impls", "i", "i.name LIKE ('%' || n.name || '__%')"));
-    let +res = Core.Sql.run(
-        db,
-        Core.Sql.from("defs")
-            .with_cte("impls", "name", impls)
-            .with_recursive("need", "name", base, rec)
-            .select("src || char(10)")
-            .where_eq("branch", branch)
-            .where_ne("kind", "law")
-            .where_ne("kind", "host_test")
-            .where_or(keep_pred)
-            .order_by(Core.Query.decl_kind_order(), "")
-            .order_by("ord", "")
-            .order_by("name", "")
-    );
-    if res == "OK" || res.starts_with("ERROR") { "" } else { res }
 }
 
 fn Core.Scan.skip_block_comment_loop(rem: u64, +s: String, pos: u64) -> u64 {
