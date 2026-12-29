@@ -1,0 +1,200 @@
+fn Test.Lemma.case(+dirt: String, +dir: String, +name: String, +src: String, +code: String, +want: String) -> u64 needs { Fs, Process, Io } {
+    Db.Runner.run_negative_case(dirt, name, f"${dir}/${name}.dirt", src.concat("fn main() -> u64 { 0 }\n"), code.concat("\n"), want)
+}
+
+fn Test.Lemma.certificate_steps(+dirt: String, +dir: String) -> u64 needs { Fs, Process, Io } {
+    let +db = f"${dir}/p.db";
+    let +one = f"${dir}/one.dirt";
+    let +two = f"${dir}/two.dirt";
+    let +src = "fn low(x: u64) -> u64 { if x > 10 { 10 } else { x } }\nfn next(x: u64) -> u64 { low(x) +% 1 }\nlaw low_range(x: u64) -> { Law.in_range(low(x), 0, 10) }\nlaw next_range(x: u64) -> { next(x) <= 11 } proof { opaque low; use low_range(x); {==} }\n";
+    let _w = Core.Fs.write_ok(one, src);
+    let _v = Core.Fs.write_ok(two, "law low_range(x: u64) -> { low(x) <= 10 && low(x) >= 0 }\n");
+    let _i = Core.Proc.run_out(dirt, "init", db, "", "", "");
+    let _b = Core.Proc.run_out(dirt, "branch", "create", db, "work", "");
+    let _t = Core.Proc.run_out(dirt, "tee", db, "work", one, "");
+    let +first = Check.Types.check_out("stacked_check", Core.Proc.run_out(dirt, "check", db, "work", "", ""), "0\n", "laws: 2/2 passed");
+    let +shown = Check.Types.check_out("fresh_proof_is_shown", Core.Proc.run_out(dirt, "proof", "show", db, "work", "next_range"), "0\n", "DirtProof/1 next_range");
+    let _u = Core.Proc.run_out(dirt, "tee", db, "work", two, "");
+    let +stale = Check.Types.check_out("changed_lemma_makes_proof_stale", Core.Proc.run_out(dirt, "proof", "show", db, "work", "next_range"), "", "InvalidProof (next_range) missing, stale");
+    let +again = Check.Types.check_out("changed_lemma_is_proved_again", Core.Proc.run_out(dirt, "check", db, "work", "", ""), "0\n", "laws: 2/2 passed");
+    let _x = Core.Fs.write_ok(two, "fn low(x: u64) -> u64 { x }\n");
+    let _y = Core.Proc.run_out(dirt, "tee", db, "work", two, "");
+    let _z = Core.Proc.run_out(dirt, "check", db, "work", "", "");
+    let +false_lemma = Check.Types.check_out("false_lemma_blocks_replay", Core.Proc.run_out(dirt, "proof", "replay", db, "work", "next_range"), "", "depends on low_range");
+    first +% shown +% stale +% again +% false_lemma
+}
+
+fn Test.Lemma.compiler() -> String needs { Env } {
+    let +branch = Env.get("DIRT_BRANCH_BIN");
+    let +own = Env.get("DIRT_SELF_BIN");
+    if branch != "" { branch } else if own != "" { own } else { "./bin/dirt" }
+}
+
+fn Test.Lemma.folder() -> String needs { Process } {
+    let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-lemma-XXXXXX", "", "", ""));
+    if dir.starts_with("/tmp/apparent-dev-dirt-lemma-") { dir } else { "" }
+}
+
+host_test Test.Lemma.arms() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +dirt = Test.Lemma.compiler();
+        let +dir = Test.Lemma.folder();
+        let +cap = "fn cap(n: u64, x: u64) -> u64 { if n == 0 { if x > 9 { 9 } else { x } } else { cap(n -| 1, x) } }\nlaw cap_low(n: u64, x: u64) -> { cap(n, x) <= 9 } proof { match n { 0 => {==}, _ => { rewrite IH; {==} } } }\n";
+        let +add = "fn add(n: u64, m: u64) -> u64 { if n == 0 { m } else { add(n -| 1, m) +| 1 } }\nlaw add_in(n: u64, m: u64) -> { Law.in_range(add(n, m), 0, 18446744073709551615) } proof { match n { 0 => {==}, _ => { rewrite IH; {==} } } }\nfn peak(n: u64, m: u64) -> u64 { if n == 0 { 0 } else { if peak(n -| 1, m) > cap(n, m) { peak(n -| 1, m) } else { cap(n, m) } } }\n".concat(cap);
+        let +color = "enum Color { Red, Green }\nfn code(c: Color, x: u64) -> u64 { match c { Color::Red => x, Color::Green => x +| 1 } }\nlaw code_ge(c: Color, x: u64) -> { code(c, x) >= x }\n";
+        let +ok = if dir == "" { 1 } else {
+            Test.Lemma.case(dirt, dir, "induction", add.concat("law peak_low(n: u64, m: u64) -> { peak(n, m) <= 9 } proof { opaque cap; match n { 0 => {==}, _ => { use IH; use cap_low(n, m); {==} } } }\n"), "0", "laws: 3/3 passed")
+                +% Test.Lemma.case(dirt, dir, "false_induction", add.concat("law stay(n: u64, m: u64) -> { add(n, m) == m } proof { match n { 0 => {==}, _ => { use add_in(n -| 1, m); rewrite IH; {==} } } }\n"), "6", "LawFalsified (stay)")
+                +% Test.Lemma.case(dirt, dir, "enum_arm", color.concat("law code_two(c: Color, x: u64) -> { code(c, x) +| 1 >= x } proof { match c { Color::Red => { use code_ge(c, x); {==} }, Color::Green => {==} } }\n"), "0", "laws: 2/2 passed")
+        };
+        let _drop = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        ok
+    }
+}
+
+host_test Test.Lemma.certificates() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +dir = Test.Lemma.folder();
+        let +ok = if dir == "" { 1 } else { Test.Lemma.certificate_steps(Test.Lemma.compiler(), dir) };
+        let _drop = if dir == "" { "" } else { Core.Proc.run_out("rm", "-rf", dir, "", "", "") };
+        ok
+    }
+}
+
+host_test Test.Lemma.loops() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +dirt = Test.Lemma.compiler();
+        let +dir = Test.Lemma.folder();
+        let +lib = "fn count_to(n: u64) -> u64 { while i = 0; i < n invariant i <= n { i.sat_add(1) } }\nlaw small(x: u8) -> { x.to_u64() <= 255 }\n";
+        let +ok = if dir == "" { 1 } else {
+            Test.Lemma.case(dirt, dir, "loop_and_citation", lib.concat("law exact(n: u64) -> { count_to(n) == n } proof { opaque count_to; use count_to__post(n); use small(3); {==} }\n"), "0", "laws: 4/4 passed")
+                +% Test.Lemma.case(dirt, dir, "loop_and_range", lib.concat("law exact(n: u64) -> { count_to(n) == n } proof { opaque count_to; use count_to__post(n); use small(300); {==} }\n"), "5", "(arguments of small ( 300 ))")
+                +% Test.Lemma.case(dirt, dir, "loop_and_unknown", lib.concat("law exact(n: u64) -> { count_to(n) == n } proof { opaque count_to; use count_to__post(n); use bogus(300); {==} }\n"), "5", "'bogus' names no law")
+                +% Test.Lemma.case(dirt, dir, "loop_arguments", lib.concat("law exact(n: u64) -> { count_to(n) == n } proof { opaque count_to; use count_to__post(3); use small(3); {==} }\n"), "5", "takes the parameters of exact")
+        };
+        let _drop = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        ok
+    }
+}
+
+host_test Test.Lemma.names() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +dirt = Test.Lemma.compiler();
+        let +dir = Test.Lemma.folder();
+        let +ok = if dir == "" { 1 } else {
+            Test.Lemma.case(dirt, dir, "own_law", "law Law.in_range(x: u64, y: u64, z: u64) -> { x < y || x >= y || x == z }\n", "0", "laws: 1/1 passed")
+                +% Test.Lemma.case(dirt, dir, "own_function", "fn  Law.in_range(x: u64, y: u64, z: u64) -> bool { x < y || x >= y || x == z }\nlaw q(x: u64) -> { Law.in_range(x, 9, 2) }\n", "0", "laws: 1/1 passed")
+                +% Test.Lemma.case(dirt, dir, "name_in_text", "fn unrelated() -> String { \"fn Law.\" }\nlaw low(x: u8) -> { Law.in_range(x.to_u64(), 0, 255) }\n", "0", "laws: 1/1 passed")
+                +% Test.Lemma.case(dirt, dir, "other_function", "fn Law.other(x: u64) -> u64 { x }\nlaw low(x: u8) -> { Law.in_range(x.to_u64(), 0, 255) }\n", "0", "laws: 1/1 passed")
+        };
+        let _drop = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        ok
+    }
+}
+
+host_test Test.Lemma.patterns() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +dirt = Test.Lemma.compiler();
+        let +dir = Test.Lemma.folder();
+        let +fns = "fn clamp(x: u64, hi: u64) -> u64 { if x > hi { hi } else { x } }\nfn low(x: u64) -> u64 { clamp(x, 10) }\nfn enc(x: u64) -> u64 { x +% 7 }\nfn dec(x: u64) -> u64 { x -% 7 }\nfn inc(x: u64) -> u64 { x +| 1 }\nfn neg(x: u64) -> u64 { 100 -| x }\nfn pair(a: u64, b: u64) -> Vec<u64> { if a <= b { Vec::new().push(a).push(b) } else { Vec::new().push(b).push(a) } }\n";
+        let +good = "law r(x: u64) -> { Law.in_range(low(x), 0, 10) }\nlaw o(a: u64, b: u64, hi: u64) -> { Law.keeps_order(low, a, b) && Law.keeps_order(|v| clamp(v, hi), a, b) }\nlaw t(x: u64, hi: u64) -> { Law.same_twice(low, x) && Law.same_twice(|v| clamp(v, hi), x) }\nlaw u(x: u64) -> { Law.undoes(dec, enc, x) }\nlaw s(a: u64, b: u64) -> { Law.sorted(pair(a, b), 0, 1) }\nlaw m(+m: Map<String, u64>, +k: String, v: u64) -> { Law.same_items(m.insert(k, 1).insert(k, v), m.insert(k, v), k) }\nlaw stacked(x: u64) -> { Law.in_range(low(x) +| 1, 0, 11) } proof { opaque low; use r(x); {==} }\n";
+        let +ok = if dir == "" { 1 } else {
+            Test.Lemma.case(dirt, dir, "all_patterns", fns.concat(good), "0", "laws: 7/7 passed")
+                +% Test.Lemma.case(dirt, dir, "not_twice", fns.concat("law a(x: u64) -> { Law.same_twice(inc, x) }\n"), "6", "LawFalsified (a)")
+                +% Test.Lemma.case(dirt, dir, "not_ordered", fns.concat("law a(x: u64, y: u64) -> { Law.keeps_order(neg, x, y) }\n"), "6", "LawFalsified (a)")
+                +% Test.Lemma.case(dirt, dir, "not_undone", fns.concat("law a(x: u64) -> { Law.undoes(neg, neg, x) }\n"), "6", "LawFalsified (a)")
+                +% Test.Lemma.case(dirt, dir, "not_in_range", fns.concat("law a(x: u64) -> { Law.in_range(inc(x), 0, 10) }\n"), "6", "LawFalsified (a)")
+                +% Test.Lemma.case(dirt, dir, "not_sorted", fns.concat("law a(x: u64, y: u64) -> { Law.sorted(Vec::new().push(x).push(y), 0, 1) }\n"), "6", "LawFalsified (a)")
+                +% Test.Lemma.case(dirt, dir, "wrong_pattern", fns.concat("law a(x: u64) -> { Law.idempotent(low, x) }\n"), "5", "law patterns: Law.in_range")
+        };
+        let _drop = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        ok
+    }
+}
+
+host_test Test.Lemma.rejects() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +dirt = Test.Lemma.compiler();
+        let +dir = Test.Lemma.folder();
+        let +small = "fn wide(x: u8) -> u64 { x.to_u64() }\nlaw small(x: u8) -> { wide(x) <= 255 }\n";
+        let +opt = "law opt(x: Option<u8>) -> { match x { Some(v) => v <= 255, None => true } }\n";
+        let +ok = if dir == "" { 1 } else {
+            Test.Lemma.case(dirt, dir, "out_of_range", small.concat("law bad(a: u64) -> { a >= 7 || wide(300) <= 255 } proof { opaque wide; use small(300); {==} }\n"), "5", "unproved step 1 of 2")
+                +% Test.Lemma.case(dirt, dir, "unproved_range", small.concat("law bad(a: u64) -> { a +| 1 >= a } proof { use small(a.to_u8() +% 1); use small(a); {==} }\n"), "5", "has type u64, expected u8")
+                +% Test.Lemma.case(dirt, dir, "edge_of_range", small.concat("law good(a: u64) -> { a >= 7 || wide(255) <= 255 } proof { opaque wide; use small(255); {==} }\n"), "0", "laws: 2/2 passed")
+                +% Test.Lemma.case(dirt, dir, "wrong_type", small.concat("law bad(a: u64) -> { a < 7 || a >= 7 } proof { use small(a); {==} }\n"), "5", "argument 1 of 'small' has type u64, expected u8")
+                +% Test.Lemma.case(dirt, dir, "wrong_count", small.concat("law bad(a: u8) -> { wide(a) <= 255 } proof { use small(a, a); {==} }\n"), "5", "'small' takes 1 argument(s)")
+                +% Test.Lemma.case(dirt, dir, "no_arguments", small.concat("law bad(x: u64) -> { x < 7 || x >= 7 } proof { use small; {==} }\n"), "5", "ProofUnverified (bad)")
+                +% Test.Lemma.case(dirt, dir, "inside_option", opt.concat("law bad(a: u8) -> { a +| 1 >= a } proof { use opt(Some(a)); {==} }\n"), "5", "argument 1 of 'opt' must be a parameter of bad")
+                +% Test.Lemma.case(dirt, dir, "refined", "type Small = u64 where self < 10;\nlaw tiny(x: Small) -> { x.value() +% 1 <= 10 }\nlaw good(a: u64) -> { a >= 10 || a +% 1 <= 10 } proof { use tiny(a); {==} }\n", "0", "laws: 2/2 passed")
+                +% Test.Lemma.case(dirt, dir, "not_refined", "type Small = u64 where self < 10;\nlaw tiny(x: Small) -> { x.value() +% 1 <= 10 }\nlaw bad(a: u64) -> { a >= 11 || a <= 10 } proof { use tiny(a); {==} }\n", "5", "unproved step 1 of 2")
+                +% Test.Lemma.case(dirt, dir, "malformed", small.concat("law bad(a: u8) -> { wide(a) <= 255 } proof { use small(a); hope; {==} }\n"), "5", "malformed proof steps")
+                +% Test.Lemma.case(dirt, dir, "same_option", opt.concat("law good(a: Option<u8>, b: u8) -> { b +| 1 >= b && match a { Some(v) => v <= 255, None => true } } proof { use opt(a); {==} }\n"), "0", "laws: 2/2 passed")
+                +% Test.Lemma.case(dirt, dir, "cycle", "law one(a: u64) -> { a <= 200 } proof { use two(a); {==} }\nlaw two(a: u64) -> { a <= 200 } proof { use three(a); {==} }\nlaw three(a: u64) -> { a <= 200 } proof { use one(a); {==} }\n", "5", "one -> two -> three -> one")
+                +% Test.Lemma.case(dirt, dir, "unknown_hidden", small.concat("law bad(a: u8) -> { wide(a) <= 255 } proof { opaque wild; use small(a); {==} }\n"), "5", "'opaque wild' names no function")
+        };
+        let _drop = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        ok
+    }
+}
+
+host_test Test.Lemma.scopes() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +dirt = Test.Lemma.compiler();
+        let +dir = Test.Lemma.folder();
+        let +lib = "type Zero = u64 where self == 0;\nfn id(x: u64) -> u64 { x }\nlaw zero(x: Zero) -> { id(x.value()) == 0 }\nlaw bound(n: u64) -> { id(n) <= n }\n";
+        let +ok = if dir == "" { 1 } else {
+            Test.Lemma.case(dirt, dir, "arm_condition", lib.concat("law good(n: u64) -> { id(n) <= n } proof { match n { 0 => { use zero(n); {==} }, _ => {==} } }\n"), "0", "laws: 3/3 passed")
+                +% Test.Lemma.case(dirt, dir, "other_arm", lib.concat("law good(n: u64) -> { id(n) <= n } proof { opaque id; match n { 0 => { use bound(n); {==} }, _ => {==} } }\n"), "5", "unproved step 2 of 2")
+                +% Test.Lemma.case(dirt, dir, "every_arm", lib.concat("law good(n: u64) -> { id(n) <= n } proof { opaque id; match n { 0 => { use bound(n); {==} }, _ => { use bound(n); {==} } } }\n"), "0", "laws: 3/3 passed")
+                +% Test.Lemma.case(dirt, dir, "refined_vec_name", "type VecSmall = u64 where self < 10;\nfn wide(x: u64) -> u64 { if x > 9 { x } else { 9 } }\nlaw tiny(x: VecSmall) -> { wide(x.value()) <= 9 }\nlaw bad(a: u64) -> { wide(a) <= 9 } proof { opaque wide; use tiny(a); {==} }\n", "5", "unproved step 1 of 2")
+                +% Test.Lemma.case(dirt, dir, "refined_map_name", "type MapSmall = u64 where self < 10;\nfn wide(x: u64) -> u64 { if x > 9 { x } else { 9 } }\nlaw tiny(x: MapSmall) -> { wide(x.value()) <= 9 }\nlaw bad(a: u64) -> { wide(a) <= 9 } proof { opaque wide; use tiny(a); {==} }\n", "5", "unproved step 1 of 2")
+        };
+        let _drop = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        ok
+    }
+}
+
+host_test Test.Lemma.stacking() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +dirt = Test.Lemma.compiler();
+        let +dir = Test.Lemma.folder();
+        let +mix = "fn twist(n: u64, acc: u64) -> u64 { if n == 0 { acc } else { twist(n -| 1, acc *% 31 +% n) } }\nfn mix(a: u64, b: u64) -> u64 { twist(a, b) +% twist(b, a) }\nlaw mix_comm(a: u64, b: u64) -> { mix(a, b) == mix(b, a) }\n";
+        let +cap = "fn cap(n: u64, x: u64) -> u64 { if n == 0 { if x > 9 { 9 } else { x } } else { cap(n -| 1, x) } }\nlaw cap_low(n: u64, x: u64) -> { cap(n, x) <= 9 } proof { match n { 0 => {==}, _ => { rewrite IH; {==} } } }\n";
+        let +uses = "law total_low(n: u64, x: u64) -> { total(n, x) <= 10 } proof { opaque cap; use cap_low(n, x); {==} }\nfn total(n: u64, x: u64) -> u64 { cap(n, x) +| 1 }\n";
+        let +step = "fn step(x: u64) -> u64 { if x < 5 { x +% 1 } else { x } }\nlaw step_small(x: u64) -> { x >= 5 || step(x) == x +% 1 }\n";
+        let +ok = if dir == "" { 1 } else {
+            Test.Lemma.case(dirt, dir, "symmetry", mix.concat("law keep(a: u64, b: u64, c: u64) -> { mix(a, b) *% c == mix(b, a) *% c } proof { rewrite mix_comm(a, b); {==} }\nlaw hide(a: u64, b: u64, c: u64) -> { mix(a, b) *% c == mix(b, a) *% c } proof { opaque mix; rewrite mix_comm(a, b); {==} }\n"), "0", "laws: 3/3 passed")
+                +% Test.Lemma.case(dirt, dir, "without_lemma", mix.concat("law keep(a: u64, b: u64, c: u64) -> { mix(a, b) *% c == mix(b, a) *% c } proof { opaque mix; {==} }\n"), "5", "ProofUnverified (keep)")
+                +% Test.Lemma.case(dirt, dir, "any_order_and_terms", "law a_first(n: u64, x: u64) -> { total(n, x +% 7) <= 11 } proof { opaque total; use total_low(n, x +% 7); {==} }\n".concat(cap).concat(uses), "0", "laws: 3/3 passed")
+                +% Test.Lemma.case(dirt, dir, "broken_callee", cap.replace("{ 9 }", "{ 19 }").concat(uses), "6", "(cap_low)")
+                +% Test.Lemma.case(dirt, dir, "guarded", step.concat("law two(y: u64) -> { y >= 5 || step(y) +% 1 == y +% 2 } proof { opaque step; rewrite step_small(y); {==} }\n"), "0", "laws: 2/2 passed")
+                +% Test.Lemma.case(dirt, dir, "missing_guard", step.concat("law two(y: u64) -> { step(y) == y +% 1 } proof { opaque step; rewrite step_small(y); {==} }\n"), "5", "unproved step 2 of 2")
+        };
+        let _drop = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        ok
+    }
+}
+
+host_test Test.Lemma.steps() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +dirt = Test.Lemma.compiler();
+        let +dir = Test.Lemma.folder();
+        let +lib = "fn id(x: u64) -> u64 { x }\nlaw bound(n: u64) -> { id(n) <= n }\nlaw small(x: u8) -> { x.to_u64() <= 255 }\n";
+        let +ok = if dir == "" { 1 } else {
+            Test.Lemma.case(dirt, dir, "two_citations", lib.concat("law good(n: u64) -> { id(n) <= n } proof { opaque id; use small(3); use bound(n); {==} }\n"), "0", "laws: 3/3 passed")
+                +% Test.Lemma.case(dirt, dir, "second_argument", lib.concat("law good(n: u64) -> { id(n) <= n } proof { opaque id; use bound(n); use small(300); {==} }\n"), "5", "unproved step 2 of 3")
+                +% Test.Lemma.case(dirt, dir, "unknown_match", lib.concat("law good(n: u64) -> { id(n) <= n } proof { opaque id; use bound(n); match ghost { Nope => {==} } }\n"), "5", "near 'match ghost")
+                +% Test.Lemma.case(dirt, dir, "missing_case", lib.concat("law good(n: u64) -> { id(n) <= n } proof { use bound(n); match n { 0 => {==} } }\n"), "5", "near 'match n")
+                +% Test.Lemma.case(dirt, dir, "trailing_words", lib.concat("law good(n: u64) -> { id(n) <= n } proof { use bound(1) garbage; {==} }\n"), "5", "near 'use bound ( 1 ) garbage'")
+                +% Test.Lemma.case(dirt, dir, "no_induction", lib.concat("law good(n: u64) -> { id(n) <= n } proof { use bound(n); use IH; {==} }\n"), "5", "near 'use IH'")
+                +% Test.Lemma.case(dirt, dir, "no_such_hypothesis", lib.concat("law good(n: u64) -> { id(n) <= n } proof { use bound(n); use IH(300); {==} }\n"), "5", "near 'use IH ( 300 )'")
+                +% Test.Lemma.case(dirt, dir, "late_opaque", lib.concat("law good(n: u64) -> { id(n) <= n } proof { use bound(n); opaque id; {==} }\n"), "5", "near 'opaque id'")
+                +% Test.Lemma.case(dirt, dir, "too_large", lib.concat("law good(n: u64) -> { id(n) <= n } proof { use small(18446744073709551616); {==} }\n"), "5", "18446744073709551616 does not fit in u64")
+                +% Test.Lemma.case(dirt, dir, "same_names", lib.concat("law good(n: u64) -> { id(n) <= n } proof { opaque id; use bound; {==} }\n"), "0", "laws: 3/3 passed")
+        };
+        let _drop = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        ok
+    }
+}
+

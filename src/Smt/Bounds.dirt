@@ -2,14 +2,21 @@ fn Smt.Bounds.at_least(term: String, threshold: u64, h: Map<String, String>) -> 
     match Smt.Bounds.lower(12, term, h) { Some(n) => n >= threshold, None => false }
 }
 
-fn Smt.Bounds.constrain(op: String, a: String, b: String, b0: Map<String, String>) -> Map<String, String> {
-        if op == ">=" && Smt.Exact.word(b) && Smt.Coll.is_bound_term(a) {
-            Smt.Native.tighten_lb(a, Core.Str.str_to_u64(b), b0)
-        } else if op == ">" && Smt.Exact.word(b) && Smt.Coll.is_bound_term(a) {
-            Smt.Native.tighten_lb(a, Core.Str.str_to_u64(b).sat_add(1), b0)
-        } else if op == "<=" && Smt.Exact.word(b) && Smt.Coll.is_bound_term(a) {
-            Smt.Native.tighten_ub(a, Core.Str.str_to_u64(b), b0)
-        } else { Smt.Bounds.upper_or_equal(op, a, b, b0) }
+fn Smt.Bounds.constrain(op: String, a: String, b: String, h: Map<String, String>) -> Map<String, String> {
+    let direct = Smt.Exact.word(b) && Smt.Coll.is_bound_term(a);
+    let v = if direct { a } else { b };
+    let n = if direct { b } else { a };
+    let k = Core.Str.str_to_u64(n);
+    let strict = op.len() == 1;
+    if (!strict && op.slice(1, op.len()) != "=") || !direct && (op != "=" || !Smt.Exact.word(n) || !Smt.Coll.is_bound_term(v)) { h }
+    else if op.starts_with(">") { Smt.Native.tighten_lb(v, if strict { k.sat_add(1) } else { k }, h) }
+    else if op.starts_with("<") {
+        if !strict || k > 0 { Smt.Native.tighten_ub(v, if strict { k -| 1 } else { k }, h) }
+        else if h.contains(v) { h.insert("$contra", "1") }
+        else { h }
+    }
+    else if op == "=" { Smt.Native.tighten_ub(v, k, Smt.Native.tighten_lb(v, k, h)) }
+    else { h }
 }
 
 fn Smt.Bounds.lower(fuel: u64, term: String, h: Map<String, String>) -> Option<u64> {
@@ -55,23 +62,5 @@ fn Smt.Bounds.rounded_div_le(x: String, p: Vec<String>, h: Map<String, String>) 
         // WHY: For x >= 0 and 0 <= c < d, x+c < (x+1)*d. Clamping x+c can only reduce it.
         sum.len() == 3 && sum.get_str(0) == "+" && Smt.Exact.word(c) && Core.Str.str_to_u64(c) < Core.Str.str_to_u64(d)
     }
-}
-
-fn Smt.Bounds.upper_or_equal(op: String, a: String, b: String, b0: Map<String, String>) -> Map<String, String> {
-        if op == "<" && Smt.Exact.word(b) && Smt.Coll.is_bound_term(a) {
-            let +kv = Core.Str.str_to_u64(b);
-            if kv == 0 && b0.contains(a) { b0.insert("$contra", "1") }
-            else if kv > 0 { Smt.Native.tighten_ub(a, kv.sat_sub(1), b0) }
-            else { b0 }
-        } else if op == "=" && Smt.Exact.word(b) && Smt.Coll.is_bound_term(a) {
-            let +kv = Core.Str.str_to_u64(b);
-            Smt.Native.tighten_ub(a, kv, Smt.Native.tighten_lb(a, kv, b0))
-        } else if op == "=" && Smt.Exact.word(a) && Smt.Coll.is_bound_term(b) {
-            let +kv = Core.Str.str_to_u64(a);
-            Smt.Native.tighten_ub(b, kv, Smt.Native.tighten_lb(b, kv, b0))
-        } else {
-            b0
-        }
-
 }
 

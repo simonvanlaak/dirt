@@ -5,6 +5,12 @@ fn Cli.Proof.all(+db: String, +br: String, +cr: CompileRes) -> (u64, String) nee
     else { Cli.Out.ok("proof", f"replayed ${n}/${n} certificates") }
 }
 
+fn Cli.Proof.checked(+db: String, +br: String, +cr: CompileRes, +name: String, +script: String, +op: String, +path: String) -> (u64, String) needs { Fs, Sqlite, Arena } {
+    let open = if op == "deps" { "" } else { Proof.Replay.uncertified(db, br, cr, name) };
+    if open == "" || open == name { Cli.Proof.one(db, br, name, script, op, path) }
+    else { Cli.Out.err(6, "proof", f"error: InvalidProof (${name}) depends on ${open}, which has a missing, stale or invalid certificate") }
+}
+
 @register(CliCmdClass, "proof")
 fn Cli.Proof.class_proof() -> u64 { 2 }
 
@@ -90,7 +96,7 @@ fn Cli.Proof.run(+av: Vec<String>) -> (u64, String) needs { Fs, Sqlite, Arena } 
     let all = op == "verify" && name == "--all";
     if op == "kernel" { Cli.Proof.kernel_source(db, br, name) }
     else if name.len() == 0 || (all == false && op != "show" && op != "deps" && op != "export" && op != "replay") {
-        Cli.Out.err(1, "proof", "usage: dirt proof show|deps <law> | export <law> <new-file> | replay <law> [file] | verify --all | kernel <new-source-file>\nRun dirt check to issue certificates. Export the checker from the compiler branch with dirt proof kernel kernel.dirt, then compile it with dirt kernel.dirt kernel.\nRun ./kernel <trusted-subject> <file>. Pin the subject from dirt proof show on trusted source. Never trust a digest supplied by the file itself.")
+        Cli.Out.err(1, "proof", "usage: dirt proof show|deps <law> | export <law> <new-file> | replay <law> [file] | verify --all | kernel <new-source-file>\nRun dirt check to issue certificates. Export the checker from the compiler branch with dirt proof kernel kernel.dirt, then compile it with dirt kernel.dirt kernel.\nRun ./kernel <trusted-subject> <file>. Pin the subject from dirt proof show on trusted source. Never trust a digest supplied by the file itself. A certificate assumes the laws on its ;CITE lines, so check their certificates too.")
     } else if Db.Store.branch_exists(db, br) == false {
         Cli.Out.err(3, "proof", f"error: UnknownBranch (${br})")
     } else {
@@ -106,7 +112,7 @@ fn Cli.Proof.run(+av: Vec<String>) -> (u64, String) needs { Fs, Sqlite, Arena } 
                     if cr.law_names.get_str(i) == name { break i } else { found }
                 };
                 if idx >= cr.law_names.len() { Cli.Out.err(1, "proof", f"error: UnknownLaw (${name})") }
-                else { Cli.Proof.one(db, br, name, cr.law_smts.get_str(idx), op, av.get_str(6)) }
+                else { Cli.Proof.checked(db, br, cr, name, cr.law_smts.get_str(idx), op, av.get_str(6)) }
             }
         }
     }

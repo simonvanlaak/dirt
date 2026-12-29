@@ -1,3 +1,15 @@
+@public fn Proof.Replay.cited(+script: String) -> String {
+    let ls = script.split("\n");
+    for names = ""; i in 0..ls.len() {
+        let line = ls.get_str(i);
+        if line.starts_with(";CITE:") {
+            let raw = line.slice(6, line.len()).split("(").get_str(0).trim();
+            let name = if raw.starts_with("<- ") { raw.slice(3, raw.len()) } else { raw };
+            f"${names}${name}\n"
+        } else { names }
+    }
+}
+
 @public fn Proof.Replay.first_invalid(+db: String, +br: String, +cr: CompileRes) -> String needs { Sqlite, Arena } {
     let n = cr.law_names.len();
     let fail = for bad = ""; i in 0..n {
@@ -10,5 +22,29 @@
         if ok { bad } else { break name }
     };
     fail
+}
+
+@public fn Proof.Replay.uncertified(+db: String, +br: String, +cr: CompileRes, +name: String) -> String needs { Sqlite, Arena } {
+    // WHY: A certificate assumes the laws it cites. It counts only while each of those has a valid certificate too.
+    let n = cr.law_names.len();
+    let all = for m = Map::new(); i in 0..n { m.insert(cr.law_names.get_str(i), cr.law_smts.get_str(i)) };
+    let (left, _, bad) = for (todo, seen, bad) = (name, "|", ""); _k in 0..n *% 64 +% 64 {
+        let law = todo.split("\n").get_str(0);
+        let rest = todo.slice(law.len() +% 1, todo.len());
+        if bad != "" || todo == "" { break (todo, seen, bad) }
+        else if law == "" || seen.contains(f"|${law}|") { (rest, seen, bad) }
+        else {
+            let script = all.get_str(law);
+            let mk = Arena.mark();
+            let ok = script != "" && Smt.Replay.check(script, Smt.Cert.lookup(db, br, law, script));
+            let _ar = Arena.reset(mk);
+            if ok { (Proof.Replay.cited(script).concat(rest), f"${seen}${law}|", bad) } else { (rest, seen, law) }
+        }
+    };
+    if bad == "" { left.trim() } else { bad }
+}
+
+law Proof.Replay.cited_names(+s: String) -> {
+    (s != ";CITE:low ( x )" || Proof.Replay.cited(s) == "low\n") && (s != ";CITE:<- low ( x )" || Proof.Replay.cited(s) == "low\n") && (s != ";low" || Proof.Replay.cited(s) == "")
 }
 

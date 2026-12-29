@@ -32,6 +32,25 @@ fn Smt.Falsify.attempt(+space: Smt.Falsify.Space, +defs: Vec<String>, +claims: V
     }
 }
 
+fn Smt.Falsify.blame(+script: String) -> String {
+    let +parts = Smt.Replay.obligations(script);
+    let +cites = script.split("\n;CITE:");
+    if !script.contains("\n;CITE:") { "" } else {
+        for why = ""; i in 0..parts.len() {
+            if why != "" || Smt.Derive.issue_one(parts.get_str(i)) != "" { why } else {
+                let +rows = parts.get_str(i).split("\n");
+                let +raw = Core.Util.sexp_args(Core.Util.sexp_args(rows.get_str(rows.len() -| 3)).get_str(1)).get_str(1);
+                let +goal = Smt.Native.fast_norm_expr(64, Smt.Term.instantiate(raw.len() +% 1, raw, Core.Str.empty_str_map()));
+                let +at = i +% cites.len() +% 1 -| parts.len();
+                let +rule = cites.get_str(at).split("\n");
+                let +what = if i +% 1 == parts.len() || at == 0 { "" } else { f" (arguments of ${rule.get_str(0)})" };
+                if rule.get_str(3) == ";false" { f" | '${rule.get_str(0)}' names no law with a proof term" }
+                else { f" | unproved step ${i +% 1} of ${parts.len()}${what}: ${goal.slice(0, 400)}" }
+            }
+        }
+    }
+}
+
 fn Smt.Falsify.blocked(+smt: String, +body: String) -> String needs { Arena } {
     // WHY: Compiled code prints a bool as 1 or 0, unlike this encoding. An inexpressible refinement is omitted.
     let mark = Arena.mark();
@@ -71,7 +90,8 @@ fn Smt.Falsify.explain(+name: String, +smt: String, bounded: bool) -> (bool, Str
         if goal.contains(f"(fn__${callee} ") { break callee } else { seen }
     };
     let next = Smt.Falsify.next_step(name, call, found.opaque, bounded);
-    (found.model != "", Smt.Falsify.report(name, found.model, Smt.Falsify.outcome(found), next, smt.starts_with("Z3H:")))
+    let why = if found.model == "" { Smt.Falsify.blame(smt) } else { "" };
+    (found.model != "", Smt.Falsify.report(name, found.model, Smt.Falsify.outcome(found), next, smt.starts_with("Z3H:")).concat(why))
 }
 
 fn Smt.Falsify.integers(+name: String, +ty: String, +body: String, +range: String) -> Vec<String> needs { Arena } {

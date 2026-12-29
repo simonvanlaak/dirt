@@ -1,0 +1,110 @@
+fn Ir.LawPattern.apply(+f: String, +x: String) -> String {
+    // WHY: Binding the argument once keeps its scope and precedence. A plain name becomes an ordinary call.
+    let +p = f.trim().split("|");
+    if f.trim().starts_with("|") { f"({ let +${p.get_str(1).trim()} = ${x}; ${f.trim().slice(p.get_str(1).len() +% 2, f.trim().len())} })" }
+    else { f"${f.trim()}(${x})" }
+}
+
+fn Ir.LawPattern.args(+src: String, +ts: TokStream, open: u64) -> (Vec<String>, u64) {
+    let +o = ts.offsets;
+    let (out, _, _, stop) = for (acc, from, depth, end) = (Core.Str.empty_strs(), o.get_u64(open) +% 1, 0.to_u64(), 0.to_u64()); i in open..ts.kinds.len() {
+        let +k = ts.kinds.get_u64(i);
+        if k == 4 || k == 6 { (acc, from, depth +% 1, end) }
+        else if (k == 5 || k == 7) && depth > 1 { (acc, from, depth -| 1, end) }
+        else if k == 5 { break (acc.push(src.slice(from, o.get_u64(i))), from, depth, i) }
+        else if k == 10 && depth == 1 { (acc.push(src.slice(from, o.get_u64(i))), o.get_u64(i) +% 1, depth, end) }
+        else { (acc, from, depth, end) }
+    };
+    (out, stop)
+}
+
+fn Ir.LawPattern.arity(+name: String) -> u64 {
+    if name == "Law.same_twice" { 2 }
+    else if name == "Law.in_range" || name == "Law.keeps_order" || name == "Law.undoes" || name == "Law.same_items" || name == "Law.sorted" { 3 }
+    else { 0 }
+}
+
+fn Ir.LawPattern.declared(+ts: TokStream, +name: String) -> bool {
+    // WHY: A program may own these names already. Its declaration wins over the pattern.
+    for hit = false; i in 0..ts.kinds.len() {
+        let +kw = ts.texts.get_str(i);
+        let +next = ts.texts.get_str(i +% 1);
+        hit || (next == name && (kw == "fn" || kw == "law")) || (next == "Law" && (kw == "effect" || kw == "extern"))
+    }
+}
+
+fn Ir.LawPattern.expand(+src: String) -> String {
+    if !src.contains("Law.") { src } else {
+        let +ts = Syntax.Lex.lex_source(src);
+        let +own = for names = "|"; n in "in_range keeps_order same_twice undoes same_items sorted".split(" ") {
+            let +name = "Law.".concat(n);
+            if Ir.LawPattern.declared(ts, name) { f"${names}${name}|" } else { names }
+        };
+        Ir.LawPattern.scan(8, src, own)
+    }
+}
+
+fn Ir.LawPattern.render(+name: String, +a: String, +b: String, +c: String) -> String {
+    if name == "Law.in_range" { f"((${a}) >= (${b}) && (${a}) <= (${c}))" }
+    else if name == "Law.keeps_order" { f"((${b}) > (${c}) || ${Ir.LawPattern.apply(a, b)} <= ${Ir.LawPattern.apply(a, c)})" }
+    else if name == "Law.same_twice" { f"(${Ir.LawPattern.apply(a, Ir.LawPattern.apply(a, b))} == ${Ir.LawPattern.apply(a, b)})" }
+    else if name == "Law.undoes" { f"(${Ir.LawPattern.apply(a, Ir.LawPattern.apply(b, c))} == (${c}))" }
+    else if name == "Law.same_items" { f"((${a}).contains(${c}) == (${b}).contains(${c}) && (${a}).get(${c}) == (${b}).get(${c}))" }
+    else { f"((${b}) > (${c}) || (${c}) >= (${a}).len() || (${a}).get_u64(${b}) <= (${a}).get_u64(${c}))" }
+}
+
+fn Ir.LawPattern.scan(fuel: u64, +src: String, +own: String) -> String {
+    if fuel == 0 || !src.contains("Law.") { src } else {
+        let +ts = Syntax.Lex.lex_source(src);
+        let (out, from, _) = for (sb, at, skip) = (StrBuf::new(), 0.to_u64(), 0.to_u64()); i in 0..ts.kinds.len() {
+            let +name = ts.texts.get_str(i);
+            let +want = if i < skip || ts.kinds.get_u64(i) != 1 || ts.kinds.get_u64(i +% 1) != 4 || own.contains(f"|${name}|") { 0 } else { Ir.LawPattern.arity(name) };
+            if want == 0 { (sb, at, skip) } else {
+                let (raw, stop) = Ir.LawPattern.args(src, ts, i +% 1);
+                if stop == 0 || raw.len() != want { (sb, at, skip) } else {
+                    let +a = Ir.LawPattern.scan(fuel -| 1, raw.get_str(0), own);
+                    let +b = Ir.LawPattern.scan(fuel -| 1, raw.get_str(1), own);
+                    let +c = if want == 3 { Ir.LawPattern.scan(fuel -| 1, raw.get_str(2), own) } else { "" };
+                    (sb.push(src.slice(at, ts.offsets.get_u64(i))).push(Ir.LawPattern.render(name, a, b, c)), ts.offsets.get_u64(stop) +% 1, stop)
+                }
+            }
+        };
+        out.push(src.slice(from, src.len())).finish()
+    }
+}
+
+law Ir.LawPattern.apply_name(+f: String, +x: String) -> { f != "low" || Ir.LawPattern.apply(f, x) == f"low(${x})" }
+
+law Ir.LawPattern.apply_spec(+f: String) -> {
+    (f != "low" || Ir.LawPattern.apply(f, "a +% b") == "low(a +% b)") && (f != "|v| v +% 1" || Ir.LawPattern.apply(f, "a +% b") == "({ let +v = a +% b;  v +% 1 })")
+}
+
+law Ir.LawPattern.arity_spec(+n: String) -> {
+    Ir.LawPattern.arity(n) == if n == "Law.same_twice" { 2 }
+        else if n == "Law.in_range" || n == "Law.keeps_order" || n == "Law.undoes" || n == "Law.same_items" || n == "Law.sorted" { 3 } else { 0 }
+}
+
+law Ir.LawPattern.in_range_spec(+a: String, +b: String, +c: String) -> {
+    Ir.LawPattern.render("Law.in_range", a, b, c) == f"((${a}) >= (${b}) && (${a}) <= (${c}))"
+}
+
+law Ir.LawPattern.keeps_order_spec(+f: String, +a: String, +b: String) -> {
+    Ir.LawPattern.render("Law.keeps_order", f, a, b) == f"((${a}) > (${b}) || ${Ir.LawPattern.apply(f, a)} <= ${Ir.LawPattern.apply(f, b)})"
+}
+
+law Ir.LawPattern.same_items_spec(+a: String, +b: String, +k: String) -> {
+    Ir.LawPattern.render("Law.same_items", a, b, k) == f"((${a}).contains(${k}) == (${b}).contains(${k}) && (${a}).get(${k}) == (${b}).get(${k}))"
+}
+
+law Ir.LawPattern.same_twice_spec(+f: String, +x: String) -> {
+    Ir.LawPattern.render("Law.same_twice", f, x, "") == f"(${Ir.LawPattern.apply(f, Ir.LawPattern.apply(f, x))} == ${Ir.LawPattern.apply(f, x)})"
+}
+
+law Ir.LawPattern.sorted_spec(+v: String, +i: String, +j: String) -> {
+    Ir.LawPattern.render("Law.sorted", v, i, j) == f"((${i}) > (${j}) || (${j}) >= (${v}).len() || (${v}).get_u64(${i}) <= (${v}).get_u64(${j}))"
+}
+
+law Ir.LawPattern.undoes_spec(+g: String, +f: String, +x: String) -> {
+    Ir.LawPattern.render("Law.undoes", g, f, x) == f"(${Ir.LawPattern.apply(g, Ir.LawPattern.apply(f, x))} == (${x}))"
+}
+

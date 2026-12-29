@@ -46,6 +46,21 @@ fn Smt.Replay.check_one(+script: String, +code: String) -> bool {
     }
 }
 
+fn Smt.Replay.cite(start: Vec<String>, +ls: Vec<String>, end: u64, +goal: String, +top: String) -> Vec<String> {
+    // WHY: A lemma and its needs share one substitution, so any binding is sound.
+    let (parts, facts, shut) = for (out, pre, n) = (start, "", ""); i in 1..end {
+        if !ls.get_str(i).starts_with(";CITE:") { (out, pre, n) } else {
+            let when = ls.get_str(i +% 1).slice(1, ls.get_str(i +% 1).len());
+            let bind = ls.get_str(i +% 2).slice(1, ls.get_str(i +% 2).len());
+            let need = ls.get_str(i +% 3).slice(1, ls.get_str(i +% 3).len());
+            let fact = ls.get_str(i +% 4).slice(1, ls.get_str(i +% 4).len());
+            (out.push(f"Z3H:;PROOF:{==}${top}(assert (not ${pre}(=> ${when} (let ${bind} ${need}))${n}))\n(check-sat)\n"),
+                f"${pre}(=> (or (not ${when}) (let ${bind} ${fact})) ", n.concat(")"))
+        }
+    };
+    parts.push(f"${ls.get_str(0)}${top}(define-fun $facts () Int ${shut.len()})\n(assert (not ${facts}${goal}${shut}))\n(check-sat)\n")
+}
+
 fn Smt.Replay.clamp_bound(op: String, a: String, b: String, h: Map<String, String>) -> (bool, String, String, Map<String, String>) {
     let p = Core.Util.sexp_args(a);
     let hi = p.get_str(2);
@@ -141,7 +156,10 @@ fn Smt.Replay.induction(goal: String, line: String, defs: Map<String, String>, b
     if bounds.contains(v) == false || bounds.get_str(f"ub:${v}") != "18446744073709551615" || bounds.contains(f"lb:${v}") { "" } else {
         let base = Smt.fast_inline_one(32, Smt.Term.replace(goal, v, "0"), defs.insert("$base", "1"));
         let step = Smt.Proof.unfold_once(24, Smt.Term.replace(goal, v, f"(+ ${v} 1)"), defs, v);
-        if base == "" || step == "" { "" } else { f"(and ${base} (=> ${goal} ${step}))" }
+        // WHY: Cited facts hold for every value, so the hypothesis is the law alone.
+        let facts = Core.Str.str_to_u64(Core.Util.sexp_args(defs.get_str("$facts")).get_str(4));
+        let hyp = for t = goal; i in 0..facts { Core.Util.sexp_args(t).get_str(2) };
+        if base == "" || step == "" || hyp == "" { "" } else { f"(and ${base} (=> ${hyp} ${step}))" }
     }
 }
 
@@ -158,34 +176,31 @@ fn Smt.Replay.logical(tag: String, op: String, a: String, b: String, h: Map<Stri
 
 fn Smt.Replay.obligations(script: String) -> Vec<String> {
     let empty = Core.Str.empty_strs();
-    if script.contains("\n;ENTRY:") == false { empty.push(script) }
+    let loops = script.contains("\n;ENTRY:");
+    if !loops && !script.contains("\n;CITE:") { empty.push(script) }
     else {
         let ls = script.split("\n");
-        let at = for k = 0.to_u64(); i in 1..ls.len() {
-            if ls.get_str(i).starts_with(";ENTRY:") { if k == 0 { i } else { break 0.to_u64() } } else { k }
+        let end = ls.len() -| 3;
+        let goal = Core.Util.sexp_args(Core.Util.sexp_args(ls.get_str(end)).get_str(1)).get_str(1);
+        let tail = f"(assert (not ${goal}))\n(check-sat)\n";
+        let rest = script.slice(ls.get_str(0).len(), script.len() -| tail.len());
+        let at = for k = 0; i in 1..ls.len() {
+            if ls.get_str(i).starts_with(";ENTRY:") { i } else { k }
         };
         let lemma = ls.get_str(at -| 1);
         let head = lemma.split("|");
-        let params = head.get_str(1);
         let post = head.get_str(2);
         let context = ls.get_str(2);
         let ent = ls.get_str(at);
         let step = ls.get_str(at +% 1);
         let entry = Smt.Str.unquote(ent.slice(7, ent.len()));
         let preserve = Smt.Str.unquote(step.slice(6, step.len()));
-        if at == 0 || head.len() != 3 || lemma.starts_with(";LEMMA:") == false || head.get_str(0).ends_with("__post") == false
-            || context.starts_with(";DIRT:") == false || context.split("|").get_str(1) != params || post == ""
+        if goal == "" || !script.ends_with(tail) { empty }
+        else if !loops { Smt.Replay.cite(empty, ls, end, goal, rest) }
+        else if script.split("\n;ENTRY:").len() != 2 || head.len() != 3 || !lemma.starts_with(";LEMMA:") || !head.get_str(0).ends_with("__post")
+            || !context.starts_with(";DIRT:") || context.split("|").get_str(1) != head.get_str(1) || post == ""
             || ent != ";ENTRY:".concat(Smt.Str.quote(entry)) || step != ";STEP:".concat(Smt.Str.quote(preserve)) { empty }
-        else {
-            let last = ls.get_str(ls.len() -| 3);
-            let goal = Core.Util.sexp_args(Core.Util.sexp_args(last).get_str(1)).get_str(1);
-            let tail = f"(assert (not ${goal}))\n(check-sat)\n";
-            if goal == "" || script.ends_with(tail) == false { empty }
-            else {
-                let top = script.slice(0, script.len() -| tail.len());
-                empty.push(entry).push(preserve).push(f"${top}(assert (not (=> ${post} ${goal})))\n(check-sat)\n")
-            }
-        }
+        else { Smt.Replay.cite(empty.push(entry).push(preserve), ls, end, f"(=> ${post} ${goal})", rest) }
     }
 }
 

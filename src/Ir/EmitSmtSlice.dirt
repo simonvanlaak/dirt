@@ -110,7 +110,8 @@ fn Ir.EmitSmtSlice.emit_law(
     +graph: Ir.ProofGraph.Index,
     +lnames: Vec<String>,
     +llines: Vec<String>,
-) -> (String, String, String, String) {
+    +lemmas: Map<String, String>,
+) -> (String, String, String) {
     let +nm = m.decls.names.get_str(idx);
     let +sd = m.decls.smt_decls.get_str(idx);
     let +ex = m.decls.extra.get_str(idx);
@@ -121,51 +122,52 @@ fn Ir.EmitSmtSlice.emit_law(
         let +is_skip = sr.err.starts_with("SkipSmt");
         let +why = if sr.err.starts_with("SkipSmt:") { f" (${sr.err.slice(8, sr.err.len())})" } else { "" };
         if has_manual && is_skip {
-            ("", "", "", f"ProofUnverified: manual proof for '${nm}' could not be discharged by definitional equality or SMT${why}")
+            ("", "", f"ProofUnverified: manual proof for '${nm}' could not be discharged by definitional equality or SMT${why}")
         } else if is_skip {
-            ("", "", "", f"SmtUnsupported: law '${nm}' uses a construct the native prover lowering does not support yet${why} | hint: use wrap_add/wrap_sub/wrap_mul/sat_*/checked_*/if/match over ints, bool, String, Vec, Map and ADTs, or add a manual proof")
+            ("", "", f"SmtUnsupported: law '${nm}' uses a construct the native prover lowering does not support yet${why} | hint: use wrap_add/wrap_sub/wrap_mul/sat_*/checked_*/if/match over ints, bool, String, Vec, Map and ADTs, or add a manual proof")
         } else {
-            ("", "", "", sr.err)
+            ("", "", sr.err)
         }
     } else if Smt.Proof.is_vacuous_law(sr.expr) {
-        ("", "", "", f"VacuousLaw (${nm}): law body is syntactically tautological and does not constrain the target function | hint: assert a non-trivial postcondition or relationship")
+        ("", "", f"VacuousLaw (${nm}): law body is syntactically tautological and does not constrain the target function | hint: assert a non-trivial postcondition or relationship")
     } else {
         let +p_arr = sd.split(";");
         let +ldecls = Ir.EmitSmt.law_decls(p_arr.len().wrap_add(1), m, p_arr, 0, syms, "");
         let +dt_hdr = if syms.smt_sorts == "" { "" } else { f"(declare-datatypes (${syms.smt_sorts}) (${syms.smt_ctors}))\n" };
         let +psrc = if has_manual { syms.struct_fields.get_str("$proof_src:".concat(nm)) } else { "" };
-        let +sf_txt = Ir.ProofGraph.slice(sr.expr, psrc, graph, lnames, llines);
+        let +loops = if psrc.contains("__post") { Ir.EmitSmtSlice.collect_lemmas_loop(lnames.len().wrap_add(1), 0, lnames, llines, psrc, StrBuf::new()) } else { "" };
+        let +asked = psrc.starts_with("opaque ") || Ir.Cite.first(m.decls, idx) < idx;
+        let (scopes, bad) = if asked { Ir.Cite.scopes(64, psrc, p_arr, syms, "true", "") } else { ("", "") };
+        let (cites, cite_err) = if asked && bad == "" { Ir.Cite.lines(m, idx, syms, lemmas, sr.expr, scopes, lnames) } else { ("", "") };
+        let +missing = Ir.Cite.unknown(psrc, syms);
+        let +stacked = cites != "" || psrc.starts_with("opaque ");
+        let +tail = Smt.Proof.split_top(psrc.len() +% 1, psrc, 59, 0, 0, 0, Core.Str.empty_strs());
+        let +last = tail.get_str(tail.len() -| 1);
+        let +steps = if !stacked { psrc } else if last.starts_with("match ") { last } else { "{==}" };
+        let +sf_txt = Ir.ProofGraph.slice(f"${sr.expr}\n${cites}", psrc, Ir.Cite.hide(graph, psrc), lnames, llines);
         let ctx = syms.struct_fields.get_str("$proof_context");
-        let +raw_script = f"(set-logic ALL)\n;DIRT:${nm}|${sd}|${ex}|${ctx}\n${dt_hdr}${sf_txt}${ldecls}(assert (not ${sr.expr}))\n(check-sat)\n";
-        let +script = if has_manual { f"Z3H:;PROOF:${psrc}\n${raw_script}" } else { raw_script };
-        let +ll = f";LEMMA:${nm}|${sd}|${sr.expr}\n";
+        let +raw_script = f"(set-logic ALL)\n;DIRT:${nm}|${sd}|${ex}|${ctx}\n${dt_hdr}${sf_txt}${cites}${ldecls}(assert (not ${sr.expr}))\n(check-sat)\n";
+        let +script = if has_manual { f"Z3H:;PROOF:${steps}\n${raw_script}" } else { raw_script };
         // WHY: reflexivity is a display label only. Every manual proof still needs the full script and a checked certificate.
         let label = if has_manual == false { ex } else if fl.bit_and(8) != 0 { "proved(refl)" } else { "proved(manual)" };
-        (script, label, ll, "")
+        if cite_err != "" { ("", "", cite_err) }
+        else if missing != "" { ("", "", f"LemmaArgument (${nm}): 'opaque ${missing}' names no function | hint: list declared functions only") }
+        else if bad != "" { ("", "", f"ProofUnverified (${nm}) malformed proof steps near '${bad.slice(0, 80)}' | hint: write 'opaque f;' first, then 'use L(x);' or 'rewrite L(x);', and end with {==} or one match that covers every case of a law parameter") }
+        // WHY: One script line holds the whole proof. A line break in it could forge other script lines.
+        else if psrc.contains("\n") { ("", "", f"ProofUnverified: proof of '${nm}' contains a line break inside a string | hint: write it as an escape") }
+        else { (script, label, "") }
     }
 }
 
 fn Ir.EmitSmtSlice.emit_mod(+m: IrMod, +syms: SymTables) -> CompileRes {
-    let (order, def_map) = Ir.EmitSmtSlice.collect_defs_loop(
-        m.decls.names.len().wrap_add(1),
-        m,
-        0,
-        syms,
-        Core.Str.empty_strs(),
-        Core.Str.empty_str_map(),
-    );
-    Ir.EmitSmtSlice.mod_loop(
-        m.decls.names.len().wrap_add(1),
-        m,
-        0,
-        syms,
-        Ir.ProofGraph.index(order, def_map),
-        Core.Str.empty_strs(),
-        Core.Str.empty_strs(),
-        Core.Str.empty_strs(),
-        Core.Str.empty_strs(),
-        Core.Str.empty_strs(),
-    )
+    let +none = Core.Str.empty_strs();
+    let +cited = Ir.Cite.collect(m, syms);
+    if cited.err != "" { CompileRes { c_code: "", wasm_code: "", law_names: none, law_smts: none, law_labels: none, err: cited.err } } else {
+        let +count = m.decls.names.len().wrap_add(1);
+        let (order, def_map) = Ir.EmitSmtSlice.collect_defs_loop(count, m, 0, syms, Core.Str.empty_strs(), Core.Str.empty_str_map());
+        let +graph = Ir.ProofGraph.index(order, def_map);
+        Ir.EmitSmtSlice.mod_loop(count, m, 0, syms, graph, cited.text, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs())
+    }
 }
 
 fn Ir.EmitSmtSlice.emit_order_loop(
@@ -235,6 +237,7 @@ fn Ir.EmitSmtSlice.mod_loop(
     idx: u64,
     +syms: SymTables,
     +graph: Ir.ProofGraph.Index,
+    +lemmas: Map<String, String>,
     +lnames: Vec<String>,
     +llines: Vec<String>,
     +law_names: Vec<String>,
@@ -255,18 +258,16 @@ fn Ir.EmitSmtSlice.mod_loop(
         if is_fn && (ex == "" || ex == "Diverge") && root < ar.op.len() && ar.op.get_u64(root) == 18 && ar.c.get_u64(root) > 0 {
             let +ob = Ir.EmitSmtSlice.emit_while(rem, m, idx, syms, graph.order, graph.lines, lnames, llines);
             if ob.err != "" { CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: ob.err } } else {
-                Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, graph, lnames.push(f"${nm}__post"), llines.push(ob.post), law_names.push(f"${nm}$while_entry").push(f"${nm}$while_step"), law_smts.push(ob.entry).push(ob.step), law_labels.push("proved(native)").push("proved(native)"))
+                Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, graph, lemmas, lnames.push(f"${nm}__post"), llines.push(ob.post), law_names.push(f"${nm}$while_entry").push(f"${nm}$while_step"), law_smts.push(ob.entry).push(ob.step), law_labels.push("proved(native)").push("proved(native)"))
             }
         } else if kd == "cached_law" || kd == "law" {
             // WHY: a single self-tail call keeps stack use independent of the number of laws.
-            let (script, label, lemma, err) = Ir.EmitSmtSlice.emit_law(m, idx, syms, graph, lnames, llines);
+            let (script, label, err) = Ir.EmitSmtSlice.emit_law(m, idx, syms, graph, lnames, llines, lemmas);
             if err != "" { CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: err } } else {
-                let +ns = if lemma == "" { lnames } else { lnames.push(nm) };
-                let +ls = if lemma == "" { llines } else { llines.push(lemma) };
-                Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, graph, ns, ls, law_names.push(nm), law_smts.push(script), law_labels.push(label))
+                Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, graph, lemmas, lnames, llines, law_names.push(nm), law_smts.push(script), law_labels.push(label))
             }
         } else {
-            Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, graph, lnames, llines, law_names, law_smts, law_labels)
+            Ir.EmitSmtSlice.mod_loop(rem.sat_sub(1), m, i1, syms, graph, lemmas, lnames, llines, law_names, law_smts, law_labels)
         }
     }
 }

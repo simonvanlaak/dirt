@@ -1,0 +1,413 @@
+struct Ir.Cite.Lemmas { text: Map<String, String>, err: String }
+
+struct Ir.Cite.Binding { text: String, need: String, err: String }
+
+fn Ir.Cite.arms(fuel: u64, +st: String, +mine: Vec<String>, +syms: SymTables, +when: String, +ih: String) -> (String, String) {
+    if fuel == 0 { ("", st) } else {
+    let +ws = Ir.Cite.words(st);
+    let +sym = "v__".concat(ws.get_str(1));
+    let +ty = Ir.Cite.base(Ir.Cite.declared(mine, ws.get_str(1)), syms);
+    let +inner = ws.get_str(2).slice(1, ws.get_str(2).len() -| 1);
+    if ty.len() == 0 { ("", st) } else {
+        let (conds, err, rest, seen) = for (out, bad, left, done) = ("", "", "true", ""); arm in Smt.Proof.split_top(inner.len() +% 1, inner, 44, 0, 0, 0, Core.Str.empty_strs()) {
+            let +pat = arm.split("=>").get_str(0);
+            let +own = Ir.Cite.pattern(sym, ty, pat.trim(), syms);
+            let +other = own == "true";
+            if bad.len() > 0 { (out, bad, left, done) }
+            else if own.len() == 0 || left == "false" || Core.Args.has_flag(done.split("\n"), own) { (out, arm, left, done) } else {
+                let +body = Smt.Proof.arm_body("_|".concat(arm.slice(pat.len() +% 2, arm.len())));
+                let +last = other || done.split("\n").len() == Ir.Cite.cases(ty, syms);
+                    let +cond = Ir.Cite.both(when, if last { left } else { own });
+                let +more = if !Syntax.Types.is_int_type(ty) { Ir.Cite.smaller(pat, ih) } else if other && done == f"(<= ${sym} 0)\n" { ih.concat("\nIH") } else { ih };
+                let (inside, why) = Ir.Cite.scopes(fuel.sat_sub(1), body, mine, syms, cond, more);
+                (out.concat(inside), why, if other { "false" } else { Ir.Cite.both(left, f"(not ${own})") }, f"${done}${own}\n")
+            }
+        };
+        let +full = rest == "false" || seen.split("\n").len() -| 1 == Ir.Cite.cases(ty, syms);
+        (conds, if err.len() == 0 && !full { st } else { err })
+    }
+    }
+}
+
+fn Ir.Cite.attach(+ts: TokStream, +syms: SymTables, +vtypes: Map<String, String>, body: IrLowRes, +law: String) -> IrLowRes {
+    let +from = Core.Str.str_to_u64(syms.struct_fields.get_str("$proof_pos:".concat(law)));
+    let +stop = Core.Str.str_to_u64(syms.struct_fields.get_str("$proof_end:".concat(law)));
+    let +node = body.node;
+    let +pos = body.pos;
+    let +ty = body.ty;
+    if body.err != "" || from == 0 { body } else {
+        let +done = Ir.Cite.lower(ts.kinds.len(), ts, from, stop, syms, vtypes, body, law);
+        if done.err != "" { done } else { Ir.Arena.low_ok(done.arena, done.decls, node, pos, ty, 0) }
+    }
+}
+
+fn Ir.Cite.base(+ty: String, +syms: SymTables) -> String {
+    let +key = "$ref_base:".concat(ty);
+    if syms.struct_fields.contains(key) { syms.struct_fields.get_str(key) } else { ty }
+}
+
+fn Ir.Cite.bind(+m: IrMod, from: u64, idx: u64, +syms: SymTables, +params: String, +needs: Vec<String>) -> Ir.Cite.Binding {
+    let +law = m.decls.names.get_str(idx);
+    let +lemma = Ir.Cite.lemma(m.decls.extra.get_str(from));
+    let +ps = params.split(";");
+    let +mine = m.decls.smt_decls.get_str(idx).split(";");
+    for acc = Ir.Cite.Binding { text: "", need: "true", err: "" }; i in from..idx {
+        if i > from && m.decls.extra2.get_str(i) == "0" { break acc } else {
+            let +k = i -| from;
+            let +ty = m.decls.ret_tys.get_str(i);
+            let +arg = Ir.EmitSmtSlice.checked_expr(m, i, syms);
+            let +last = i +% 1 == idx || m.decls.extra2.get_str(i +% 1) == "0";
+            let +bad = Ir.Cite.mismatch(law, lemma, params, k, ty, last, syms);
+            let +want = ps.get_str(k).slice(ps.get_str(k).split(":").get_str(0).len() +% 1, ps.get_str(k).len());
+            // WHY: A parameter of the same declared type already carries the same assumptions. Nothing else bounds a composite.
+            let +own = arg.expr.starts_with("v__") && Core.Args.has_flag(mine, f"${arg.expr.slice(3, arg.expr.len())}:${want}");
+            let +why = if arg.err != "" { f"LemmaArgument (${law}): an argument of '${lemma}' has no proof term (${arg.err})" }
+                else if bad != "" { bad }
+                else if arg.expr.contains("\n") { f"LemmaArgument (${law}): an argument of '${lemma}' contains a line break" }
+                else if !own && Ir.Cite.composite(want, syms) { f"LemmaArgument (${law}): argument ${k +% 1} of '${lemma}' must be a parameter of ${law} | hint: only a parameter of type ${want} is known to satisfy the lemma's assumptions" }
+                else { "" };
+            if why != "" { break Ir.Cite.Binding { text: "", need: "false", err: why } }
+            else {
+                let +need = if own || needs.get_str(k) == "true" { acc.need } else if acc.need == "true" { needs.get_str(k) } else { f"(and ${needs.get_str(k)} ${acc.need})" };
+                Ir.Cite.Binding { text: f"${acc.text}(v__${ps.get_str(k).split(":").get_str(0)} ${arg.expr})", need: need, err: "" }
+            }
+        }
+    }
+}
+
+fn Ir.Cite.both(+a: String, +b: String) -> String {
+    if a == "true" { b } else if b == "true" { a } else { f"(and ${a} ${b})" }
+}
+
+fn Ir.Cite.callee(+ts: TokStream, pos: u64) -> u64 {
+    let +word = ts.texts.get_str(pos);
+    let +step = ts.kinds.get_u64(pos) == 1 && (word == "use" || word == "rewrite");
+    let +one = ts.texts.get_str(pos +% 1);
+    let +at = if one == "<-" { pos +% 2 } else if one == "<" && ts.texts.get_str(pos +% 2) == "-" { pos +% 3 } else { pos +% 1 };
+    let +next = ts.texts.get_str(at +% 1);
+    if step && ts.kinds.get_u64(at) == 1 && ts.texts.get_str(at) != "IH" && (next == "(" || next == ";" || next == "}") { at } else { 0 }
+}
+
+fn Ir.Cite.cases(+ty: String, +syms: SymTables) -> u64 {
+    if Ir.Cite.known_case(ty, "true", false).len() +| Ir.Cite.known_case(ty, "None", false).len() +| Ir.Cite.known_case(ty, "Ok", true).len() > 0 { 2 }
+    else { syms.smt_ctors.split(f"(dt__${ty}__").len() -| 1 }
+}
+
+fn Ir.Cite.close(rem: u64, +ts: TokStream, pos: u64, depth: u64) -> u64 {
+    let +k = ts.kinds.get_u64(pos);
+    if rem == 0 || depth == 0 || k == 0 { pos }
+    else { Ir.Cite.close(rem -| 1, ts, pos +% 1, if k == 4 { depth +% 1 } else if k == 5 { depth -| 1 } else { depth }) }
+}
+
+fn Ir.Cite.collect(+m: IrMod, +syms: SymTables) -> Ir.Cite.Lemmas {
+    let +edges = Ir.Cite.edges(m.decls);
+    let +total = m.decls.kinds.len();
+    if edges.len() == 0 { Ir.Cite.Lemmas { text: edges, err: "" } } else {
+        let (loop_path, _) = for (hit, left) = ("", edges); i in 0..total {
+            if hit != "" { break (hit, left) } else if m.decls.kinds.get_str(i) != "law" { (hit, left) }
+            else { Ir.Cite.cycle(total, left, m.decls.names.get_str(i), "") }
+        };
+        let +wanted = for w = Core.Str.empty_str_map(); i in 0..total {
+            if m.decls.kinds.get_str(i) != "cite" { w } else { w.insert(Ir.Cite.lemma(m.decls.extra.get_str(i)), "1") }
+        };
+        let +text = for t = Core.Str.empty_str_map(); i in 0..total {
+            let +kind = m.decls.kinds.get_str(i);
+            if (kind != "law" && kind != "cached_law") || !wanted.contains(m.decls.names.get_str(i)) { t } else { t.insert(m.decls.names.get_str(i), Ir.Cite.statement(m, i, syms)) }
+        };
+        let +err = if loop_path == "" { "" } else { f"CircularProof: lemma citations form a cycle: ${loop_path} | hint: prove one of these laws without citing the others" };
+        Ir.Cite.Lemmas { text: text, err: err }
+    }
+}
+
+fn Ir.Cite.composite(+ty: String, +syms: SymTables) -> bool {
+    Smt.smt_sort_of(Ir.Cite.base(ty, syms), syms.enum_set) == ""
+}
+
+fn Ir.Cite.cycle(fuel: u64, +edges: Map<String, String>, +name: String, +path: String) -> (String, Map<String, String>) {
+    // WHY: An empty entry marks a law whose lemmas are already known to be free of cycles.
+    if Core.Args.has_flag(path.split(" -> "), name) { (path.concat(name), edges) }
+    else if fuel == 0 || edges.get_str(name) == "" { ("", edges) } else {
+        let (found, rest) = for (hit, left) = ("", edges); next in edges.get_str(name).split("\n") {
+            if hit != "" { break (hit, left) } else if next == "" { (hit, left) } else { Ir.Cite.cycle(fuel -| 1, left, next, f"${path}${name} -> ") }
+        };
+        (found, rest.insert(name, ""))
+    }
+}
+
+fn Ir.Cite.declared(+mine: Vec<String>, +name: String) -> String {
+    for ty = ""; p in mine { if p.starts_with(name.concat(":")) { p.slice(name.len() +% 1, p.len()) } else { ty } }
+}
+
+fn Ir.Cite.edges(+ds: IrDecls) -> Map<String, String> {
+    for m = Core.Str.empty_str_map(); i in 0..ds.kinds.len() {
+        if ds.kinds.get_str(i) != "cite" || ds.extra2.get_str(i) != "0" { m } else {
+            let +law = ds.names.get_str(i);
+            m.insert(law, m.get_str(law).concat("\n").concat(Ir.Cite.lemma(ds.extra.get_str(i))))
+        }
+    }
+}
+
+fn Ir.Cite.first(+ds: IrDecls, idx: u64) -> u64 {
+    let +law = ds.names.get_str(idx);
+    for at = idx; i in 0..idx {
+        let +j = idx -| 1 -| i;
+        if ds.kinds.get_str(j) == "cite" && ds.names.get_str(j) == law { j } else { break at }
+    }
+}
+
+fn Ir.Cite.guarded(+t: String) -> (String, String) {
+    let +p = Core.Util.sexp_args(t);
+    let +op = p.get_str(0);
+    if p.len() == 3 && op == "=>" { (p.get_str(1), p.get_str(2)) }
+    else if p.len() == 3 && op == "or" { (Smt.Native.neg_cond(p.get_str(1)), p.get_str(2)) }
+    else if p.len() == 4 && op == "ite" && p.get_str(3) == "true" { (p.get_str(1), p.get_str(2)) }
+    else { ("", t) }
+}
+
+fn Ir.Cite.guards(+t: String) -> String {
+    let (all, _) = for (out, body) = ("true", t); i in 0..16 {
+        let (guard, rest) = Ir.Cite.guarded(body);
+        if guard == "" { break (out, body) } else { (if out == "true" { guard } else { f"(and ${out} ${guard})" }, rest) }
+    };
+    all
+}
+
+fn Ir.Cite.hide(+graph: Ir.ProofGraph.Index, +proof: String) -> Ir.ProofGraph.Index {
+    if !proof.starts_with("opaque ") { graph } else {
+        for g = graph; step in proof.split(";") {
+            if !step.trim().starts_with("opaque ") { break g } else {
+                for h = g; name in step.trim().slice(7, step.trim().len()).split(",") {
+                    let +sym = "fn__".concat(name.trim());
+                    Ir.ProofGraph.Index {
+                        order: h.order, products: h.products,
+                        lines: if h.lines.contains(sym) { h.lines.insert(sym, "") } else { h.lines },
+                        ordinary: if h.ordinary.contains(sym) { h.ordinary.insert(sym, "") } else { h.ordinary },
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn Ir.Cite.inclusive(+range: String) -> String {
+    let +p = Core.Util.sexp_args(range);
+    let +hi = Core.Util.sexp_args(p.get_str(2));
+    if p.len() != 3 || p.get_str(0) != "and" || hi.get_str(0) != "<" { range } else {
+        let +top = Smt.Native.fast_norm_expr(4, f"(- ${hi.get_str(2)} 1)");
+        f"(and ${p.get_str(1)} (<= ${hi.get_str(1)} ${top}))"
+    }
+}
+
+fn Ir.Cite.known_case(+ty: String, +tag: String, bound: bool) -> String {
+    let +t = Core.Str.empty_str_map().insert("bool true", "$").insert("bool false", "(not $)")
+        .insert("Option Some(", "(opt__is_some $)").insert("Option None", "(not (opt__is_some $))")
+        .insert("Result Ok(", "(res__is_ok $)").insert("Result Err(", "(not (res__is_ok $))");
+    let +head = ty.split("<").get_str(0);
+    let +open = if bound { "(" } else { "" };
+    t.get_str(f"${head} ${tag}${open}")
+}
+
+fn Ir.Cite.lemma(+target: String) -> String {
+    target.strip_prefix("<- ").split("(").get_str(0).trim()
+}
+
+fn Ir.Cite.lines(+m: IrMod, idx: u64, +syms: SymTables, +lemmas: Map<String, String>, +goal: String, +scopes: String, +loops: Vec<String>) -> (String, String) {
+    let +ds = m.decls;
+    let +law = ds.names.get_str(idx);
+    let +arms = scopes.split("\n");
+    let +when = Ir.Cite.guards(goal);
+    let +own = for t = ""; p in ds.smt_decls.get_str(idx).split(";") { if t == "" { p.split(":").get_str(0) } else { f"${t} , ${p.split(":").get_str(0)}" } };
+    let (text, err, count) = for (text, err, k) = ("", "", 0.to_u64()); i in Ir.Cite.first(ds, idx)..idx {
+        let +target = ds.extra.get_str(i);
+        let +name = Ir.Cite.lemma(target);
+        if err != "" || ds.extra2.get_str(i) != "0" { (text, err, k) }
+        else if !lemmas.contains(name) && Core.Args.has_flag(loops, name) {
+            // WHY: The kernel uses a loop result for the law's own parameters only.
+            (text, if target == f"${name} ( ${own} )" { "" } else { f"LemmaArgument (${law}): '${name}' takes the parameters of ${law} | hint: write use ${name}(${own.replace(" , ", ", ")})" }, k +% 1)
+        } else {
+            let +bound = Ir.Cite.resolve(m, i, idx, syms, lemmas.get_str(name));
+            let +cond = if bound.need == "true" { arms.get_str(k) } else { Ir.Cite.both(arms.get_str(k), when) };
+            let +known = bound.text != "";
+            let +fact = if known { Ir.Cite.orient(16, lemmas.get_str(name).split("\n").get_str(2), target.starts_with("<- ")) } else { "true" };
+            (f"${text};CITE:${if known { target } else { name }}\n;${cond}\n;(${bound.text})\n;${bound.need}\n;${fact}\n", bound.err, k +% 1)
+        }
+    };
+    (text, if err == "" && count +% 1 != arms.len() { f"ProofUnverified (${law}) malformed proof steps" } else { err })
+}
+
+fn Ir.Cite.lower(rem: u64, +ts: TokStream, pos: u64, end: u64, +syms: SymTables, +vtypes: Map<String, String>, prior: IrLowRes, +law: String) -> IrLowRes {
+    let +at = Ir.Cite.callee(ts, pos);
+    if rem == 0 || pos >= end || prior.err != "" { prior }
+    else if at == 0 { Ir.Cite.lower(rem -| 1, ts, pos +% 1, end, syms, vtypes, prior, law) }
+    else {
+        let +bare = ts.kinds.get_u64(at +% 1) != 4;
+        let +close = if bare { at +% 1 } else { Ir.Cite.close(rem, ts, at +% 2, 1) };
+        let +call = Syntax.Token.join_proof_tokens(rem, ts, at, close, StrBuf::new());
+        let +target = if at > pos +% 1 { "<- ".concat(call) } else { call };
+        let +done = if bare { Ir.Arena.low_ok(prior.arena, Ir.Arena.decls_push(prior.decls, "cite", law, "", "", "", "", target, "0", 0, 0), 0, close, "", 0) }
+            else { Ir.Cite.lower_args(rem, ts, at +% 2, syms, vtypes, prior.arena, prior.decls, law, target, 0) };
+        Ir.Cite.lower(rem -| 1, ts, close, end, syms, vtypes, done, law)
+    }
+}
+
+fn Ir.Cite.lower_args(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, +vtypes: Map<String, String>, ar: IrArena, ds: IrDecls, +law: String, +target: String, idx: u64) -> IrLowRes {
+    let +fuel = ts.kinds.len() *% 8 +% 64;
+    let +arg = Ir.Low.expr(fuel, 1, ts, pos, syms, vtypes, ar, ds, 1, 0, "", 1);
+    let +stop = ts.kinds.get_u64(arg.pos);
+    let +big = Ir.Cite.overflow(ts, pos, arg.pos);
+    if arg.err != "" { arg }
+    else if big != "" { Ir.Arena.low_err(arg.arena, arg.decls, pos, 0, Core.Fmt.fmt_diag("LemmaArgument", ts, pos, f"${big} does not fit in u64", "the largest value is 18446744073709551615")) }
+    else if rem == 0 || (stop != 5 && stop != 10) {
+        Ir.Arena.low_err(arg.arena, arg.decls, arg.pos, 0, Core.Fmt.fmt_diag("LemmaArgument", ts, arg.pos, f"cannot read the arguments of '${target}'", "separate arguments with ',' and close the citation with ')'"))
+    } else {
+        let +next = Ir.Arena.decls_push(arg.decls, "cite", law, arg.ty, "", "", "", target, idx.to_string(), arg.node, 0);
+        if stop == 5 { Ir.Arena.low_ok(arg.arena, next, 0, arg.pos, "", 0) }
+        else { Ir.Cite.lower_args(rem -| 1, ts, arg.pos +% 1, syms, vtypes, arg.arena, next, law, target, idx +% 1) }
+    }
+}
+
+fn Ir.Cite.mismatch(+law: String, +lemma: String, +params: String, idx: u64, +ty: String, last: bool, +syms: SymTables) -> String {
+    let +ps = params.split(";");
+    let +p = ps.get_str(idx);
+    let +want = p.slice(p.split(":").get_str(0).len() +% 1, p.len());
+    let +fits = if Ir.Cite.composite(want, syms) { ty == want } else { Check.Types.types_compat(Ir.Cite.base(ty, syms), Ir.Cite.base(want, syms)) };
+    if idx >= ps.len() || (last && idx +% 1 != ps.len()) { f"LemmaArgument (${law}): '${lemma}' takes ${ps.len()} argument(s) | hint: pass one argument for each law parameter" }
+    else if fits { "" }
+    else { f"LemmaArgument (${law}): argument ${idx +% 1} of '${lemma}' has type ${ty}, expected ${want} | hint: use an explicit conversion" }
+}
+
+fn Ir.Cite.needs(+m: IrMod, +param: String, +syms: SymTables) -> String {
+    let +name = param.split(":").get_str(0);
+    let +ty = param.slice(name.len() +% 1, param.len());
+    let +base = Ir.Cite.base(ty, syms);
+    let +free = if base == "Vec" || base.starts_with("Vec<") { Smt.smt_range_assert(name, base).trim() } else { "" };
+    if Ir.Cite.composite(ty, syms) { "true" } else {
+        for all = "true"; line in Ir.EmitSmt.law_decls(2, m, Core.Str.empty_strs().push(param), 0, syms, "").split("\n") {
+            if !line.starts_with("(assert ") || line == free { all } else { f"(and ${Ir.Cite.inclusive(line.slice(8, line.len() -| 1))} ${all})" }
+        }
+    }
+}
+
+fn Ir.Cite.orient(fuel: u64, +t: String, back: bool) -> String {
+    let (guard, rest) = Ir.Cite.guarded(t);
+    let +p = Core.Util.sexp_args(t);
+    if fuel > 0 && guard != "" { f"(or ${Smt.Native.neg_cond(guard)} ${Ir.Cite.orient(fuel -| 1, rest, back)})" }
+    else if back && p.len() == 3 && p.get_str(0) == "=" { f"(= ${p.get_str(2)} ${p.get_str(1)})" }
+    else { t }
+}
+
+fn Ir.Cite.overflow(+ts: TokStream, from: u64, to: u64) -> String {
+    for bad = ""; i in from..to {
+        let +t = ts.texts.get_str(i);
+        if t.len() > 19 && Syntax.Ascii.is_uint_str(t) && Core.Str.str_to_u64(t).to_string() != t { t } else { bad }
+    }
+}
+
+fn Ir.Cite.pattern(+sym: String, +ty: String, +pat: String, +syms: SymTables) -> String {
+    let +parts = pat.split(" :: ");
+    let +ws = Ir.Cite.words(parts.get_str(parts.len() -| 1));
+    let +c = ws.get_str(0);
+    let +bound = ws.len() == 2;
+    let +tag = f"dt__${ty}__${c}";
+    let +int = Syntax.Types.is_int_type(ty);
+    if ws.len() > 2 || parts.len() > 2 || (parts.len() == 2 && parts.get_str(0) != ty.split("<").get_str(0)) { "" }
+    else if c == "_" || (int && Syntax.Ascii.is_lower(c.byte_at(0))) { if bound { "" } else { "true" } }
+    else if int { if bound || !Syntax.Ascii.is_uint_str(c) { "" }
+        // WHY: An equality would rewrite the goal but not the facts that the prover already holds.
+        else if c == "0" && Smt.smt_range_assert("x", ty).contains("(>= v__x 0)") { f"(<= ${sym} 0)" } else { f"(= ${sym} ${c})" } }
+    else if !bound && syms.smt_ctors.contains(f"(${tag})") { f"(= ${sym} ${tag})" }
+    else if bound && syms.smt_ctors.contains(f"(${tag} ") { f"(is__${tag} ${sym})" }
+    else { Ir.Cite.known_case(ty, c, bound).replace("$", sym) }
+}
+
+fn Ir.Cite.resolve(+m: IrMod, at: u64, idx: u64, +syms: SymTables, +entry: String) -> Ir.Cite.Binding {
+    let +parts = entry.split("\n");
+    let +mine = m.decls.smt_decls.get_str(idx).split(";");
+    // WHY: No proof can meet the need of an unknown law, so the citing law fails with a normal prover report.
+    if parts.len() != 3 { Ir.Cite.Binding { text: "", need: "false", err: "" } }
+    else if m.decls.extra.get_str(at).contains("(") { Ir.Cite.bind(m, at, idx, syms, parts.get_str(0), parts.get_str(1).split("\t")) }
+    else {
+        let +text = Ir.Cite.same(parts.get_str(0), mine);
+        if text == "-" { Ir.Cite.Binding { text: "", need: "false", err: "" } } else { Ir.Cite.Binding { text: text, need: "true", err: "" } }
+    }
+}
+
+fn Ir.Cite.same(+params: String, +mine: Vec<String>) -> String {
+    for all = ""; p in params.split(";") {
+        let +n = p.split(":").get_str(0);
+        if all == "-" || !Core.Args.has_flag(mine, p) { "-" } else { f"${all}(v__${n} v__${n})" }
+    }
+}
+
+fn Ir.Cite.scopes(fuel: u64, +proof: String, +mine: Vec<String>, +syms: SymTables, +when: String, +ih: String) -> (String, String) {
+    if fuel == 0 || proof.trim() == "" { ("", "an empty proof") } else {
+        let +steps = Smt.Proof.split_top(proof.len() +% 1, proof, 59, 0, 0, 0, Core.Str.empty_strs());
+        let (conds, err, _) = for (out, bad, open) = ("", "", when == "true"); i in 0..steps.len() {
+            let +st = steps.get_str(i);
+            let +kind = Ir.Cite.step(st, ih);
+            let +last = i +% 1 == steps.len();
+            if bad != "" { (out, bad, false) }
+            else if kind == 2 { (f"${out}${when}\n", "", false) }
+            else if kind == 3 || (kind == 1 && last) { (out, "", false) }
+            else if kind == 4 && open && !last { (out, "", true) }
+            else if kind == 5 && last {
+                let (more, why) = Ir.Cite.arms(fuel.sat_sub(1), st, mine, syms, when, ih);
+                (out.concat(more), why, false)
+            }
+            else { (out, st, false) }
+        };
+        (conds, err)
+    }
+}
+
+fn Ir.Cite.smaller(+pat: String, +ih: String) -> String {
+    // WHY: A constructor arm may use the hypothesis for each value that its pattern names.
+    for all = ih; w in pat.split(" ") { if w == "" || !Syntax.Ascii.is_lower(w.byte_at(0)) { all } else { f"${all}\nIH( ${w} )" } }
+}
+
+fn Ir.Cite.statement(+m: IrMod, idx: u64, +syms: SymTables) -> String {
+    let +params = m.decls.smt_decls.get_str(idx);
+    let +body = Ir.EmitSmtSlice.checked_expr(m, idx, syms);
+    let +need = for all = ""; p in params.split(";") { f"${all}${Ir.Cite.needs(m, p, syms)}\t" };
+    if body.err != "" { "" } else { f"${params}\n${need}\n${body.expr}" }
+}
+
+fn Ir.Cite.step(+st: String, +ih: String) -> u64 {
+    let +kind = Smt.ProofAst.step_kind(st);
+    let +ws = Ir.Cite.words(st);
+    let +one = ws.get_str(1);
+    let +at = if one == "<-" { 2 } else if one == "<" && ws.get_str(2) == "-" { 3 } else { 1 };
+    let +args = ws.get_str(at +% 1);
+    if st.starts_with("opaque ") { 4 } else if kind == 1 { 1 }
+    else if kind == 5 { if ws.len() == 3 && ws.get_str(2).starts_with("{") { 5 } else { 0 } }
+    else if kind == 0 || (kind == 4 && at != 1) || ws.len() > at +% 2 || ws.get_str(at) == "" || (args != "" && !args.starts_with("(")) { 0 }
+    else if ws.get_str(at) != "IH" { 2 }
+    else if Core.Args.has_flag(ih.split("\n"), "IH".concat(args)) { 3 }
+    else { 0 }
+}
+
+fn Ir.Cite.unknown(+proof: String, +syms: SymTables) -> String {
+    if !proof.starts_with("opaque ") { "" } else {
+        for bad = ""; step in proof.split(";") {
+            if bad != "" || !step.trim().starts_with("opaque ") { break bad } else {
+                for miss = bad; name in step.trim().slice(7, step.trim().len()).split(",") {
+                    if miss != "" || syms.fn_ret.contains(name.trim()) { miss } else { name.trim() }
+                }
+            }
+        }
+    }
+}
+
+fn Ir.Cite.words(+s: String) -> Vec<String> {
+    Smt.Proof.split_top(s.len() +% 1, s, 32, 0, 0, 0, Core.Str.empty_strs())
+}
+
+law Ir.Cite.both_spec(+a: String, +b: String) -> {
+    Ir.Cite.both("true", b) == b && Ir.Cite.both(a, "true") == a && (a == "true" || b == "true" || Ir.Cite.both(a, b) == f"(and ${a} ${b})")
+}
+
+law Ir.Cite.known_case_spec(+t: String) -> {
+    (t != "bool" || (Ir.Cite.known_case(t, "true", false) == "$" && Ir.Cite.known_case(t, "false", false) == "(not $)" && Ir.Cite.known_case(t, "maybe", false) == ""))
+        && (t != "Option<u8>" || (Ir.Cite.known_case(t, "Some", true) == "(opt__is_some $)" && Ir.Cite.known_case(t, "Some", false) == ""))
+}
+
