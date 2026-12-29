@@ -1,0 +1,41 @@
+fn Check.FieldShape.bare(kind: u64, after: u64) -> bool { kind == 1 && after != 11 }
+
+fn Check.FieldShape.err(+ts: TokStream, pos: u64, in_error: bool) -> String {
+    let +name = ts.texts.get_str(pos);
+    if in_error { Core.Fmt.fmt_diag("SyntaxError", ts, pos, "an error has fields, not cases", "write 'error E : Root { code: u64 }'. For several cases write 'enum E { Bad, Other { n: u64 } }' and return Result<T, E>") }
+    else { Core.Fmt.fmt_diag("SyntaxError", ts, pos, f"field '${name}' has no type", f"write '${name}: u64' or another type") }
+}
+
+fn Check.FieldShape.in_error(+ts: TokStream, pos: u64) -> bool { ts.texts.get_str(pos -| 5) == "error" || ts.texts.get_str(pos -| 3) == "error" }
+
+fn Check.FieldShape.missing(rem: u64, +ts: TokStream, pos: u64) -> u64 {
+    // WHY: Walk like Check.DeclTypes.collect_struct_fields, so a type argument is never taken for a field.
+    let +kind = ts.kinds.get_u64(pos);
+    if rem == 0 || kind != 1 { 0 } else if Check.FieldShape.bare(kind, ts.kinds.get_u64(pos +% 1)) { pos } else {
+        let +after = Check.TypeRef.parse_type_ref(ts, pos +% 2).pos;
+        Check.FieldShape.missing(rem -| 1, ts, if ts.kinds.get_u64(after) == 10 { after +% 1 } else { after })
+    }
+}
+
+law Check.FieldShape.bare_spec(kind: u64, after: u64) -> { Check.FieldShape.bare(kind, after) == !(kind != 1 || after == 11) }
+
+law Check.FieldShape.err_spec(in_error: bool) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(6).push(1).push(7), Vec::new().push("{").push("Bad").push("}"));
+    Check.FieldShape.err(ts, 1, in_error) == (if in_error { Core.Fmt.fmt_diag("SyntaxError", ts, 1, "an error has fields, not cases", "write 'error E : Root { code: u64 }'. For several cases write 'enum E { Bad, Other { n: u64 } }' and return Result<T, E>") }
+        else { Core.Fmt.fmt_diag("SyntaxError", ts, 1, "field 'Bad' has no type", "write 'Bad: u64' or another type") })
+}
+
+law Check.FieldShape.in_error_spec(rooted: bool) -> {
+    let +kinds = Vec::new().push(1).push(1).push(1).push(1).push(1).push(1);
+    let +far = Check.TypeNames.sample(kinds, Vec::new().push(if rooted { "error" } else { "struct" }).push("E").push(":").push("Root").push("{").push("Bad"));
+    let +near = Check.TypeNames.sample(kinds, Vec::new().push(if rooted { "error" } else { "struct" }).push("E").push("{").push("Bad"));
+    Check.FieldShape.in_error(far, 5) == rooted && Check.FieldShape.in_error(near, 3) == rooted
+}
+
+law Check.FieldShape.missing_spec(+name: String) -> {
+    let +texts = Vec::new().push("{").push("x").push(":").push("u64").push(",").push(name).push("}");
+    let +ts = Check.TypeNames.sample(Vec::new().push(6).push(1).push(11).push(1).push(10).push(1).push(7), texts);
+    let +typed = Check.TypeNames.sample(Vec::new().push(6).push(1).push(11).push(1).push(7), texts);
+    Check.FieldShape.missing(4, ts, 1) == 5 && Check.FieldShape.missing(4, typed, 1) == 0 && Check.FieldShape.missing(4, ts, 5) == 5
+}
+

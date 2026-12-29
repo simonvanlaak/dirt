@@ -1,0 +1,105 @@
+fn Db.HostBind.arm_env(+m: IrMod, aid: u64, +env: Map<String, u64>) -> Map<String, u64> {
+    let +code = env.get_u64("#$match");
+    let +names = Db.HostBind.arm_names(m, aid);
+    if m.arena.s1.get_str(aid) == "enum_pay" { Db.HostBind.mark(names.len(), env, names, if code < 16 { code } else { 2.wrap_mul(Db.HostValue.whole(code)) }) }
+    else if names.len() == 0 { env }
+    else { Db.HostValue.set(env, names.get_str(0), code) }
+}
+
+fn Db.HostBind.arm_names(+m: IrMod, aid: u64) -> Vec<String> {
+    let +kind = m.arena.s1.get_str(aid);
+    if kind == "enum_pay" { Db.HostBind.fields(m.arena.list_val.len(), m, m.arena.c.get_u64(aid), Vec::new()) }
+    else {
+        let +name = Ir.LowPat.binder_of(kind, m.arena.s2.get_str(aid));
+        if name == "" { Vec::new() } else { Vec::new().push(name) }
+    }
+}
+
+fn Db.HostBind.fields(rem: u64, +m: IrMod, lhead: u64, +out: Vec<String>) -> Vec<String> {
+    if rem == 0 || lhead == 0 { out } else {
+        let +pf = m.arena.list_val.get_u64(lhead);
+        Db.HostBind.fields(rem -| 1, m, m.arena.list_nxt.get_u64(lhead), out.push(m.arena.s2.get_str(pf)))
+    }
+}
+
+fn Db.HostBind.host(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +env: Map<String, u64>) -> u64 {
+    if fuel == 0 { 0 } else if Db.LawReq.node_has_extern(fuel, m, nid, syms, env, false) { 1 } else { 0 }
+}
+
+fn Db.HostBind.loop_env(fuel: u64, +m: IrMod, +syms: SymTables, +env: Map<String, u64>, +acc: String, +item: String, start: u64, from: u64, body: u64) -> Map<String, u64> {
+    let +init = Db.HostValue.set(Db.HostValue.set(env, acc, Db.HostValue.read(fuel, m, start, syms, env)), item, from);
+    Db.HostValue.set(Db.HostValue.set(env, acc, Db.HostPick.settle(fuel, m, syms, init, acc, item, from, body)), item, from)
+}
+
+fn Db.HostBind.mark(rem: u64, +env: Map<String, u64>, +names: Vec<String>, host: u64) -> Map<String, u64> {
+    // WHY: A new binding hides an outer one of the same name, so it also has to reset it.
+    if rem == 0 { env } else {
+        Db.HostBind.mark(rem.sat_sub(1), Db.HostValue.set(env, names.get_str(rem.sat_sub(1)), host), names, host)
+    }
+}
+
+fn Db.HostBind.name(fuel: u64, +m: IrMod, +key: String, rhs: u64, +syms: SymTables, +env: Map<String, u64>) -> Map<String, u64> {
+    // WHY: Only a value with a tuple inside has parts to follow.
+    if fuel == 0 { env.insert(key, 0) } else if m.arena.ty.get_str(rhs).contains("Tuple<") { Db.HostValue.set(env, key, Db.HostValue.read(fuel, m, rhs, syms, env)) }
+    else { env.insert(key, Db.HostBind.host(fuel, m, rhs, syms, env)) }
+}
+
+fn Db.HostBind.node(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +env: Map<String, u64>, scan: bool) -> bool {
+    if fuel == 0 || nid == 0 { false } else {
+        let +ar = m.arena;
+        let +op = ar.op.get_u64(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +d = ar.d.get_u64(nid);
+        let +next = Db.HostBind.scope(fuel.sat_sub(1), m, nid, syms, env);
+        if op == 11 { (scan && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan)) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, next, scan) }
+        else if op == 15 { Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan) || Db.LawReq.arms_has_extern(fuel.sat_sub(1), m, b, syms, next, scan) }
+        else if op == 18 {
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, d, syms, env, scan) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, next, scan)
+                || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, next, scan)
+        } else {
+            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env, scan)
+                || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms, if op == 19 { env } else { next }, scan)
+                || (op == 19 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, d, syms, next, scan))
+        }
+    }
+}
+
+fn Db.HostBind.scope(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +env: Map<String, u64>) -> Map<String, u64> {
+    if fuel == 0 { env } else {
+        let +ar = m.arena;
+        let +op = ar.op.get_u64(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +s1 = ar.s1.get_str(nid);
+        let +s2 = ar.s2.get_str(nid);
+        if op == 11 { Db.HostBind.tuple(fuel, m, nid, syms, env) }
+        else if op == 10 || op == 12 { Db.HostBind.name(fuel, m, s2, a, syms, env) }
+        else if op == 32 { env.insert("$eff:".concat(s1), ar.d.get_u64(nid)) }
+        else if op == 15 { Db.HostValue.set(env, "$match", Db.HostValue.read(fuel, m, a, syms, env)) }
+        else if op == 18 { Db.HostBind.loop_env(fuel, m, syms, env, s1, "", ar.d.get_u64(nid), 0, b) }
+        else if op == 19 {
+            let +from = if Db.HostBind.host(fuel, m, b, syms, env) == 1 { 1 } else { Db.HostBind.host(fuel, m, c, syms, env) };
+            Db.HostBind.loop_env(fuel, m, syms, env, s1, s2, a, from, ar.d.get_u64(nid))
+        }
+        else if op == 20 { Db.HostBind.loop_env(fuel, m, syms, env, s1, s2, a, Db.HostValue.read(fuel, m, b, syms, env), c) }
+        else {
+            let +from = Db.HostValue.read(fuel, m, a, syms, env);
+            let +names = s2.split(",");
+            if names.len() < 2 { Db.HostValue.set(env, s2, from) } else { Db.HostBind.loop_env(fuel, m, syms, env, names.get_str(0), names.get_str(1), b, from, c) }
+        }
+    }
+}
+
+fn Db.HostBind.tuple(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +env: Map<String, u64>) -> Map<String, u64> {
+    // WHY: Parts of a tuple stay apart when they are known, so a constant beside a host value stays pure.
+    let +ar = m.arena;
+    let +read = Db.HostValue.read(fuel, m, ar.a.get_u64(nid), syms, env);
+    let +code = if read == 2 { 0 } else { read };
+    let +rest = ar.s3.get_str(nid).split(",");
+    let +two = Db.HostValue.set(Db.HostValue.set(env, ar.s1.get_str(nid), Db.HostValue.inner(code, 0)), ar.s2.get_str(nid), Db.HostValue.inner(code, 1));
+    Db.HostValue.set(Db.HostValue.set(two, rest.get_str(0), Db.HostValue.inner(code, 2)), rest.get_str(1), Db.HostValue.inner(code, 3))
+}
+

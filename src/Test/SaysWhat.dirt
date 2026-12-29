@@ -1,0 +1,30 @@
+fn Test.SaysWhat.ran(+dirt: String, +dir: String, +name: String, +src: String) -> String needs { Fs, Process } {
+    let +path = f"${dir}/${name}.dirt";
+    let _w = Core.Fs.write_ok(path, src);
+    let +built = Core.Proc.run_out(dirt, path, path.concat(".bin"), "", "", "");
+    if built.starts_with("0\n") { Core.Proc.run_out(path.concat(".bin"), "", "", "", "", "") } else { built }
+}
+
+host_test Test.SaysWhat.selftest_every_binder_and_field() {
+    provide { RealFs, RealProcess, RealEnv, RealSqlite, RealIo } {
+        let +dirt = Test.SuiteLang.suite_dirt_bin();
+        let +dir = Cli.AxBench.temp();
+        let +pre = "error E : Root { code: u64 }\nfn g(x: u64) -> Result<u64, E> { Ok(x) }\n";
+        let +bad = Db.Runner.run_negative_case(dirt, "tup_shadow", dir.concat("/tup_shadow.dirt"), f"${pre}fn main() -> u64 { let r = g(1); let (r, x) = (2, 1); r +% x }\n", "5\n", "Result 'r' is never used")
+            .wrap_add(Db.Runner.run_negative_case(dirt, "pat_shadow", dir.concat("/pat_shadow.dirt"), f"${pre}fn main() -> u64 { let r = g(1); match Some(1) { Some(r) => r, None => 0 } }\n", "5\n", "Result 'r' is never used"))
+            .wrap_add(Db.Runner.run_negative_case(dirt, "enum_shadow", dir.concat("/enum_shadow.dirt"), f"${pre}enum S { A { v: u64 }, B }\nfn main() -> u64 { let r = g(1); match S::A { v: 4 } { S::A { v: r } => r, S::B => 0 } }\n", "5\n", "Result 'r' is never used"))
+            .wrap_add(Db.Runner.run_negative_case(dirt, "tup_drop", dir.concat("/tup_drop.dirt"), f"${pre}fn main() -> u64 { let (r, x) = (g(1), 2); x }\n", "5\n", "Result 'r' is never used"))
+            .wrap_add(Db.Runner.run_negative_case(dirt, "tup4_drop", dir.concat("/tup4_drop.dirt"), f"${pre}fn main() -> u64 { let (x, y, z, r) = (1, 2, 3, g(1)); x +% y +% z }\n", "5\n", "Result 'r' is never used"))
+            .wrap_add(Db.Runner.run_negative_case(dirt, "else_drop", dir.concat("/else_drop.dirt"), f"${pre}fn main() -> u64 { let Some(r) = Some(g(1)) else { return 88; }; 7 }\n", "5\n", "Result 'r' is never used"))
+            .wrap_add(Db.Runner.run_negative_case(dirt, "second_known", dir.concat("/second_known.dirt"), "struct Bad { a: u64 }\nstruct P { x: Map<String, u64>, Bad }\nfn main() -> u64 { 7 }\n", "5\n", "write 'Bad: u64' or another type"))
+            .wrap_add(Db.Runner.run_negative_case(dirt, "no_comma", dir.concat("/no_comma.dirt"), "struct P { x: u64\n Bad }\nfn main() -> u64 { 7 }\n", "5\n", "write 'Bad: u64' or another type"))
+            .wrap_add(Db.Runner.run_negative_case(dirt, "payload_second", dir.concat("/payload_second.dirt"), "enum P { A { x: u64, Bad }, C }\nfn main() -> u64 { 7 }\n", "5\n", "write 'Bad: u64' or another type"))
+            .wrap_add(Check.Types.check_out("tup_used", Test.SaysWhat.ran(dirt, dir, "tup_used", f"${pre}fn main() -> u64 { let (r, x) = (g(1), 2); match r { Ok(v) => v +% x, Err(_) => 0 } }\n"), "3\n", ""))
+            .wrap_add(Check.Types.check_out("tup_rebind", Test.SaysWhat.ran(dirt, dir, "tup_rebind", f"${pre}fn main() -> u64 { let r = g(1); let (r, x) = (match r { Ok(v) => v, Err(_) => 0 }, 6); r +% x }\n"), "7\n", ""))
+            .wrap_add(Check.Types.check_out("else_used", Test.SaysWhat.ran(dirt, dir, "else_used", f"${pre}fn main() -> u64 { let Some(r) = Some(g(5)) else { return 88; }; match r { Ok(v) => v, Err(_) => 0 } }\n"), "5\n", ""))
+            .wrap_add(Check.Types.check_out("fields_ok", Test.SaysWhat.ran(dirt, dir, "fields_ok", "struct Q { a: u64 }\nstruct P { x: Map<String, u64>, t: (u64, Q), o: Option<Q>, r: Vec<Q> }\nenum K { A { x: u64, y: Map<String, u64> }, C }\nerror E : Root { a: u64, b: String }\nfn main() -> u64 { 7 }\n"), "7\n", ""));
+        let _rm = Cli.AxBench.cleanup(dir);
+        assert(dir != "", "temporary folder").wrap_add(bad)
+    }
+}
+

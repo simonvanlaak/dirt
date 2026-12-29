@@ -11,12 +11,29 @@ fn Ir.LowLost.dropped(+ar: IrArena, idx: u64) -> String {
     }
 }
 
+fn Ir.LowLost.err(+ts: TokStream, pos: u64) -> String {
+    Core.Fmt.fmt_diag("DroppedResult", ts, pos, f"Result '${ts.texts.get_str(pos)}' is never used", "handle with match or propagate with '?'")
+}
+
+fn Ir.LowLost.first(+gone: Vec<bool>) -> u64 {
+    for at = gone.len(); i in 0..gone.len() { if at == gone.len() && gone.get(i).unwrap_or(false) { i } else { at } }
+}
+
+fn Ir.LowLost.gone(+ar: IrArena, body: u64, +cname: String, +ty: String) -> bool {
+    ty.starts_with("Result<") && Ir.LowLost.unused(ty, Ir.Opt.count_uses(ar.op.len().wrap_add(16), ar, body, cname, 0))
+}
+
 fn Ir.LowLost.loop_ty(op: u64, +out_ty: String, +body_ty: String) -> String {
     if (op == 19 || op == 20) && body_ty.starts_with("Result<") && out_ty.starts_with("Result<") == false { body_ty } else { "" }
 }
 
 fn Ir.LowLost.name_ty(op: u64, +name: String, +ty: String) -> String {
     if op == 11 && name.starts_with("_") && ty.starts_with("Result<") { ty } else { "" }
+}
+
+fn Ir.LowLost.own(+name: String, +ty: String, n: u64) -> String {
+    // WHY: Uses are counted by name. An own name keeps a later local with the same source name out.
+    if ty.starts_with("Result<") && !name.starts_with("_") { name.concat("$").concat(n.to_string()) } else { name }
 }
 
 fn Ir.LowLost.pick(+first: String, +rest: String) -> String {
@@ -26,6 +43,8 @@ fn Ir.LowLost.pick(+first: String, +rest: String) -> String {
 fn Ir.LowLost.source(op: u64, a: u64, c: u64, d: u64) -> u64 {
     if op == 19 { d } else if op == 20 { c } else { a }
 }
+
+fn Ir.LowLost.unused(+vty: String, uses: u64) -> bool { uses == 0 && vty.starts_with("Result<") }
 
 law Ir.LowLost.dropped_keeps_named(+ty: String) -> {
     let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 6, ty, "Ab.r", "", "", 0, 0, 0, 0);
@@ -43,6 +62,11 @@ law Ir.LowLost.dropped_loop_body(call_op: u64) -> {
 law Ir.LowLost.dropped_statement(+bind: String) -> {
     let (a1, x1) = Ir.Arena.push(Ir.Arena.new(), 10, "u64", bind, "_", "Result<u64,Er>", 0, 0, 0, 0);
     Ir.LowLost.dropped(a1, x1) == (if bind == "_" { "Result<u64,Er>" } else { "" })
+}
+
+law Ir.LowLost.gone_spec(used: bool) -> {
+    let (ar, body) = Ir.Arena.push(Ir.Arena.new(), 6, "u64", "r", if used { "r$5" } else { "r" }, "", 0, 0, 0, 0);
+    Ir.LowLost.gone(ar, body, "r$5", "Result<u64,Er>") == !used && !Ir.LowLost.gone(ar, body, "r$5", "u64")
 }
 
 law Ir.LowLost.loop_ty_accepts(op: u64, +inner: String) -> {
@@ -63,6 +87,10 @@ law Ir.LowLost.name_ty_reports(op: u64, +inner: String) -> {
     Ir.LowLost.name_ty(op, "_", res) == (if op == 11 { res } else { "" })
 }
 
+law Ir.LowLost.own_spec(+name: String, +inner: String, n: u64) -> {
+    Ir.LowLost.own("r", "Result<".concat(inner), n) == "r$".concat(n.to_string()) && Ir.LowLost.own("_", "Result<".concat(inner), n) == "_" && Ir.LowLost.own(name, "u64", n) == name
+}
+
 law Ir.LowLost.pick_first(+first: String, +rest: String) -> {
     Ir.LowLost.pick("", rest) == rest && (first == "" || Ir.LowLost.pick(first, rest) == first)
 }
@@ -70,4 +98,6 @@ law Ir.LowLost.pick_first(+first: String, +rest: String) -> {
 law Ir.LowLost.source_by_op(op: u64, a: u64, c: u64, d: u64) -> {
     Ir.LowLost.source(19, a, c, d) == d && Ir.LowLost.source(20, a, c, d) == c && (op == 19 || op == 20 || Ir.LowLost.source(op, a, c, d) == a)
 }
+
+law Ir.LowLost.unused_spec(vty: String, uses: u64) -> { (uses == 0 || !Ir.LowLost.unused(vty, uses)) && Ir.LowLost.unused(vty, 0) == vty.starts_with("Result<") }
 

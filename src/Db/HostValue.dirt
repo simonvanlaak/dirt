@@ -1,0 +1,76 @@
+fn Db.HostValue.either(a: u64, b: u64) -> u64 { if a == 0 { b } else { a } }
+
+fn Db.HostValue.inner(code: u64, i: u64) -> u64 { if code < 16 { code } else if Db.HostValue.part(code, i) == 1 { 2 } else { 0 } }
+
+fn Db.HostValue.items(fuel: u64, +m: IrMod, lhead: u64, +syms: SymTables, +env: Map<String, u64>, bit: u64, sum: u64, all: bool) -> u64 {
+    // WHY: The parts of an inner tuple are not followed, so one that holds a host value counts as host.
+    if fuel == 0 || lhead == 0 { if all { 1 } else { 16 +| sum } } else {
+        let +code = Db.HostValue.read(fuel.sat_sub(1), m, m.arena.list_val.get_u64(lhead), syms, env);
+        let host = Db.HostValue.whole(code) == 1;
+        Db.HostValue.items(fuel.sat_sub(1), m, m.arena.list_nxt.get_u64(lhead), syms, env, bit.wrap_mul(2), if host { sum +| bit } else { sum }, all && code == 1)
+    }
+}
+
+fn Db.HostValue.join(a: u64, b: u64) -> u64 {
+    // WHY: A value from either of two places comes from the host when one of them does, part by part.
+    if a == 0 { b } else if b == 0 { a } else if a < 16 || b < 16 { if a == 1 || b == 1 { 1 } else { 2 } } else {
+        Db.HostValue.pack(
+            Db.HostValue.either(Db.HostValue.part(a, 0), Db.HostValue.part(b, 0)),
+            Db.HostValue.either(Db.HostValue.part(a, 1), Db.HostValue.part(b, 1)),
+            Db.HostValue.either(Db.HostValue.part(a, 2), Db.HostValue.part(b, 2)),
+            Db.HostValue.either(Db.HostValue.part(a, 3), Db.HostValue.part(b, 3)),
+        )
+    }
+}
+
+fn Db.HostValue.other(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +env: Map<String, u64>) -> u64 {
+    // WHY: A call may put the host value into every part. A literal further inside keeps its parts, unseen from here.
+    if fuel == 0 || Db.HostBind.host(fuel, m, nid, syms, env) == 0 { 0 } else {
+        let +op = m.arena.op.get_u64(nid);
+        if op == 6 || op == 30 || op == 31 { 1 }
+        else if op == 24 || op == 33 || op == 41 || op == 42 || op == 50 || op == 52 { if Db.HostValue.read(fuel.sat_sub(1), m, m.arena.a.get_u64(nid), syms, env) == 1 { 1 } else { 2 } }
+        else { 2 }
+    }
+}
+
+fn Db.HostValue.pack(p0: u64, p1: u64, p2: u64, p3: u64) -> u64 { 16 +| p0 +| 2.wrap_mul(p1) +| 4.wrap_mul(p2) +| 8.wrap_mul(p3) }
+
+fn Db.HostValue.part(code: u64, i: u64) -> u64 {
+    // WHY: 0 is pure, 1 comes from the host as a whole, 2 holds a host value somewhere, 16 and above says it per part.
+    if code < 16 { Db.HostValue.whole(code) }
+    else if i == 0 { code.wrap_rem(2) }
+    else if i == 1 { code.wrap_div(2).wrap_rem(2) }
+    else if i == 2 { code.wrap_div(4).wrap_rem(2) }
+    else { code.wrap_div(8).wrap_rem(2) }
+}
+
+fn Db.HostValue.read(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +env: Map<String, u64>) -> u64 {
+    if fuel == 0 || nid == 0 { 0 } else {
+        let +ar = m.arena;
+        let +op = ar.op.get_u64(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        if op == 44 { Db.HostValue.items(fuel.sat_sub(1), m, a, syms, env, 1, 0, true) }
+        else if op == 6 && ar.ty.get_str(nid).contains("Tuple<") { env.get_u64("#".concat(ar.s2.get_str(nid))) }
+        else if op == 46 || op == 48 || op == 49 || op == 57 { Db.HostValue.read(fuel.sat_sub(1), m, a, syms, env) }
+        else if op == 45 { Db.HostPick.field(fuel.sat_sub(1), m, nid, syms, env) }
+        else if op == 14 {
+            let +c = ar.c.get_u64(nid);
+            let +both = Db.HostValue.join(Db.HostValue.read(fuel.sat_sub(1), m, b, syms, env), Db.HostValue.read(fuel.sat_sub(1), m, c, syms, env));
+            if Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, false) { Db.HostValue.join(both, Db.HostPick.split(m, b, c, true)) } else { both }
+        }
+        else if op == 15 { Db.HostPick.arms(fuel.sat_sub(1), m, b, syms, Db.HostBind.scope(fuel.sat_sub(1), m, nid, syms, env), false) }
+        else if op == 10 || op == 11 { Db.HostValue.read(fuel.sat_sub(1), m, b, syms, Db.HostBind.scope(fuel.sat_sub(1), m, nid, syms, env)) }
+        else if op == 12 { Db.HostValue.read(fuel.sat_sub(1), m, ar.c.get_u64(nid), syms, Db.HostBind.scope(fuel.sat_sub(1), m, nid, syms, env)) }
+        else if op == 32 && env.contains("$legacy") == false { Db.HostValue.read(fuel.sat_sub(1), m, a, syms, Db.HostBind.scope(fuel.sat_sub(1), m, nid, syms, env)) }
+        else if op == 18 || op == 19 || op == 20 || (op == 35 && b != 0 && ar.c.get_u64(nid) != 0) { Db.HostPick.rounds(fuel.sat_sub(1), m, nid, syms, env) }
+        else { Db.HostValue.other(fuel.sat_sub(1), m, nid, syms, env) }
+    }
+}
+
+fn Db.HostValue.set(+env: Map<String, u64>, +name: String, code: u64) -> Map<String, u64> {
+    env.insert(name, Db.HostValue.whole(code)).insert("#".concat(name), code)
+}
+
+fn Db.HostValue.whole(code: u64) -> u64 { if code == 0 || code == 16 { 0 } else { 1 } }
+

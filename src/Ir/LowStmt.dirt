@@ -154,8 +154,8 @@ fn Ir.LowStmt.let_bind_body(
             Ir.Arena.low_err(vr.arena, vr.decls, p_name, vr.counter, Core.Fmt.fmt_diag("DroppedResult", ts, p_name, f"cannot discard Result '${vty}' with '_' binding", "handle with match or propagate with '?'"))
         } else {
             let +is_shadow = vtypes.contains(vname);
-            let +cname = if is_shadow { "_sh".concat(vr.counter.to_string()) } else { vname };
-            let +c_next = if is_shadow { vr.counter.wrap_add(1) } else { vr.counter };
+            let +cname = if is_shadow { "_sh".concat(vr.counter.to_string()) } else { Ir.LowLost.own(vname, vty, vr.counter) };
+            let +c_next = if is_shadow || cname != vname { vr.counter.wrap_add(1) } else { vr.counter };
             let +is_rc = Ir.Arena.is_rc_or_box_ty(syms.struct_fields.contains("$fields:".concat(vty)) || syms.struct_fields.contains("$fields:".concat(Ir.Layout.base_type(vty))), vty);
             let +is_fresh = Ir.Arena.is_fresh_node(vr.arena, vr.node);
             let +nvt0b = Ir.Scope.bind(vtypes, vname, vty, cname);
@@ -163,6 +163,8 @@ fn Ir.LowStmt.let_bind_body(
                         let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, p_body, syms, nvt_s, vr.arena, vr.decls, c_next, 0, "", 1);
             if br.err != "" {
                 br
+            } else if Ir.LowLost.gone(br.arena, br.node, cname, vty) {
+                Ir.Arena.low_err(br.arena, br.decls, p_name, br.counter, Ir.LowLost.err(ts, p_name))
             } else {
                 let +f0 = if is_reuse || (is_rc && Ir.Opt.count_uses(br.arena.op.len().wrap_add(16), br.arena, br.node, cname, 0) > 1) { 1 } else { 0 };
                 let +f1 = if is_rc { f0.bit_or(2) } else { f0 };
@@ -223,7 +225,7 @@ fn Ir.LowStmt.let_else(
                 } else if cur_ret != "" && is_ret_node == false && Check.Types.types_compat(er.ty, cur_ret) == false {
                     Ir.Arena.low_err(er.arena, er.decls, p_eb, er.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, p_eb, f"let-else fallback returns '${er.ty}', expected '${cur_ret}'", ""))
                 } else {
-                    Ir.LowStmt.let_else_body(fuel.sat_sub(1), ts, bname, is_reuse, is_opt, is_ret_node, vr.node, vr.ty, syms, vtypes, er)
+                    Ir.LowStmt.let_else_body(fuel.sat_sub(1), ts, p_b, bname, is_reuse, is_opt, is_ret_node, vr.node, vr.ty, syms, vtypes, er)
                 }
             }
         }
@@ -233,6 +235,7 @@ fn Ir.LowStmt.let_else(
 fn Ir.LowStmt.let_else_body(
     fuel: u64,
     +ts: TokStream,
+    p_name: u64,
     +bname: String,
     is_reuse: bool,
     is_opt: bool,
@@ -254,12 +257,14 @@ fn Ir.LowStmt.let_else_body(
             let +p_body = if ts.kinds.get_u64(p_after) == 13 { p_after.wrap_add(1) } else { p_after };
             let +ity = if is_opt { Core.Ast.opt_inner(vr_ty) } else { Core.Util.res_ok_ty(vr_ty) };
             let +is_shadow = vtypes.contains(bname);
-            let +cname = if is_shadow { "_sh".concat(er.counter.to_string()) } else { bname };
-            let +c_next = if is_shadow { er.counter.wrap_add(1) } else { er.counter };
+            let +cname = if is_shadow { "_sh".concat(er.counter.to_string()) } else { Ir.LowLost.own(bname, ity, er.counter) };
+            let +c_next = if is_shadow || cname != bname { er.counter.wrap_add(1) } else { er.counter };
             let +nvt = Ir.Scope.bind(vtypes, bname, ity, cname);
             let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, p_body, syms, nvt, er.arena, er.decls, c_next, 0, "", 1);
             if br.err != "" {
                 br
+            } else if Ir.LowLost.gone(br.arena, br.node, cname, ity) {
+                Ir.Arena.low_err(br.arena, br.decls, p_name, br.counter, Ir.LowLost.err(ts, p_name))
             } else {
                 let +fl = (if is_opt { 1 } else { 0 }).bit_or(if is_ret_node { 2 } else { 0 });
                 let +unw = vtypes.get_str("$prov_unwind");
@@ -341,16 +346,29 @@ fn Ir.LowStmt.let_tup(
             let +t0 = Check.Types.tup_elem_at(vr.ty, 0);
             let +t1 = Check.Types.tup_elem_at(vr.ty, 1);
             let +p_body = if ts.kinds.get_u64(vr.pos) == 13 { vr.pos.wrap_add(1) } else { vr.pos };
-            let +nvt0 = Ir.Scope.bind(Ir.Scope.bind(vtypes, n0, t0, n0), n1, t1, n1);
-            let +nvt1 = if has2 { Ir.Scope.bind(nvt0, n2, Check.Types.tup_elem_at(vr.ty, 2), n2) } else { nvt0 };
-            let +nvt = if has3 { Ir.Scope.bind(nvt1, n3, Check.Types.tup_elem_at(vr.ty, 3), n3) } else { nvt1 };
-            let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, p_body, syms, nvt, vr.arena, vr.decls, vr.counter, 0, "", 1);
+            let +t2 = if has2 { Check.Types.tup_elem_at(vr.ty, 2) } else { "" };
+            let +t3 = if has3 { Check.Types.tup_elem_at(vr.ty, 3) } else { "" };
+            let +c0 = Ir.LowLost.own(n0, t0, vr.counter);
+            let +c1 = Ir.LowLost.own(n1, t1, vr.counter.wrap_add(1));
+            let +c2 = Ir.LowLost.own(n2, t2, vr.counter.wrap_add(2));
+            let +c3 = Ir.LowLost.own(n3, t3, vr.counter.wrap_add(3));
+            let +nvt0 = Ir.Scope.bind(Ir.Scope.bind(vtypes, n0, t0, c0), n1, t1, c1);
+            let +nvt1 = if has2 { Ir.Scope.bind(nvt0, n2, t2, c2) } else { nvt0 };
+            let +nvt = if has3 { Ir.Scope.bind(nvt1, n3, t3, c3) } else { nvt1 };
+            let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, p_body, syms, nvt, vr.arena, vr.decls, vr.counter.wrap_add(4), 0, "", 1);
             if br.err != "" {
                 br
             } else {
-                let +extra = f"${n2},${n3}";
-                let (ar1, nid) = Ir.Arena.push(br.arena, 11, br.ty, n0, n1, extra, vr.node, br.node, arity, 0);
-                Ir.Arena.low_ok(ar1, br.decls, nid, br.pos, br.ty, br.counter)
+                let +gone = Vec::new().push(Ir.LowLost.gone(br.arena, br.node, c0, t0)).push(Ir.LowLost.gone(br.arena, br.node, c1, t1)).push(Ir.LowLost.gone(br.arena, br.node, c2, t2)).push(Ir.LowLost.gone(br.arena, br.node, c3, t3));
+                let +lost = Ir.LowLost.first(gone);
+                // WHY: Ir.LowLost.dropped reports names that start with "_".
+                let +p_lost = pos.wrap_add(2).wrap_add(lost.wrap_mul(2));
+                if lost < 4 && !ts.texts.get_str(p_lost).starts_with("_") {
+                    Ir.Arena.low_err(br.arena, br.decls, p_lost, br.counter, Ir.LowLost.err(ts, p_lost))
+                } else {
+                    let (ar1, nid) = Ir.Arena.push(br.arena, 11, br.ty, c0, c1, f"${c2},${c3}", vr.node, br.node, arity, 0);
+                    Ir.Arena.low_ok(ar1, br.decls, nid, br.pos, br.ty, br.counter)
+                }
             }
         }
     }

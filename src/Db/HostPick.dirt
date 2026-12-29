@@ -1,0 +1,88 @@
+fn Db.HostPick.arms(fuel: u64, +m: IrMod, lhead: u64, +syms: SymTables, +env: Map<String, u64>, picked: bool) -> u64 {
+    if fuel == 0 || lhead == 0 { 0 } else {
+        let +ar = m.arena;
+        let +aid = ar.list_val.get_u64(lhead);
+        let +nxt = ar.list_nxt.get_u64(lhead);
+        let +bound = Db.HostBind.arm_env(m, aid, env);
+        let +host = picked || (env.get_u64("$match") == 1 && env.get_u64("#$match") < 16) || Db.HostBind.host(fuel.sat_sub(1), m, ar.a.get_u64(aid), syms, bound) == 1;
+        let +here = Db.HostValue.read(fuel.sat_sub(1), m, ar.b.get_u64(aid), syms, bound);
+        let +rest = Db.HostPick.arms(fuel.sat_sub(1), m, nxt, syms, env, host);
+        if host && nxt != 0 { Db.HostValue.join(Db.HostValue.join(here, rest), Db.HostPick.split(m, ar.b.get_u64(aid), ar.b.get_u64(ar.list_val.get_u64(nxt)), false)) } else { Db.HostValue.join(here, rest) }
+    }
+}
+
+fn Db.HostPick.field(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +env: Map<String, u64>) -> u64 {
+    if fuel == 0 { 0 } else { Db.HostValue.inner(Db.HostValue.read(fuel.sat_sub(1), m, m.arena.a.get_u64(nid), syms, env), m.arena.c.get_u64(nid)) }
+}
+
+fn Db.HostPick.moved(fuel: u64, +m: IrMod, start: u64, +acc: String, +names: Vec<String>, body: u64) -> u64 {
+    // WHY: When the host sets the number of rounds, every part that a round changes tells about it.
+    let +ar = m.arena;
+    let +op = ar.op.get_u64(body);
+    let +a = ar.a.get_u64(body);
+    let +b = ar.b.get_u64(body);
+    if fuel == 0 { 2 }
+    else if op == 57 { Db.HostPick.moved(fuel.sat_sub(1), m, start, acc, names, a) }
+    else if op == 14 { Db.HostValue.join(Db.HostPick.moved(fuel.sat_sub(1), m, start, acc, names, b), Db.HostPick.moved(fuel.sat_sub(1), m, start, acc, names, ar.c.get_u64(body))) }
+    else if op == 11 && ar.op.get_u64(a) == 6 && ar.s2.get_str(a) == acc {
+        let +rest = ar.s3.get_str(body).split(",");
+        Db.HostPick.moved(fuel.sat_sub(1), m, start, acc, Vec::new().push(ar.s1.get_str(body)).push(ar.s2.get_str(body)).push(rest.get_str(0)).push(rest.get_str(1)), b)
+    }
+    else if op == 6 && ar.s2.get_str(body) == acc { 16 }
+    else if op == 44 { Db.HostPick.parts(4, ar, if ar.op.get_u64(start) == 44 { ar.a.get_u64(start) } else { 0 }, a, names, false, 0, 0) }
+    else { 2 }
+}
+
+fn Db.HostPick.parts(rem: u64, +ar: IrArena, x: u64, y: u64, +kept: Vec<String>, names: bool, i: u64, sum: u64) -> u64 {
+    // WHY: When the host picks between two tuples, the parts that differ tell which one it picked.
+    if rem == 0 || y == 0 { 16 +| sum } else {
+        let +old = ar.list_val.get_u64(x);
+        let +new = ar.list_val.get_u64(y);
+        let +still = ar.op.get_u64(new) == 6 && i < kept.len() && ar.s2.get_str(new) == kept.get_str(i);
+        let +bit = if i == 0 { 1 } else if i == 1 { 2 } else if i == 2 { 4 } else { 8 };
+        Db.HostPick.parts(rem.sat_sub(1), ar, ar.list_nxt.get_u64(x), ar.list_nxt.get_u64(y), kept, names, i +| 1, if still || (x != 0 && Db.HostPick.same(ar, old, new, names)) { sum } else { sum +| bit })
+    }
+}
+
+fn Db.HostPick.rounds(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +env: Map<String, u64>) -> u64 {
+    if fuel == 0 { 0 } else {
+        let +ar = m.arena;
+        let +op = ar.op.get_u64(nid);
+        let +fold = ar.s2.get_str(nid).split(",");
+        let +acc = if op == 35 { fold.get_str(0) } else { ar.s1.get_str(nid) };
+        let +item = if op == 35 { fold.get_str(1) } else { ar.s2.get_str(nid) };
+        let +next = Db.HostBind.scope(fuel.sat_sub(1), m, nid, syms, env);
+        let +host = if op == 18 { Db.HostBind.host(fuel.sat_sub(1), m, ar.a.get_u64(nid), syms, next) } else { next.get_u64(item) };
+        let +code = next.get_u64("#".concat(acc));
+        if host == 0 { code } else {
+            let +start = if op == 18 { ar.d.get_u64(nid) } else if op == 35 { ar.b.get_u64(nid) } else { ar.a.get_u64(nid) };
+            let +body = if op == 18 { ar.b.get_u64(nid) } else if op == 19 { ar.d.get_u64(nid) } else { ar.c.get_u64(nid) };
+            Db.HostValue.join(code, Db.HostPick.moved(fuel.sat_sub(1), m, start, acc, Vec::new(), body))
+        }
+    }
+}
+
+fn Db.HostPick.same(+ar: IrArena, x: u64, y: u64, names: bool) -> bool {
+    let +op = ar.op.get_u64(x);
+    op == ar.op.get_u64(y) && (names || op != 6) && ar.s1.get_str(x) == ar.s1.get_str(y) && ar.s2.get_str(x) == ar.s2.get_str(y)
+        && ar.a.get_u64(x) == ar.a.get_u64(y) && ar.b.get_u64(x) == ar.b.get_u64(y) && ar.c.get_u64(x) == ar.c.get_u64(y)
+}
+
+fn Db.HostPick.settle(fuel: u64, +m: IrMod, +syms: SymTables, +env: Map<String, u64>, +acc: String, +item: String, from: u64, body: u64) -> u64 {
+    // WHY: A host value moves on by one part per round, so this repeats until no part changes.
+    let +code = env.get_u64("#".concat(acc));
+    if fuel == 0 || code == 1 { code } else {
+        let +next = Db.HostValue.join(code, Db.HostValue.read(fuel.sat_sub(1), m, body, syms, env));
+        if next == code { code } else {
+            Db.HostPick.settle(fuel.sat_sub(1), m, syms, Db.HostValue.set(Db.HostValue.set(env, acc, next), item, from), acc, item, from, body)
+        }
+    }
+}
+
+fn Db.HostPick.split(+m: IrMod, x: u64, y: u64, names: bool) -> u64 {
+    let +ar = m.arena;
+    let +l = if ar.op.get_u64(x) == 57 { ar.a.get_u64(x) } else { x };
+    let +r = if ar.op.get_u64(y) == 57 { ar.a.get_u64(y) } else { y };
+    if ar.op.get_u64(l) == 44 && ar.op.get_u64(r) == 44 { Db.HostPick.parts(4, ar, ar.a.get_u64(l), ar.a.get_u64(r), Vec::new(), names, 0, 0) } else { 2 }
+}
+

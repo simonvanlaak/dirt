@@ -52,8 +52,9 @@ fn Db.LawReq.arms_has_extern(fuel: u64, +m: IrMod, lhead: u64, +syms: SymTables,
         let +nxt = m.arena.list_nxt.get_u64(lhead);
         let +gid = m.arena.a.get_u64(aid);
         let +bid = m.arena.b.get_u64(aid);
-        (gid != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, gid, syms, env, scan))
-            || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, bid, syms, env, scan)
+        let +bound = Db.HostBind.arm_env(m, aid, env);
+        (gid != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, gid, syms, bound, scan))
+            || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, bid, syms, bound, scan)
             || Db.LawReq.arms_has_extern(fuel.sat_sub(1), m, nxt, syms, env, scan)
     }
 }
@@ -439,8 +440,7 @@ fn Db.LawReq.node_has_extern(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +
             scan == false && env.get_u64(key) == 1
         } else if op == 10 {
             // WHY: Only a consumed binding can make the verdict depend on the host.
-            let +host = Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, false);
-            let +next = env.insert(key, if host { 1 } else { 0 });
+            let +next = Db.HostBind.name(fuel.sat_sub(1), m, key, a, syms, env);
             (scan && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan))
                 || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, next, scan)
         } else if op == 36 {
@@ -456,21 +456,18 @@ fn Db.LawReq.node_has_extern(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +
         } else if op == 32 {
             let +layers = env.insert("$eff:".concat(name), d);
             Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, layers, scan)
+        } else if op == 45 && scan == false {
+            Db.HostValue.whole(Db.HostPick.field(fuel.sat_sub(1), m, nid, syms, env)) == 1
         } else if op == 13 || op == 57 || op == 41 || op == 45 || op == 50 || op == 51 || op == 22 || op == 24 || op == 42 || op == 46 || op == 48 || op == 49 || op == 52 {
             Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan)
-        } else if op == 11 || op == 16 || op == 25 || (op == 56 && name != "$quota") || op == 18 || op == 21 || op == 23 {
+        } else if op == 16 || op == 25 || (op == 56 && name != "$quota") || op == 21 || op == 23 {
             Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env, scan)
         } else if op == 14 {
             Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env, scan) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms, env, scan)
         } else if op == 33 {
             Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan) || Db.LawReq.list_has_extern(fuel.sat_sub(1), m, b, syms, env, scan)
-        } else if op == 15 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan) || Db.LawReq.arms_has_extern(fuel.sat_sub(1), m, b, syms, env, scan)
-        } else if op == 19 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan)
-                || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env, scan)
-                || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms, env, scan)
-                || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, d, syms, env, scan)
+        } else if op == 11 || op == 12 || op == 15 || op == 18 || op == 19 || op == 20 || op == 35 {
+            Db.HostBind.node(fuel.sat_sub(1), m, nid, syms, env, scan)
         } else {
             Db.HostCheck.call(fuel.sat_sub(1), m, nid, syms, env, scan)
         }
