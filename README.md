@@ -1,6 +1,6 @@
 # Dirt
 
-> **A programming language optimized for agentic coding** that stores code as queryable data, enforces explicit contracts and structural budgets, and verifies behavior through formal proofs.
+> **A programming language optimized for agentic coding** that stores code as queryable data, enforces explicit contracts and structural budgets, and verifies behavior through types, proofs, and executable examples.
 
 100% self-hosted in Dirt — zero Rust, zero Makefile, zero tracked bootstrap C in git. Prebuilt Linux x86_64 binaries and auditable C99 bootstrap seeds ship via [GitHub Releases](https://github.com/simonvanlaak/dirt/releases).
 
