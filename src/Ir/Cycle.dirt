@@ -1,0 +1,57 @@
+fn Ir.Cycle.keeps(+how: String, +seen: Map<String, String>, +from: String, +to: String, +cname: String) -> bool {
+    let +refs = seen.get_str(from);
+    how == "" || seen.contains(from) == false || refs.contains(f",${to},") || refs.contains(f",${cname},")
+}
+
+fn Ir.Cycle.path(+links: Map<String, String>, +prefix: String, +from: String, +via: String) -> String {
+    if via == from { "" } else { Ir.Cycle.route(links, prefix, from, via) }
+}
+
+fn Ir.Cycle.route(+links: Map<String, String>, +prefix: String, +from: String, +via: String) -> String {
+    // WHY: The search goes breadth first, so the message shows the shortest cycle.
+    let +first = if via.is_empty() { from } else { via };
+    let (parent, _q, last) = for (seen, queue, hit) = (Core.Str.empty_str_map().insert(first, ""), Core.Str.empty_strs().push(first), ""); i in 0..4096 {
+        if !hit.is_empty() || i >= queue.len() { break (seen, queue, hit) }
+        else {
+            let +at = queue.get_str(i);
+            for (s, q, h) = (seen, queue, hit); next in links.get_str(prefix.concat(at)).split(",") {
+                if !h.is_empty() || next.is_empty() { (s, q, h) } else if next == from { (s, q, at) }
+                else if s.contains(next) { (s, q, h) } else { (s.insert(next, at), q.push(next), h) }
+            }
+        }
+    };
+    if last.is_empty() { "" } else {
+        let (back, _at) = for (names, at) = (Core.Str.empty_strs(), last); _i in 0..4096 { if at.is_empty() { break (names, at) } else { (names.push(at), parent.get_str(at)) } };
+        let +steps = if via.is_empty() { back } else { back.push(from) };
+        let +n = steps.len();
+        let +shown = for text = ""; i in 0..n {
+            if n > 8 && i > 2 && i +| 3 < n { if i == 3 { f"${text}... ${n -| 6} more ... -> " } else { text } } else { f"${text}${steps.get_str(n -| 1 -| i)} -> " }
+        };
+        f" (cycle: ${shown}${from})"
+    }
+}
+
+fn Ir.Cycle.waits(+ts: TokStream, at: u64, +found: String, +syms: SymTables) -> bool {
+    // WHY: Tokens cannot tell a variable from a function passed by name, so such an edge waits for the lowered body.
+    let +name = ts.texts.get_str(at);
+    let +next = ts.kinds.get_u64(at +| 1);
+    next != 4 && (next != 8 || syms.struct_fields.contains("$gfn_pos:".concat(name)) == false) && syms.fn_ret.contains(name) && found == ",".concat(name)
+}
+
+law Ir.Cycle.keeps_spec(how: String, from: String, to: String, cname: String, refs: String) -> {
+    let +none = Core.Str.empty_str_map();
+    Ir.Cycle.keeps("", none.insert(from, refs), from, to, cname) && Ir.Cycle.keeps(how, none, from, to, cname)
+        && Ir.Cycle.keeps(how, none.insert(from, f",${to},"), from, to, cname) && Ir.Cycle.keeps(how, none.insert(from, f",${cname},"), from, to, cname)
+}
+
+law Ir.Cycle.path_spec(prefix: String, own: String) -> {
+    Ir.Cycle.path(Core.Str.empty_str_map(), prefix, own, own) == ""
+}
+
+law Ir.Cycle.waits_spec(name: String, next: u64, generic: bool) -> {
+    let +ts = Check.TypeNames.sample(Vec::new().push(1).push(next), Vec::new().push(name).push(""));
+    let +base = Ir.Payload.sample(if generic { Core.Str.empty_str_map().insert("$gfn_pos:".concat(name), "1") } else { Core.Str.empty_str_map() });
+    let +syms = SymTables { eff_ret: base.eff_ret, eff_methods: base.eff_methods, layer_eff: base.layer_eff, layer_extern: base.layer_extern, fn_ret: base.fn_ret.insert(name, "u64"), fn_needs: base.fn_needs, fn_export: base.fn_export, struct_fields: base.struct_fields, enum_set: base.enum_set, c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    Ir.Cycle.waits(ts, 0, ",".concat(name), syms) == (next != 4 && (next != 8 || !generic))
+}
+

@@ -55,9 +55,12 @@ fn Smt.Falsify.choices(+name: String, +sort: String, +ty: String, +script: Strin
     if sort == "Bool" { "false,true".split(",") }
     else if sort == "String" {
         let parts = body.split("\"");
-        for out = "\"\"|\" \"|\"a\"|\"0\"|\"b\"|\"ab\"|\"aa\"|\" a\"|\"\\n\"".split("|"); i in 1..parts.len() {
+        let short = for out = "\"\"|\" \"|\"a\"|\"0\"|\"b\"|\"ab\"|\"aa\"|\" a\"|\"\\n\"".split("|"); i in 1..parts.len() {
             let text = f"\"${parts.get_str(i)}\"";
             if out.len() >= 24 { break out } else if i.wrap_rem(2) == 0 || text.contains("\n") || text.contains("\\") { out } else { out.push(text) }
+        };
+        for out = short; size in Smt.Falsify.lengths(body, "str.len", 1024) {
+            out.push(f"\"${(for s = ""; _i in 0..Core.Str.str_to_u64(size) { s.concat("a") })}\"")
         }
     } else if sort != "Int" {
         for out = Core.Str.empty_strs(); part in script.split(f"(dt__${sort}__") {
@@ -77,14 +80,19 @@ fn Smt.Falsify.explain(+name: String, +smt: String, bounded: bool) -> (bool, Str
     };
     let next = Smt.Falsify.next_step(name, call, found.opaque, bounded);
     let why = if found.model == "" { Smt.Falsify.blame(smt) } else { "" };
-    (found.model != "", Smt.Falsify.report(name, found.model, Smt.Falsify.outcome(found), next, smt.starts_with("Z3H:")).concat(why))
+    (found.model != "", Smt.Falsify.report(name, found.model, Smt.Falsify.outcome(found), next, smt.starts_with("Z3H:")).concat(why).concat(Core.Verdict.tag(Smt.Falsify.verdict(found))))
 }
 
 fn Smt.Falsify.integers(+name: String, +ty: String, +body: String, +range: String) -> Vec<String> needs { Arena } {
     if ty.starts_with("Vec<") {
         let item = if ty == "Vec<String>" { "\"\"" } else { "1" };
         let known = ty == "Vec<String>" || Syntax.Types.is_int_type(ty.strip_prefix("Vec<").strip_suffix(">"));
-        if !known { "arr__empty".split(",") } else { f"arr__empty,(arr.push arr__empty ${item}),(arr.push (arr.push arr__empty ${item}) ${item})".split(",") }
+        if !known { "arr__empty".split(",") } else {
+            let short = f"arr__empty,(arr.push arr__empty ${item}),(arr.push (arr.push arr__empty ${item}) ${item})".split(",");
+            for out = short; size in Smt.Falsify.lengths(body, "arr.len", 64) {
+                out.push(for s = "arr__empty"; _i in 0..Core.Str.str_to_u64(size) { f"(arr.push ${s} ${item})" })
+            }
+        }
     }
     // WHY: Nat has no upper bound here, so stay far below the width used at run time. Unit and Map keep one value.
     else if !range.starts_with("(assert (and (>= ") { (if range.starts_with("(assert (>= ") { "0,1,2,7,255" } else { "0" }).split(",") }
@@ -103,6 +111,24 @@ fn Smt.Falsify.integers(+name: String, +ty: String, +body: String, +range: Strin
             let fits = Smt.Native.fast_norm_expr(16, Smt.Term.replace(fact, name, value)) == "true";
             let _reset = Arena.reset(mark);
             if fits { out.push(value) } else { out }
+        }
+    }
+}
+
+fn Smt.Falsify.lengths(+body: String, +of: String, cap: u64) -> Vec<String> needs { Arena } {
+    let raw = body.replace("(", " ").replace(")", " ").replace("\n", " ").split(" ");
+    let words = for out = Core.Str.empty_strs(); w in raw { if w == "" { out } else { out.push(w) } };
+    let named = for out = f",${of},"; i in 1..words.len() {
+        if words.get_str(i) == of && words.get_str(i -| 1).starts_with("v__") { f"${out}${words.get_str(i -| 1)}," } else { out }
+    };
+    for out = Core.Str.empty_strs(); i in 0..words.len() {
+        let n = Core.Str.str_to_u64(words.get_str(i));
+        let mark = Arena.mark();
+        let near = Syntax.Ascii.is_uint_str(words.get_str(i)) && words.get_str(i).len() < 6 && n < cap
+            && (for hit = false; j in (i -| 4)..(i +| 2) { hit || named.contains(f",${words.get_str(j)},") });
+        let _reset = Arena.reset(mark);
+        if out.len() >= 24 { break out } else if !near { out } else {
+            for all = out; k in (n -| 1)..(n +| 2) { if k < 3 || Core.Args.has_flag(all, k.to_string()) { all } else { all.push(k.to_string()) } }
         }
     }
 }
@@ -198,6 +224,10 @@ fn Smt.Falsify.space(+rows: Vec<String>, +smt: String, +body: String) -> Smt.Fal
     }
 }
 
+fn Smt.Falsify.verdict(+found: Smt.Falsify.Search) -> Core.Verdict.Kind {
+    Core.Verdict.searched(found.model != "", found.decided)
+}
+
 law Smt.Falsify.next_step_spec(name: String, call: String, opaque: String) -> {
     Smt.Falsify.next_step(name, call, opaque, true) == "nested string folds left opaque during proof search. Supply supporting lemmas and a manual proof."
     && Smt.Falsify.next_step(name, "", "", false) == f"write a manual proof ${name} block with the law parameters. Prove supporting lemmas first."
@@ -220,5 +250,9 @@ law Smt.Falsify.report_spec(name: String, model: String, tried: String, next: St
     (model == "" || Smt.Falsify.report(name, model, tried, next, manual) == f"error: LawFalsified (${name}) | counterexample: ${model}")
     && Smt.Falsify.report(name, "", tried, next, true) == f"error: ProofUnverified (${name}) | ${tried} | hint: manual proof could not be discharged | next: dirt proof explain ${name}"
     && Smt.Falsify.report(name, "", tried, next, false) == f"error: ProofRequired (${name}) | ${tried} | hint: ${next} | next: dirt guide proof"
+}
+
+law Smt.Falsify.verdict_spec(found: Smt.Falsify.Search) -> {
+    Smt.Falsify.verdict(found) == Core.Verdict.searched(found.model != "", found.decided)
 }
 

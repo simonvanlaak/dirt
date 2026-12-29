@@ -1,0 +1,62 @@
+enum Core.Verdict.Kind { Proved, Bounded, Sampled, Violated, Unknown }
+
+fn Core.Verdict.exit_line(code: u64, +out: String) -> String {
+    "test_exit: ".concat(code.to_string()).concat(Core.Verdict.tag(Core.Verdict.ran(code, out.ends_with("host_tests: an assertion failed\n"))))
+}
+
+fn Core.Verdict.name(kind: Core.Verdict.Kind) -> String {
+    // WHY: Proved is all inputs, Bounded up to a stated bound, Sampled the tried ones. Violated has a counterexample.
+    match kind {
+        Core.Verdict.Kind::Proved => "Proved",
+        Core.Verdict.Kind::Bounded => "Bounded",
+        Core.Verdict.Kind::Sampled => "Sampled",
+        Core.Verdict.Kind::Violated => "Violated",
+        Core.Verdict.Kind::Unknown => "Unknown",
+    }
+}
+
+fn Core.Verdict.ran(code: u64, asserted: bool) -> Core.Verdict.Kind {
+    // WHY: Exit code 1 is also a fork failure, a signal or a timeout. Only a reported assertion is a violation.
+    if code == 0 { Core.Verdict.Kind::Sampled } else if asserted { Core.Verdict.Kind::Violated } else { Core.Verdict.Kind::Unknown }
+}
+
+fn Core.Verdict.read(+line: String) -> String {
+    // WHY: The text between may quote anything, so only the fixed start and the fixed end count.
+    if line.starts_with("error: LawFalsified (") { "Violated" } else if line.ends_with(" | verdict: Sampled") { "Sampled" } else { "Unknown" }
+}
+
+fn Core.Verdict.searched(violated: bool, tries: u64) -> Core.Verdict.Kind {
+    if violated { Core.Verdict.Kind::Violated } else if tries > 0 { Core.Verdict.Kind::Sampled } else { Core.Verdict.Kind::Unknown }
+}
+
+fn Core.Verdict.tag(kind: Core.Verdict.Kind) -> String {
+    " | verdict: ".concat(Core.Verdict.name(kind))
+}
+
+law Core.Verdict.exit_line_spec(code: u64, out: String) -> {
+    let start = "test_exit: ".concat(code.to_string());
+    let said = Core.Verdict.exit_line(code, out);
+    if code == 0 { said == start.concat(" | verdict: Sampled") }
+    else if out.ends_with("host_tests: an assertion failed\n") { said == start.concat(" | verdict: Violated") }
+    else { said == start.concat(" | verdict: Unknown") }
+}
+
+law Core.Verdict.ran_spec(code: u64, asserted: bool) -> {
+    (code != 0 || Core.Verdict.ran(code, asserted) == Core.Verdict.Kind::Sampled)
+        && (code == 0 || !asserted || Core.Verdict.ran(code, asserted) == Core.Verdict.Kind::Violated)
+        && (code == 0 || asserted || Core.Verdict.ran(code, asserted) == Core.Verdict.Kind::Unknown)
+}
+
+law Core.Verdict.read_never_proves(line: String) -> {
+    Core.Verdict.read(line) != "Proved" && Core.Verdict.read(line) != "Bounded"
+}
+
+law Core.Verdict.read_spec(line: String) -> {
+    Core.Verdict.read(line) == (if line.starts_with("error: LawFalsified (") { "Violated" } else if line.ends_with(" | verdict: Sampled") { "Sampled" } else { "Unknown" })
+}
+
+law Core.Verdict.searched_never_proves(violated: bool, tries: u64) -> {
+    let found = Core.Verdict.searched(violated, tries);
+    if violated { found == Core.Verdict.Kind::Violated } else if tries == 0 { found == Core.Verdict.Kind::Unknown } else { found == Core.Verdict.Kind::Sampled }
+}
+

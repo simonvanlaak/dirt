@@ -60,3 +60,49 @@ host_test Test.ProverIdentity.selftest_only_the_installed_prover_shares_verdicts
     }
 }
 
+host_test Test.ProverIdentity.selftest_passes_follow_the_generator() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-prover-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-prover-") == false { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _seed = Db.Vcs.db_branch_create(db, "seed");
+            let +base = "@@tee\nfn Emit.Build.compile_dirt_source(x: u64) -> u64 { x }\nfn Ir.Amd64.expr(x: u64) -> u64 { x }\nfn Emit.Build.compile_direct_bin(x: u64) -> u64 { Ir.Amd64.expr(x) }\nfn Emit.Build.lower_dirt_ir_arena(x: u64) -> u64 { x }\nfn Cli.Compile.file(x: u64) -> u64 { x }\nfn Db.App.other(x: u64) -> u64 { x }\nhost_test Test.App.one() { 0 }\n";
+            let _s = Db.Store.db_batch_core(db, "seed", base, "seed", false, false);
+            let _pm = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("seed", "seed", "_m0_seed", Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+            let _cv = Db.Schema.ensure_test_cov(db);
+            let _dev = Db.Vcs.db_branch_create(db, "dev");
+            let +alone = Db.Identity.test_fp(db, "dev");
+            let +spare = Core.Hash.content_hash("whole compiler");
+            let _row = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "seed_prover").set("value", Db.ProverKey.row(Core.Hash.compiler_id(), spare, spare)));
+            let _hash = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "seed_hash").set("value", Db.Identity.source(db, "main")));
+            let +mine = Db.Identity.test_fp(db, "dev");
+            let +path = dir.concat("/passes");
+            let _w = Core.Fs.write_ok(path, "Test.App.one\n");
+            let _in = Db.TestInputs.freeze(db, "dev", path);
+            let +none = Db.Query.import_passes(db, "dev", path, "Test.App.one", "");
+            let _again = Core.Fs.write_ok(path, "Test.App.one\n");
+            let +saved = Db.Query.import_passes(db, "dev", path, "Test.App.one", mine);
+            let _app = Db.Store.db_tee_src_core(db, "dev", "Db.App.other", "fn Db.App.other(x: u64) -> u64 { x +| 1 }", "app");
+            let +same = Db.Identity.test_fp(db, "dev");
+            let +hit = Db.QueryCli.select_affected_tests(db, "dev", same);
+            let _arena = Db.Store.db_tee_src_core(db, "dev", "Emit.Build.lower_dirt_ir_arena", "fn Emit.Build.lower_dirt_ir_arena(x: u64) -> u64 { x +| 1 }", "arena");
+            let +lowered = Db.Identity.test_fp(db, "dev");
+            let +reruns = Db.QueryCli.select_affected_tests(db, "dev", lowered);
+            let _wrap = Db.Store.db_tee_src_core(db, "dev", "Cli.Compile.file", "fn Cli.Compile.file(x: u64) -> u64 { x +| 1 }", "wrapper");
+            let +wrapped = Db.Identity.test_fp(db, "dev");
+            let _gen = Db.Store.db_tee_src_core(db, "dev", "Ir.Amd64.expr", "fn Ir.Amd64.expr(x: u64) -> u64 { x +| 1 }", "generator");
+            let +moved = Db.Identity.test_fp(db, "dev");
+            let +miss = Db.QueryCli.select_affected_tests(db, "dev", moved);
+            let _old = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "seed_hash").set("value", spare));
+            let +behind = Db.Identity.test_fp(db, "dev");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(alone.len() == 64 && mine.len() == 64 && alone != mine, f"an unknown build keeps its passes to itself: ${alone} ${mine}")
+                .wrap_add(assert(saved == 1 && same == mine && (hit == "" || hit == "OK"), f"an unrelated edit keeps the pass: ${saved} ${same} ${hit}"))
+                .wrap_add(assert(moved.len() == 64 && moved != wrapped && miss == "Test.App.one", f"a changed generator reruns the test: ${moved} ${miss}"))
+                .wrap_add(assert(none == 0 && lowered.len() == 64 && lowered != mine && wrapped != lowered && reruns == "Test.App.one", f"stage two lowering and its wrapper rerun the test: ${none} ${lowered} ${reruns}"))
+                .wrap_add(assert(behind != moved, "an executable older than main is not the installed one"))
+        }
+    }
+}
+

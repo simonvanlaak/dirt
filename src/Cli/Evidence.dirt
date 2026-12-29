@@ -1,8 +1,49 @@
+fn Cli.Evidence.checked(+db: String, +branch: String) -> bool needs { Process, Sqlite } {
+    let +inputs = Db.Identity.check_inputs(db, branch);
+    let +seen = Core.Sql.run_ro(db, Core.Sql.from("meta").select("value").where_eq("key", f"verification:${branch}"));
+    inputs != "" && seen == Db.Identity.manifest(inputs, "pass", "")
+}
+
 @register(CliCommand, "proof explain")
 fn Cli.Evidence.explain(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Sqlite, Arena } {
     let name = c.operands.get_str(0);
     if Core.Sql.run_ro(c.db, Core.Sql.from("defs").select("kind").where_eq("branch", c.branch).where_eq("name", name)) == "law" { Cli.Explain.law(c.db, c.branch, name) } else {
         Cli.Result.text(3, "LawNotFound", f"error: LawNotFound (${name}) | hint: no law on ${c.branch} has this name | next: dirt find ${name}")
     }
+}
+
+fn Cli.Evidence.grade(+law: String, +test: String, +open: String) -> String {
+    if law != "" { f"Proved by ${law}" } else if test != "" { f"Sampled by ${test}" } else if open != "" { f"Unknown, ${open} has no current verdict" } else { "Uncovered" }
+}
+
+fn Cli.Evidence.line(+db: String, +branch: String, +name: String) -> String needs { Process, Sqlite } {
+    let +uses = Core.Sql.from_as("defs", "s").select("s.kind || '|' || s.name").where_eq("s.branch", branch)
+        .where_in("s.kind", Core.Str.empty_strs().push("law").push("host_test"))
+        .where_or(Core.Sql.pred().where_eq("s.name", name).where_exists(Core.Sql.from_as("def_deps", "d").select("1").where_eq("d.branch", branch).where_col("d.def_name", "=", "s.name").where_eq("d.dep_name", name)))
+        .order_by("s.kind DESC, s.name", "").limit(1);
+    let +near = Core.Sql.run_ro(db, uses).split("|");
+    let +law = if near.get_str(0) == "law" && Cli.Evidence.checked(db, branch) { near.get_str(1) } else { "" };
+    let +test = if law == "" { Cli.Evidence.passing(db, branch, name) } else { "" };
+    "evidence: ".concat(Cli.Evidence.grade(law, test, near.get_str(1)))
+}
+
+fn Cli.Evidence.passing(+db: String, +branch: String, +name: String) -> String needs { Process, Sqlite } {
+    let +where_run = Core.Str.empty_strs().push("$shared").push(branch);
+    let +ran = Core.Sql.run_ro(db, Core.Sql.from_as("test_cov_b", "c").distinct().select("c.test")
+        .join("defs", "t", f"t.branch = ${Core.Query.sql_quote(branch)} AND t.name = c.test AND t.kind = 'host_test'")
+        .where_in("c.branch", where_run).where_eq("c.def", name).order_by("c.test", ""));
+    if ran == "" || ran.starts_with("ERROR") { "" } else {
+        let +stale = Db.QueryCli.select_affected_tests(db, branch, Db.Identity.test_fp(db, branch));
+        if stale.starts_with("ERROR") { "" } else {
+            let +listed = f",${stale},";
+            for none = ""; test in ran.split("\n") { if listed.contains(f",${test},") { none } else { break test } }
+        }
+    }
+}
+
+law Cli.Evidence.grade_spec(law: String, test: String, open: String) -> {
+    let said = Cli.Evidence.grade(law, test, open);
+    if law == "" && test == "" { if open == "" { said == "Uncovered" } else { said.starts_with("Unknown, ") } }
+    else if law == "" { said == f"Sampled by ${test}" } else { said == f"Proved by ${law}" }
 }
 

@@ -172,7 +172,7 @@ fn Ir.Term.indirect(+ts: TokStream, +fields: Map<String, String>) -> String {
         let +name = ts.texts.get_str(i +| 1);
         let +owner = if kind == "const" || (kind == "fn" && fields.contains("$gfn_pos:".concat(name))) { name } else if kind == "layer" || kind == "type" { f"${kind} ${name}" } else { "" };
         if out != "" || owner == "" || fields.contains("$peers:".concat(owner)) == false { out }
-        else { Core.Fmt.fmt_diag("NonTerminatingRecursion", ts, i +| 1, f"'${name}' reaches itself through ${fields.get_str("$peers:".concat(owner))}", "break the cycle, a cycle through a const, layer, type or generic fn has no measure") }
+        else { Core.Fmt.fmt_diag("NonTerminatingRecursion", ts, i +| 1, f"'${name}' reaches itself${Ir.Cycle.path(fields, "$peers:", owner, "")}", "break the cycle, a cycle through a const, layer, type or generic fn has no measure") }
     }
 }
 
@@ -195,7 +195,7 @@ fn Ir.Term.rec_check_edges(rem: u64, +csv: String, i: u64, +f: String, +cg: Map<
         let +cls = info.edges.get_str(f"${f}>${g}");
         let +p0 = info.p0s.get_str(f);
         if on_cycle && cls == "bad" {
-            f"MutualRecursionUnproven: call '${f}' -> '${g}' is on a recursion cycle but does not pass '${p0}' or '${p0}.sat_sub(k)' as its first argument | hint: thread a shared decreasing measure (e.g. fuel) as the first parameter of every function in the cycle"
+            f"MutualRecursionUnproven: call '${f}' -> '${g}' is on a recursion cycle${Ir.Cycle.path(cg, "", f, g)} but does not pass '${p0}' or '${p0}.sat_sub(k)' as its first argument | hint: thread a shared decreasing measure (e.g. fuel) as the first parameter of every function in the cycle"
         } else if on_cycle && cls == "dec" && info.guards.get_u64(g) != 1 {
             f"MutualRecursionUnproven: '${g}' is reached with a decremented measure from '${f}' but has no base case | hint: start '${g}' with `if ${info.p0s.get_str(g)} == 0 { ... }`"
         } else {
@@ -216,7 +216,7 @@ fn Ir.Term.rec_check_loop(rem: u64, +ts: TokStream, pos: u64, +cg: Map<String, S
             if e1 != "" {
                 Core.Fmt.fmt_diag("MutualRecursionUnproven", ts, pos, e1.slice(25, e1.len()), "")
             } else if eqc != "" && Ir.Term.dfs_reaches_target(4096, f, eqc, 0, eqcg, Core.Util.empty_u64_map()) {
-                Core.Fmt.fmt_diag("MutualRecursionUnproven", ts, pos, f"recursion cycle through '${f}' never decreases its measure", "make at least one call in the cycle pass p0.sat_sub(1)")
+                Core.Fmt.fmt_diag("MutualRecursionUnproven", ts, pos, f"recursion cycle through '${f}' never decreases its measure${Ir.Cycle.path(cg, "", f, "")}", "make at least one call in the cycle pass p0.sat_sub(1)")
             } else {
                 Ir.Term.rec_check_loop(rem.sat_sub(1), ts, pos.wrap_add(1), cg, eqcg, info)
             }

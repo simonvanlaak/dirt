@@ -1,8 +1,10 @@
 fn Db.PrecheckSlice.effects(+db: String, +branch: String) -> String needs { Sqlite } {
-    // WHY: A small slice rarely holds the layer that brings a standard effect in, so look where the branch provides it.
+    // WHY: A small slice lacks the layers behind standard effects. Add just those, the compiler adds the rest.
     let +own = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", branch).where_in("kind", Core.Query.decl_kinds()));
     let +given = Core.Sql.run(db, Core.Sql.from("defs").select("SUBSTR(src, INSTR(src, 'provide' || ' ' || char(123)), 200)").where_eq("branch", branch).where_col("INSTR(src, 'provide' || ' ' || char(123))", ">", "0"));
-    if own.starts_with("ERROR") || given.starts_with("ERROR") { "" } else { Emit.Core.std_prelude_for(f"${own}\n${given}") }
+    if own.starts_with("ERROR") || given.starts_with("ERROR") { "" } else {
+        for sb = StrBuf::new(); line in Emit.Core.std_prelude_for(f"${own}\n${given}").split("\n") { if line.starts_with("effect ") || line.starts_with("extern layer ") { sb.push(line).push("\n") } else { sb } }.finish()
+    }
 }
 
 fn Db.PrecheckSlice.loops(+db: String, +branch: String, +focus: String) -> String needs { Sqlite } {

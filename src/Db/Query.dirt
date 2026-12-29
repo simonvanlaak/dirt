@@ -38,7 +38,7 @@ fn Db.Query.check_result(+db: String, +branch: String, as_json: bool, reuse: boo
             let +certs = if checked { Db.Receipt.certificates(db, branch) } else { "" };
             let +complete = certs != "" && trusted.contains(Db.Receipt.batch(ch, certs));
             let +empty = trusted.contains(Core.Hash.content_hash("empty:".concat(ch))) && Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", branch).where_eq("kind", "law")) == "0";
-            if reuse && (complete || empty) && Db.Identity.passed(db, manifest) && Db.Ops.branch_check_is_cached(db, proved) {
+            if reuse && (complete || empty) && Db.Identity.passed(db, manifest) && Db.Ops.branch_check_is_cached(db, proved) && Db.Identity.check_inputs(db, branch) == manifest {
                 if as_json {
                     let _p = Io.println(f"{\"ok\":true,\"cached\":true,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}");
                     (0, "", true)
@@ -188,15 +188,15 @@ fn Db.Query.db_check_no_laws(+db: String, +branch: String, as_json: bool) -> u64
         3
     } else {
         let +selfhost = Db.Policy.is_self_hosting(db);
-        let +cr = Emit.Build.check_dirt_source(if selfhost { Db.Canon.blank_host_tests(src) } else { src });
+        let +cr = Emit.Build.check_edited(if selfhost { Db.Canon.blank_host_tests(src) } else { src }, Db.Diag.edited(db, branch, Core.Str.empty_str_map()));
         if cr.err != "" {
-            let +errs = cr.err.split("\n@@ERR@@\n");
+            let +errs = Db.Diag.ordered(db, branch, cr.err);
             if as_json {
                 let +j = Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new());
                 let _p = Io.println(f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":${errs.len()},\"errors\":[${j}]}");
                 5
             } else {
-                let _pr = Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "error: ", true);
+                let _pr = Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "error: ", true, false);
                 5
             }
         } else {
@@ -464,7 +464,7 @@ fn Db.Query.import_passes(+db: String, +branch: String, +path: String, +sel: Str
         let +name = lines.get_str(i);
         if name != "" && !name.contains(",") && allowed.contains(f",${name},") { acc.push(name) } else { acc }
     };
-    let +n = if valid.len() == 0 || !Db.BagDeps.ensure(db, branch) { 0 } else {
+    let +n = if valid.len() == 0 || hfp == "" || !Db.BagDeps.ensure(db, branch) { 0 } else {
         let (cli_ext, cli_st, comp_ext, comp_st) = Db.HostTests.external_buckets(db, branch);
         let (plain, cli_bins, comp_bins) = for tri = (Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs()); name in valid {
             let (a, b, c) = tri;
@@ -543,7 +543,7 @@ fn Db.Query.resume_tests(+db: String, +branch: String, +hfp: String, +sel: Strin
         let +saved = if fixed { Db.Query.import_passes(db, branch, path, sel, hfp) } else { 0 };
         let +todo = if reuse && saved > 0 { Db.QueryCli.select_affected_tests(db, branch, hfp) } else { sel };
         let +end = if !fixed { Db.TestInputs.changed(branch) } else if todo.starts_with("ERROR") { 3 } else if todo == "" || todo == "OK" {
-            let _p = Io.println(f"host_tests: recovered ${saved} passes");
+            let _p = Io.println(f"host_tests: recovered ${saved} passes${Core.Verdict.tag(Core.Verdict.Kind::Sampled)}");
             let _v = Db.MergeTests.tell("passed");
             0
         } else {

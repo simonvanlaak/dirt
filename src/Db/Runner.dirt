@@ -146,14 +146,10 @@ fn Db.Runner.finish_test_bin(+out_bin: String, crc: u64, +ek: String, +ev: Strin
         let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
         let +code = Core.Str.str_to_u64(res.slice(0, nl));
         let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
-        let _p = if body != "" { Io.println(Db.Runner.format_test_output(body)) } else { true };
-        let _x = Io.println("test_exit: ".concat(code.to_string()));
+        let _p = if body != "" { Io.println(body) } else { true };
+        let _x = Io.println(Core.Verdict.exit_line(code, body));
         code
     }
-}
-
-fn Db.Runner.format_test_output(+body: String) -> String {
-    Core.Out.prioritize_failure_bytes("test", body, 2600)
 }
 
 fn Db.Runner.is_test_bin(+p: String) -> bool {
@@ -293,7 +289,7 @@ fn Db.Runner.run_falsifier_src(+src: String, +seed_s: String) -> u64 needs { Fs,
         let +sr = Ir.Split.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
         let +lp = Db.Runner.find_first_law_for_falsify(ts.kinds.len().wrap_add(1), ts, 0);
         if lp > ts.kinds.len() {
-            let _p = Io.println("falsifier: no laws to test");
+            let _p = Io.println("falsifier: no laws to test".concat(Core.Verdict.tag(Core.Verdict.Kind::Unknown)));
             0
         } else {
             let +lname = ts.texts.get_str(lp.wrap_add(1));
@@ -305,9 +301,10 @@ fn Db.Runner.run_falsifier_src(+src: String, +seed_s: String) -> u64 needs { Fs,
             let +b1 = ts.offsets.get_u64(b_end);
             let +body_s = src.slice(b0, b1);
             let +base_src = Core.Str.strip_laws_loop(sr.names.len().wrap_add(1), src, sr, 0, "");
+            let +tries = provide { Smt.Falsify.RetainedArena } { Db.FalsifyRun.length_tries(body_s, pname) };
             let +seed = if seed_s == "" { "42" } else { seed_s };
             let +harness = if tr.bty == "String" {
-                f"fn _falsify_pred(+${pname}: String) -> bool { ${body_s} }\nfn _gen_str(rem: u64, +t: Tape, +acc: String) -> String { if rem == 0 { acc } else { let +ch = if t.next_bool() { \"a\" } else { \"b\" }; _gen_str(rem.sat_sub(1), t, acc.concat(ch)) } }\nfn _shrink_str(rem: u64, +s: String) -> String { if rem == 0 || s.len() == 0 { s } else { let +sub = s.slice(0, s.len().sat_sub(1)); if _falsify_pred(sub) == false { _shrink_str(rem.sat_sub(1), sub) } else { s } } }\nfn _run_f(rem: u64, +t: Tape) -> String { if rem == 0 { \"OK\" } else { let +slen = t.next_u8().to_u64().wrap_rem(16); let +cand = _gen_str(slen, t, \"\"); if _falsify_pred(cand) == false { \"FAIL:\".concat(_shrink_str(16, cand)) } else { _run_f(rem.sat_sub(1), t) } } }\nfn main() -> String { let +t = Tape::new(${seed}); if _falsify_pred(\"\") == false { \"FAIL:\" } else { _run_f(256, t) } }\n"
+                f"fn _falsify_pred(+${pname}: String) -> bool { ${body_s} }\nfn _gen_str(rem: u64, +t: Tape, +acc: String) -> String { if rem == 0 { acc } else { let +ch = if t.next_bool() { \"a\" } else { \"b\" }; _gen_str(rem.sat_sub(1), t, acc.concat(ch)) } }\nfn _shrink_str(rem: u64, +s: String) -> String { if rem == 0 || s.len() == 0 { s } else { let +sub = s.slice(0, s.len().sat_sub(1)); if _falsify_pred(sub) == false { _shrink_str(rem.sat_sub(1), sub) } else { s } } }\nfn _try_len(n: u64, +t: Tape) -> String { let +cand = _gen_str(n, t, \"\"); if _falsify_pred(cand) == false { \"FAIL:\".concat(_shrink_str(n, cand)) } else { \"\" } }\nfn _run_f(rem: u64, +t: Tape) -> String { if rem == 0 { \"OK\" } else { let +slen = t.next_u8().to_u64().wrap_rem(16); let +cand = _gen_str(slen, t, \"\"); if _falsify_pred(cand) == false { \"FAIL:\".concat(_shrink_str(16, cand)) } else { _run_f(rem.sat_sub(1), t) } } }\nfn main() -> String { let +t = Tape::new(${seed}); if _falsify_pred(\"\") == false { \"FAIL:\" } else { ${tries} } }\n"
             } else if tr.bty == "u8" {
                 f"fn _falsify_pred(${pname}: u8) -> bool { ${body_s} }\nfn _shrink_u8(rem: u64, v: u8) -> u8 { if rem == 0 || v == 0 { v } else { let +h = v.wrap_div(2); if _falsify_pred(h) == false { _shrink_u8(rem.sat_sub(1), h) } else { let +m = v.sat_sub(1); if _falsify_pred(m) == false { _shrink_u8(rem.sat_sub(1), m) } else { v } } } }\nfn _run_f(rem: u64, +t: Tape) -> String { if rem == 0 { \"OK\" } else { let +cand = t.next_u8(); if _falsify_pred(cand) == false { \"FAIL:\".concat(_shrink_u8(16, cand).to_u64().to_string()) } else { _run_f(rem.sat_sub(1), t) } } }\nfn main() -> String { let +t = Tape::new(${seed}); if _falsify_pred(0) == false { \"FAIL:0\" } else if _falsify_pred(255) == false { \"FAIL:\".concat(_shrink_u8(16, 255).to_u64().to_string()) } else { _run_f(256, t) } }\n"
             } else {
@@ -316,17 +313,7 @@ fn Db.Runner.run_falsifier_src(+src: String, +seed_s: String) -> u64 needs { Fs,
             let +full_src = f"${base_src}\n${harness}";
             let +fbin = "/tmp/dirt_falsify_".concat(Core.Hash.content_hash(full_src));
             if Emit.Build.compile_direct_bin(full_src, fbin) == 0 {
-                let +res = Core.Proc.run_out(fbin, "", "", "", "", "");
-                let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
-                let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
-                if body.starts_with("FAIL:") {
-                    let +ce = body.slice(5, body.len().sat_sub(1));
-                    let _e = Io.println(f"error: LawFalsified (${lname}, falsifier, seed=${seed}, counterexample=${ce})");
-                    6
-                } else {
-                    let _p = Io.println(f"falsifier: ok (${lname}, seed=${seed}, trials=256)");
-                    0
-                }
+                Db.FalsifyRun.run(fbin, lname, seed)
             } else {
                 let _e = Io.println("error: CompileError");
                 4
@@ -438,8 +425,8 @@ fn Db.Runner.run_test_full_direct(+full: String, +spec: String) -> u64 needs { F
         let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
         let +code = Core.Str.str_to_u64(res.slice(0, nl));
         let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
-        let _p = if body != "" { Io.println(Db.Runner.format_test_output(body)) } else { true };
-        let _x = Io.println(f"test_exit: ${code}");
+        let _p = if body != "" { Io.println(body) } else { true };
+        let _x = Io.println(Core.Verdict.exit_line(code, body));
         code
     }
 }
@@ -476,8 +463,8 @@ fn Db.Runner.run_test_selfhost(+full: String, +spec: String) -> u64 needs { Fs, 
         let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
         let +code = Core.Str.str_to_u64(res.slice(0, nl));
         let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
-        let _p = if body != "" { Io.println(Db.Runner.format_test_output(body)) } else { true };
-        let _x = Io.println(f"test_exit: ${code}");
+        let _p = if body != "" { Io.println(body) } else { true };
+        let _x = Io.println(Core.Verdict.exit_line(code, body));
         code
     }
 }
@@ -503,7 +490,7 @@ fn Db.Runner.run_test_slice(+slice: String, +only: String, selfhost: bool) -> u6
         let +code = Core.Str.str_to_u64(res.slice(0, nl));
         let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
         let _p = if body != "" { Io.println(body) } else { true };
-        let _x = Io.println("test_exit: ".concat(code.to_string()));
+        let _x = Io.println(Core.Verdict.exit_line(code, body));
         code
     }
 }
@@ -531,8 +518,8 @@ fn Db.Runner.run_test_slice_cov(+slice: String, +spec: String, use_self_bin: boo
         let +nl = Core.Str.find_sub_loop(res.len().wrap_add(1), res, "\n", 0);
         let +code = Core.Str.str_to_u64(res.slice(0, nl));
         let +body = if nl < res.len() { res.slice(nl.wrap_add(1), res.len()) } else { "" };
-        let _p = if body != "" { Io.println(Db.Runner.format_test_output(body)) } else { true };
-        let _x = Io.println(f"test_exit: ${code}");
+        let _p = if body != "" { Io.println(body) } else { true };
+        let _x = Io.println(Core.Verdict.exit_line(code, body));
         code
     }
 }

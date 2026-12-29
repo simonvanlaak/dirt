@@ -1,0 +1,131 @@
+host_test Test.Dx.selftest_audit_reads_published_bags() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +exe = Test.SuiteLang.suite_dirt_bin();
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-dx-XXXXXX", "", "", ""));
+        let +db = job.concat("/bags.db");
+        let _init = Db.Store.db_init(db);
+        let _t = Db.Store.batch_tee(db, "dev", "fn Pack.one() -> u64 { 1 }\nlaw Pack.is_one(x: u64) -> { Pack.one() == 1 || x == x }\n", "pack");
+        let +bag = job.concat("/pack.bag");
+        let +made = Core.Proc.run_stdin("sh", "-c", f"'${exe}' bag publish '${db}' dev @dirt/pack Pack '${bag}'", "");
+        let +good = Core.Proc.run_out(exe, "bag", "audit", bag, "", "");
+        let +text = Core.Fs.read_or(bag, "");
+        let +forged = for all = ""; bag_text in Core.Str.empty_strs().push(f"DIRT_BAG_V1\nROOT:${Core.Hash.content_hash("")}\nfn Pack.evil() -> u64 { 3 }\n").push(text.replace("\nROOT:", "\nROOT:x\nROOT:")) {
+            let _f = Core.Fs.write_ok(bag, bag_text);
+            all.concat(Core.Text.first_out_line(Core.Proc.run_out(exe, "bag", "audit", bag, "", ""))).concat(Core.Proc.run_out(exe, "bag", "audit", bag, "", "").slice(0, 1))
+        };
+        let _w = Core.Fs.write_ok(bag, text.concat("fn Pack.extra() -> u64 { 2 }\n"));
+        let +bad = Core.Proc.run_out(exe, "bag", "audit", bag, "", "");
+        let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+        assert(good.starts_with("0\n") && good.contains("defs: 2\nlaws: 1\n") && good.contains("capabilities: pure"), f"a published bag passes: ${made} ${good}")
+            .wrap_add(assert(bad.starts_with("8\n") && bad.contains("BundleIntegrityError"), f"a changed bag fails: ${bad}"))
+            .wrap_add(assert(forged.split("BundleIntegrityError").len() == 3 && forged.split(")8").len() == 3, f"a bag without a body or with two roots fails: ${forged}"))
+    }
+}
+
+host_test Test.Dx.selftest_branch_from_branch() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +exe = Test.SuiteLang.suite_dirt_bin();
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-dx-XXXXXX", "", "", ""));
+        let +script = r#"cd "$1" || exit 3; d() { env -u DIRT_DB -u DIRT_BRANCH -u DIRT_HOST_TESTS -u DIRT_TEST_VERBOSE "$0" "$@" 2>&1; }
+d init q.db >/dev/null
+put() { b=$1; shift; printf '%s\n' "$@" | d tee q.db "$b" - --no-check --memory-mb 1024 >/dev/null || echo "tee failed"; }
+names() { d diff q.db "$1" --names | grep -o 'App\.[a-z]*' | sort -u | tr '\n' ' '; }
+only() { sqlite3 q.db "select count(*) from (select name,hash from base_defs where branch='$1' except select name,hash from base_defs where branch='$2')"; }
+d switch q.db seed --create >/dev/null; put seed 'fn App.keep() -> u64 { 1 }' 'fn App.gone() -> u64 { 2 }'
+sqlite3 q.db ".tables" | grep -q defs_rows && t=defs_rows || t=defs
+sqlite3 q.db "update $t set branch='main' where branch='seed'"
+d switch q.db one --create >/dev/null; put one 'fn App.a() -> u64 { 1 }'; d rm q.db one App.gone >/dev/null
+d switch q.db two --create --from one >/dev/null || echo "copy failed"
+put two 'fn App.b() -> u64 { 2 }'
+echo "one: $(names one)two: $(names two)base: $(only one two) $(only two one)"
+d branch rm q.db one >/dev/null; sqlite3 q.db "update $t set src='fn App.keep() -> u64 { 3 }', hash='moved' where branch='main' and name='App.keep'" 2>/dev/null || sqlite3 q.db "update $t set hash='moved' where branch='main' and name='App.keep'"
+d rebase q.db two >/dev/null; echo "rebase rc=$? two: $(names two)"
+d switch q.db three --create --from absent | grep -o BranchNotFound
+d switch q.db two --from main | grep -o ConflictingFlags"#;
+        let +out = Core.Proc.run_out("sh", "-c", script, exe, job, "");
+        let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+        assert(out.trim() == "0\none: App.a App.gone two: App.a App.b App.gone base: 0 0\nrebase rc=0 two: App.a App.b App.gone \nBranchNotFound\nConflictingFlags", f"a copy keeps the base and the deletions of its source: ${out}")
+    }
+}
+
+host_test Test.Dx.selftest_edit_during_host_tests() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +exe = Test.SuiteLang.suite_dirt_bin();
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-dx-XXXXXX", "", "", ""));
+        let +script = r#"cd "$1" || exit 3; d() { env -u DIRT_DB -u DIRT_BRANCH -u DIRT_HOST_TESTS -u DIRT_TEST_VERBOSE "$0" "$@" 2>&1; }
+d init q.db >/dev/null; d switch q.db dev --create >/dev/null
+printf 'host_test Rt.App.wait() { provide { RealFs, RealProcess } { let ran = match Process.exec(Vec::new().push("/bin/sh").push("-c").push("touch %s/started; n=0; until [ -e %s/go ] || [ $n -gt 300 ]; do sleep 0.1; n=$((n+1)); done"), Vec::new(), false, "", 0, "/dev/null", "/dev/null") { Ok(_c) => true, Err(_e) => false }; assert(ran && Fs.exists("/"), "root") } }\n' "$1" "$1" | d tee q.db dev - --no-check >/dev/null
+d check q.db dev >one & p=$!
+n=0; until [ -e started ] || [ $((n += 1)) -gt 300 ]; do sleep 0.1; done
+echo 'host_test Rt.App.late() { provide { RealFs } { assert(Fs.exists("/"), "root") } }' | d tee q.db dev - --no-check >/dev/null; touch go
+wait $p; echo "rc=$? $(grep -o 'CheckInputsChanged ([^)]*)' one)"
+d check q.db dev >two; echo "rc=$?"; d check q.db dev >three; echo "rc=$?"
+sqlite3 q.db "select count(*) from test_inputs""#;
+        let +out = Core.Proc.run_out("sh", "-c", script, exe, job, "");
+        let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+        assert(out.trim() == "0\nrc=9 CheckInputsChanged (Rt.App.late)\nrc=0\nrc=0\n0", f"an edit during the host tests is no success: ${out}")
+    }
+}
+
+host_test Test.Dx.selftest_failed_assertion_is_named() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +exe = Test.SuiteLang.suite_dirt_bin();
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-dx-XXXXXX", "", "", ""));
+        let +script = r#"cd "$1" || exit 3; d() { env -u DIRT_DB -u DIRT_BRANCH -u DIRT_HOST_TESTS -u DIRT_TEST_VERBOSE "$0" "$@" 2>&1; }
+cat >t.dirt <<'T'
+host_test dropped() { provide { RealIo } { let _a = assert(Io.println("start") == false, "FIRST\nsecond line"); 0 } }
+host_test many() { provide { RealIo } { let _n = for n = 0; i in 0..3000 { let _p = Io.println(f"noise ${i}"); let _a = assert(i < 1000, f"reason ${i}"); n }; 0 } }
+fn main() -> u64 { 0 }
+T
+d test t.dirt >short; echo "rc=$?"; d test t.dirt --full >full
+grep -c 'host_tests: 0/2 passed' short
+grep -A3 '^host_test_fail: dropped' short | tail -3
+grep -A1 '^host_test_fail: many' short | tail -1
+grep -o 'of 2000 failed assertions shown, all: dirt test --full --only many' short
+grep -c '^noise 2999$' short; grep -c '^noise 10$' short
+grep -c '^FAIL: reason' full; grep -c '^noise' full"#;
+        let +out = Core.Proc.run_out("sh", "-c", script, exe, job, "");
+        let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+        assert(out.trim() == "0\nrc=1\n1\nFAIL: FIRST\nsecond line\nstart\nFAIL: reason 1000\nof 2000 failed assertions shown, all: dirt test --full --only many\n1\n0\n2000\n3000", f"a failed assertion fails its test and is shown whole and first: ${out}")
+    }
+}
+
+host_test Test.Dx.selftest_only_accepts_a_prefix() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +exe = Test.SuiteLang.suite_dirt_bin();
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-dx-XXXXXX", "", "", ""));
+        let +script = r#"cd "$1" || exit 3; d() { env -u DIRT_DB -u DIRT_BRANCH -u DIRT_HOST_TESTS -u DIRT_TEST_VERBOSE "$0" "$@" 2>&1; }
+d init q.db >/dev/null; d switch q.db dev --create >/dev/null
+printf 'host_test App.%s() { provide { RealFs } { assert(Fs.exists("/"), "root") } }\n' one two | d tee q.db dev - --no-check >/dev/null
+for w in App.one App. 'App.*' App.none; do d test q.db dev --only "$w" >out; echo "rc=$? $(grep -o 'host_tests: .* passed' out)"; done"#;
+        let +out = Core.Proc.run_out("sh", "-c", script, exe, job, "");
+        let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+        assert(out.trim() == "0\nrc=0 host_tests: 1/1 passed\nrc=0 host_tests: 2/2 passed\nrc=0 host_tests: 2/2 passed\nrc=3 host_tests: 0/0 passed", f"a word that matches a test succeeds: ${out}")
+    }
+}
+
+host_test Test.Dx.selftest_stale_check_names_edits() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +exe = Test.SuiteLang.suite_dirt_bin();
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-dx-XXXXXX", "", "", ""));
+        let +db = job.concat("/dirt.db");
+        let _init = Db.Store.db_init(db);
+        let _t = Db.Store.batch_tee(db, "dev", "fn App.kept() -> u64 { 1 }\nfn App.edited() -> u64 { 2 }\nfn App.gone() -> u64 { 3 }\n", "start");
+        let +inputs = Db.Identity.check_inputs(db, "dev");
+        let +before = Db.CheckDrift.start(db, "dev");
+        let +same = Db.CheckDrift.changed(db, "dev", before);
+        let _e = Db.Store.batch_tee(db, "dev", "fn App.edited() -> u64 { 4 }\nfn App.added() -> u64 { 5 }\n", "edit");
+        let _r = Core.Proc.run_out(exe, "rm", db, "dev", "App.gone", "");
+        let +names = Db.CheckDrift.reason(db, "dev", before, inputs);
+        let +other = Db.CheckDrift.reason(db, "dev", Db.CheckDrift.start(db, "dev"), inputs);
+        let _s1 = Db.Inspect.save_verified_snap(db, "dev", "print", before);
+        let +stale = Core.Sql.run(db, Core.Sql.from("check_snap").select("COUNT(*)")).concat(Db.Schema.get_meta(db, "check-snap:dev"));
+        let _s2 = Db.Inspect.save_verified_snap(db, "dev", "print", Db.CheckDrift.start(db, "dev"));
+        let +fresh = Core.Sql.run(db, Core.Sql.from("check_snap").select("COUNT(*)")).concat(Db.Schema.get_meta(db, "check-snap:dev"));
+        let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+        assert(same == "" && names == "App.added, App.edited, App.gone", f"only edited definitions are named: ${same} / ${names}")
+            .wrap_add(assert(other == "source_blake3 closure_blake3", f"other inputs are named by field: ${other}"))
+            .wrap_add(assert(stale == "0" && fresh == "3print", f"only checked definitions become a snapshot: ${stale} / ${fresh}"))
+    }
+}
+

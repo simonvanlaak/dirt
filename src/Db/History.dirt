@@ -152,12 +152,8 @@ fn Db.History.fmt_capped_names(+names: Vec<String>, +reasons: Map<String, String
     }
 }
 
-fn Db.History.fmt_check_law_fail_json(+db: String, +branch: String) -> String needs { Sqlite } {
-    let +fl = Core.Sql.run(db, Core.Sql.from("verdicts").select("COALESCE(GROUP_CONCAT(law_name, ', '), '')").where_eq("branch", branch).where_eq("status", "fail").order_by("law_name", ""));
-    let +has_fl = fl != "" && fl != "OK" && fl.starts_with("ERROR") == false;
-    let +fdef = if has_fl { fl.split(", ").get_str(0) } else { "" };
-    let +fmsg = if has_fl { f"law verification failed: ${fl}" } else { "one or more laws failed verification" };
-    f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":1,\"errors\":[{\"def\":\"${fdef.json_escape()}\",\"line\":0,\"col\":0,\"code\":\"LawFalsified\",\"message\":\"${fmsg.json_escape()}\",\"hint\":\"run dirt check without --json for full prover trace\"}]}"
+fn Db.History.fmt_check_law_fail_json(+branch: String, count: u64, +items: String) -> String {
+    f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":${count},\"errors\":[${items}]}"
 }
 
 fn Db.History.fmt_needs_ripple(+db: String, +branch: String, +name: String, +added_csv: String) -> String needs { Sqlite } {
@@ -202,6 +198,10 @@ fn Db.History.fmt_tee_out(
     let +added = if dkind == "fn" { Db.Canon.eff_csv_diff(Db.Mirror.extract_needs_csv(cs.src), prev_needs) } else { "" };
     let +rip = if added != "" { Db.History.fmt_needs_ripple(db, branch, name, added) } else { "" };
     if rip != "" { f"${base}\n${rip}" } else { base }
+}
+
+fn Db.History.law_fail_item(+name: String, +code: String, +verdict: String, +line: String) -> String {
+    f"{\"def\":\"${name.json_escape()}\",\"line\":0,\"col\":0,\"code\":\"${code.json_escape()}\",\"verdict\":\"${verdict.json_escape()}\",\"message\":\"${line.json_escape()}\",\"hint\":\"dirt proof explain ${name.json_escape()}\"}"
 }
 
 fn Db.History.load_layer_effs(+db: String, +branch: String) -> Map<String, String> needs { Sqlite } {
@@ -412,6 +412,15 @@ fn Db.History.print_hotspots(+db: String) -> u64 needs { Sqlite, Io } {
     0
 }
 
+fn Db.History.print_law_fails(+branch: String, +lines: Vec<String>) -> bool needs { Io } {
+    let +items = for out = ""; line in lines {
+        let +name = line.split(" (").get_str(1).split(")").get_str(0);
+        let +code = line.strip_prefix("error: ").split(" (").get_str(0);
+        f"${out}${if out == "" { "" } else { "," }}${Db.History.law_fail_item(name, code, Core.Verdict.read(line), line)}"
+    };
+    items == "" || Io.println(Db.History.fmt_check_law_fail_json(branch, lines.len(), items))
+}
+
 fn Db.History.propagate_from_def(+db: String, +branch: String, +name: String, +added_csv: String) -> String needs { Sqlite } {
     if added_csv == "" {
         ""
@@ -562,5 +571,14 @@ fn Db.History.top_co_change(+db: String, +branch: String, +def_name: String) -> 
             if co >= 4 && co.wrap_mul(4) >= tot.wrap_mul(3) { f"${other}|${co.to_string()}|${tot.to_string()}" } else { "" }
         }
     }
+}
+
+law Db.History.law_fail_item_keeps_the_code(name: String, code: String, verdict: String, line: String) -> {
+    Db.History.law_fail_item(name, code, verdict, line) == "{\"def\":\"".concat(name.json_escape()).concat("\",\"line\":0,\"col\":0,\"code\":\"").concat(code.json_escape())
+        .concat("\",\"verdict\":\"").concat(verdict.json_escape()).concat("\",\"message\":\"").concat(line.json_escape()).concat("\",\"hint\":\"dirt proof explain ").concat(name.json_escape()).concat("\"}")
+}
+
+law Db.History.law_fail_json_spec(branch: String, count: u64, items: String) -> {
+    Db.History.fmt_check_law_fail_json(branch, count, items) == f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":${count},\"errors\":[".concat(items).concat("]}")
 }
 

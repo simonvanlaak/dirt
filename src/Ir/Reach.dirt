@@ -35,7 +35,7 @@ fn Ir.Reach.edges(+ts: TokStream, +syms: SymTables) -> Ir.Reach.Edges {
         let +found = if kind == 1 { Ir.Reach.found(places, key, ts.texts.get_str(i), now != 0) } else { "" };
         if found == "" || Ir.Reach.skips(owners.get_str(i), i, found, syms) { (all, now) }
         else {
-            let +mark = if key.starts_with(".") { "." } else { "" };
+            let +mark = if key.starts_with(".") || Ir.Cycle.waits(ts, i, found, syms) { "." } else { "" };
             let +targets = found.split(",");
             (Ir.Reach.tie(targets.len(), all, owners.get_str(i), targets, mark), now)
         }
@@ -197,28 +197,28 @@ fn Ir.Reach.prune(+edges: Ir.Reach.Edges) -> Ir.Reach.Edges {
 fn Ir.Reach.record(ds: IrDecls, +ar: IrArena, first: u64, +owner: String, +fields: Map<String, String>) -> IrDecls {
     if fields.contains("$around:".concat(owner)) == false { ds }
     else {
-        let +used = for out = ","; i in first..ar.op.len() { if ar.op.get_u64(i) == 33 { f"${out}${ar.s1.get_str(i)}," } else { out } };
+        let +used = for out = ","; i in first..ar.op.len() { if ar.op.get_u64(i) == 33 || ar.op.get_u64(i) == 30 { f"${out}${ar.s1.get_str(i)}," } else if ar.op.get_u64(i) == 35 && ar.d.get_u64(i) == 1 { f"${out}${ar.s2.get_str(i)}," } else { out } };
         Ir.Arena.decls_push(ds, "methods", "", "", "", "", "", used, owner, 0, 0)
     }
 }
 
-fn Ir.Reach.settle(+ts: TokStream, +wide: Ir.Reach.Edges, +im: IrMod, +fields: Map<String, String>) -> IrMod {
-    // WHY: A body that was not lowered has no record and keeps every method it might mean.
+fn Ir.Reach.settle(+ts: TokStream, +wide: Ir.Reach.Edges, +im: IrMod, +syms: SymTables) -> IrMod {
+    // WHY: A body that was not lowered has no record and keeps every name it might mean.
     let +unsure = for hit = false; how in wide.how { hit || how != "" };
     if im.err != "" || unsure == false { im }
     else {
         let +used = for out = Core.Str.empty_str_map(); i in 0..im.decls.kinds.len() { if im.decls.kinds.get_str(i) == "methods" { out.insert(im.decls.extra2.get_str(i), im.decls.extra.get_str(i)) } else { out } };
         let +rows = for out = Core.Util.empty_u64s(); i in 0..wide.how.len() {
             let +from = wide.from.get_str(i);
-            if wide.how.get_str(i) == "" || used.contains(from) == false || used.get_str(from).contains(f",${wide.to.get_str(i)},") { out.push(i) } else { out }
+            if Ir.Cycle.keeps(wide.how.get_str(i), used, from, wide.to.get_str(i), Ir.Functions.cname(syms, wide.to.get_str(i))) { out.push(i) } else { out }
         };
         let +left = Ir.Reach.pick(wide, rows);
         let +cycles = Ir.Reach.mark(left, "", Core.Str.empty_str_map());
         let +found = for out = ""; i in 0..left.how.len() { if out == "" && left.how.get_str(i) != "" && f",${cycles.get_str(left.from.get_str(i))},".contains(f",${left.to.get_str(i)},") { left.to.get_str(i) } else { out } };
         if found == "" { im } else {
-            let +owners = Ir.Reach.owners(ts, fields);
+            let +owners = Ir.Reach.owners(ts, syms.struct_fields);
             let +at = for out = 0; i in 0..ts.kinds.len() { if owners.get_str(i) == found { break i } else { out } };
-            IrMod { arena: im.arena, decls: im.decls, used_rt: im.used_rt, err: Core.Fmt.fmt_diag("NonTerminatingRecursion", ts, at +| 1, f"method '${found}' reaches itself through ${cycles.get_str(found)}", "break the cycle, a method has no measure that shrinks") }
+            IrMod { arena: im.arena, decls: im.decls, used_rt: im.used_rt, err: Core.Fmt.fmt_diag("NonTerminatingRecursion", ts, at +| 1, f"'${found}' reaches itself${Ir.Cycle.path(cycles, "", found, "")}", "break the cycle, a method or a function passed by name has no measure that shrinks") }
         }
     }
 }

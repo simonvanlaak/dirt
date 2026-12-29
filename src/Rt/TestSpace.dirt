@@ -130,6 +130,23 @@ host_test Rt.TestSpace.selftest_clock_and_file_scratch() {
     } } }
 }
 
+host_test Rt.TestSpace.selftest_declaring_names_grows_linearly() {
+    provide { RealFs } {
+        let few = for sb = StrBuf::new(); i in 0..1000 { sb.push(f"fn App.f${i}(x: u64) -> u64 { x }\n") };
+        let lots = for sb = StrBuf::new(); i in 0..8000 { sb.push(f"fn App.f${i}(x: u64) -> u64 { x }\n") };
+        let +small = Syntax.Lex.lex_source(few.finish());
+        let +large = Syntax.Lex.lex_source(lots.finish());
+        let +fields = Core.Str.empty_str_map().insert("$multi_err", "1").insert("$multi_cnt", "0");
+        let +start = Test.Reliability.rss();
+        let +one = Ir.Decls.collect_decls_loop(small.kinds.len() +| 2, small, 0, Ir.Payload.sample(fields), 0);
+        let +middle = Test.Reliability.rss();
+        let +many = Ir.Decls.collect_decls_loop(large.kinds.len() +| 2, large, 0, Ir.Payload.sample(fields), 0);
+        let +last = Test.Reliability.rss();
+        assert(one.err == "" && many.err == "" && many.fn_ret.contains("App.f7999"), "every name is declared")
+            +% assert(last -| middle <= 524288, f"declaring 8000 functions copies no older table: ${middle -| start} KiB for 1000, ${last -| middle} KiB for 8000")
+    }
+}
+
 host_test Rt.TestSpace.selftest_edit_during_a_test_run() {
     provide { RealFs, RealProcess, RealEnv, RealIo } {
         let +script = r#"set -u

@@ -168,7 +168,7 @@ fn Db.HostTests.observation(+kind:String,+name:String) -> String {
 
 fn Db.HostTests.run_affected(+db: String, +branch: String, +ht_total: String, reuse: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let +start = Db.QueueRun.elapsed_ms();
-    let +hfp = Db.Identity.host_env_fp(db);
+    let +hfp = Db.Identity.test_fp(db, branch);
     let +sel = Db.QueryCli.select_affected_tests(db, branch, if reuse { hfp } else { "" });
     let +ms = Db.QueueRun.elapsed_ms().sat_sub(start);
     let +empty = sel == "" || sel == "OK";
@@ -181,7 +181,7 @@ fn Db.HostTests.run_affected(+db: String, +branch: String, +ht_total: String, re
     } else if empty {
         let _selection = Io.println(f"verify_selection: selected=0 reused=${saved} reason=${reason} selection_ms=${ms}");
         let _gc = Db.Runner.prune_passes(db, db);
-        let _p = Io.println(f"host_tests: 0 to run (all ${ht_total} unaffected by this change, by recorded coverage)");
+        let _p = Io.println(f"host_tests: 0 to run (all ${ht_total} unaffected by this change, by recorded coverage)${Core.Verdict.tag(Core.Verdict.Kind::Sampled)}");
         let _v = Db.MergeTests.tell("passed");
         0
     } else {
@@ -199,14 +199,14 @@ fn Db.HostTests.run_branch(+db: String, +branch: String, reuse: bool) -> u64 nee
         let _e = Io.println("error: DbReadFailed");
         3
     } else {
-        let +hfp = Db.Identity.host_env_fp(db);
+        let +hfp = Db.Identity.test_fp(db, branch);
         let +th = Core.Hash.content_hash(f"dirt-test-v5|fp=${hfp}\n${full}");
-        if reuse && Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_test").where_eq("hash", th).where_eq("status", "pass").limit(1)) == "pass" {
-            let _p = Io.println(f"test_cached: ${branch} (pass)");
+        if reuse && hfp != "" && Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_test").where_eq("hash", th).where_eq("status", "pass").limit(1)) == "pass" {
+            let _p = Io.println(f"test_cached: ${branch} (pass)${Core.Verdict.tag(Core.Verdict.Kind::Sampled)}");
             0
         } else {
             let +rc = Db.Runner.run_test_src(full);
-            let _u = if rc == 0 { Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", branch).set("law_name", "$branch_test").set("hash", th).set("status", "pass")) } else { "OK" };
+            let _u = if rc == 0 && hfp != "" { Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", branch).set("law_name", "$branch_test").set("hash", th).set("status", "pass")) } else { "OK" };
             rc
         }
     }
@@ -223,7 +223,7 @@ fn Db.HostTests.run_contracts(+src:String) -> u64 needs { Fs,Process,Sqlite,Io }
             6
         } else {
             let +out = Core.Proc.run_out("env","-uDIRT_DB","-uDIRT_BRANCH","DIRT_HOST_TESTS=1",bin,"");
-            let _p = Io.println(Db.Runner.format_test_output(out.slice(Core.Str.find_sub_loop(out.len().wrap_add(1),out,"\n",0).sat_add(1),out.len())));
+            let _p = Io.println(out.slice(Core.Str.find_sub_loop(out.len().wrap_add(1),out,"\n",0).sat_add(1),out.len()));
             if Db.HostTests.complete(out,n) {
                 let +text = Ir.Coro.expand_source(src);
                 let +ts = Syntax.Lex.lex_source(text);

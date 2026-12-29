@@ -52,7 +52,7 @@ fn Db.MergeTests.first(+exe: String, +db: String, +target: String, tries: u64, l
         // WHY: Only a test that reported a failure keeps the branch out. The queue decides everything else.
         if verdict.starts_with("failed ") { Db.MergeTests.refuse(db, branch, verdict.strip_prefix("failed "), sec) } else {
             let +said = if verdict.starts_with("wait") { "no verdict (no free test slot or memory)" } else if verdict.starts_with("none ") { f"no verdict (${verdict.strip_prefix("none ")})" } else { verdict };
-            let _j = Io.println(f"merge_tests_first: ${said} after ${sec}s, joining the queue");
+            let _j = Io.println(f"merge_tests_first: ${said} after ${sec}s, joining the queue${Core.Verdict.tag(if verdict == "passed" { Core.Verdict.Kind::Sampled } else { Core.Verdict.Kind::Unknown })}");
             0
         }
     }
@@ -64,7 +64,7 @@ fn Db.MergeTests.refuse(+db: String, +branch: String, +names: String, sec: u64) 
     let +gone = Core.Sql.from_as("base_defs", "b").select("b.name AS name").left_join("defs", "m", "m.branch = 'main' AND m.name = b.name").where_eq("b.branch", branch).where_null("m.name");
     let +moved = Core.Sql.run_ro(db, Core.Sql.from_sub(new.union(gone)).select("COUNT(*)"));
     let +all = names.split(",");
-    let _e = Io.println(f"error: HostTestFailed (${branch} did not join the queue after ${sec}s: ${Core.Text.summarize_csv(all, 12)})");
+    let _e = Io.println(f"error: HostTestFailed (${branch} did not join the queue after ${sec}s: ${Core.Text.summarize_csv(all, 12)})${Core.Verdict.tag(Core.Verdict.Kind::Violated)}");
     // WHY: Passes are recorded, so without a list the same command runs only what failed.
     let _r = Io.println(if all.len() > 5 { f"rerun: dirt -b ${branch} test" } else { f"rerun: dirt -b ${branch} test --only ${names}" });
     let _h = if moved == "0" { true } else { Io.println(f"hint: ${branch} is behind main (${moved} definitions differ from its base). Run dirt -b ${branch} rebase first; main may already have the fix") };

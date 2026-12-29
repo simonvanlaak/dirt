@@ -71,7 +71,7 @@ fn Ir.LowMulti.mod_loop_multi(
     err_cnt: u64,
     cap: u64,
 ) -> IrMod {
-    if rem == 0 || ts.kinds.get_u64(pos) == 0 || err_cnt >= cap {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 || err_cnt >= cap +| cap || (err_cnt >= cap && syms.struct_fields.contains("$edited") == false) {
         IrMod { arena: ar, decls: ds, used_rt: Core.Util.empty_u64_map(), err: acc_err }
     } else {
         let +kw = ts.texts.get_str(pos);
@@ -81,6 +81,8 @@ fn Ir.LowMulti.mod_loop_multi(
         } else if kw == "topology" {
             let +next_pos = Syntax.Topology.end_position(rem, ts, pos);
             Ir.LowMulti.mod_loop_multi(rem.sat_sub(1), ts, next_pos, syms, ar, ds, acc_err, err_cnt, cap)
+        } else if Ir.LowMulti.room(syms.struct_fields, ts.texts.get_str(pos +| 1), err_cnt, cap) == false {
+            Ir.LowMulti.mod_loop_multi(rem.sat_sub(1), ts, Core.Ast.skip_to_next_decl(rem, ts, pos +| 1, 0), syms, ar, ds, acc_err, err_cnt, cap)
         } else if kw == "type" {
             let +btr = Check.TypeRef.parse_type_ref(ts, pos.wrap_add(3));
             let +p_semi = Syntax.Token.find_tok_kind(ts.kinds.len().wrap_add(1), ts, btr.pos, ts.kinds.len(), 13);
@@ -122,9 +124,19 @@ fn Ir.LowMulti.mod_multi(+ts: TokStream, +syms: SymTables, +init_err: String, in
     Ir.LowDrop.check(ts, Ir.LowMulti.mod_loop_multi(ts.kinds.len() +| 2, ts, 0, syms, Ir.Arena.new(), Ir.Arena.decls_new(), Ir.LowMulti.join_err(init_err, Check.TypeNames.check(ts)), init_cnt, cap))
 }
 
+fn Ir.LowMulti.room(+fields: Map<String, String>, +name: String, count: u64, +cap: u64) -> bool {
+    // WHY: The errors of many callers must not use up the room for an edited definition.
+    count < (if fields.contains("$edited:".concat(name)) { cap +| cap } else { cap })
+}
+
 law Ir.LowMulti.mod_multi_spec(+text: String) -> {
     let +syms = Ir.Payload.sample(Map::new());
     let +stray = Check.TypeNames.sample(Vec::new().push(4), Vec::new().push("("));
     Ir.LowMulti.mod_multi(stray, syms, "", 0, 1).err == "SyntaxError" && Ir.LowMulti.mod_multi(stray, syms, text, 1, 1).err == text
+}
+
+law Ir.LowMulti.room_spec(name: String, count: u64, cap: u64, edited: bool) -> {
+    let +fields = if edited { Core.Str.empty_str_map().insert("$edited:".concat(name), "1") } else { Core.Str.empty_str_map() };
+    Ir.LowMulti.room(fields, name, count, cap) == (count < (if edited { cap +| cap } else { cap }))
 }
 

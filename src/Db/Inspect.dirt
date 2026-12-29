@@ -292,7 +292,7 @@ fn Db.Inspect.db_eval_repl_loop(rem: u64, +db: String, +branch: String, +fs_root
 fn Db.Inspect.db_fast_precheck(+db: String, +branch: String, +names_csv: String) -> u64 needs { Sqlite, Io } {
     let (err, note) = Db.Precheck.run(db, branch, names_csv, Db.Precheck.resigned(db, branch, "", names_csv));
     let +errs = err.split("\n@@ERR@@\n");
-    let _pr = if err == "" { 0 } else { Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "check_warn: ", false) };
+    let _pr = if err == "" { 0 } else { Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "check_warn: ", false, false) };
     let _nt = if note == "" { true } else { Io.println("check_note: ".concat(note)) };
     if err == "" { 0 } else { 1 }
 }
@@ -369,7 +369,7 @@ fn Db.Inspect.db_fuzz(+db: String, +branch: String, +target: String, +iters_s: S
 }
 
 fn Db.Inspect.db_save_check_snap(+db: String, +branch: String) -> String needs { Process, Sqlite } {
-    Db.Inspect.save_verified_snap(db, branch, Db.Identity.snap_key(db, branch))
+    Db.Inspect.save_verified_snap(db, branch, Db.Identity.snap_key(db, branch), "")
 }
 
 fn Db.Inspect.fmt_diag_json(+db: String, +branch: String, +err: String) -> String needs { Sqlite } {
@@ -483,26 +483,26 @@ fn Db.Inspect.incr_snap_branch(+db: String, +branch: String) -> String needs { P
 fn Db.Inspect.print_cached_laws_loop(rem: u64, +laws: Vec<String>, i: u64) -> u64 needs { Io } {
     let +n = laws.len();
     if n > 0 {
-        let _p = Io.println(f"laws: ${n}/${n} passed (${n} cached)");
+        let _p = Io.println(f"evidence: ${n} laws${Core.Verdict.tag(Core.Verdict.Kind::Proved)}\nlaws: ${n}/${n} passed (${n} cached)");
         0
     } else {
         0
     }
 }
 
-fn Db.Inspect.print_errs_loop(rem: u64, +db: String, +branch: String, +errs: Vec<String>, i: u64, +prefix: String, explain: bool) -> u64 needs { Sqlite, Io } {
-    Db.Diag.print_errs_budgeted(rem, db, branch, errs, i, prefix, explain, 0, 0)
+fn Db.Inspect.print_errs_loop(rem: u64, +db: String, +branch: String, +errs: Vec<String>, i: u64, +prefix: String, explain: bool, full: bool) -> u64 needs { Sqlite, Io } {
+    Db.Diag.print_errs_budgeted(rem, db, branch, errs, i, prefix, explain, full, 0, 0)
 }
 
-fn Db.Inspect.save_verified_snap(+db: String, +branch: String, +fingerprint: String) -> String needs { Sqlite } {
+fn Db.Inspect.save_verified_snap(+db: String, +branch: String, +fingerprint: String, +run: String) -> String needs { Sqlite } {
     let +key = f"check-snap:${branch}";
     let +synced = Db.Inspect.sync_ifaces(db, branch).starts_with("ERROR") == false;
     let +tx = Core.Sql.tx()
         .push(Core.Sql.create_table("check_snap").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
         .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
-        .push(Core.Sql.insert_or_replace("meta").set("key", key).set("value", if synced { fingerprint } else { "" }))
-        .push(Core.Sql.delete_from("check_snap").where_eq("branch", branch))
-        .push(Core.Sql.insert_into("check_snap").from_select("branch, name, kind, hash, iface_hash", Core.Sql.from_as("defs", "d").select("d.branch, d.name, d.kind, d.hash, COALESCE(i.iface_hash, '')").left_join("def_iface", "i", "i.branch = d.branch AND i.name = d.name").where_eq("d.branch", branch)));
+        .push(Core.Sql.insert_or_replace("meta").from_select("key, value", Db.TestInputs.unchanged(Core.Sql.from("sqlite_master").select(f"${Core.Query.sql_quote(key)}, ${Core.Query.sql_quote(if synced { fingerprint } else { "" })}").limit(1), db, branch, run)))
+        .push(Db.TestInputs.unchanged(Core.Sql.delete_from("check_snap").where_eq("branch", branch), db, branch, run))
+        .push(Core.Sql.insert_into("check_snap").from_select("branch, name, kind, hash, iface_hash", Db.TestInputs.unchanged(Core.Sql.from_as("defs", "d").select("d.branch, d.name, d.kind, d.hash, COALESCE(i.iface_hash, '')").left_join("def_iface", "i", "i.branch = d.branch AND i.name = d.name").where_eq("d.branch", branch), db, branch, run)));
     Core.Sql.run(db, tx)
 }
 

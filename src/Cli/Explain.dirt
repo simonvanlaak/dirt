@@ -69,22 +69,22 @@ fn Cli.Explain.law(+db: String, +br: String, +name: String) -> Cli.Contract.Resu
     let (im, syms) = if small.err.is_empty() { (small, tables) } else { Emit.Build.lower_dirt_ir_opts(Db.Store.db_load_branch_src(db, br), false, true) };
     let +cr = if im.err.is_empty() { Ir.EmitSmt.mod(im, syms) } else { CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im.err } };
     let +script = for s = ""; i in 0..cr.law_names.len() { if cr.law_names.get_str(i) == name { break cr.law_smts.get_str(i) } else { s } };
-    if cr.err != "" || script.is_empty() { Cli.Explain.report(name, "unproved", goal, if cr.err.is_empty() { "the prover got no goal for this law" } else { Cli.Explain.bounded(cr.err) }, "fix that error, then dirt check") }
+    if cr.err != "" || script.is_empty() { Cli.Explain.report(name, Core.Verdict.name(Core.Verdict.Kind::Unknown), goal, if cr.err.is_empty() { "the prover got no goal for this law" } else { Cli.Explain.bounded(cr.err) }, "fix that error, then dirt check") }
     else {
         let +open = Cli.Explain.unmet(db, br, cr, name);
         if open.is_empty() {
             let +first = if Proof.Replay.uncertified(db, br, cr, name).is_empty() { "" } else { "dirt check, then " };
-            Cli.Explain.report(name, "proved", goal, "", f"${first}dirt proof show ${name}")
+            Cli.Explain.report(name, Core.Verdict.name(Core.Verdict.Kind::Proved), goal, "", f"${first}dirt proof show ${name}")
         } else {
         let +found = provide { Smt.Falsify.RetainedArena } { Smt.Falsify.search(script) };
-        if found.model != "" { Cli.Explain.report(name, "falsified", goal, f"counterexample ${Cli.Explain.readable(found.model.strip_prefix("sat: "))}", f"correct the law or the function, dirt cat ${name} shows the law") }
-        else if open != name { Cli.Explain.report(name, "unproved", goal, f"this proof counts only if ${open} holds, and ${open} is not proved", f"dirt proof explain ${open}") }
+        if found.model != "" { Cli.Explain.report(name, Core.Verdict.name(Smt.Falsify.verdict(found)), goal, f"counterexample ${Cli.Explain.readable(found.model.strip_prefix("sat: "))}", f"correct the law or the function, dirt cat ${name} shows the law") }
+        else if open != name { Cli.Explain.report(name, Core.Verdict.name(Core.Verdict.Kind::Unknown), goal, f"this proof counts only if ${open} holds, and ${open} is not proved", f"dirt proof explain ${open}") }
         else {
             let +tried = Smt.Falsify.outcome(found);
             let +step = Smt.Falsify.blame(script).strip_prefix(" | ");
             let (why, next) = if step != "" { (Cli.Explain.readable(step), "cite a law that gives this step. A function hidden by opaque needs a law with both of its bounds (dirt guide laws)") }
                 else { provide { Smt.Falsify.RetainedArena } { Cli.Explain.unproved(name, script, cr.law_names, part, syms.struct_fields.get_str("$proof_src:".concat(name))) } };
-            Cli.Explain.report(name, "unproved", goal, f"${why}\ntried: ${tried}", next)
+            Cli.Explain.report(name, Core.Verdict.name(Smt.Falsify.verdict(found)), goal, f"${why}\ntried: ${tried}", next)
         }
         }
     }

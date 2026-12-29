@@ -1,0 +1,36 @@
+fn Db.FalsifyRun.length_tries(+body: String, +param: String) -> String needs { Arena } {
+    // WHY: Random strings stay below 16 bytes, so lengths that the law names are tried around each limit.
+    for rest = "_run_f(256, t)"; n in Smt.Falsify.lengths(body, f"${param}.len", 1024) {
+        f"let +r = _try_len(${n}, t); if r != \"\" { r } else { ${rest} }"
+    }
+}
+
+fn Db.FalsifyRun.run(+bin: String, +lname: String, +seed: String) -> u64 needs { Process, Io } {
+    let +res = Core.Proc.run_out(bin, "", "", "", "", "");
+    let +said = Db.FalsifyRun.says(res);
+    let +tag = Core.Verdict.tag(said);
+    match said {
+        Core.Verdict.Kind::Violated => {
+            let _e = Io.println(f"error: LawFalsified (${lname}, falsifier, seed=${seed}, counterexample=${res.slice(7, res.len().sat_sub(1))})${tag}");
+            6
+        },
+        Core.Verdict.Kind::Sampled => {
+            let _p = Io.println(f"falsifier: ok (${lname}, seed=${seed}, trials=256)${tag}");
+            0
+        },
+        _ => {
+            let _e = Io.println(f"error: FalsifierStopped (${lname}, seed=${seed}, exit=${res.split("\n").get_str(0)}) | the trial run ended without an answer${tag}");
+            3
+        },
+    }
+}
+
+fn Db.FalsifyRun.says(+res: String) -> Core.Verdict.Kind {
+    if res.starts_with("0\nFAIL:") { Core.Verdict.Kind::Violated } else if res == "0\nOK\n" { Core.Verdict.Kind::Sampled } else { Core.Verdict.Kind::Unknown }
+}
+
+law Db.FalsifyRun.says_spec(res: String) -> {
+    (Db.FalsifyRun.says(res) != Core.Verdict.Kind::Sampled || res == "0\nOK\n")
+        && (Db.FalsifyRun.says(res) != Core.Verdict.Kind::Violated || res.starts_with("0\nFAIL:"))
+}
+

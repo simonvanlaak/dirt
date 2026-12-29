@@ -181,6 +181,9 @@ def suite(fd, slot, binary, spec, link=''):
     env['DIRT_HOST_TESTS'] = log + '|' + only
     os.set_inheritable(fd, True)
     code, tail = execute(binary, env)
+    # The runtime lists a test here only when the test itself ended with 1, never for a signal or a timeout.
+    if code and os.path.exists(log + '.failed'):
+        print(('' if tail.endswith(b'\n') else '\n') + 'host_tests: an assertion failed', flush=True)
     try:
         flags = os.O_NOFOLLOW | os.O_NONBLOCK
         with open(os.open(log, os.O_RDONLY | flags), 'rb') as records:
@@ -202,7 +205,9 @@ def suite(fd, slot, binary, spec, link=''):
         return code
     n = len(passed)
     wanted = {q.strip() for q in os.fsencode(only).split(b',')} if only else set()
-    if (not n or n != len(lines) or not wanted <= passed or
+    # A recorded run names whole tests. With --only the runner takes every test that contains the word.
+    missing = [q for q in wanted if q not in passed and (path or not any(q in p for p in passed))]
+    if (not n or n != len(lines) or missing or
         tail.splitlines()[-1:] != [f'host_tests: {n}/{n} passed'.encode()]):
         print('error: HostTestsMissing (incomplete test results)', file=sys.stderr)
         return 3

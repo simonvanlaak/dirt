@@ -8,6 +8,23 @@ fn Db.Diag.actionable(+err: String) -> String {
     } else { Db.Diag.explain_choice(err) }
 }
 
+fn Db.Diag.brief(+db: String, +branch: String, +errs: Vec<String>, from: u64) -> String needs { Sqlite } {
+    let +places = Db.Diag.places(db, branch, errs);
+    let (kinds, by) = for (names, found) = (Core.Str.empty_strs(), Core.Str.empty_str_map()); i in from..errs.len() {
+        let +kind = errs.get_str(i).split(" ").get_str(0).split(":").get_str(0);
+        let +old = found.get_str(kind);
+        let +place = if places.get_str(i) == "" { "?" } else { places.get_str(i) };
+        (if old == "" { names.push(kind) } else { names }, found.insert(kind, if old == "" { place } else { f"${old}, ${place}" }))
+    };
+    for text = ""; kind in kinds { f"${text}  ${kind}: ${by.get_str(kind)}\n" }
+}
+
+fn Db.Diag.edited(+db: String, +branch: String, +memo: Map<String, String>) -> Map<String, String> needs { Sqlite } {
+    let +same = Core.Sql.from_as("base_defs", "b").select("1").where_eq("b.branch", branch).where_col("b.name", "=", "defs.name").where_col("b.hash", "=", "defs.hash");
+    let +names = if branch == "main" { "" } else { Core.Sql.run(db, Core.Sql.from("defs").select("name").where_eq("branch", branch).where_not_exists(same)) };
+    for m = memo.insert("$edited", "1"); name in names.split("\n") { m.insert("$edited:".concat(name), "1") }
+}
+
 fn Db.Diag.explain_choice(+err: String) -> String {
     let +hint = if err.starts_with("MissingCapability at ") && err.contains("requires capability 'Diverge'") == false {
         let (effects, _) = Db.Canon.parse_missing_cap_err(err);
@@ -20,7 +37,29 @@ fn Db.Diag.explain_choice(+err: String) -> String {
     if hint == "" { err } else { err.split(" | hint: ").get_str(0).concat(" | hint: ").concat(hint) }
 }
 
-fn Db.Diag.print_errs_budgeted(rem: u64, +db: String, +branch: String, +errs: Vec<String>, i: u64, +prefix: String, explain: bool, used: u64, shown: u64) -> u64 needs { Sqlite, Io } {
+fn Db.Diag.ordered(+db: String, +branch: String, +err: String) -> Vec<String> needs { Sqlite } {
+    // WHY: One edit can break many callers. The error in the edited definition is the one to fix.
+    let +errs = err.split("\n@@ERR@@\n");
+    if errs.len() < 2 { errs } else {
+        let +edited = Db.Diag.edited(db, branch, Core.Str.empty_str_map());
+        let +places = Db.Diag.places(db, branch, errs);
+        let (first, rest) = for (own, other) = (Core.Str.empty_strs(), Core.Str.empty_strs()); i in 0..errs.len() {
+            if edited.contains("$edited:".concat(places.get_str(i).split(":").get_str(0))) { (own.push(errs.get_str(i)), other) } else { (own, other.push(errs.get_str(i))) }
+        };
+        for out = first; one in rest { out.push(one) }
+    }
+}
+
+fn Db.Diag.places(+db: String, +branch: String, +errs: Vec<String>) -> Vec<String> needs { Sqlite } {
+    let +rows = Core.Text.defs_line_counts(db, branch).split("\n");
+    for out = Core.Str.empty_strs(); err in errs {
+        let +at = err.extract_between(" at ", ":");
+        let +line = Core.Str.str_to_u64(at);
+        out.push(if line.to_string() == at { Core.Text.locate_line_loop(rows.len() +| 1, rows, 0, 1, line) } else if at.contains(" ") { "" } else { at })
+    }
+}
+
+fn Db.Diag.print_errs_budgeted(rem: u64, +db: String, +branch: String, +errs: Vec<String>, i: u64, +prefix: String, explain: bool, full: bool, used: u64, shown: u64) -> u64 needs { Sqlite, Io } {
     if rem == 0 || i >= errs.len() {
         let _s = if explain && errs.len() > 1 {
             Io.println(f"error: aborting due to ${errs.len()} previous errors")
@@ -32,14 +71,14 @@ fn Db.Diag.print_errs_budgeted(rem: u64, +db: String, +branch: String, +errs: Ve
         let +e = errs.get_str(i);
         let +txt = if explain { Db.Query.db_explain_err(db, branch, e) } else { prefix.concat(Db.Diag.explain_choice(e)) };
         let +et = Core.Diag.est_tokens(txt);
-        if shown > 0 && used.wrap_add(et) > 850 {
+        if full == false && shown > 0 && used.wrap_add(et) > 850 {
             let +om = errs.len().sat_sub(shown);
-            let _s = Io.println(f"error: aborting due to ${errs.len()} previous errors (${shown} shown, ${om} omitted to fit output budget; fix above and re-run dirt check)");
+            let _s = Io.println(f"\nnot shown in full:\n${Db.Diag.brief(db, branch, errs, i)}error: aborting due to ${errs.len()} previous errors (${shown} shown, ${om} listed; dirt check --full shows all)");
             shown
         } else {
             let +out = if explain && shown > 0 { "\n".concat(txt) } else { txt };
             let _p = Io.println(out);
-            Db.Diag.print_errs_budgeted(rem.sat_sub(1), db, branch, errs, i.wrap_add(1), prefix, explain, used.wrap_add(et), shown.wrap_add(1))
+            Db.Diag.print_errs_budgeted(rem.sat_sub(1), db, branch, errs, i.wrap_add(1), prefix, explain, full, used.wrap_add(et), shown.wrap_add(1))
         }
     }
 }

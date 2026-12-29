@@ -19,7 +19,7 @@ host_test Test.Proof.selftest_boundary_counterexamples() {
     provide { RealFs, RealProcess, RealEnv, RealIo } {
         let job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-bounds-XXXXXX", "", "", ""));
         let dirt = Env.get("DIRT_BRANCH_BIN");
-        let source = "law Ab.a(x: u64) -> { x +% 1 > x }\nlaw Ab.b(x: i64) -> { x +| 1 > x }\nlaw Ab.c(x: u64) -> { x.to_u32().to_u64() == x }\nlaw Ab.d(x: u64, y: u64) -> { if x > 0 && y > 0 { x *% y > 0 } else { true } }\nlaw Ab.e(s: String) -> { s.trim().len() == s.len() }\nlaw Ab.f(v: Vec<u64>, i: u64) -> { v.get_u64(i) == 0 || i < v.len() }\nlaw Ab.g(b: bool) -> { b.to_string().len() == 1 }\nfn main() -> u64 { 0 }\n";
+        let source = "law Ab.a(x: u64) -> { x +% 1 > x }\nlaw Ab.b(x: i64) -> { x +| 1 > x }\nlaw Ab.c(x: u64) -> { x.to_u32().to_u64() == x }\nlaw Ab.d(x: u64, y: u64) -> { if x > 0 && y > 0 { x *% y > 0 } else { true } }\nlaw Ab.e(s: String) -> { s.trim().len() == s.len() }\nlaw Ab.f(v: Vec<u64>, i: u64) -> { v.get_u64(i) == 0 || i < v.len() }\nlaw Ab.g(b: bool) -> { b.to_string().len() == 1 }\nfn Ab.long(s: String) -> bool { s.len() > 12 }\nlaw Ab.i(s: String) -> { Ab.long(s) == (s.len() >= 12) }\nlaw Ab.j(s: String) -> { let n = s.len(); (7 <= n) == (7 < n) }\nlaw Ab.k(v: Vec<u64>) -> { (v.len() > 4) == (v.len() >= 4) }\nfn main() -> u64 { 0 }\n";
         if !job.starts_with("/tmp/apparent-dev-dirt-bounds-") || !Core.Fs.write_ok(f"${job}/laws.dirt", source) { 1 } else {
             let out = Core.Proc.run_out(dirt, f"${job}/laws.dirt", f"${job}/laws.bin", "", "", "");
             let _written = Core.Fs.write_ok(f"${job}/bits.dirt", "law Ab.h(x: u64) -> { x.bit_and(1) <= 1 }\nfn main() -> u64 { 0 }\n");
@@ -30,6 +30,8 @@ host_test Test.Proof.selftest_boundary_counterexamples() {
                 .wrap_add(assert(out.contains("LawFalsified (Ab.c)") && out.contains("LawFalsified (Ab.d)"), "narrowing and wrapping products"))
                 .wrap_add(assert(out.contains("LawFalsified (Ab.e) | counterexample: sat: (define-fun v__s () String \" \")"), "blank string"))
                 .wrap_add(assert(out.contains("ProofRequired (Ab.f) | no counterexample in "), "a true law is never falsified"))
+                .wrap_add(assert(out.contains("String \"aaaaaaaaaaaa\")") && out.contains("String \"aaaaaaa\")") && out.contains("LawFalsified (Ab.k)"), f"length boundaries tell > from >=: ${out}"))
+                .wrap_add(assert(out.contains("| verdict: Violated") && out.contains("| verdict: Sampled") && !out.contains("| verdict: Proved"), "a failed law names what is known"))
                 .wrap_add(assert(out.contains("(Ab.a)") && !out.contains("(Ab.g)"), "bool text is one digit, as compiled programs print it"))
                 .wrap_add(assert(bits.contains("SmtUnsupported") && bits.contains("(u64.bit_and)"), f"unsupported construct is named: ${bits}"))
         }

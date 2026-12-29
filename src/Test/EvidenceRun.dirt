@@ -1,0 +1,51 @@
+host_test Test.EvidenceRun.selftest_commands_claim_no_more() {
+    provide { RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +bin = Env.get("DIRT_BRANCH_BIN");
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-evidence-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-evidence-") == false { 1 } else {
+            let +env = "unset DIRT_HOST_TESTS DIRT_BRANCH; cd \"$1\"; export DIRT_DB=\"$PWD/dirt.db\"; ";
+            let +long = Core.Proc.run_out("sh", "-c", env.concat("echo 'law short(s: String) -> { s.len() < 100 }' > a.dirt; \"$0\" test falsify a.dirt --replay 7"), bin, dir, "");
+            let +dead = Core.Proc.run_out("sh", "-c", env.concat("ulimit -s 1024; printf '%s\\n' 'fn deep(n: u64) -> u64 { if n == 0 { 0 } else { deep(n.sat_sub(1)).bit_xor(n) } }' 'law stops(x: u64) -> { deep(900000000) == x.bit_and(0) || x >= 0 }' > b.dirt; \"$0\" test falsify b.dirt --replay 7"), bin, dir, "");
+            let +ok = Core.Proc.run_out("sh", "-c", env.concat("\"$0\" init; \"$0\" -b main branch create dev; printf '%s\\n' 'fn inc(n: u64) -> u64 { n.sat_add(1) }' 'law inc_up(n: u64) -> { inc(n) >= n }' | \"$0\" -b dev tee --msg seed; \"$0\" -b dev check --no-tests; \"$0\" -b dev context inc"), bin, dir, "");
+            let +db = dir.concat("/dirt.db");
+            let _drop = Core.Sql.run(db, Core.Sql.drop_table("proof_hints"));
+            let _block = Core.Proc.run_out("python3", "-c", "import sqlite3,sys; sqlite3.connect(sys.argv[1]).execute('create index proof_hints on verdicts(hash)')", db, "", "");
+            let +shut = Core.Proc.run_out("sh", "-c", env.concat("\"$0\" -b dev check --no-tests --no-cache --json"), bin, dir, "");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(long.starts_with("6\n") && long.contains("verdict: Violated"), f"a limit in the law is tried: ${long}")
+                .wrap_add(assert(dead.starts_with("3\n") && dead.contains("FalsifierStopped") && dead.contains("verdict: Unknown"), f"a dead trial run is no sample: ${dead}"))
+                .wrap_add(assert(ok.contains("evidence: Proved by inc_up"), f"context names the law: ${ok}"))
+                .wrap_add(assert(shut.starts_with("3\n{\"version\":") && shut.split("\n{").len() == 2 && shut.contains("ProofStoreUnavailable") && !shut.contains("LawsUnverified"), f"one structured error: ${shut}"))
+        }
+    }
+}
+
+host_test Test.EvidenceRun.selftest_context_names_current_evidence() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-evidence-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-evidence-") == false { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let +path = dir.concat("/passes");
+            let _init = Db.Store.db_init(db);
+            let _cv = Db.Schema.ensure_test_cov(db);
+            let _b = Db.Vcs.db_branch_create(db, "dev");
+            let _s = Db.Store.db_batch_core(db, "dev", "@@tee\nfn App.a(x: u64) -> u64 { x }\nlaw App.a_spec(x: u64) -> { App.a(x) == x }\nfn App.b(x: u64) -> u64 { x }\nhost_test App.runs() { if App.b(1) == 1 { 0 } else { 1 } }\nfn App.c(x: u64) -> u64 { x }\n", "seed", false, false);
+            let +early = Cli.Evidence.line(db, "dev", "App.a");
+            let _rec = Db.Identity.record_check(db, "dev", Core.Hash.content_hash(Db.Identity.check_inputs(db, "dev")));
+            let +law = Cli.Evidence.line(db, "dev", "App.a");
+            let +unrun = Cli.Evidence.line(db, "dev", "App.b");
+            let _w = Core.Fs.write_ok(path, "App.runs\n");
+            let _in = Db.TestInputs.freeze(db, "dev", path);
+            let _imp = Db.Query.import_passes(db, "dev", path, "App.runs", Db.Identity.test_fp(db, "dev"));
+            let +ran = Cli.Evidence.line(db, "dev", "App.b");
+            let +none = Cli.Evidence.line(db, "dev", "App.c");
+            let _e = Db.Store.db_tee_src_core(db, "dev", "App.b", "fn App.b(x: u64) -> u64 { x +| 0 }", "edit");
+            let +later = f"${Cli.Evidence.line(db, "dev", "App.a")}\n${Cli.Evidence.line(db, "dev", "App.b")}";
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(early.starts_with("evidence: Unknown") && law == "evidence: Proved by App.a_spec", f"a law counts once checked: ${early} ${law}")
+                .wrap_add(assert(unrun.starts_with("evidence: Unknown") && ran == "evidence: Sampled by App.runs" && none == "evidence: Uncovered", f"a test counts once passed: ${unrun} ${ran} ${none}"))
+                .wrap_add(assert(!later.contains("Proved") && !later.contains("Sampled"), f"an edit ends both: ${later}"))
+        }
+    }
+}
+

@@ -10,8 +10,9 @@ fn Ir.Decls.after_impl(rem: u64, +ts: TokStream, pos: u64, +res: SymTables) -> S
 
 fn Ir.Decls.append_err(+syms: SymTables, +new_err: String) -> SymTables {
     let +prev = syms.struct_fields.get_str("$multi_errs");
-    let +next = if prev == "" { new_err } else { f"${prev}\n@@ERR@@\n${new_err}" };
-    let +cnt = Core.Str.str_to_u64(syms.struct_fields.get_str("$multi_cnt")).wrap_add(1);
+    // WHY: An empty error drops one over the limit. Keeping the older tables for that would copy them for every name.
+    let +next = if new_err == "" { prev } else if prev == "" { new_err } else { f"${prev}\n@@ERR@@\n${new_err}" };
+    let +cnt = Core.Str.str_to_u64(syms.struct_fields.get_str("$multi_cnt")).wrap_add(if new_err == "" { 0 } else { 1 });
     SymTables {
         eff_ret: syms.eff_ret,
         eff_methods: syms.eff_methods,
@@ -48,15 +49,15 @@ fn Ir.Decls.collect_decls_loop(rem: u64, +ts: TokStream, pos: u64, +given: SymTa
         let +kw = ts.texts.get_str(pos);
         let +syms = Ir.Reach.note(ts, pos, "", given);
         if syms.err != "" && given.err == "" {
-            if syms.struct_fields.contains("$multi_err") && Core.Str.str_to_u64(syms.struct_fields.get_str("$multi_cnt")) < 15 {
-                Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, Core.Ast.skip_to_next_decl(rem, ts, pos.wrap_add(1), 0), Ir.Decls.append_err(syms, syms.err), 0)
+            if syms.struct_fields.contains("$multi_err") {
+                Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, Core.Ast.skip_to_next_decl(rem, ts, pos.wrap_add(1), 0), Ir.Decls.append_err(syms, if Ir.LowMulti.room(syms.struct_fields, ts.texts.get_str(pos +| 1), Core.Str.str_to_u64(syms.struct_fields.get_str("$multi_cnt")), 60) { syms.err } else { "" }), 0)
             } else { syms }
         } else if kw == "fn" || kw == "host_test" {
             let +res = Ir.Functions.decl_fn(rem, ts, pos, syms, pending_exp);
             if res.err != "" {
-                let +is_m = res.struct_fields.contains("$multi_err") && Core.Str.str_to_u64(res.struct_fields.get_str("$multi_cnt")) < 15;
+                let +is_m = res.struct_fields.contains("$multi_err");
                 if is_m {
-                    let +syms1 = Ir.Decls.append_err(res, res.err);
+                    let +syms1 = Ir.Decls.append_err(res, if Ir.LowMulti.room(res.struct_fields, ts.texts.get_str(pos +| 1), Core.Str.str_to_u64(res.struct_fields.get_str("$multi_cnt")), 60) { res.err } else { "" });
                     let +next_pos = Core.Ast.skip_to_next_decl(rem, ts, pos.wrap_add(1), 0);
                     Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, syms1, 0)
                 } else {
@@ -779,9 +780,9 @@ fn Ir.Decls.struct_or_impl(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables,
 
 fn Ir.Decls.unexpected_decl(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pending_exp: u64) -> SymTables {
     let +diag = Core.Fmt.fmt_diag("SyntaxError", ts, pos, "unexpected top-level declaration (expected fn, struct, enum, effect, layer, law, proof, or topology)", "");
-    let +is_m = syms.struct_fields.contains("$multi_err") && Core.Str.str_to_u64(syms.struct_fields.get_str("$multi_cnt")) < 15;
+    let +is_m = syms.struct_fields.contains("$multi_err");
     if is_m {
-        let +syms1 = Ir.Decls.append_err(syms, diag);
+        let +syms1 = if Core.Str.str_to_u64(syms.struct_fields.get_str("$multi_cnt")) < 60 { Ir.Decls.append_err(syms, diag) } else { syms };
         let +next_pos = Core.Ast.skip_to_next_decl(rem, ts, pos.wrap_add(1), 0);
         Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, syms1, 0)
     } else {

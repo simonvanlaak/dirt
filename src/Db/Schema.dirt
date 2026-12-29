@@ -1,33 +1,23 @@
-fn Db.Schema.branch_create_full_tx(+b: String) -> DbQuery {
+fn Db.Schema.branch_copy_tx(+b: String, +from: String, +base_table: String, use_blobs: bool) -> DbQuery {
     let +bq = Core.Query.sql_quote(b);
+    let +rows = Db.CovCompact.defs_table(use_blobs);
+    let +cols = if use_blobs { "name, kind, hash, ord, blob_hash, src_inline" } else { "name, kind, hash, ord, src" };
+    let +base = Core.Sql.from(base_table).select(f"${bq}, name, hash").where_eq("branch", from);
     Core.Sql.tx()
         .push(Core.Sql.create_table("base_defs").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("branch, name"))
         .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
         .push(Core.Sql.insert_into("branches").set("name", b))
-        .push(Core.Sql.insert_into("defs").from_select("branch, name, kind, hash, ord, src", Core.Sql.from("defs").select(f"${bq}, name, kind, hash, ord, src").where_eq("branch", "main")))
+        .push(Core.Sql.insert_into(rows).from_select(f"branch, ${cols}", Core.Sql.from(rows).select(f"${bq}, ${cols}").where_eq("branch", from)))
         .push(Core.Sql.create_table("def_attrs").col("branch", "TEXT", "NOT NULL").col("def_name", "TEXT", "NOT NULL").col("attr", "TEXT", "NOT NULL").col("arg", "TEXT", "NOT NULL DEFAULT ''").primary_key("branch, def_name, attr, arg"))
-        .push(Core.Sql.insert_into("def_deps").from_select("branch, def_name, dep_name", Core.Sql.from("def_deps").select(f"${bq}, def_name, dep_name").where_eq("branch", "main")))
-        .push(Core.Sql.insert_or_ignore("def_attrs").from_select("branch, def_name, attr, arg", Core.Sql.from("def_attrs").select(f"${bq}, def_name, attr, arg").where_eq("branch", "main")))
-        .push(Core.Sql.insert_into("base_defs").from_select("branch, name, hash", Core.Sql.from("defs").select(f"${bq}, name, hash").where_eq("branch", "main")))
-        .push(Core.Sql.insert_or_replace("def_iface").from_select("branch, name, iface_hash, impl_hash", Core.Sql.from("def_iface").select(f"${bq}, name, iface_hash, impl_hash").where_eq("branch", "main")))
+        .push(Core.Sql.insert_into("def_deps").from_select("branch, def_name, dep_name", Core.Sql.from("def_deps").select(f"${bq}, def_name, dep_name").where_eq("branch", from)))
+        .push(Core.Sql.insert_or_ignore("def_attrs").from_select("branch, def_name, attr, arg", Core.Sql.from("def_attrs").select(f"${bq}, def_name, attr, arg").where_eq("branch", from)))
+        .push(Core.Sql.insert_into("base_defs").from_select("branch, name, hash", base))
+        .push(Core.Sql.insert_or_replace("def_iface").from_select("branch, name, iface_hash, impl_hash", Core.Sql.from("def_iface").select(f"${bq}, name, iface_hash, impl_hash").where_eq("branch", from)))
 }
 
-fn Db.Schema.branch_create_full_tx_ex(+b: String, use_blobs: bool) -> DbQuery {
-    if use_blobs == false {
-        Db.Schema.branch_create_full_tx(b)
-    } else {
-        let +bq = Core.Query.sql_quote(b);
-        Core.Sql.tx()
-            .push(Core.Sql.create_table("base_defs").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("branch, name"))
-            .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
-            .push(Core.Sql.insert_into("branches").set("name", b))
-            .push(Core.Sql.insert_into("defs_rows").from_select("branch, name, kind, hash, ord, blob_hash, src_inline", Core.Sql.from("defs_rows").select(f"${bq}, name, kind, hash, ord, blob_hash, src_inline").where_eq("branch", "main")))
-            .push(Core.Sql.create_table("def_attrs").col("branch", "TEXT", "NOT NULL").col("def_name", "TEXT", "NOT NULL").col("attr", "TEXT", "NOT NULL").col("arg", "TEXT", "NOT NULL DEFAULT ''").primary_key("branch, def_name, attr, arg"))
-            .push(Core.Sql.insert_into("def_deps").from_select("branch, def_name, dep_name", Core.Sql.from("def_deps").select(f"${bq}, def_name, dep_name").where_eq("branch", "main")))
-            .push(Core.Sql.insert_or_ignore("def_attrs").from_select("branch, def_name, attr, arg", Core.Sql.from("def_attrs").select(f"${bq}, def_name, attr, arg").where_eq("branch", "main")))
-            .push(Core.Sql.insert_into("base_defs").from_select("branch, name, hash", Core.Sql.from("defs_rows").select(f"${bq}, name, hash").where_eq("branch", "main")))
-            .push(Core.Sql.insert_or_replace("def_iface").from_select("branch, name, iface_hash, impl_hash", Core.Sql.from("def_iface").select(f"${bq}, name, iface_hash, impl_hash").where_eq("branch", "main")))
-    }
+fn Db.Schema.branch_create_full_tx_ex(+b: String, +from: String, use_blobs: bool) -> DbQuery {
+    // WHY: A copy keeps the base of its source, so merge and rebase still compare against the main both came from.
+    Db.Schema.branch_copy_tx(b, from, if from == "main" { Db.CovCompact.defs_table(use_blobs) } else { "base_defs" }, use_blobs)
 }
 
 fn Db.Schema.branch_create_tx(+bname: String) -> DbQuery {
@@ -364,7 +354,13 @@ law Db.Schema.copy_branch_tx_sound(flag: bool) -> {
     flag == true || flag == false || Db.Schema.copy_branch_tx("a", "b", flag).op == "TX" || Db.Schema.cleanup_stage_tx("a", "b").op == "TX" || Db.Schema.branch_create_tx("a").op == "TX" || Db.Schema.delete_branch_tx("a").op == "TX" || Db.Schema.lcov_base("a", flag).op == "SELECT" || Db.Schema.cov_rec("a", "c").op == "SELECT"
 }
 
+law Db.Schema.copy_keeps_base(b: String, from: String, blobs: bool) -> {
+    let made = Db.Schema.branch_create_full_tx_ex(b, from, blobs);
+    (from == "main" || made == Db.Schema.branch_copy_tx(b, from, "base_defs", blobs))
+        && Db.Schema.branch_create_full_tx_ex(b, "main", blobs) == Db.Schema.branch_copy_tx(b, "main", if blobs { "defs_rows" } else { "defs" }, blobs)
+} proof { opaque Db.Schema.branch_copy_tx; {==} }
+
 law Db.Schema.record_cov_tx_sound(flag: bool) -> {
-    flag == true || flag == false || Db.Schema.record_cov_tx("b", "t", ",a,", flag).op == "TX" || Db.Schema.record_cov_fallback_tx("b", "t", flag).op == "TX" || Db.Schema.branch_create_full_tx("b").op == "TX" || Db.Schema.branch_drop_full_tx("b").op == "TX"
+    flag == true || flag == false || Db.Schema.record_cov_tx("b", "t", ",a,", flag).op == "TX" || Db.Schema.record_cov_fallback_tx("b", "t", flag).op == "TX" || Db.Schema.branch_drop_full_tx("b").op == "TX"
 }
 

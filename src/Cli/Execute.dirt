@@ -92,6 +92,10 @@ fn Cli.Execute.findings(rem: u64, +lines: Vec<String>, i: u64, +acc: String) -> 
     }
 }
 
+fn Cli.Execute.full_flag(path: String) -> String needs {} {
+    if path == "check-only" { "--no-cache" } else if path == "test" { "--show-output" } else { "" }
+}
+
 fn Cli.Execute.handler(+q: Cli.Contract.Request, +av: Vec<String>) -> (u64, String, String) needs { Fs, Process, Sqlite, Env, Http, Io, Arena } {
     let path = q.spec.path;
     if path == "script" && q.json { Cli.Script.typed(av) } else {
@@ -113,7 +117,8 @@ fn Cli.Execute.invoke(+q: Cli.Contract.Request, +av: Vec<String>) -> (u64, Strin
     } else if path == "<file.dirt>" {
         (Cli.Compile.file(av, av.get_str(1)), "", "")
     } else {
-        Cli.Execute.handler(q, av)
+        let extra = if q.call.options.contains("--full") { Cli.Execute.full_flag(path) } else { "" };
+        Cli.Execute.handler(q, if extra == "" { av } else { av.push(extra) })
     }
 }
 
@@ -124,7 +129,7 @@ fn Cli.Execute.native_json(+q: Cli.Contract.Request) -> bool {
     q.json && (path == "db state" || path == "db telemetry" || (path == "db dump" && rc) || (path == "<file.dirt>" && (stats || rc)) || (path == "build" && (stats || Core.Args.has_flag(q.av, "--stage"))))
 }
 
-fn Cli.Execute.navigation(+q: Cli.Contract.Request) -> Cli.Contract.Result needs { Sqlite } {
+fn Cli.Execute.navigation(+q: Cli.Contract.Request) -> Cli.Contract.Result needs { Process, Sqlite } {
     let c = q.call;
     let f = c.options;
     let direct = Core.Args.has_flag("context laws effects related".split(" "), c.path);
@@ -133,7 +138,10 @@ fn Cli.Execute.navigation(+q: Cli.Contract.Request) -> Cli.Contract.Result needs
     let task = if f.contains("--for") { f.get_str("--for") } else { "edit" };
     let result = Cli.Nav.query(c.db, c.branch, c.path, c.operands, task, f.get_str("--since"), depth, f.contains("--reverse"), f.contains("--tree"), f.contains("--contracts-only"), q.budget);
     if result.status == 0 {
-        Cli.Result.rows(result.lines, result.records, f"{\"depth\":${depth},\"task\":\"${task}\"}")
+        if c.path == "context" && result.lines.len() > 0 {
+            let line = Cli.Evidence.line(c.db, c.branch, c.operands.get_str(0));
+            Cli.Result.rows(result.lines.set(0, f"${result.lines.get_str(0)}\n${line}"), result.records, f"{\"depth\":${depth},\"task\":\"${task}\",\"evidence\":\"${line.strip_prefix("evidence: ").json_escape()}\"}")
+        } else { Cli.Result.rows(result.lines, result.records, f"{\"depth\":${depth},\"task\":\"${task}\"}") }
     } else {
         let target = Cli.Registry.join(c.operands, " ");
         Cli.Result.text(result.status, result.code, f"error: ${result.code} (${target})")

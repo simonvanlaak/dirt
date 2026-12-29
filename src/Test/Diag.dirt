@@ -1,0 +1,33 @@
+host_test Test.Diag.selftest_root_first_and_every_error_listed() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, CapIo, RealIoCap } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-diag-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-diag-") == false { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _br = Db.Vcs.db_branch_create(db, "w");
+            let _users = for n = 0; i in 10..90 {
+                let _u = Db.Store.db_tee_src_core(db, "w", f"b${i}", f"fn b${i}() -> u64 { gone${i}() }", "t");
+                n
+            };
+            let _own = Db.Store.db_tee_src_core(db, "w", "zz_edit", "fn zz_edit() -> u64 { 1 }", "t");
+            let _snap = Core.Sql.run(db, Core.Sql.insert_into("base_defs").from_select("branch, name, hash", Core.Sql.from("defs").select("branch, name, hash").where_eq("branch", "w")));
+            let _edit = Db.Store.db_tee_src_core(db, "w", "zz_edit", "fn zz_edit() -> u64 { lost() }", "t");
+            let _clear = IoCap.clear();
+            let +rc = Db.Query.db_check_no_laws(db, "w", false);
+            let +out = IoCap.drain();
+            let _again = IoCap.clear();
+            let _full = Db.Inspect.print_errs_loop(62, db, "w", Db.Diag.ordered(db, "w", Emit.Build.check_edited(Db.Store.db_load_branch_src(db, "w"), Db.Diag.edited(db, "w", Core.Str.empty_str_map())).err), 0, "error: ", true, true);
+            let +full = IoCap.drain();
+            let _k = Db.Store.db_tee_src_core(db, "w", "K", "const K: String = \"to_f64\";", "t");
+            let _e = Db.Store.db_tee_src_core(db, "w", "envy", "fn envy() -> String needs { Env } { Env.get(K) }", "t");
+            let _p = Db.Store.db_tee_src_core(db, "w", "root", "@export\nfn root() -> String { provide { RealEnv } { envy() } }", "t");
+            let +slice = Db.Precheck.run(db, "w", ",envy,", "").0;
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(rc == 5 && out.starts_with("zz_edit:1:"), f"the edited definition comes first: ${out}")
+                +% assert(out.contains("aborting due to 61 previous errors") && out.contains("b10:1") && out.contains("b69:1") && out.contains("b70:1") == false, f"sixty callers leave room for the edit and are named: ${out}")
+                +% assert(full.contains("'gone39'") && full.contains("listed") == false, f"the full view shows every message: ${full}")
+                +% assert(slice == "", f"an effect in the slice brings no false duplicate: ${slice}")
+        }
+    }
+}
+

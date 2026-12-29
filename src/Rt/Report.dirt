@@ -1,0 +1,57 @@
+@runtime(core) fn Rt.Report.rt__assert_fail(msg: u64) -> u64 {
+    let +fd = __dirt_gget(1000);
+    let +line = Rt.Core.rt__str_concat(__dirt_str_ptr("FAIL: "), msg);
+    if fd == 0 {
+        let _p = __dirt_print_str(line);
+        1
+    } else {
+        // WHY: The runner judges this file, so a test cannot pass by dropping the value of a failed assertion.
+        let +rec = Rt.Core.rt__str_concat(line, Rt.Report.rt_mark());
+        let +len = Rt.Core.rt__str_len(rec);
+        if __dirt_sys6(1, fd, rec, len, 0, 0, 0) == len { 1 } else {
+            let _p = __dirt_print_str(line);
+            __dirt_sys6(60, 1, 0, 0, 0, 0, 0)
+        }
+    }
+}
+
+@runtime(sys) fn Rt.Report.rt_failures(rem: u64, parts: u64, i: u64, room: u64) -> u64 {
+    if rem == 0 || i.wrap_add(1) >= Rt.Core.rt__array_len(parts) { i } else {
+        let +msg = Rt.Coll.rt__array_get_str(parts, i);
+        let +len = Rt.Core.rt__str_len(msg);
+        if i > 0 && len > room { i } else {
+            let _p = __dirt_print_str(msg);
+            Rt.Report.rt_failures(rem.sat_sub(1), parts, i.wrap_add(1), room.sat_sub(len))
+        }
+    }
+}
+
+@runtime(core) fn Rt.Report.rt_mark() -> u64 {
+    let +s = Rt.Core.rt_str_alloc(2);
+    let _b = __dirt_st8(s, 0, 30);
+    let _f = Rt.Strings.rt_str_finish(s, 1);
+    s
+}
+
+@runtime(sys) fn Rt.Report.rt_show(st_buf: u64, nm: u64, why: u64, raw: u64, verb: u64) -> u64 {
+    let +parts = Rt.Coll.rt__str_split(why, Rt.Report.rt_mark());
+    let +count = Rt.Core.rt__array_len(parts).sat_sub(1);
+    let +shown = Rt.Report.rt_failures(count.wrap_add(1), parts, 0, if verb == 1 { Rt.Core.rt__str_len(why) } else { 8000 });
+    let _more = if shown < count {
+        let +m1 = Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(__dirt_str_ptr("... "), __dirt_u64_to_str(shown)), __dirt_str_ptr(" of "));
+        let +m2 = Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(m1, __dirt_u64_to_str(count)), __dirt_str_ptr(" failed assertions shown, all: dirt test --full --only "));
+        __dirt_print_str(Rt.Core.rt__str_concat(m2, nm))
+    } else { 0 };
+    // WHY: Only other output is budgeted across tests. A failed assertion is never dropped for noise.
+    let +room = __dirt_ld64(st_buf, 160);
+    let +len = Rt.Core.rt__str_len(raw);
+    if len == 0 || verb == 1 || len <= 512 && len <= room {
+        let _all = if len == 0 { 0 } else { __dirt_print_str(raw) };
+        let _left = __dirt_st64(st_buf, 160, room.sat_sub(len));
+        0
+    } else if room < 512 { __dirt_print_str(__dirt_str_ptr("... (other output hidden, show it with --full)")) } else {
+        let _left = __dirt_st64(st_buf, 160, room.sat_sub(512));
+        __dirt_print_str(Rt.Core.rt__str_concat(__dirt_str_ptr("... "), Rt.Core.rt__str_slice(raw, len.sat_sub(512), len)))
+    }
+}
+

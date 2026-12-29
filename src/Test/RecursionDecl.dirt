@@ -4,7 +4,31 @@ host_test Test.RecursionDecl.selftest_long_chain_and_cycle() {
         let +tail = "fn main() -> u64 { C0.f0(1) }";
         let +open = Test.Language.entry_case(f"${links}fn C5.f150(n: u64) -> u64 { n }\n${tail}");
         let +closed = Test.Language.entry_case(f"${links}fn C5.f150(n: u64) -> u64 { C0.f0(n) }\n${tail}");
-        assert(open.contains("compiled_by_dirtc: ok"), f"a chain of 151 functions must compile: ${open}") +% assert(closed.contains("error[MutualRecursionUnproven]") || closed.contains("error[NonTerminatingRecursion]"), f"a cycle of 151 functions must be refused: ${closed}")
+        assert(open.contains("compiled_by_dirtc: ok"), f"a chain of 151 functions must compile: ${open}") +% assert(closed.contains("error[MutualRecursionUnproven]") || closed.contains("error[NonTerminatingRecursion]"), f"a cycle of 151 functions must be refused: ${closed}") +% assert(closed.contains(" -> C0.f0)") && closed.contains(" more ... -> "), f"the error shows a short form of the cycle: ${closed}")
+    }
+}
+
+host_test Test.RecursionDecl.selftest_names_follow_lowering() {
+    provide { RealFs, RealProcess, RealSqlite, CapIo, RealIoCap } {
+        let +values = ["if main < 3 { 1 } else { 0 }", "[1,2].map(|x| main +% x).get_u64(0)", "[1,2].map(|main| main +% 1).get_u64(0)", "[1,2].fold(main, |a,b| a +% b)", "match Some(main) { Some(main) => main, None => 0 }", "let (main, y) = (main, 2); main +% y", "for main = 0; x in 0..3 { main +% x }", "Async.scope_new(main)", "Vec::new().push(main).len()"];
+        let +spawn = "fn foo() -> u64 needs { Async } { let sid = Async.scope_new(0); Async.OP }\nfn bar() -> u64 needs { Async } { foo() }\nfn main() -> u64 { provide { RealAsync } { foo() } }";
+        let +cycles = [
+            spawn.replace("OP", "scope_spawn(sid, bar)"),
+            spawn.replace("OP", "spawn_workers(sid, bar)"),
+            "@export\nfn foo(x: String) -> String { provide { RealAsync } { Async.par_map([x], bar).get_str(0) } }\n@export\nfn bar(x: String) -> String { provide { RealAsync } { foo(x) } }\nfn main() -> u64 { provide { RealAsync } { foo(\"x\").len() } }",
+            "@export\nfn foo(n: u64) -> u64 { provide { RealAsync } { Async.scope_spawn_cpu(n, bar) } }\n@export\nfn bar() -> u64 { provide { RealAsync } { foo(1) } }\nfn main() -> u64 { provide { RealAsync } { foo(1) } }",
+            "fn foo(n: u64) -> u64 { let bar = 3; [n].map(bar).get_u64(0) }\nfn bar(n: u64) -> u64 { foo(n) }\nfn main() -> u64 { foo(1) }",
+            "@export\nfn foo(n: u64) -> u64 { [n].fold(n, bar) }\n@export\nfn bar(n: u64, _x: u64) -> u64 { foo(n) }\nfn main() -> u64 { foo(1) }",
+        ];
+        let +fine = for bad = 0; body in values {
+            let +got = Test.Language.entry_case(f"fn foo(main: u64) -> u64 needs { Async } { ${body} }\nfn main() -> u64 { provide { RealAsync } { foo(1) } }");
+            bad +% assert(got.contains("compiled_by_dirtc: ok"), f"a variable is no call: ${body} got ${got}")
+        };
+        for bad = fine; src0 in cycles {
+            let +src = src0;
+            let +got = Test.Language.entry_case(src);
+            bad +% assert(got.contains("error[NonTerminatingRecursion]") && got.contains("(cycle: "), f"a function passed by name is a call: ${src} got ${got}")
+        }
     }
 }
 
