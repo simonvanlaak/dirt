@@ -248,8 +248,7 @@ fn Cli.Interp.eval_call_trampoline(
         if didx >= m.decls.names.len() {
             Cli.InterpMem.err(mem, f"error: UnknownScriptFn (${fname})", fuel)
         } else {
-            let +pcsv = m.decls.extra2.get_str(didx);
-            let +ps = if pcsv.is_empty() { Core.Str.empty_strs() } else { pcsv.split(",") };
+            let +ps = Cli.Interp.param_names(m.decls, didx);
             let +fenv = Cli.Interp.bind_params_loop(ps.len().wrap_add(1), ps, args, 0, Core.Util.empty_u64_map());
             let +rr = Cli.Interp.eval(fuel.sat_sub(1), m, mem, fenv, m.decls.roots.get_u64(didx));
             if rr.sig == 5 {
@@ -727,6 +726,17 @@ fn Cli.Interp.nested_arm(+pk: String, outer: u64, inner: u64) -> bool {
     else { pk == "res_err_none" && outer == 14 && inner == 12 }
 }
 
+fn Cli.Interp.param_names(+ds: IrDecls, idx: u64) -> Vec<String> {
+    // WHY: A generic instance keeps its compiled name where other functions keep their parameter names.
+    if ds.kinds.get_str(idx) == "mono_fn" {
+        Ir.Bin.param_names(ds.c_params.get_str(idx))
+    } else if ds.extra2.get_str(idx) == "" {
+        Core.Str.empty_strs()
+    } else {
+        ds.extra2.get_str(idx).split(",")
+    }
+}
+
 fn Cli.Interp.unquote_str(+s: String) -> String {
     if s.len() >= 3 && s.starts_with("r\"") && s.ends_with("\"") {
         s.slice(2, s.len().sat_sub(1))
@@ -746,5 +756,10 @@ law Cli.Interp.nested_arm_needs_both(outer: u64, inner: u64) -> {
         && Cli.Interp.nested_arm("res_ok_none", outer, inner) == (outer == 13 && inner == 12)
         && Cli.Interp.nested_arm("res_err_some", outer, inner) == (outer == 14 && inner == 11)
         && Cli.Interp.nested_arm("res_err_none", outer, inner) == (outer == 14 && inner == 12)
+}
+
+law Cli.Interp.param_names_spec(ds: IrDecls, idx: u64) -> {
+    Cli.Interp.param_names(ds, idx) == (if ds.kinds.get_str(idx) == "mono_fn" { Ir.Bin.param_names(ds.c_params.get_str(idx)) }
+        else if ds.extra2.get_str(idx) == "" { Core.Str.empty_strs() } else { ds.extra2.get_str(idx).split(",") })
 }
 
