@@ -1,3 +1,39 @@
+host_test Test.GatePair.out_of_memory() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/dt_pair_XXXXXX", "", "", "");
+        if mk.starts_with("0\n/tmp/dt_pair_") == false { 1 } else {
+            let +dir = Core.Text.first_out_line(mk);
+            let +child = dir.concat("/child");
+            let +script = r#"#!/bin/bash
+set -- $4
+d=$2; w=$3; o=tests
+if [ "$w" = shown ]; then echo 0 >"$d/shown.rc"; exit 0; fi
+[ "$w" = tests ] && o=stage2
+set -- $(head -n 1 "$d/args")
+act=$1; [ "$w" = stage2 ] && act=$2
+other=$2; [ "$w" = stage2 ] && other=$1
+if [ "$act" = oom ]; then
+    while [ "$other" != oom ] && [ "$other" != late ] && [ ! -e "$d/$o.rc" ]; do sleep 0.1; done
+    sh -c 'kill -9 $$'; rc=$?
+    printf %s "$rc" >"$d/$w.rc"; exit "$rc"
+fi
+case $act in
+    late) echo 'host_test_fail: flaky'; while [ ! -e "$d/$o.exit" ]; do sleep 0.1; done; sleep 1; act=7 ;;
+    named) echo 'host_test_fail: flaky'; : >"$d/lock.said"; sleep 60 ;;
+    die) while [ ! -e "$d/lock.said" ]; do sleep 0.1; done; rm "$d/lock.said"; kill -9 "$$" ;;
+esac
+printf %s "$act" >"$d/$w.rc"; exit "$act"
+"#;
+            let _w = Core.Fs.write_ok(child, script);
+            let _x = Core.Proc.run_out("chmod", "+x", child, "", "", "");
+            let +codes = for a = ""; c in "0 0,oom 0,0 oom,oom oom,oom 5,6 oom,late oom,oom late,named die".split(",") { f"${a}${c}=${Db.GatePair.start(child, c, "st", "")};" };
+            let _rm = Core.Proc.run_out("rm", "-f", "--", child, "", "");
+            let _dir = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+            assert_eq(codes, "0 0=0;oom 0=997;0 oom=998;oom oom=999;oom 5=5;6 oom=6;late oom=7;oom late=7;named die=1;", "only a stage that ran out of memory runs again. The other one finishes, and a failure it named or returned counts")
+        }
+    }
+}
+
 host_test Test.GatePair.sides() {
     provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
         let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/dt_pair_XXXXXX", "", "", "");

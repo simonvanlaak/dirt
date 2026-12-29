@@ -73,13 +73,14 @@ my $tests = side('tests');
 my $stage2 = side('stage2', $tests);
 my ($shown, $stop) = (0, 0);
 sub passed { $_[0]{end} eq '0' && text("$dir/$_[0]{what}.rc") eq '0' }
-until ($stop || (passed($tests) && passed($stage2))) {
+until ($stop || ($tests->{end} ne '' && $stage2->{end} ne '')) {
     exit 1 if getppid() != $up;
     for my $s ($tests, $stage2) {
         next if $s->{end} ne '' || !ready($s->{news});
         my $n = '';
         if (sysread($s->{news}, $n, 16)) { chomp $n; $s->{end} = $n } else { $s->{end} = 'lost'; sweep($s->{pid}) }
-        $stop = 1 unless passed($s);
+        # Out of memory (137) is no verdict. Free what that side still holds, and let the other side reach its own.
+        if ($s->{end} eq '137') { syswrite $s->{tell}, 's' } else { $stop = 1 unless passed($s) }
     }
     # Only now are the tests over, so only now may the queue show the next stage.
     if (!$stop && !$shown && passed($tests) && $stage2->{end} eq '') {
@@ -89,7 +90,8 @@ until ($stop || (passed($tests) && passed($stage2))) {
     }
     nap();
 }
-syswrite $_->{tell}, $stop ? 's' : 'k' for $tests, $stage2;
+my $clean = passed($tests) && passed($stage2);
+syswrite $_->{tell}, $clean ? 'k' : 's' for $tests, $stage2;
 waitpid($_->{pid}, 0) for $tests, $stage2;
 exit 0;"#;
 
@@ -98,7 +100,7 @@ fn Db.GatePair.await_build(+dir: String, +db: String, +st: String) -> bool needs
     if Db.HostTests.changes_compiler(db, st) == false { true } else {
         let +s2 = f"/tmp/dirt_sh2_${Db.Runner.compiler_input(Db.Identity.compiler_source(db, st))}";
         for ready = false; _i in 0..36000 {
-            if ready || Fs.exists(dir.concat("/tests.rc")) || Db.Identity.cached(s2) { true } else {
+            if ready || Fs.exists(dir.concat("/tests.rc")) || Fs.exists(dir.concat("/tests.exit")) || Db.Identity.cached(s2) { true } else {
                 let _nap = Core.Proc.run_out("sleep", "0.1", "", "", "", "");
                 false
             }
@@ -119,31 +121,46 @@ fn Db.GatePair.join(+a: String, +b: String) -> String {
     if a == "" || b == "" { a.concat(b) } else { a.concat("\n").concat(b) }
 }
 
+fn Db.GatePair.judged(tests: u64, +ended: String, +out: String) -> u64 {
+    if tests == 999 && ended != "137" && out.contains("host_test_fail: ") { 1 } else { tests }
+}
+
 fn Db.GatePair.need_mb(compiler: bool) -> u64 {
     // WHY: Measured with a changed prover: 13.4 GB for both at once, 9.1 in sequence. The limit adds 12 percent.
     if compiler { 15360 } else { 10240 }
 }
 
+fn Db.GatePair.next(tests: u64, stage2: u64) -> u64 {
+    let rc = Db.GatePair.code(tests, stage2);
+    if rc != 999 { rc } else if tests == 0 { 998 } else if stage2 == 0 { 997 } else { 999 }
+}
+
 fn Db.GatePair.outcome(+text: String, rc: u64) -> u64 {
-    // WHY: A pass needs a verdict and a clean exit, both 0. 999 means one is missing: both stages run again in turn.
-    if text == "0" { 0 } else if text == "" { 999 } else if rc == 0 || rc >= 256 { 1 } else { rc }
+    // WHY: A pass needs a verdict and a clean exit, both 0. 999 runs both in turn: no verdict, or out of memory.
+    if text == "0" { 0 } else if text == "" || rc == 137 { 999 } else if rc == 0 || rc >= 256 { 1 } else { rc }
 }
 
 fn Db.GatePair.report(+dir: String, +db: String, +job: String, wall: u64) -> u64 needs { Fs, Sqlite, Io } {
-    let +tests = Db.GatePair.result(dir, "tests");
+    let +tests_out = Core.Fs.read_or(dir.concat("/tests.out"), "").strip_suffix("\n");
+    let +stage2_out = Core.Fs.read_or(dir.concat("/stage2.out"), "").strip_suffix("\n");
+    let +tests = Db.GatePair.judged(Db.GatePair.result(dir, "tests"), Core.Fs.read_or(dir.concat("/tests.exit"), "").trim(), tests_out);
     let +stage2 = Db.GatePair.result(dir, "stage2");
-    let +rc = Db.GatePair.code(tests, stage2);
-    if rc == 999 {
-        let _note = Io.println("gate_pair: a stage ended without a verdict, running both again one after the other");
-        999
+    let +rc = Db.GatePair.next(tests, stage2);
+    if rc >= 997 {
+        let _seen = Io.println(Db.GatePair.join(tests_out, stage2_out));
+        let _note = Io.println(f"gate_pair: ${if rc == 998 { "stage 2 ended" } else if rc == 997 { "the host tests ended" } else { "both stages ended" }} without a verdict, running again");
+        rc
     } else {
-        let +first = Db.GatePair.tests_text(tests, Core.Fs.read_or(dir.concat("/tests.out"), "").strip_suffix("\n"));
-        let _out = Io.println(Db.GatePair.join(first, Db.GatePair.stage_text(stage2, Core.Fs.read_or(dir.concat("/stage2.out"), "").strip_suffix("\n"))));
+        let _out = Io.println(Db.GatePair.join(Db.GatePair.tests_text(tests, tests_out), Db.GatePair.stage_text(stage2, stage2_out)));
         // WHY: The queue shows stage2 only when no host test runs any more. A failed host test keeps its own stage.
         let _next = if (tests != 0 && tests != 999) || Fs.exists(dir.concat("/shown.rc")) { "OK" } else { Db.QueueRun.publish(db, job, "stage2") };
         let _ms = Io.println(f"gate_pair: host_tests_ms=${Core.Fs.read_or(dir.concat("/tests.ms"), "stopped")} stage2_ms=${Core.Fs.read_or(dir.concat("/stage2.ms"), "stopped")} wall_ms=${wall}");
         rc
     }
+}
+
+fn Db.GatePair.reserve(peak: u64) -> u64 {
+    if peak < 12288 { 12288 } else { peak }
 }
 
 fn Db.GatePair.result(+dir: String, +what: String) -> u64 needs { Fs } {
@@ -152,11 +169,16 @@ fn Db.GatePair.result(+dir: String, +what: String) -> u64 needs { Fs } {
     Db.GatePair.code(Db.GatePair.outcome(said, Core.Str.str_to_u64(said)), Db.GatePair.outcome(ended, Core.Str.str_to_u64(ended)))
 }
 
+fn Db.GatePair.room(free: u64, growth: u64) -> u64 {
+    free.sat_sub(growth.sat_add(2048))
+}
+
 fn Db.GatePair.run(+db: String, +st: String, +job: String) -> u64 needs { Fs, Process, Sqlite, Io } {
     let +exe = if job == "" { "" } else { Db.Runner.self_exe_path() };
     if exe == "" || Db.Runner.is_test_bin(exe) || Db.Policy.is_self_hosting(db) == false { 999 } else {
         let +attempt = Core.Sql.run_ro(db, Core.Sql.from("merge_resources").select("attempt").where_int_eq("job", job));
-        let +room = Db.GatePair.fits(Db.MutPool.room_mb(), Db.HostTests.changes_compiler(db, st), attempt);
+        let +free = Db.GatePair.room(Db.QueueHost.known_free_mb(), Db.QueueBudget.growth(db, Db.GatePair.reserve(Db.QueueBudget.peak(db, "tree_mb")), job));
+        let +room = Db.GatePair.fits(free, Db.HostTests.changes_compiler(db, st), attempt);
         if room == false || Core.Str.str_to_u64(Db.HostTests.available(db, st)) == 0 { 999 } else {
             let _tests = Db.QueueRun.publish(db, job, "host_tests");
             Db.GatePair.start(exe, db, st, job)
@@ -185,7 +207,7 @@ fn Db.GatePair.side(+dir: String, +what: String) -> u64 needs { Fs, Process, Sql
 }
 
 fn Db.GatePair.stage_text(stage2: u64, +out: String) -> String {
-    if stage2 == 999 { "stage2: stopped because a host test failed" } else { out }
+    if stage2 == 999 { Db.GatePair.join(out, "stage2: stopped because a host test failed") } else { out }
 }
 
 fn Db.GatePair.start(+exe: String, +db: String, +st: String, +job: String) -> u64 needs { Fs, Process, Sqlite, Io } {
@@ -211,16 +233,16 @@ fn Db.GatePair.start(+exe: String, +db: String, +st: String, +job: String) -> u6
 }
 
 fn Db.GatePair.tests_text(tests: u64, +out: String) -> String {
-    if tests == 999 { "host_tests: stopped because stage 2 failed" } else if tests == 0 || tests == 137 { out } else { Db.GatePair.join(out, "error: HostTestFailed") }
+    if tests == 999 { Db.GatePair.join(out, "host_tests: stopped because stage 2 failed") } else if tests == 0 || tests == 137 { out } else { Db.GatePair.join(out, "error: HostTestFailed") }
 }
 
 fn Db.GatePair.verify(+db: String, +st: String, +job: String) -> u64 needs { Fs, Process, Sqlite, Io } {
     let +pair = Db.GatePair.run(db, st, job);
-    let +tests = if pair == 999 { Db.HostTests.merge_required(db, st, job) } else { 0 };
-    if pair != 999 { pair } else if tests != 0 {
+    let +tests = if pair == 999 || pair == 997 { Db.HostTests.merge_required(db, st, job) } else { 0 };
+    if pair < 997 { pair } else if tests != 0 {
         let _e = if tests == 137 { true } else { Io.println("error: HostTestFailed") };
         tests
-    } else {
+    } else if pair == 997 { 0 } else {
         let _stage = Db.QueueRun.publish(db, job, "stage2");
         Db.Mut.stage2_selfcheck(db, st)
     }
@@ -250,17 +272,42 @@ law Db.GatePair.join_keeps_both(a: String, b: String) -> {
     if a == "" { got == b } else if b == "" { got == a } else { got == a.concat("\n").concat(b) }
 }
 
+law Db.GatePair.judged_counts_a_named_failure(tests: u64, ended: String, out: String) -> {
+    let got = Db.GatePair.judged(tests, ended, out);
+    if tests == 999 && ended != "137" && out.contains("host_test_fail: ") { got == 1 } else { got == tests }
+}
+
+law Db.GatePair.next_repeats_only_what_is_missing(tests: u64, stage2: u64) -> {
+    let got = Db.GatePair.next(tests, stage2);
+    let first = Db.GatePair.code(tests, stage2);
+    if first != 999 { got == first } else if tests == 0 { got == 998 } else if stage2 == 0 { got == 997 } else { got == 999 }
+}
+
 law Db.GatePair.outcome_passes_only_zero(text: String, rc: u64) -> {
     let got = Db.GatePair.outcome(text, rc);
-    if text == "0" { got == 0 } else if text == "" { got == 999 } else if rc > 0 && rc < 256 { got == rc } else { got == 1 }
+    if text == "0" { got == 0 } else if text == "" || rc == 137 { got == 999 } else if rc > 0 && rc < 256 { got == rc } else { got == 1 }
+}
+
+law Db.GatePair.reserve_covers_a_pair(want: u64, peak: u64) -> {
+    Db.QueueBudget.tree_mb(want, Db.GatePair.reserve(peak)) >= Db.GatePair.need_mb(true)
+}
+
+law Db.GatePair.room_keeps_reserves(free: u64, growth: u64) -> {
+    let got = Db.GatePair.room(free, growth);
+    let kept = growth.sat_add(2048);
+    if free >= kept { got == free.sat_sub(kept) } else { got == 0 }
 }
 
 law Db.GatePair.stage_text_keeps_the_output(stage2: u64, out: String) -> {
-    Db.GatePair.stage_text(stage2, out) == if stage2 == 999 { "stage2: stopped because a host test failed" } else { out }
+    Db.GatePair.stage_text(stage2, out) == if stage2 == 999 { Db.GatePair.join(out, "stage2: stopped because a host test failed") } else { out }
+}
+
+law Db.GatePair.start_needs_room_beyond_the_reserve(free: u64, reserve: u64) -> {
+    reserve < 15360 || Db.GatePair.room(free, reserve) < 15360 || free >= 32768
 }
 
 law Db.GatePair.tests_text_names_a_failure(tests: u64, out: String) -> {
     let got = Db.GatePair.tests_text(tests, out);
-    if tests == 999 { got == "host_tests: stopped because stage 2 failed" } else if tests == 0 || tests == 137 { got == out } else { got == Db.GatePair.join(out, "error: HostTestFailed") }
+    if tests == 999 { got == Db.GatePair.join(out, "host_tests: stopped because stage 2 failed") } else if tests == 0 || tests == 137 { got == out } else { got == Db.GatePair.join(out, "error: HostTestFailed") }
 }
 

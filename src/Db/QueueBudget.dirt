@@ -80,7 +80,7 @@ fn Db.QueueBudget.admit(+db: String, +id: String, room: u64) -> bool needs { Fs,
     let +retry = Core.Sql.from("merge_resources").select("COUNT(*)").where_col("attempt", ">", "0").where_in_sub("job", Core.Sql.from("merge_queue").select("id").where_eq("status", "verifying"));
     let +peak = Db.QueueBudget.peak(db, "tree_mb");
     let +need = Db.QueueBudget.tree_mb(Db.QueueBudget.job_ask(db, id).want, peak);
-    Core.Str.str_to_u64(Core.Sql.run_ro(db, retry)) == 0 && Db.QueueBudget.fits(room, Db.QueueBudget.growth(db, peak), need)
+    Core.Str.str_to_u64(Core.Sql.run_ro(db, retry)) == 0 && Db.QueueBudget.fits(room, Db.QueueBudget.growth(db, peak, ""), need)
 }
 
 fn Db.QueueBudget.base_mb(barrier: bool) -> u64 { if barrier { 12288 } else { 4096 } }
@@ -104,15 +104,16 @@ fn Db.QueueBudget.grant_mb(want: u64, cap: u64, seen: u64, base: u64) -> u64 {
     Db.QueueBudget.clip(start, cap)
 }
 
-fn Db.QueueBudget.growth(+db: String, peak: u64) -> u64 needs { Fs, Sqlite } {
+fn Db.QueueBudget.growth(+db: String, peak: u64, +except: String) -> u64 needs { Fs, Sqlite } {
     let +raw = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("id").where_eq("status", "verifying"));
-    let +ids = if raw.starts_with("ERROR") || raw == "OK" { Core.Str.empty_strs() } else { raw.split("\n") };
-    for sum = 0; id in ids {
-        if id.is_empty() { sum } else {
+    let +ids = if raw == "OK" { Core.Str.empty_strs() } else { raw.split("\n") };
+    if raw.starts_with("ERROR") { 18446744073709551615 } else { for sum = 0; id in ids {
+        if id.is_empty() || id == except { sum } else {
             let +need = Db.QueueBudget.tree_mb(Db.QueueBudget.job_ask(db, id).want, peak);
             sum.sat_add(need.sat_sub(Core.Str.str_to_u64(Db.QueueBudget.sample(db, id).get_str(0))))
         }
     }
+}
 }
 
 fn Db.QueueBudget.job_ask(+db: String, +id: String) -> Db.QueueBudget.Ask needs { Sqlite } {

@@ -75,6 +75,15 @@ fn Db.QueueHost.is_small(defs: u64, mb: u64, tests: u64) -> bool {
 }
 
 
+fn Db.QueueHost.known_free_mb() -> u64 needs { Fs } {
+    // WHY: Unknown means none here, elsewhere plenty. Other jobs were measured 1 s ago: the retry after 137 covers it.
+    let +host = Db.Stats.parse_proc_kb(Core.Fs.read_or("/proc/meminfo", ""), "MemAvailable:");
+    let +known = for ok = host > 0 && Core.Fs.read_or("/proc/self/cgroup", "") != ""; dir in Db.QueueHost.cgroup_dirs("/sys/fs/cgroup", "/proc/self/cgroup") {
+        ok && Fs.exists(dir.concat("/memory.current")) == Fs.exists(dir.concat("/memory.max")) && (Fs.exists(dir.concat("/memory.max")) == false || Core.Str.str_to_u64(Core.Fs.read_or(dir.concat("/memory.current"), "").trim()) > 0)
+    };
+    if known { Db.QueueHost.free_mb() } else { 0 }
+}
+
 fn Db.QueueHost.quiet() -> bool needs { Process } {
     let +probe = r#"for d in "$0.0" "$0.1" "$1.0" "$1.1"; do [ ! -d "$d" ] || flock -n "$d" true || exit 1; done"#;
     Core.Proc.run_out("sh", "-c", probe, Db.QueueHost.slots(false), Db.QueueHost.slots(true), "").starts_with("0\n")
