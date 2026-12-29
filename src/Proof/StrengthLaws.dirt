@@ -1,0 +1,101 @@
+law Proof.StrengthLaws.collect_none(blank: Proof.Strength.Index, m: IrMod, syms: SymTables) -> { Proof.Strength.collect(blank, m, syms, Core.Util.empty_u64s()) == blank }
+
+law Proof.StrengthLaws.composed_spec(ty: String, sf: Map<String, String>) -> {
+    Proof.Strength.composed(ty, sf) == (ty.starts_with("Option<") || ty.starts_with("Result<") || sf.contains("$fields:".concat(ty)))
+}
+
+law Proof.StrengthLaws.declare_stops(sym: String, ty: String, refs: Map<String, String>, syms: SymTables) -> { Proof.Strength.declare(0, sym, ty, refs, syms).gap == "recursive_sort" }
+
+law Proof.StrengthLaws.either_spec(base: String, tuple: bool, refined: Proof.Strength.Shape, fields: Proof.Strength.Shape, leaf: Proof.Strength.Shape) -> {
+    let out = Proof.Strength.either(base, tuple, refined, fields, leaf);
+    (base == "" || out == refined) && (base != "" || tuple || out == leaf)
+        && (base != "" || !tuple || (out.rows == fields.rows && out.gap == fields.gap && out.term == f"(mk__Tuple${fields.term})"))
+}
+
+law Proof.StrengthLaws.entry_spec(ix: Proof.Strength.Index, kind: String, name: String, params: String, raw: String, term: String) -> {
+    let next = Proof.Strength.entry(ix, kind, name, params, raw, term);
+    next.names == (if kind == "ref" || raw == "" { ix.names } else { ix.names.push(name) })
+        && next.terms == (if kind == "ref" || raw == "" { ix.terms } else { ix.terms.push(term) })
+        && next.lost == (if kind == "ref" || raw != "" { ix.lost } else { ix.lost.push(name) })
+        && next.refs == (if kind == "ref" { ix.refs.insert(name, raw) } else { ix.refs })
+}
+
+law Proof.StrengthLaws.enum_row_spec(out: String, name: String, known: bool, tags: String) -> {
+    Proof.Strength.enum_row(out, name, known, tags) == (if known && !out.contains(f"((${name} 0))") { f"${out}(declare-datatypes ((${name} 0)) ((${tags})))\n" } else { out })
+}
+
+law Proof.StrengthLaws.field_parts(other: String) -> {
+    Proof.Strength.parts("Box", Core.Str.empty_str_map().insert("$fields:Other", other).insert("$fields:Box", "value:u64")) == Core.Str.empty_strs().push("u64")
+}
+
+law Proof.StrengthLaws.flat_spec(ty: String) -> {
+    (Proof.Strength.flat_gap(ty) != "") == (ty.split("<").get_str(0) == "Unit" || ty.split("<").get_str(0) == "f64" || ty.split("<").get_str(0) == "Tuple" || " StrBuf Bytes Vec Map ".contains(f" ${ty.split("<").get_str(0)} "))
+        && Proof.Strength.flat_gap("Vec<u64>") == "collection_sort" && Proof.Strength.flat_gap("Tuple<u64,u64>") == "nested_tuple" && Proof.Strength.flat_gap("f64") == "float_sort" && Proof.Strength.flat_gap("Unit") == "unit_sort"
+}
+
+law Proof.StrengthLaws.index_spec(m: IrMod, syms: SymTables) -> {
+    let none = Core.Str.empty_strs();
+    let blank = Proof.Strength.Index { names: none, terms: none, params: none, lost: none, refs: Core.Str.empty_str_map(), graph: Proof.Strength.graph(m, syms) };
+    Proof.Strength.index(m, syms) == Proof.Strength.collect(blank, m, syms, Proof.Strength.positions(m.decls.kinds))
+}
+
+law Proof.StrengthLaws.join_spec(a: Proof.Strength.Shape, b: Proof.Strength.Shape) -> {
+    let out = Proof.Strength.join(a, b);
+    out.rows == a.rows.concat(b.rows) && out.term == f"${a.term} ${b.term}" && out.gap == Smt.UniqueSpec.first(a.gap, b.gap)
+}
+
+law Proof.StrengthLaws.leaf_gap_spec(ty: String, sf: Map<String, String>, enums: Map<String, u64>) -> {
+    let flat = Proof.Strength.flat_gap(ty);
+    Proof.Strength.leaf_gap(ty, sf, enums) == (if Proof.Strength.scalar(ty, enums) { "" } else if flat != "" { flat }
+        else if sf.contains("$ref_base:".concat(ty)) { "dropped_refinement" }
+        else if ty.contains("|") { "error_sort" } else if sf.contains("$err_root:".concat(ty)) { "error_sort" }
+        else if ty.starts_with("Option<") || ty.starts_with("Result<") || sf.contains("$fields:".concat(ty)) { "inner" }
+        else if sf.contains("$enum_variants:".concat(ty)) { "payload_enum" } else { "opaque_sort" })
+}
+
+law Proof.StrengthLaws.lowered_spec(r: ExprRes) -> { Proof.Strength.lowered(r) == (if r.err != "" { "" } else { r.expr }) }
+
+law Proof.StrengthLaws.no_enums(syms: SymTables) -> { syms.enum_set.contains("u64") || Proof.Strength.enums("u64", syms) == "" }
+
+law Proof.StrengthLaws.option_parts(ty: String, sf: Map<String, String>) -> { !ty.starts_with("Option<") || Proof.Strength.parts(ty, sf) == Core.Str.empty_strs().push(Core.Ast.opt_inner(ty)) }
+
+law Proof.StrengthLaws.positions_spec(kind: String) -> {
+    Proof.Strength.positions(Core.Str.empty_strs().push(kind)) == (if Proof.Strength.wanted(kind) { Core.Util.empty_u64s().push(0) } else { Core.Util.empty_u64s() })
+}
+
+law Proof.StrengthLaws.refine_spec(inner: Proof.Strength.Shape, start: String, pred: String) -> {
+    let out = Proof.Strength.refine(inner, start, pred);
+    if start == "0" || inner.gap != "" { out == inner }
+    else if pred == "" || pred.contains("v__$") { out.gap == "dropped_refinement" }
+    else { out.gap == "" && out.term == inner.term && out.rows == f"${inner.rows}(assert (let ((v__self ${inner.term})) ${pred}))\n" }
+}
+
+law Proof.StrengthLaws.result_parts(ty: String, sf: Map<String, String>) -> {
+    ty.starts_with("Option<") || !ty.starts_with("Result<") || Proof.Strength.parts(ty, sf) == Core.Str.empty_strs().push(Core.Util.res_ok_ty(ty)).push(Core.Util.res_err_ty(ty))
+}
+
+law Proof.StrengthLaws.scalar_spec(ty: String, enums: Map<String, u64>) -> {
+    Proof.Strength.scalar(ty, enums) == (ty == "bool" || ty == "String" || Syntax.Types.is_int_type(ty) || enums.contains(ty))
+}
+
+law Proof.StrengthLaws.slice_spec(graph: Ir.ProofGraph.Index, seed: String) -> { Proof.Strength.slice(graph, seed) == Ir.ProofGraph.slice(seed, "", graph, Core.Str.empty_strs(), Core.Str.empty_strs()) }
+
+law Proof.StrengthLaws.sort_step(ty: String, sf: Map<String, String>, enums: Map<String, u64>) -> {
+    let leaf = Proof.Strength.leaf_gap(ty, sf, enums);
+    leaf == "inner" || Proof.Strength.sort_gap(1, ty, sf, enums) == leaf
+}
+
+law Proof.StrengthLaws.sort_stops(ty: String, sf: Map<String, String>, enums: Map<String, u64>) -> { Proof.Strength.sort_gap(0, ty, sf, enums) == "recursive_sort" }
+
+law Proof.StrengthLaws.tags_spec(ty: String) -> { (Proof.Strength.tags(ty) == 1) == (ty.starts_with("Option<") || ty.starts_with("Result<")) }
+
+law Proof.StrengthLaws.wanted_spec(kind: String) -> { Proof.Strength.wanted(kind) == (kind == "law" || kind == "cached_law" || kind == "ref") }
+
+law Proof.StrengthLaws.whole_spec(gap: String, want: u64, got: u64) -> {
+    (want != got || Proof.Strength.whole(gap, want, got) == gap) && (want == got || Proof.Strength.whole(gap, want, got) != "")
+}
+
+law Proof.StrengthLaws.width_field(other: String) -> { Proof.Strength.width(2, "Box", Core.Str.empty_str_map().insert("$fields:Other", other).insert("$fields:Box", "value:u64")) == 1 }
+
+law Proof.StrengthLaws.width_leaf(ty: String, sf: Map<String, String>) -> { Proof.Strength.composed(ty, sf) || Proof.Strength.width(1, ty, sf) == 1 }
+

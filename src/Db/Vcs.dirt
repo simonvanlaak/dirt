@@ -208,7 +208,7 @@ fn Db.Vcs.db_merge_entry(+db: String, +target_or_prop: String, do_push: bool, ke
     }
 }
 
-fn Db.Vcs.db_merge_gates(+db: String, +st: String, +job: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+fn Db.Vcs.db_merge_gates(+db: String, +st: String, +job: String) -> (u64, bool) needs { Fs, Process, Sqlite, Io, Arena } {
     let _coverage = Db.QueueRun.publish(db, job, "coverage");
     let _tm = Db.Schema.ensure_meta(db);
     let _ea = Db.Store.ensure_def_attrs(db, st);
@@ -225,38 +225,39 @@ fn Db.Vcs.db_merge_gates(+db: String, +st: String, +job: String) -> u64 needs { 
     let +missing = Db.Obligations.replay(db, st);
     if missing != "" {
         let _e = Io.println(f"error: UnprovedExample (${missing}) | hint: retain the example or prove its assertions. Inspect dirt proof explain ${missing}");
-        6
+        (6, false)
     } else if orph != "" {
         let _e = Io.println(f"error: OrphanProof (${Core.Text.summarize_csv(orph.split("\n"), 12)}) | hint: every 'proof Name' block must accompany a matching 'law Name'; write a real 'law' or 'host_test'");
-        6
+        (6, false)
     } else if uncov.starts_with("ERROR") {
         let _e = Io.println(f"error: DbReadFailed (coverage lookup: ${uncov})");
-        3
+        (3, false)
     } else if has_uncov {
         let _e = Io.println("error: UncoveredDef (".concat(Core.Text.summarize_csv(uncov.split("\n"), 12)).concat(") | hint: cover every changed fn with a law or host_test"));
-        6
+        (6, false)
     } else {
         let _budgets = Db.QueueRun.publish(db, job, "budgets");
         let +brc = Db.Policy.budget_mode(db, st, false, true);
         if brc != 0 {
             let _e = Io.println("error: BudgetExceeded");
-            brc
+            (brc, false)
         } else if Db.Policy.db_check_visibility(db, st) != 0 {
-            7
+            (7, false)
         } else if Db.Topology.db_check_topology(db, st) != 0 {
-            7
+            (7, false)
         } else if Db.SqlPolicy.check_no_raw_sql(db, st) != 0 {
-            7
+            (7, false)
         } else {
-            // WHY: Weak laws reject most late failures and passing mutants take seconds, so they precede host tests.
-            let +mut_rc = Db.Mut.merge_gate(db, st, job);
-            let +ht_rc = if mut_rc == 0 { Db.HostTests.merge_required(db,st,job) } else { 0 };
-            let _selfcheck = if mut_rc == 0 && ht_rc == 0 { Db.QueueRun.publish(db, job, "stage2") } else { "OK" };
-            let +stage_rc = if mut_rc == 0 && ht_rc == 0 { Db.Mut.stage2_selfcheck(db, st) } else { 0 };
-            if mut_rc != 0 { mut_rc } else if ht_rc != 0 {
+            let _strength = Db.QueueRun.publish(db, job, "strength");
+            let (law_rc, shifted, report) = Db.Strength.judge(db, st);
+            let _report = if report == "" { true } else { Io.println(report) };
+            let +ht_rc = if law_rc == 0 { Db.HostTests.merge_required(db,st,job) } else { 0 };
+            let _selfcheck = if law_rc == 0 && ht_rc == 0 { Db.QueueRun.publish(db, job, "stage2") } else { "OK" };
+            let +stage_rc = if law_rc == 0 && ht_rc == 0 { Db.Mut.stage2_selfcheck(db, st) } else { 0 };
+            if law_rc != 0 { (law_rc, shifted) } else if ht_rc != 0 {
                 let _e = if ht_rc == 137 { true } else { Io.println("error: HostTestFailed") };
-                ht_rc
-            } else { stage_rc }
+                (ht_rc, shifted)
+            } else { (stage_rc, shifted) }
         }
     }
 }
@@ -616,7 +617,7 @@ fn Db.Vcs.status_result(+db: String, +b: String) -> (u64, String) needs { Fs, Sq
     let +tc0 = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", b).where_eq("kind", "topology"));
     let +tc = Db.Vcs.status_count(tc0);
     let +ctrl_s = Db.Control.format_status_summary(Db.Control.read_level(db), Db.Control.read_reviewers(db));
-    let _p = Io.println(f"db: ${db}\nbranch: ${b}\nchanged_vs_main: ${changed}\nopen_proposals: ${props}\npolicies: coverage=on[locked] mutate=on[locked] budgets=lang_v2[locked] ${ctrl_s}\nguards: self_hosting=${sh_s}[auto] automated_actor=${auto_s} visibility=${vc} topology=${tc}");
+    let _p = Io.println(f"db: ${db}\nbranch: ${b}\nchanged_vs_main: ${changed}\nopen_proposals: ${props}\npolicies: coverage=on[locked] strength=on[locked] budgets=lang_v2[locked] ${ctrl_s}\nguards: self_hosting=${sh_s}[auto] automated_actor=${auto_s} visibility=${vc} topology=${tc}");
     let _sd = if Db.Vcs.seed_is_stale(db) { Io.println("seed: STALE (main changed since the last promote) | hint: run `dirt promote` before committing bootstrap/") } else { true };
     let _mg = Db.Query.db_check_mirror_guard(db, false);
     let rc = if b == "main" {

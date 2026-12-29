@@ -1,3 +1,38 @@
+host_test Test.Mirror.selftest_mirror_gate_memory_limit() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dt_glim_XXXXXX", "", "", "")).trim();
+        let +db = f"${base}/work/dirt.db";
+        let +setup = r#"set -eu
+git init -q --bare -b main "$1/bare.git"
+git init -q -b main "$1/work"
+cd "$1/work"
+git config user.email t@t
+git config user.name T
+mkdir -p .github/scripts
+echo 'dirt.db*' > .gitignore
+echo "ulimit -S -d > '$1/seen'" > .github/scripts/ci-gate.sh
+git add .
+git commit -qm init
+git push -q "$1/bare.git" main
+# Give this test process a soft limit below its hard one, like a merge has.
+hard="$(ulimit -H -d)"
+[ "$hard" != unlimited ] || hard=4194304
+echo $((hard / 2)) > "$1/soft"
+prlimit --pid "$PPID" --data=$((hard / 2 * 1024)):"#;
+        let +made = Core.Proc.run_out("sh", "-c", setup, "_", base, "");
+        let _i = Db.Store.db_init(db);
+        let _d = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "Foo.bar").set("kind", "fn").set("hash", "h1").set_int("ord", "0").set("src", "fn Foo.bar() -> u64 { 42 }"));
+        let _r = Db.Vcs.db_remote_set(db, "src/", f"${base}/bare.git", "main");
+        let +pushed = Db.Vcs.db_push_mirror(db, "mirror");
+        let +limits = Core.Proc.run_out("sh", "-c", r#"[ "$(ulimit -S -d)" = "$(cat "$1/soft")" ] && echo kept
+[ "$(cat "$1/seen")" = "$(ulimit -H -d)" ] && echo raised"#, "_", base, "");
+        let _rm = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        assert(made.starts_with("0\n"), f"setup: ${made}")
+            .wrap_add(assert_eq(pushed, 0, "push through the gate"))
+            .wrap_add(assert_eq(limits.trim(), "0\nkept\nraised", "the gate gets the hard limit, this process keeps its own"))
+    }
+}
+
 host_test Test.Mirror.selftest_mirror_protects_checkout() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
         let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dt_keep_XXXXXX", "", "", "")).trim();

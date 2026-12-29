@@ -3,6 +3,19 @@ fn Emit.Space.declares(+src: String, +decl: String) -> bool {
     src.contains(decl) && src.replace("\"".concat(decl), "").replace("\\n".concat(decl), "").contains(decl)
 }
 
+fn Emit.Space.err_entry(used: bool, +heads: String, +acc: String, +ename: String, +edecl: String) -> String {
+    if used == false && acc.contains(ename) == false { acc } else {
+        let +declared = Emit.Space.declares(heads, f"error ${ename} ") || Emit.Space.declares(heads, f"error ${ename}{") || Emit.Space.declares(heads, f"struct ${ename} ") || Emit.Space.declares(heads, f"enum ${ename} ");
+        if declared { acc } else { f"${acc}\n${edecl}" }
+    }
+}
+
+fn Emit.Space.is_decl_line(+line: String) -> bool {
+    line.contains("error ") || line.contains("struct ") || line.contains("enum ") || line.contains("effect ") || line.contains("layer ")
+}
+
+fn Emit.Space.only_if(keep: bool, +text: String) -> String { if keep { text } else { "" } }
+
 fn Emit.Space.prelude(+src: String, +acc: String) -> String {
     if src.contains("Bounded.") == false { acc } else {
         let +s1 = if src.contains("Bounded.push") && src.contains("fn Bounded.push") == false { acc.concat("\nfn Bounded.push<T>(v: Vec<T>, value: T, limit: u64) -> Result<Vec<T>, CapacityExceeded> {\n    if v.len() >= limit { Err(CapacityExceeded { limit: limit }) }\n    else { Ok(v.push(value)) }\n}") } else { acc };
@@ -15,4 +28,23 @@ fn Emit.Space.prelude(+src: String, +acc: String) -> String {
 law Emit.Space.declares_spec(+src: String, +decl: String) -> {
     src.contains(decl) || Emit.Space.declares(src, decl) == false
 }
+
+law Emit.Space.err_entry_spec(used: bool, +decl: String) -> {
+    Emit.Space.err_entry(used, "", "", "FsErr", decl) == (if used { f"\n${decl}" } else { "" })
+        && Emit.Space.err_entry(used, "", "FsErr", "FsErr", decl) == f"FsErr\n${decl}"
+        && Emit.Space.err_entry(used, "error FsErr { X }", "", "FsErr", decl) == ""
+        && Emit.Space.err_entry(used, "error FsErr{ X }", "", "FsErr", decl) == ""
+        && Emit.Space.err_entry(used, "struct FsErr { X }", "", "FsErr", decl) == ""
+        && Emit.Space.err_entry(used, "enum FsErr { X }", "", "FsErr", decl) == ""
+}
+
+law Emit.Space.is_decl_line_spec(hit: bool) -> {
+    Emit.Space.is_decl_line(if hit { "x error A" } else { "x errorA" }) == hit
+        && Emit.Space.is_decl_line(if hit { "struct A" } else { "structA" }) == hit
+        && Emit.Space.is_decl_line(if hit { "enum A" } else { "enumA" }) == hit
+        && Emit.Space.is_decl_line(if hit { "effect A" } else { "effectA" }) == hit
+        && Emit.Space.is_decl_line(if hit { "layer A" } else { "layerA" }) == hit
+}
+
+law Emit.Space.only_if_spec(keep: bool, +text: String) -> { Emit.Space.only_if(keep, text) == (if keep { text } else { "" }) }
 

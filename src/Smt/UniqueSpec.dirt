@@ -1,0 +1,72 @@
+struct Smt.UniqueSpec.Problem { laws: Vec<String>, blocked: String, head: String, inputs: String, result: String, shape: String, claim: String, call: String }
+
+fn Smt.UniqueSpec.arg_gap(+arg: String, +law_ty: String, +fn_ty: String, twice: bool) -> String {
+    if law_ty == "" && arg.starts_with("v__") { "opaque_param" }
+    else if law_ty == "" { if arg.starts_with("(") && !arg.starts_with("(- ") { "computed_args" } else { "constant_args" } }
+    else if twice { "duplicate_args" }
+    else if law_ty != fn_ty { "domain_mismatch" }
+    else { "" }
+}
+
+fn Smt.UniqueSpec.bind(+args: Vec<String>, +inputs: Vec<String>, +call: String, +shape: String) -> Map<String, String> {
+    for env = Core.Str.empty_str_map().insert(call, shape); i in 1..args.len() { env.insert(args.get_str(i), inputs.get_str(i -| 1)) }
+}
+
+fn Smt.UniqueSpec.call_gap(+args: Vec<String>, +params: Vec<String>, +types: Vec<String>) -> String {
+    let env = for m = Core.Str.empty_str_map(); i in 0..params.len() { m.insert("v__".concat(params.get_str(i).split(":").get_str(0)), params.get_str(i).split(":").get_str(1)) };
+    let (gap, _seen) = for (why, seen) = ("", Core.Util.empty_u64_map()); i in 1..args.len() {
+        let arg = args.get_str(i);
+        (Smt.UniqueSpec.first(why, Smt.UniqueSpec.arg_gap(arg, env.get_str(arg), types.get_str(i -| 1), seen.contains(arg))), seen.insert(arg, 1))
+    };
+    Smt.UniqueSpec.first(gap, if params.len() == types.len() && args.len() == types.len() +% 1 { "" } else { "extra_params" })
+}
+
+fn Smt.UniqueSpec.calls(fuel: u64, +term: String, +sym: String, +seen: Vec<String>) -> Vec<String> {
+    if fuel == 0 || !term.contains(sym) { seen } else {
+        let p = Core.Util.sexp_args(term);
+        let base = if (term == sym || p.get_str(0) == sym) && !Core.Args.has_flag(seen, term) { seen.push(term) } else { seen };
+        for out = base; i in 1..p.len() { Smt.UniqueSpec.calls(fuel -| 1, p.get_str(i), sym, out) }
+    }
+}
+
+fn Smt.UniqueSpec.clause(+term: String, +call: String, +inputs: Vec<String>, +shape: String) -> String {
+    Smt.Term.instantiate(term.len(), term, Smt.UniqueSpec.bind(Core.Util.sexp_args(call), inputs, call, shape))
+}
+
+fn Smt.UniqueSpec.collision(+names: Vec<String>) -> String {
+    let seen = for m = Core.Util.empty_u64_map(); i in 0..names.len() { m.insert(names.get_str(i), 1) };
+    if seen.len() == names.len() { "" } else { "name_collision" }
+}
+
+fn Smt.UniqueSpec.first(+a: String, +b: String) -> String { if a == "" { b } else { a } }
+
+fn Smt.UniqueSpec.only(+gaps: Vec<String>) -> String {
+    let gap = for why = ""; i in 0..gaps.len() { Smt.UniqueSpec.first(why, gaps.get_str(i)) };
+    Smt.UniqueSpec.first(gap, if gaps.len() == 1 { "" } else { "multi_call" })
+}
+
+fn Smt.UniqueSpec.scan(+why: String, +text: String, +mark: String, +known: Map<String, u64>, +own: String) -> String {
+    let parts = text.split(mark);
+    for gap = why; i in 1..parts.len() {
+        let sym = mark.concat(parts.get_str(i).split("\n").get_str(0).split(" ").get_str(0).split(")").get_str(0));
+        Smt.UniqueSpec.seen_gap(gap, sym, own, known.contains(sym))
+    }
+}
+
+fn Smt.UniqueSpec.seen_gap(+why: String, +sym: String, +own: String, known: bool) -> String {
+    if sym == own { "self_reference" } else if known || why != "" { why } else { "opaque_dependency" }
+}
+
+fn Smt.UniqueSpec.symbol_gap(+claim: String, +defs: String, +own: String) -> String needs { Arena } {
+    // WHY: A helper that reaches the function would tie the specification to the body it should judge.
+    let mark = Arena.mark();
+    let text = f"${claim}\n${defs}";
+    let known = for out = Core.Util.empty_u64_map(); row in defs.split("\n") { if row.starts_with("(define-fun") { out.insert(row.split(" ").get_str(1), 1) } else { out } };
+    let vars = claim.split("v__");
+    let stray = for bad = false; i in 1..vars.len() { bad || !vars.get_str(i).starts_with("$") };
+    let gap = for why = ""; kind in "fn__ lm__ const__".split(" ") { Smt.UniqueSpec.scan(why, text, kind, known, own) };
+    let (own_ref, opaque) = (gap == "self_reference", !gap.is_empty());
+    let _reset = Arena.reset(mark);
+    if own_ref { "self_reference" } else if stray { "unbound_symbol" } else if opaque { "opaque_dependency" } else { "" }
+}
+

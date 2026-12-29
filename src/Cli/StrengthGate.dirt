@@ -1,0 +1,103 @@
+struct Cli.StrengthGate.Side { index: Proof.Strength.Index, syms: SymTables, params: Map<String, String>, lost: Map<String, u64>, err: String }
+
+@register(MergeGate, "strength")
+fn Cli.StrengthGate.judge(+db: String, +st: String, +compiler: String) -> (u64, bool, String) needs { Sqlite, Io, Arena } {
+    let text = Db.Strength.targets(db, st);
+    // WHY: Another check of the same code must never read or delete these rows.
+    let token = Core.Sql.run(db, Core.Sql.from_sub(Core.Sql.from("branches").select("COUNT(*)")).select("lower(hex(randomblob(16)))"));
+    if text.starts_with("ERROR") || token.len() != 32 { (3, true, "error: DbReadFailed (strength lookup)") } else {
+        let (names, edited) = Db.Strength.scope(db, st, text);
+        let rc = if names.is_empty() { 0 } else { Cli.StrengthGate.store(db, st, names, token.concat(":branch"), compiler) };
+        let now = Cli.StrengthGate.take(db, token.concat(":branch"));
+        let missed = for n = 0.to_u64(); name in names { if now.contains(name) { n } else { n +% 1 } };
+        // WHY: Only a weaker answer needs the old one, and lowering main again takes seconds.
+        let fresh = Db.Vcs.main_is_empty(db);
+        let old = for out = Core.Str.empty_strs(); name in names {
+            let is = now.get_str(name);
+            Cli.StrengthGate.listed(out, !fresh && is != "pinned" && is != "absent", name)
+        };
+        if names.is_empty() { (0, false, "") }
+        else if rc != 0 || missed != 0 { (if rc != 0 { rc } else { 3 }, true, "error: StrengthUnreadable (the changed functions were not judged)") } else {
+            let _main = if old.is_empty() { 0 } else { Cli.StrengthGate.store(db, "main", old, token.concat(":main"), compiler) };
+            Cli.StrengthGate.show(db, token.concat(":main"), names, edited, now, fresh)
+        }
+    }
+}
+
+fn Cli.StrengthGate.listed(+items: Vec<String>, on: bool, +item: String) -> Vec<String> { if on { items.push(item) } else { items } }
+
+fn Cli.StrengthGate.regressed(+was: String, +now: String) -> bool { was == "pinned" && now != "pinned" }
+
+fn Cli.StrengthGate.show(+db: String, +key: String, +names: Vec<String>, +edited: Map<String, u64>, +now: Map<String, String>, fresh: bool) -> (u64, bool, String) needs { Sqlite } {
+    let before = Cli.StrengthGate.take(db, key);
+    let blank = Core.Str.empty_strs();
+    let (counts, lines, vacuous, shifts) = for (counts, lines, vacuous, shifts) = (Core.Util.empty_u64_map(), blank, blank, blank); name in names {
+        let outcome = now.get_str(name);
+        let was = before.get_str(name);
+        // WHY: A missing old answer proves no function was weaker, so it needs the same approval as a regression.
+        let lost = !fresh && outcome != "pinned" && was == "";
+        if outcome == "absent" || Cli.StrengthGate.silent(edited.get_u64(name) == 1, was, outcome) { (counts, lines, vacuous, shifts) } else {
+            let note = if lost { f"${name}: unreadable main -> ${outcome}" } else { f"${name}: pinned -> ${outcome}" };
+            (counts.insert(outcome, counts.get_u64(outcome) +% 1),
+                Cli.StrengthGate.listed(lines, outcome != "pinned" && outcome != "unsupported", now.get_str(name.concat("\t"))),
+                Cli.StrengthGate.listed(vacuous, outcome == "vacuous", name),
+                Cli.StrengthGate.listed(shifts, lost || Cli.StrengthGate.regressed(was, outcome), note))
+        }
+    };
+    let shown = if lines.len() > 12 { 12 } else { lines.len() };
+    let sum = "strength: ".concat(Cli.ProofStrength.outcomes(counts));
+    let listed = for out = sum; i in 0..shown { f"${out}\n${lines.get_str(i)}" };
+    let more = if shown < lines.len() { f"\n... ${lines.len() -| shown} more | hint: dirt proof strength lists them" } else { "" };
+    let shift = if shifts.is_empty() { "" } else { f"\nwarning: StrengthShift (${Core.Text.summarize_csv(shifts, 12)}) | hint: the laws no longer fix one result. Restore the lost clause, or have the contract shift approved" };
+    let bad = if vacuous.is_empty() { "" } else { f"\nerror: VacuousLaw (${Core.Text.summarize_csv(vacuous, 12)}) | hint: the laws hold for every possible result. Add a law that relates the result to the inputs" };
+    (if vacuous.is_empty() { 0 } else { 6 }, !shifts.is_empty(), f"${listed}${more}${shift}${bad}")
+}
+
+fn Cli.StrengthGate.side(+db: String, +branch: String, +m: IrMod, +syms: SymTables) -> Cli.StrengthGate.Side needs { Sqlite } {
+    let index = Proof.Strength.index(m, syms);
+    let params = for out = Core.Str.empty_str_map(); i in 0..m.decls.names.len() {
+        if m.decls.kinds.get_str(i) == "fn" { out.insert(m.decls.names.get_str(i), m.decls.extra2.get_str(i)) } else { out }
+    };
+    Cli.StrengthGate.Side { index: index, syms: syms, params: params, lost: Cli.ProofStrength.hidden(db, branch, index.lost), err: m.err }
+}
+
+fn Cli.StrengthGate.silent(edited: bool, +was: String, +now: String) -> bool { !edited && (now == "pinned" || was == now) }
+
+fn Cli.StrengthGate.store(+db: String, +branch: String, +names: Vec<String>, +key: String, +compiler: String) -> u64 needs { Sqlite, Io, Arena } {
+    // WHY: One lowered program holds gigabytes. Pass its outcomes through the database and release it before the next.
+    let mark = Arena.mark();
+    let (m, syms) = Emit.Build.lower_dirt_ir_opts(Db.Store.db_load_branch_src(db, branch), false, true);
+    let rc = if m.err != "" {
+        let _e = Io.println(f"error: ProofContext (${branch}: ${m.err})");
+        5
+    } else {
+        let side = Cli.StrengthGate.side(db, branch, m, syms);
+        let rows = for out = StrBuf::new(); name in names {
+            if !side.params.contains(name) { out.push(f"${name}\tabsent\t\n") } else {
+                let quick = Cli.ProofStrength.assess(db, compiler, true, name, side);
+                // WHY: Only a stored proof is checked again on reuse. Any other stored answer could hide a vacuous law.
+                let row = if quick.cached && quick.outcome != "pinned" { Cli.ProofStrength.assess(db, compiler, false, name, side) } else { quick };
+                out.push(f"${name}\t${row.outcome}\t${Cli.ProofStrength.line(name, row).replace("\n", " ")}\n")
+            }
+        };
+        Db.Ops.db_cache_put(db, key, "strength_gate", compiler, rows.finish(), "")
+    };
+    let _reset = Arena.reset(mark);
+    rc
+}
+
+fn Cli.StrengthGate.take(+db: String, +key: String) -> Map<String, String> needs { Sqlite } {
+    let rows = Core.Sql.run(db, Core.Sql.from("action_cache").select("result").where_eq("action_key", key).where_eq("kind", "strength_gate").limit(1));
+    let _drop = Core.Sql.run(db, Core.Sql.delete_from("action_cache").where_eq("action_key", key).where_eq("kind", "strength_gate"));
+    for out = Core.Str.empty_str_map(); row in rows.split("\n") {
+        let part = row.split("\t");
+        if part.len() < 3 { out } else { out.insert(part.get_str(0), part.get_str(1)).insert(part.get_str(0).concat("\t"), row.slice(part.get_str(0).len() +% part.get_str(1).len() +% 2, row.len())) }
+    }
+}
+
+law Cli.StrengthGate.listed_spec(items: Vec<String>, on: bool, item: String) -> { Cli.StrengthGate.listed(items, on, item) == (if on { items.push(item) } else { items }) }
+
+law Cli.StrengthGate.regressed_spec(was: String, now: String) -> { Cli.StrengthGate.regressed(was, now) == (if was == "pinned" { now != "pinned" } else { false }) }
+
+law Cli.StrengthGate.silent_spec(edited: bool, was: String, now: String) -> { Cli.StrengthGate.silent(edited, was, now) == (if edited { false } else { now == "pinned" || was == now }) }
+

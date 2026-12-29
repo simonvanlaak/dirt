@@ -138,8 +138,8 @@ fn Emit.Core.prelude_entry(+src: String, +acc: String, +lname: String, +ename: S
     }
 }
 
-fn Emit.Core.prelude_entry_m(+src: String, +acc: String, +prov: Map<String, u64>, +lname: String, +ename: String, +edecl: String) -> String {
-    Emit.Core.prelude_entry_p(src, acc, prov, lname, ename, edecl, f"extern layer ${lname} : ${ename} { }")
+fn Emit.Core.prelude_entry_m(+src: String, +heads: String, +acc: String, +prov: Map<String, u64>, +lname: String, +ename: String, +edecl: String) -> String {
+    Emit.Core.prelude_entry_p(if prov.contains(lname) { heads } else { src }, acc, prov, lname, ename, edecl, f"extern layer ${lname} : ${ename} { }")
 }
 
 fn Emit.Core.prelude_entry_p(+src: String, +acc: String, +prov: Map<String, u64>, +lname: String, +ename: String, +edecl: String, +ldecl: String) -> String {
@@ -244,25 +244,31 @@ fn Emit.Core.std_prelude_coro(+src: String, +acc: String) -> String {
     Emit.Core.prelude_entry(src, a3, "MemTask", "Task", e_task)
 }
 
-fn Emit.Core.std_prelude_coro_m(+src: String, +acc: String, +prov: Map<String, u64>) -> String {
+fn Emit.Core.std_prelude_coro_m(+src: String, +heads: String, +acc: String, +prov: Map<String, u64>) -> String {
+    let +e_gpu = "effect GpuUi { @infallible fn window_open(title: String, w: u64, h: u64) -> u64; @infallible fn window_close(win: u64) -> bool; @infallible fn poll_event(win: u64) -> String; @infallible fn frame_begin(win: u64, r: f64, g: f64, b: f64) -> bool; @infallible fn draw_rect(win: u64, x: f64, y: f64, w: f64, h: f64, radius: f64, rgba: u64) -> bool; @infallible fn draw_text(win: u64, x: f64, y: f64, size: f64, rgba: u64, text: String) -> bool; @infallible fn frame_present(win: u64) -> bool; }";
+    let +g1 = Emit.Core.prelude_entry_m(src, heads, acc, prov, "RealUi", "GpuUi", e_gpu);
+    let +g2 = Emit.Core.prelude_entry_m(src, heads, g1, prov, "MemUi", "GpuUi", e_gpu);
+    let +e_coro = "effect Coro { @infallible fn yield_op(op: String, payload_json: String) -> String; @infallible fn yield_all(ops_json: String) -> String; @infallible fn yield_race(ops_json: String) -> String; }";
+    let +c1 = Emit.Core.prelude_entry_m(src, heads, g2, prov, "RealCoro", "Coro", e_coro);
+    let +c2 = Emit.Core.prelude_entry_m(src, heads, c1, prov, "MemCoro", "Coro", e_coro);
     let +e_dur = "effect Durable { @infallible fn checkpoint(db_url: String, run_id: String, frame_json: String) -> bool; @infallible fn load(db_url: String, run_id: String) -> String; @infallible fn complete(db_url: String, run_id: String, result: String) -> bool; @infallible fn status(db_url: String, run_id: String) -> String; }";
     let +e_task = "effect Task { @infallible fn join_all(ops_json: String) -> String; @infallible fn race(ops_json: String) -> String; }";
     let +e_args = "effect Args { @infallible fn arg_count() -> u64; @infallible fn arg(idx: u64) -> String; }";
     let +e_sqlite = "effect Sqlite { fn exec(db_path: String, sql: String, p1: String, p2: String, p3: String) -> Result<String, DbErr>; }";
     let +e_sys = "effect Sys { @infallible fn getpid() -> u64; @infallible fn monotonic_ms() -> u64; fn exec_metrics(argv: Vec<String>, env_lines: Vec<String>, cwd: String, timeout_ms: u64, stdin_path: String, out_err_paths: String) -> Result<String, ProcErr>; fn sqlite_backup(src_db: String, dst_db: String) -> Result<bool, DbErr>; }";
-    let +a1 = Emit.Core.prelude_entry_m(src, acc, prov, "RealDurable", "Durable", e_dur);
-    let +a2 = Emit.Core.prelude_entry_m(src, a1, prov, "MemDurable", "Durable", e_dur);
-    let +a3 = Emit.Core.prelude_entry_m(src, a2, prov, "RealTask", "Task", e_task);
-    let +a4 = Emit.Core.prelude_entry_m(src, a3, prov, "MemTask", "Task", e_task);
-    let +a5 = Emit.Core.prelude_entry_m(src, a4, prov, "RealArgs", "Args", e_args);
-    let +a6 = Emit.Core.prelude_entry_m(src, a5, prov, "RealSqlite", "Sqlite", e_sqlite);
+    let +a1 = Emit.Core.prelude_entry_m(src, heads, c2, prov, "RealDurable", "Durable", e_dur);
+    let +a2 = Emit.Core.prelude_entry_m(src, heads, a1, prov, "MemDurable", "Durable", e_dur);
+    let +a3 = Emit.Core.prelude_entry_m(src, heads, a2, prov, "RealTask", "Task", e_task);
+    let +a4 = Emit.Core.prelude_entry_m(src, heads, a3, prov, "MemTask", "Task", e_task);
+    let +a5 = Emit.Core.prelude_entry_m(src, heads, a4, prov, "RealArgs", "Args", e_args);
+    let +a6 = Emit.Core.prelude_entry_m(src, heads, a5, prov, "RealSqlite", "Sqlite", e_sqlite);
     let +e_test = "effect SqlTest { fn batch(sql: String, params: Vec<String>) -> Result<String, DbErr>; }";
-    let +a7 = Emit.Core.prelude_entry_m(src, a6, prov, "MemSqlite", "SqlTest", e_test);
-    let +a8 = Emit.Core.prelude_entry_m(src, a7, prov, "RealSys", "Sys", e_sys);
+    let +a7 = Emit.Core.prelude_entry_m(src, heads, a6, prov, "MemSqlite", "SqlTest", e_test);
+    let +a8 = Emit.Core.prelude_entry_m(src, heads, a7, prov, "RealSys", "Sys", e_sys);
     let +history = "effect History { @infallible fn current_route() -> String; @infallible fn current_search() -> String; @infallible fn push_route(path: String) -> bool; @infallible fn replace_route(path: String) -> bool; }";
-    let +a9 = Emit.Core.prelude_entry_m(src, a8, prov, "AppHistory", "History", history);
+    let +a9 = Emit.Core.prelude_entry_m(src, heads, a8, prov, "AppHistory", "History", history);
     let +tasks = "effect UiTasks { @infallible fn delay(ms:u64,event:String,value:String) -> bool; @infallible fn focus(id:String) -> bool; }";
-    Emit.Core.prelude_entry_m(src,a9,prov,"AppTasks","UiTasks",tasks)
+    Emit.Core.prelude_entry_m(src, heads, a9,prov,"AppTasks","UiTasks",tasks)
 }
 
 fn Emit.Core.std_prelude_ctx_m(+src: String, +acc: String, +prov: Map<String, u64>, +e_clock: String, +e_fs: String, +e_ops: String) -> String {
@@ -287,30 +293,22 @@ fn Emit.Core.std_prelude_ctx_m(+src: String, +acc: String, +prov: Map<String, u6
 }
 
 fn Emit.Core.std_prelude_err_entry(+src: String, +acc: String, +ename: String, +edecl: String) -> String {
-    let +decl_exists = Emit.Space.declares(src, f"error ${ename} ") || Emit.Space.declares(src, f"error ${ename}{") || Emit.Space.declares(src, f"struct ${ename} ") || Emit.Space.declares(src, f"enum ${ename} ");
-    if (src.contains(ename) || acc.contains(ename)) && decl_exists == false {
-        f"${acc}\n${edecl}"
-    } else {
-        acc
-    }
+    Emit.Space.err_entry(src.contains(ename), src, acc, ename, edecl)
 }
 
-fn Emit.Core.std_prelude_errs(+src: String, +acc: String) -> String {
-    let +j_decl = src.contains("error JsonErr ") || src.contains("error JsonErr{") || src.contains("struct JsonErr ") || src.contains("enum JsonErr ");
-    let +a1 = if (src.contains("JsonErr") || src.contains("::from_json(")) && j_decl == false {
-        f"${acc}\nerror JsonErr { field: String, reason: String }"
-    } else {
-        acc
-    };
-    let +crypto = Emit.Core.std_prelude_err_entry(src, a1, "CryptoErr", "error CryptoErr { msg: String }");
-    let +a2 = Emit.Core.std_prelude_err_entry(src, crypto, "FsErr", "error FsErr { msg: String }");
-    let +a3 = Emit.Core.std_prelude_err_entry(src, a2, "HttpErr", "error HttpErr { msg: String }");
-    let +a4 = Emit.Core.std_prelude_err_entry(src, a3, "DbErr", "error DbErr { msg: String }");
-    let +a5 = Emit.Core.std_prelude_err_entry(src, a4, "QueueErr", "error QueueErr { msg: String }");
-    let +a6 = Emit.Core.std_prelude_err_entry(src, a5, "ArchiveErr", "error ArchiveErr { msg: String }");
-    let +a7 = Emit.Core.std_prelude_err_entry(src, a6, "ProcErr", "error ProcErr { msg: String }");
-    let +a8 = Emit.Core.std_prelude_err_entry(src, a7, "NetErr", "error NetErr { msg: String }");
-    Emit.Space.prelude(src, Emit.Core.std_prelude_err_entry(src, a8, "IoErr", "error IoErr { msg: String }"))
+fn Emit.Core.std_prelude_errs(+src: String, +heads: String, +acc: String) -> String {
+    let +j_decl = heads.contains("error JsonErr ") || heads.contains("error JsonErr{") || heads.contains("struct JsonErr ") || heads.contains("enum JsonErr ");
+    let +j_used = src.contains("JsonErr") || src.contains("::from_json(");
+    let +a1 = acc.concat(Emit.Space.only_if(j_used && !j_decl, "\nerror JsonErr { field: String, reason: String }"));
+    let +crypto = Emit.Space.err_entry(src.contains("CryptoErr"), heads, a1, "CryptoErr", "error CryptoErr { msg: String }");
+    let +a2 = Emit.Space.err_entry(src.contains("FsErr"), heads, crypto, "FsErr", "error FsErr { msg: String }");
+    let +a3 = Emit.Space.err_entry(src.contains("HttpErr"), heads, a2, "HttpErr", "error HttpErr { msg: String }");
+    let +a4 = Emit.Space.err_entry(src.contains("DbErr"), heads, a3, "DbErr", "error DbErr { msg: String }");
+    let +a5 = Emit.Space.err_entry(src.contains("QueueErr"), heads, a4, "QueueErr", "error QueueErr { msg: String }");
+    let +a6 = Emit.Space.err_entry(src.contains("ArchiveErr"), heads, a5, "ArchiveErr", "error ArchiveErr { msg: String }");
+    let +a7 = Emit.Space.err_entry(src.contains("ProcErr"), heads, a6, "ProcErr", "error ProcErr { msg: String }");
+    let +a8 = Emit.Space.err_entry(src.contains("NetErr"), heads, a7, "NetErr", "error NetErr { msg: String }");
+    Emit.Space.prelude(src, Emit.Space.err_entry(src.contains("IoErr"), heads, a8, "IoErr", "error IoErr { msg: String }"))
 }
 
 fn Emit.Core.std_prelude_for(+src: String) -> String {
@@ -330,56 +328,56 @@ fn Emit.Core.std_prelude_for(+src: String) -> String {
     let +e_ops = "effect Ops { @infallible fn log_json(level: String, msg: String, fields_json: String) -> bool; @infallible fn span_start(name: String, parent_trace: String) -> String; @infallible fn span_end(traceparent: String, status: String) -> bool; @infallible fn metric_inc(name: String, delta: u64, labels: String) -> u64; @infallible fn install_shutdown() -> bool; @infallible fn is_shutting_down() -> bool; @infallible fn trigger_shutdown() -> bool; }";
     let +e_queue = "effect Queue { fn init(db_url: String) -> Result<bool, QueueErr>; fn enqueue(db_url: String, queue: String, handler: String, payload_json: String) -> Result<u64, QueueErr>; fn claim(db_url: String, queue: String) -> Result<String, QueueErr>; fn claim_lease(db_url: String, queue: String, lease_secs: u64) -> Result<String, QueueErr>; fn reclaim_expired(db_url: String, queue: String) -> Result<u64, QueueErr>; fn ack(db_url: String, job_id: u64) -> Result<bool, QueueErr>; fn fail(db_url: String, job_id: u64, err: String) -> Result<bool, QueueErr>; fn cron_register(db_url: String, name: String, expr: String, handler: String) -> Result<bool, QueueErr>; @infallible fn cron_matches(expr: String, epoch_s: u64) -> bool; @infallible fn pending_count(db_url: String, queue: String) -> u64; }";
     let +prov = Emit.Core.collect_provided_layers(src);
-    let +a1 = Emit.Core.prelude_entry_m(src, "", prov, "RealClock", "Clock", e_clock);
-    let +a2 = Emit.Core.prelude_entry_m(src, a1, prov, "RealEnv", "Env", e_env);
-    let +a3 = Emit.Core.prelude_entry_m(src, a2, prov, "RealCrypto", "Crypto", e_crypto);
-    let +a4 = Emit.Core.prelude_entry_m(src, a3, prov, "RealHttp", "Http", e_http);
-    let +a5 = Emit.Core.prelude_entry_m(src, a4, prov, "RealHttpClient", "HttpClient", e_hcli);
-    let +a6 = Emit.Core.prelude_entry_m(src, a5, prov, "MemHttp", "HttpClient", e_hcli);
-    let +a7 = Emit.Core.prelude_entry_m(src, a6, prov, "RealFs", "Fs", e_fs);
-    let +a9 = Emit.Core.prelude_entry_m(src, a7, prov, "MemFs", "Fs", e_fs);
-    let +a10 = Emit.Core.prelude_entry_m(src, a9, prov, "RealFsRead", "FsRead", e_fsr);
-    let +a11 = Emit.Core.prelude_entry_m(src, a10, prov, "RealFsWrite", "FsWrite", e_fsw);
-    let +a12 = Emit.Core.prelude_entry_m(src, a11, prov, "MemKv", "Kv", e_kv);
-    let +a13 = Emit.Core.prelude_entry_m(src, a12, prov, "MemTestCtl", "TestCtl", e_ctl);
-    let +a14 = Emit.Core.prelude_entry_m(src, a13, prov, "RealPg", "Pg", e_pg);
-    let +a16 = Emit.Core.prelude_entry_m(src, a14, prov, "RealAsync", "Async", e_async);
-    let +a17 = Emit.Core.prelude_entry_m(src, a16, prov, "MemAsync", "Async", e_async);
-    let +a18 = Emit.Core.prelude_entry_m(src, a17, prov, "RealDbPool", "DbPool", e_pool);
+    // WHY: Every declaration marker fits on one line, so these few lines answer each lookup like the whole program does.
+    let +kept = for sb = StrBuf::new(); line in src.split("\n") {
+        let +hit = Emit.Space.is_decl_line(line);
+        sb.push(Emit.Space.only_if(hit, line)).push(Emit.Space.only_if(hit, "\n"))
+    };
+    let +heads = kept.finish();
+    let +a1 = Emit.Core.prelude_entry_m(src, heads, "", prov, "RealClock", "Clock", e_clock);
+    let +a2 = Emit.Core.prelude_entry_m(src, heads, a1, prov, "RealEnv", "Env", e_env);
+    let +a3 = Emit.Core.prelude_entry_m(src, heads, a2, prov, "RealCrypto", "Crypto", e_crypto);
+    let +a4 = Emit.Core.prelude_entry_m(src, heads, a3, prov, "RealHttp", "Http", e_http);
+    let +a5 = Emit.Core.prelude_entry_m(src, heads, a4, prov, "RealHttpClient", "HttpClient", e_hcli);
+    let +a6 = Emit.Core.prelude_entry_m(src, heads, a5, prov, "MemHttp", "HttpClient", e_hcli);
+    let +a7 = Emit.Core.prelude_entry_m(src, heads, a6, prov, "RealFs", "Fs", e_fs);
+    let +a9 = Emit.Core.prelude_entry_m(src, heads, a7, prov, "MemFs", "Fs", e_fs);
+    let +a10 = Emit.Core.prelude_entry_m(src, heads, a9, prov, "RealFsRead", "FsRead", e_fsr);
+    let +a11 = Emit.Core.prelude_entry_m(src, heads, a10, prov, "RealFsWrite", "FsWrite", e_fsw);
+    let +a12 = Emit.Core.prelude_entry_m(src, heads, a11, prov, "MemKv", "Kv", e_kv);
+    let +a13 = Emit.Core.prelude_entry_m(src, heads, a12, prov, "MemTestCtl", "TestCtl", e_ctl);
+    let +a14 = Emit.Core.prelude_entry_m(src, heads, a13, prov, "RealPg", "Pg", e_pg);
+    let +a16 = Emit.Core.prelude_entry_m(src, heads, a14, prov, "RealAsync", "Async", e_async);
+    let +a17 = Emit.Core.prelude_entry_m(src, heads, a16, prov, "MemAsync", "Async", e_async);
+    let +a18 = Emit.Core.prelude_entry_m(src, heads, a17, prov, "RealDbPool", "DbPool", e_pool);
     let +a20 = Emit.Core.std_prelude_ctx_m(src, a18, prov, e_clock, e_fs, e_ops);
     let +e_archive = "effect Archive { fn gzip_compress_file(in_path: String, out_path: String) -> Result<bool, ArchiveErr>; fn gzip_decompress_file(in_path: String, out_path: String) -> Result<bool, ArchiveErr>; fn tar_create_gz(src_dir: String, out_tar_gz: String) -> Result<bool, ArchiveErr>; fn tar_extract_gz(tar_gz_path: String, dest_dir: String) -> Result<bool, ArchiveErr>; fn zip_extract(zip_path: String, dest_dir: String) -> Result<bool, ArchiveErr>; }";
     let +e_proc = "effect Process { fn compile_c(c_path: String, out_path: String) -> Result<i64, ProcErr>; fn compile_c_fast(c_path: String, out_path: String) -> Result<i64, ProcErr>; fn compile_wasm(c_path: String, out_path: String) -> Result<i64, ProcErr>; fn run_z3(smt_path: String) -> Result<String, ProcErr>; fn run_bin_out(bin: String, a1: String, a2: String, a3: String, a4: String, a5: String) -> Result<String, ProcErr>; fn run_bin_env(bin: String, env_k: String, env_v: String, a1: String, a2: String) -> Result<String, ProcErr>; fn run_bin_stdin(bin: String, a1: String, a2: String, stdin_data: String) -> Result<String, ProcErr>; fn git_mirror(path: String, msg: String, remote: String, branch: String) -> Result<i64, ProcErr>; fn run_to_files(bin: String, a1: String, a2: String, a3: String, stdout_path: String, stderr_path: String) -> Result<i64, ProcErr>; fn exec(argv: Vec<String>, env_lines: Vec<String>, clear_env: bool, cwd: String, timeout_ms: u64, stdout_path: String, stderr_path: String) -> Result<i64, ProcErr>; }";
-    let +a21 = Emit.Core.prelude_entry_m(src, a20, prov, "RealQueue", "Queue", e_queue);
-    let +a22 = Emit.Core.prelude_entry_m(src, a21, prov, "MemQueue", "Queue", e_queue);
+    let +a21 = Emit.Core.prelude_entry_m(src, heads, a20, prov, "RealQueue", "Queue", e_queue);
+    let +a22 = Emit.Core.prelude_entry_m(src, heads, a21, prov, "MemQueue", "Queue", e_queue);
     let +e_arena = "effect Arena { @infallible fn mark() -> u64; @infallible fn reset(mark: u64) -> bool; }";
-    let +a23 = Emit.Core.prelude_entry_m(src, a22, prov, "RealArchive", "Archive", e_archive);
+    let +a23 = Emit.Core.prelude_entry_m(src, heads, a22, prov, "RealArchive", "Archive", e_archive);
     let +e_net = "effect Net { fn tcp_listen(port: u64) -> Result<u64, NetErr>; fn tcp_accept(listener: u64) -> Result<u64, NetErr>; fn tcp_connect(host: String, port: u64) -> Result<u64, NetErr>; fn tcp_write(fd: u64, data: String) -> Result<i64, NetErr>; fn tcp_read(fd: u64, max_bytes: u64) -> Result<String, NetErr>; fn tcp_close(fd: u64) -> Result<bool, NetErr>; fn dns_resolve(host: String) -> Result<String, NetErr>; }";
 
-    let +a24 = Emit.Core.prelude_entry_m(src, a23, prov, "RealProcess", "Process", e_proc);
-    let +a25 = Emit.Core.prelude_entry_m(src, a24, prov, "RealArena", "Arena", e_arena);
+    let +a24 = Emit.Core.prelude_entry_m(src, heads, a23, prov, "RealProcess", "Process", e_proc);
+    let +a25 = Emit.Core.prelude_entry_m(src, heads, a24, prov, "RealArena", "Arena", e_arena);
     let +e_io = "effect Io { @infallible fn println(s: String) -> bool; @infallible fn read_line() -> String; }";
     let +e_dom = "effect Dom { @infallible fn create(tag: String) -> u64; @infallible fn set_attr(id: u64, k: String, v: String) -> bool; @infallible fn set_text(id: u64, text: String) -> bool; @infallible fn append(parent: u64, child: u64) -> bool; @infallible fn remove(id: u64) -> bool; @infallible fn listen(id: u64, ev: String, handler: String) -> bool; @infallible fn clear(id: u64) -> bool; }";
-    let +a27 = Emit.Core.prelude_entry_m(src, a25, prov, "RealNet", "Net", e_net);
+    let +a27 = Emit.Core.prelude_entry_m(src, heads, a25, prov, "RealNet", "Net", e_net);
     let +e_web = "effect Web { @infallible fn fetch(method: String, url: String, body: String, cb_ev: String) -> bool; @infallible fn fetch_with(method: String, url: String, headers: String, body: String, cb_ev: String) -> bool; @infallible fn ws_open(url: String, cb_ev: String) -> u64; @infallible fn ws_send(id: u64, msg: String) -> bool; @infallible fn push_route(path: String) -> bool; @infallible fn current_route() -> String; @infallible fn current_search() -> String; @infallible fn post_message(target_origin: String, msg: String) -> bool; @infallible fn set_timeout(ms: u64, cb_ev: String) -> u64; @infallible fn set_interval(ms: u64, cb_ev: String) -> u64; @infallible fn clear_timer(id: u64) -> bool; }";
-    let +e_gpu = "effect GpuUi { @infallible fn window_open(title: String, w: u64, h: u64) -> u64; @infallible fn window_close(win: u64) -> bool; @infallible fn poll_event(win: u64) -> String; @infallible fn frame_begin(win: u64, r: f64, g: f64, b: f64) -> bool; @infallible fn draw_rect(win: u64, x: f64, y: f64, w: f64, h: f64, radius: f64, rgba: u64) -> bool; @infallible fn draw_text(win: u64, x: f64, y: f64, size: f64, rgba: u64, text: String) -> bool; @infallible fn frame_present(win: u64) -> bool; }";
-    let +a28 = Emit.Core.prelude_entry_m(src, a27, prov, "BrowserDom", "Dom", e_dom);
-    let +a29 = Emit.Core.prelude_entry_m(src, a28, prov, "MemDom", "Dom", e_dom);
+    let +a28 = Emit.Core.prelude_entry_m(src, heads, a27, prov, "BrowserDom", "Dom", e_dom);
+    let +a29 = Emit.Core.prelude_entry_m(src, heads, a28, prov, "MemDom", "Dom", e_dom);
     let +a29b = Emit.Core.implicit_effect(src, a29, "Dom", e_dom);
-    let +a30 = Emit.Core.prelude_entry_m(src, a29b, prov, "BrowserWeb", "Web", e_web);
-    let +a31 = Emit.Core.prelude_entry_m(src, a30, prov, "MemWeb", "Web", e_web);
-    let +e_coro = "effect Coro { @infallible fn yield_op(op: String, payload_json: String) -> String; @infallible fn yield_all(ops_json: String) -> String; @infallible fn yield_race(ops_json: String) -> String; }";
-    let +a32 = Emit.Core.prelude_entry_m(src, a31, prov, "RealUi", "GpuUi", e_gpu);
-    let +a33 = Emit.Core.prelude_entry_m(src, a32, prov, "MemUi", "GpuUi", e_gpu);
-    let +a34 = Emit.Core.prelude_entry_m(src, a33, prov, "RealCoro", "Coro", e_coro);
-    let +a35 = Emit.Core.prelude_entry_m(src, a34, prov, "MemCoro", "Coro", e_coro);
-    let +a36 = Emit.Core.std_prelude_coro_m(src, a35, prov);
-    let +a37 = Emit.Core.prelude_entry_m(src, a36, prov, "RealIo", "Io", e_io);
-    let +base = Emit.Capped.prelude(src, Emit.Core.std_prelude_errs(src, a37));
-    if (src.contains("Core.Sql.") || src.contains("Core.Query.") || src.contains("DbQuery")) && src.contains("struct DbQuery {") == false {
-        let +pool = if base.contains("effect DbPool ") || src.contains("effect DbPool ") { Ir.RtBundle.tier_src(52) } else { "" };
-        let +sqlite = if base.contains("effect Sqlite ") || src.contains("effect Sqlite ") { Ir.RtBundle.tier_src(53) } else { "" };
-        base.concat(Ir.RtBundle.tier_src(51)).concat(pool).concat(sqlite).concat("\n")
-    } else { base }
+    let +a30 = Emit.Core.prelude_entry_m(src, heads, a29b, prov, "BrowserWeb", "Web", e_web);
+    let +a31 = Emit.Core.prelude_entry_m(src, heads, a30, prov, "MemWeb", "Web", e_web);
+    let +a36 = Emit.Core.std_prelude_coro_m(src, heads, a31, prov);
+    let +a37 = Emit.Core.prelude_entry_m(src, heads, a36, prov, "RealIo", "Io", e_io);
+    let +base = Emit.Capped.prelude(src, Emit.Core.std_prelude_errs(src, heads, a37));
+    let +query = (src.contains("Core.Sql.") || src.contains("Core.Query.") || src.contains("DbQuery")) && !src.contains("struct DbQuery {");
+    let +pool = query && (base.contains("effect DbPool ") || src.contains("effect DbPool "));
+    let +sqlite = query && (base.contains("effect Sqlite ") || src.contains("effect Sqlite "));
+    base.concat(Emit.Space.only_if(query, Ir.RtBundle.tier_src(51))).concat(Emit.Space.only_if(pool, Ir.RtBundle.tier_src(52)))
+        .concat(Emit.Space.only_if(sqlite, Ir.RtBundle.tier_src(53))).concat(Emit.Space.only_if(query, "\n"))
 }
 
 law Emit.Core.coverage_name(+s: String) -> { Emit.Core.cov_mark_c(s).contains(s) }

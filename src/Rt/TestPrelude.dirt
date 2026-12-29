@@ -1,0 +1,24 @@
+host_test Rt.TestPrelude.selftest_prelude_adds_exactly_what_is_used() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +bin = Env.get("DIRT_BRANCH_BIN");
+        let +probe = r#"import os,sys,tempfile,subprocess as sp
+json='fn a() -> Result<u64, JsonErr> { Err(JsonErr { field: "f", reason: "r" }) }\nfn main() -> String { match a() { Ok(_n) => "ok", Err(e) => e.reason } }'
+own='fn a() -> Result<u64, JsonErr> { Err(JsonErr { why: "mine" }) }\nfn main() -> String { match a() { Ok(_n) => "ok", Err(e) => e.why } }'
+sql='fn main() -> String { provide { RealSqlite } { Core.Sql.run(":memory:", Core.Sql.from("sqlite_schema").select("count(*)")) } }'
+pool='fn go() -> Result<String, DbErr> needs { DbPool } { let p = DbPool.open("t.db", 1)?; let r = Core.Sql.run_pool(p, Core.Sql.from("sqlite_schema").select("name")); let _c = DbPool.close(p)?; Ok(r) }\nfn main() -> String { provide { RealDbPool } { match go() { Ok(s) => s, Err(e) => e.msg } } }'
+query='struct DbQuery { n: String }\nfn main() -> String { let q = DbQuery { n: "own" }; q.n }'
+cases={'plain':('fn main() -> String { "x" }','x'),'json':(json,'r'),'own_error':('error JsonErr { why: String }\n'+own,'mine'),'tight_error':('error JsonErr{ why: String }\n'+own,'mine'),'own_struct':('struct JsonErr { why: String }\n'+own,'mine'),'sql':(sql,'0'),'pool':(pool,'[]'),'own_query':(query,'own')}
+with tempfile.TemporaryDirectory(prefix='apparent-dev-prelude-',dir='/tmp') as tmp:
+ os.chdir(tmp)
+ for name,(src,want) in cases.items():
+  open('p.dirt','w').write(src+'\n')
+  p=sp.run([sys.argv[1],'p.dirt','./'+name],text=True,stdout=sp.PIPE,stderr=sp.STDOUT)
+  assert p.returncode==0,(name,p.stdout)
+  out=sp.run(['./'+name],text=True,stdout=sp.PIPE,stderr=sp.STDOUT).stdout.strip()
+  assert out==want,(name,out)
+"#;
+        let +out = Core.Proc.run_out("python3", "-c", probe, bin, "", "");
+        assert(out.starts_with("0\n"), out)
+    }
+}
+

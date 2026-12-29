@@ -1,0 +1,88 @@
+law Smt.UniqueLaws.arg_gap_spec(arg: String, law_ty: String, fn_ty: String, twice: bool) -> {
+    let gap = Smt.UniqueSpec.arg_gap(arg, law_ty, fn_ty, twice);
+    (gap == "") == (law_ty != "" && !twice && law_ty == fn_ty)
+        && (law_ty == "" || !twice || gap == "duplicate_args")
+        && (law_ty == "" || twice || law_ty == fn_ty || gap == "domain_mismatch")
+        && (law_ty != "" || !arg.starts_with("v__") || gap == "opaque_param")
+        && (gap == "computed_args") == (law_ty == "" && !arg.starts_with("v__") && arg.starts_with("(") && !arg.starts_with("(- "))
+}
+
+law Smt.UniqueLaws.bare_call(ty: String) -> {
+    ty == "" || (Smt.UniqueSpec.call_gap("fn__f v__a".split(" "), Core.Str.empty_strs().push("a:u64"), Core.Str.empty_strs().push("u64")) == ""
+        && Smt.UniqueSpec.arg_gap("v__a", ty, ty, false) == "")
+}
+
+law Smt.UniqueLaws.bind_spec(arg: String, input: String, call: String, shape: String) -> {
+    arg == call || Smt.UniqueSpec.bind(Core.Str.empty_strs().push("fn__f").push(arg), Core.Str.empty_strs().push(input), call, shape) == Core.Str.empty_str_map().insert(call, shape).insert(arg, input)
+}
+
+law Smt.UniqueLaws.bool_goal(p: Smt.UniqueSpec.Problem) -> { Smt.Unique.is_bool(p) == (p.result == f"(declare-const ${p.shape} Bool)\n") }
+
+law Smt.UniqueLaws.calls_absent(fuel: u64, term: String, sym: String, seen: Vec<String>) -> { term.contains(sym) || Smt.UniqueSpec.calls(fuel, term, sym, seen) == seen }
+
+law Smt.UniqueLaws.calls_bare(fuel: u64) -> {
+    fuel == 0 || (Smt.UniqueSpec.calls(fuel, "fn__f", "fn__f", Core.Str.empty_strs()) == Core.Str.empty_strs().push("fn__f")
+        && Smt.UniqueSpec.calls(fuel, "fn__fx", "fn__f", Core.Str.empty_strs()) == Core.Str.empty_strs()
+        && Smt.UniqueSpec.calls(fuel, "fn__f", "fn__f", Core.Str.empty_strs().push("fn__f")) == Core.Str.empty_strs().push("fn__f"))
+}
+
+law Smt.UniqueLaws.clause_spec(term: String, call: String, inputs: Vec<String>, shape: String) -> {
+    Smt.UniqueSpec.clause(term, call, inputs, shape) == Smt.Term.instantiate(term.len(), term, Smt.UniqueSpec.bind(Core.Util.sexp_args(call), inputs, call, shape))
+}
+
+law Smt.UniqueLaws.collision_one(name: String) -> { Smt.UniqueSpec.collision(Core.Str.empty_strs().push(name)) == "" }
+
+law Smt.UniqueLaws.computed_call(ty: String) -> {
+    Smt.UniqueSpec.arg_gap("(* v__a 2)", "", ty, false) == "computed_args"
+        && Smt.UniqueSpec.call_gap(Core.Str.empty_strs().push("fn__f").push("(* v__a 2)"), Core.Str.empty_strs().push("a:u64"), Core.Str.empty_strs().push("u64")) == "computed_args"
+}
+
+law Smt.UniqueLaws.extra_params(ty: String) -> {
+    Smt.UniqueSpec.call_gap("fn__f".split(" "), Core.Str.empty_strs().push(ty), Core.Str.empty_strs()) == "extra_params"
+        && Smt.UniqueSpec.call_gap("fn__f".split(" "), Core.Str.empty_strs().push(ty), Core.Str.empty_strs().push(ty)) == "extra_params"
+}
+
+law Smt.UniqueLaws.first_spec(a: String, b: String) -> { Smt.UniqueSpec.first(a, b) == (if a == "" { b } else { a }) }
+
+law Smt.UniqueLaws.goal_spec(p: Smt.UniqueSpec.Problem) -> {
+    Smt.Unique.goal(p) == (if p.result == f"(declare-const ${p.shape} Bool)\n" { f"(not (and (let ((${p.shape} true)) ${p.claim}) (let ((${p.shape} false)) ${p.claim})))" }
+        else { f"(=> ${p.claim} (=> ${Smt.UniqueModel.twin(p.claim)} (= ${p.shape} ${Smt.UniqueModel.twin(p.shape)})))" })
+}
+
+law Smt.UniqueLaws.key_ignores_body(p: Smt.UniqueSpec.Problem, laws: Vec<String>, call: String) -> {
+    Smt.Unique.key(p) == Smt.Unique.key(Smt.UniqueSpec.Problem { laws: laws, blocked: p.blocked, head: p.head, inputs: p.inputs, result: p.result, shape: p.shape, claim: p.claim, call: call })
+}
+
+law Smt.UniqueLaws.model_spec(p: Smt.UniqueSpec.Problem, goal: String) -> { Smt.Unique.model(p, goal) == Smt.BvModel.find(Smt.Unique.names(p), p.head, goal) }
+
+law Smt.UniqueLaws.names_spec(p: Smt.UniqueSpec.Problem) -> {
+    Smt.Unique.names(p) == (if p.result == f"(declare-const ${p.shape} Bool)\n" { Smt.UniqueRule.leaves(p.inputs) } else { Smt.UniqueRule.leaves(f"${p.inputs}${p.result}${Smt.UniqueModel.twin(p.result)}") })
+}
+
+law Smt.UniqueLaws.no_call(gaps: Vec<String>) -> { gaps.len() != 0 || Smt.UniqueSpec.only(gaps) == "multi_call" }
+
+law Smt.UniqueLaws.one_call(gap: String) -> { Smt.UniqueSpec.only(Core.Str.empty_strs().push(gap)) == gap }
+
+law Smt.UniqueLaws.query_spec(p: Smt.UniqueSpec.Problem, goal: String) -> {
+    Smt.Unique.query(p, goal) == f"${p.head}${p.inputs}${p.result}${Smt.UniqueModel.twin(p.result)}(assert (not ${goal}))\n(check-sat)\n"
+}
+
+law Smt.UniqueLaws.scan_finds_self(why: String) -> { Smt.UniqueSpec.scan(why, "(fn__f v__$x0)", "fn__", Core.Util.empty_u64_map(), "fn__f") == "self_reference" }
+
+law Smt.UniqueLaws.scan_known(why: String) -> { Smt.UniqueSpec.scan(why, "(fn__g v__$x0)", "fn__", Core.Util.empty_u64_map().insert("fn__g", 1), "fn__f") == why }
+
+law Smt.UniqueLaws.seen_gap_spec(why: String, sym: String, own: String, known: bool) -> {
+    Smt.UniqueSpec.seen_gap(why, sym, own, known) == (if sym == own { "self_reference" } else if why == "" && !known { "opaque_dependency" } else { why })
+}
+
+law Smt.UniqueLaws.verdict_order(blocked: String, vacuous: String, pinned: String, loose: String, exhausted: bool) -> {
+    let v = Smt.Unique.decide(blocked, vacuous, pinned, loose, exhausted);
+    (v.outcome == "pinned") == (pinned != "")
+        && (v.outcome == "unsupported") == (pinned == "" && blocked != "")
+        && (v.outcome == "vacuous") == (pinned == "" && blocked == "" && vacuous != "")
+        && (v.outcome == "loose") == (pinned == "" && blocked == "" && vacuous == "" && loose != "")
+        && (v.outcome == "resource_exceeded") == (pinned == "" && blocked == "" && vacuous == "" && loose == "" && exhausted)
+        && (v.outcome == "unknown") == (pinned == "" && blocked == "" && vacuous == "" && loose == "" && !exhausted)
+        && v.reason == (if pinned == "" { blocked } else { "" })
+}
+

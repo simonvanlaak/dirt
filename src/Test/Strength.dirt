@@ -1,0 +1,227 @@
+fn Test.Strength.expect(+rows: String, +lines: String) -> u64 needs { Process, Env, Sqlite, Fs, Io } {
+    let job = Test.Strength.fixture(rows);
+    let out = if job == "" { "" } else { Test.Strength.report(job, "") };
+    let lost = for bad = ""; line in lines.split("\n") { if out.contains(f"\n${line}\n") { bad } else { f"${bad}[${line}]" } };
+    let _rm = if job == "" { "" } else { Core.Proc.run_out("rm", "-rf", job, "", "", "") };
+    assert(out.starts_with("0\n") && lost == "", f"missing ${lost} in ${out}")
+}
+
+fn Test.Strength.fixture(+rows: String) -> String needs { Process, Env, Sqlite, Fs, Io } {
+    let job = Test.Upgrade.fixture();
+    if job == "" { "" } else {
+        let db = job.concat("/dirt.db");
+        let _branch = Db.Vcs.db_branch_create(db, "dev");
+        for out = job; row in rows.split("\n") {
+            let name = row.split("(").get_str(0).split("{").get_str(0).split("=").get_str(0).trim().split(" ").get_str(1);
+            let _put = if name == "" { "" } else { Db.Store.db_tee_src_core(db, "dev", name, row, "fixture") };
+            out
+        }
+    }
+}
+
+fn Test.Strength.report(+job: String, +flag: String) -> String needs { Process, Fs } {
+    let args = Vec::new().push("/usr/bin/env").push("-uDIRT_HOST_TESTS").push(f"-C${job}").push(f"DIRT_DB=${job}/dirt.db").push("./dirt").push("-b").push("dev").push("--full").push("proof").push("strength").push("--all");
+    let out = job.concat("/output");
+    match Process.exec(if flag == "" { args } else { args.push(flag) }, Vec::new(), false, "", 0, out, out) {
+        Result::Ok(code) => f"${code}\n${Core.Fs.read_or(out, "")}\n",
+        Result::Err(_e) => "exec failed",
+    }
+}
+
+host_test Test.Strength.selftest_cache() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let job = Test.Strength.fixture("fn cap(x: u64) -> u64 { x }\nfn half(x: u64) -> u64 { x.wrap_div(2) }\nlaw cap_ok(x: u64) -> { x > 100 || cap(x) <= 100 }\nlaw half_ok(x: u64) -> { half(x) == x.wrap_div(2) }");
+        if job == "" { 1 } else {
+            let db = job.concat("/dirt.db");
+            let cold = Test.Strength.report(job, "");
+            let warm = Test.Strength.report(job, "");
+            let _body = Db.Store.db_tee_src_core(db, "dev", "cap", "fn cap(x: u64) -> u64 { if x > 100 { 7 } else { x } }", "new body");
+            let edited = Test.Strength.report(job, "");
+            let _forged = Core.Sql.run(db, Core.Sql.update("action_cache").set("result", "pinned\nFIX:T").where_eq("kind", "uniqueness"));
+            let forged = Test.Strength.report(job, "");
+            let _wrong = Core.Sql.run(db, Core.Sql.update("action_cache").set("result", "loose\nv__$x0 0\nv__$r 0\nv__$s 0\n").where_eq("kind", "uniqueness"));
+            let wrong = Test.Strength.report(job, "");
+            let _law = Db.Store.db_tee_src_core(db, "dev", "cap_ok", "law cap_ok(x: u64) -> { cap(x) == x || x > 100 && cap(x) == 7 }", "stronger law");
+            let stronger = Test.Strength.report(job, "");
+            let fresh = Test.Strength.report(job, "--no-cache");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(cold.contains(" cached=0\n") && cold.contains("\nloose cap(") && cold.contains("\npinned half\n"), f"cold report ${cold}")
+                .wrap_add(assert(warm.contains(" cached=2\n") && warm.contains("\nloose cap(") && warm.contains("\npinned half\n"), f"stored outcomes are replayed ${warm}"))
+                .wrap_add(assert(edited.contains(" cached=2\n") && edited.contains("\nloose cap("), f"a new body keeps the key ${edited}"))
+                .wrap_add(assert(forged.contains("\nloose cap(") && forged.contains("\npinned half\n"), f"a forged proof is rejected ${forged}"))
+                .wrap_add(assert(wrong.contains(" cached=0\n") && wrong.contains("\nloose cap(") && wrong.contains("\npinned half\n"), f"a false witness is rejected ${wrong}"))
+                .wrap_add(assert(stronger.contains(" cached=1\n") && fresh.contains(" cached=0\n"), f"a new law needs a new answer ${stronger} ${fresh}"))
+        }
+    }
+}
+
+host_test Test.Strength.selftest_command() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo, RealArena } {
+        let job = Test.Strength.fixture("fn cap(x: u64) -> u64 { x }\nfn half(x: u64) -> u64 { x.wrap_div(2) }\nfn bare(x: u64) -> u64 { x }\nlaw cap_ok(x: u64) -> { x > 100 || cap(x) <= 100 }\nlaw half_ok(x: u64) -> { half(x) == x.wrap_div(2) }");
+        if job == "" { 1 } else {
+            let db = job.concat("/dirt.db");
+            let none = Core.Str.empty_strs();
+            let spec = Cli.Registry.lookup("proof strength");
+            let all = Cli.ProofStrength.execute(Cli.Parse.call(spec, db, "dev", none, none.push("--all")));
+            let again = Cli.ProofStrength.execute(Cli.Parse.call(spec, db, "dev", none.push("ha"), none));
+            let absent = Cli.ProofStrength.execute(Cli.Parse.call(spec, db, "nowhere", none, none));
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            let text = for out = "\n"; line in all.lines { f"${out}${line}\n" };
+            assert(all.status == 0 && text.contains("\npinned half\n") && text.contains("\nloose cap(") && text.contains("\nunsupported bare: no_direct_law\n"), f"every function is listed ${text}")
+                .wrap_add(assert(again.status == 0 && again.lines.get_str(0).contains("functions=1 ") && again.lines.get_str(0).ends_with("cached=1") && again.lines.get_str(1).starts_with("pinned=1 loose=0 "), "a prefix selects functions and reuses stored answers"))
+                .wrap_add(assert(absent.status == 3 && absent.lines.len() < 2, "an unknown branch is an error"))
+        }
+    }
+}
+
+host_test Test.Strength.selftest_forged_witness() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let job = Test.Strength.fixture("fn yes(x: bool) -> bool { true }\nlaw yes_ok(x: bool) -> { yes(x) || false }\nfn num(x: i64) -> i64 { 0 }\nlaw num_ok(x: i64) -> { num(x) == 0 }");
+        if job == "" { 1 } else {
+            let db = job.concat("/dirt.db");
+            let cold = Test.Strength.report(job, "");
+            let bad = for n = 0; row in "v__$x0 false|v__$r true|v__$s false|false true;v__$x0 0|v__$r 0|v__$s (- 0);v__$x0 0|v__$r 0|v__$s 00;v__$x0 false|v__$r true|v__$r true|v__$s false;v__$x0 0|v__$r 0|v__$s (ite true 1 0);v__$x0 0|v__$r 0|v__$s".split(";") {
+                let _forge = Core.Sql.run(db, Core.Sql.update("action_cache").set("result", f"loose\n${row.replace("|", "\n")}\n").where_eq("kind", "uniqueness"));
+                let out = Test.Strength.report(job, "");
+                if out.contains(" cached=0\n") && out.contains("\npinned yes\n") && out.contains("\npinned num\n") { n } else { n.wrap_add(1) }
+            };
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(cold.contains("\npinned=2 ") && bad == 0, f"forged witnesses are rejected, ${bad} accepted ${cold}")
+        }
+    }
+}
+
+host_test Test.Strength.selftest_hidden_fields() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        // WHY: Both results have fields no law mentions. A lost or merged field would make them look pinned.
+        let job = Test.Strength.fixture(r#"struct Inner { b: bool }
+struct Outer { a: Inner, a__b: bool }
+fn col(x: bool) -> Outer { Outer { a: Inner { b: x }, a__b: false } }
+law col_ok(x: bool) -> { col(x).a.b == x }
+struct Wide { f0: u64, f1: u64, f2: u64, f3: u64, f4: u64, f5: u64, f6: u64, f7: u64, f8: u64, f9: u64, f10: u64, f11: u64, f12: u64, f13: u64, f14: u64, f15: u64, f16: u64, f17: u64, f18: u64, f19: u64, f20: u64, f21: u64, f22: u64, f23: u64, f24: u64, f25: u64, f26: u64, f27: u64, f28: u64, f29: u64, f30: u64, f31: u64, f32: u64, f33: u64 }
+fn wide(x: u64) -> Wide { Wide { f0: x, f1: x, f2: x, f3: x, f4: x, f5: x, f6: x, f7: x, f8: x, f9: x, f10: x, f11: x, f12: x, f13: x, f14: x, f15: x, f16: x, f17: x, f18: x, f19: x, f20: x, f21: x, f22: x, f23: x, f24: x, f25: x, f26: x, f27: x, f28: x, f29: x, f30: x, f31: x, f32: x, f33: x } }
+law wide_ok(x: u64) -> { wide(x).f0 == x && wide(x).f1 == x && wide(x).f2 == x && wide(x).f3 == x && wide(x).f4 == x && wide(x).f5 == x && wide(x).f6 == x && wide(x).f7 == x && wide(x).f8 == x && wide(x).f9 == x && wide(x).f10 == x && wide(x).f11 == x && wide(x).f12 == x && wide(x).f13 == x && wide(x).f14 == x && wide(x).f15 == x && wide(x).f16 == x && wide(x).f17 == x && wide(x).f18 == x && wide(x).f19 == x && wide(x).f20 == x && wide(x).f21 == x && wide(x).f22 == x && wide(x).f23 == x && wide(x).f24 == x && wide(x).f25 == x && wide(x).f26 == x && wide(x).f27 == x && wide(x).f28 == x && wide(x).f29 == x }"#);
+        let out = if job == "" { "" } else { Test.Strength.report(job, "") };
+        let _rm = if job == "" { "" } else { Core.Proc.run_out("rm", "-rf", job, "", "", "") };
+        assert(out.starts_with("0\n") && out.contains("\nunsupported col: name_collision\n") && out.contains(" wide") && !out.contains("\npinned wide\n") && out.contains("\npinned=0 "), f"free fields stay visible ${out}")
+    }
+}
+
+host_test Test.Strength.selftest_loose() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        // WHY: rare is loose at two of 2^64 inputs, which only a model read from the diagram finds.
+        Test.Strength.expect(r#"struct Pt { a: u64, b: bool }
+fn cap(x: u64) -> u64 { if x > 100 { 100 } else { x } }
+fn top(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
+fn pick(a: u64, b: u64) -> u64 { a }
+fn part(x: u64) -> u64 { x }
+fn rare(x: u64) -> u64 { x }
+fn flag(x: u64) -> bool { x > 5 }
+fn pt(x: u64) -> Pt { Pt { a: x, b: true } }
+law cap_ok(x: u64) -> { cap(x) <= 100 }
+law top_ge(a: u64, b: u64) -> { top(a, b) >= a && top(a, b) >= b }
+law pick_ok(a: u64, b: u64) -> { pick(a, b) == a || pick(a, b) == b }
+law part_ok(x: u64) -> { x > 10 || part(x) == x }
+law rare_ok(x: u64) -> { x *% 2 == 246913578024690 || rare(x) == x }
+law flag_ok(x: u64) -> { !flag(x) || x > 5 }
+law pt_ok(x: u64) -> { pt(x).a == x }"#, "loose cap(x=0): returns 0, its laws also allow 1\nloose top(a=0, b=0): returns 0, its laws also allow 1\nloose pick(a=1, b=0): returns 1, its laws also allow 0\nloose pt(x=0): returns .a=0, .b=true, its laws also allow .a=0, .b=false\nloose rare(x=123456789012345): its laws allow 0 or 9223372036854775808\npinned=0 loose=7 vacuous=0 unknown=0 resource_exceeded=0 unsupported=0")
+    }
+}
+
+host_test Test.Strength.selftest_pinned() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        Test.Strength.expect(r#"type Small = u64 where self < 10;
+enum Color { Red, Green }
+struct Pt { a: u64, b: bool }
+fn half(x: u64) -> u64 { x.wrap_div(2) }
+fn top(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
+fn enc(x: u64) -> u64 { x +% 7 }
+fn dec(x: u64) -> u64 { x -% 7 }
+fn even(x: u64) -> bool { x.wrap_rem(2) == 0 }
+fn tup(x: u64) -> (u64, bool) { (x, x > 1) }
+fn pt(x: u64) -> Pt { Pt { a: x, b: true } }
+fn col(c: Color) -> Color { c }
+fn sml(x: Small) -> Small { x }
+fn sgn(x: i64) -> i64 { x }
+law half_ok(x: u64) -> { half(x) == x.wrap_div(2) }
+law top_ge(a: u64, b: u64) -> { top(a, b) >= a && top(a, b) >= b }
+law top_or(a: u64, b: u64) -> { top(a, b) == a || top(a, b) == b }
+law enc_ok(x: u64) -> { dec(enc(x)) == x }
+law even_ok(x: u64) -> { even(x) == (x.wrap_rem(2) == 0) }
+law tup_ok(x: u64) -> { let (a, b) = tup(x); a == x && b == (x > 1) }
+law pt_ok(x: u64) -> { pt(x).a == x && pt(x).b }
+law col_ok(c: Color) -> { col(c) == c }
+law sml_ok(x: Small) -> { sml(x) == x }
+law sgn_ok(x: i64) -> { sgn(x) == x }"#, "pinned half\npinned top\npinned enc\npinned even\npinned tup\npinned pt\npinned col\npinned sml\npinned sgn\nunsupported dec: computed_args\npinned=9 loose=0 vacuous=0 unknown=0 resource_exceeded=0 unsupported=1")
+    }
+}
+
+host_test Test.Strength.selftest_shadow_only() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let job = Test.Strength.fixture("fn same(x: u64) -> u64 { if x > 3 { x } else { x +% 0 } }\nlaw same_ok(x: u64) -> { same(x) >= x }\nfn main() -> u64 { same(1) }");
+        if job == "" { 1 } else {
+            let before = Test.Upgrade.invoke(job, "dev", "check", "--no-cache");
+            let report = Test.Strength.report(job, "");
+            let json = Test.Strength.report(job, "--json");
+            let after = Test.Upgrade.invoke(job, "dev", "check", "--no-cache");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(report.starts_with("0\n") && report.contains("strength report, never blocks") && report.contains("\nloose same("), f"a loose law never fails the report ${report}")
+                .wrap_add(assert(json.contains("\"outcome\":\"loose\"") && json.contains("\"mutation_passed_before\":"), f"records carry the comparison ${json}"))
+                .wrap_add(assert(before.slice(0, 2) == after.slice(0, 2), f"check is unchanged ${before} ${after}"))
+        }
+    }
+}
+
+host_test Test.Strength.selftest_unlowered_law() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        Test.Strength.expect(r#"fn bad(x: i64) -> bool { true }
+fn low(x: i64) -> bool { true }
+law bad_weak(x: i64) -> { x == 0 || bad(x) }
+law bad_strong(x: i64) -> { bad(x) && x.wrap_div(1) == x }
+law low_strong(x: i64) -> { low(x) && x.wrap_div(1) == x }"#, "unsupported bad: unlowered_law\nunsupported low: unlowered_law\npinned=0 loose=0 vacuous=0 unknown=0 resource_exceeded=0 unsupported=2")
+    }
+}
+
+host_test Test.Strength.selftest_unsupported() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        Test.Strength.expect(r#"fn dbl(x: u64) -> u64 { x }
+fn cnt(x: u64) -> u64 { x }
+fn dup(x: u64, y: u64) -> u64 { x }
+fn zer(x: u64, y: u64) -> u64 { x }
+fn nar(x: u64) -> u64 { x }
+fn way(x: u64) -> u64 { ali(x) }
+fn ali(x: u64) -> u64 { x }
+fn sym(a: u64, b: u64) -> u64 { a +% b }
+fn vec(x: u64) -> Vec<u64> { Vec::new().push(x) }
+fn opt(x: u64) -> Option<u64> { if x == 0 { None } else { Some(x) } }
+fn bare(x: u64) -> u64 { x }
+fn mix(x: u64) -> u64 { x }
+law dbl_ok(x: u64) -> { dbl(x *% 2) == x *% 2 }
+law cnt_ok(x: u64, k: u64) -> { (k < cnt(x)) == (k < x) }
+law dup_ok(x: u64) -> { dup(x, x) == x }
+law zer_ok(x: u64) -> { zer(x, 0) == x }
+law nar_ok(x: u8) -> { nar(x.to_u64()) == x.to_u64() }
+law way_ok(x: u64) -> { ali(x) == way(x) }
+law sym_ok(a: u64, b: u64) -> { sym(a, b) == sym(b, a) }
+law vec_ok(x: u64) -> { vec(x).len() == 1 }
+law opt_ok(x: u64) -> { match opt(x) { Some(v) => v == x && x != 0, None => x == 0 } }
+law mix_low(x: u64) -> { mix(x) >= x }
+law mix_all(x: u64, k: u64) -> { k < mix(x) || k >= x }"#, "unsupported dbl: computed_args\nunsupported cnt: extra_params\nunsupported dup: duplicate_args\nunsupported zer: constant_args\nunsupported nar: computed_args\nunsupported ali: self_reference\nunsupported sym: multi_call\nunsupported vec: collection_sort\nunsupported bare: no_direct_law\nunsupported mix: extra_params\nunknown opt")
+    }
+}
+
+host_test Test.Strength.selftest_vacuous() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        Test.Strength.expect(r#"type Small = u64 where self < 10;
+type Never = u64 where self < 0;
+fn any(x: u64) -> u64 { x }
+fn far(x: u64) -> u64 { x }
+fn sml(x: Small) -> Small { x }
+fn nev(x: Never) -> u64 { 1 }
+law any_ok(x: u64) -> { any(x) >= 0 }
+law far_ok(x: u64) -> { x < 18446744073709551615 || far(x) >= 0 }
+law sml_ok(x: Small) -> { sml(x).value() <= 10 }
+law nev_ok(x: Never) -> { nev(x) == 1 }"#, "vacuous any\nvacuous far\nvacuous sml\nvacuous nev\npinned=0 loose=0 vacuous=4 unknown=0 resource_exceeded=0 unsupported=0")
+    }
+}
+

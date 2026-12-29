@@ -126,10 +126,7 @@ fn Cli.Execute.preflight(+av: Vec<String>, +db: String, +br: String) -> u64 need
         let budget = Db.Policy.db_check_budgets(db, br, false);
         let visibility = Db.Policy.db_check_visibility(db, br);
         let topology = Db.Topology.db_check_topology(db, br);
-        if cov != 0 { cov } else if budget != 0 { budget } else if visibility != 0 || topology != 0 { 7 } else {
-            let _ok = Io.println("gates: ok");
-            0
-        }
+        if cov != 0 { cov } else if budget != 0 { budget } else if visibility != 0 || topology != 0 { 7 } else { Db.Strength.finish(db, br) }
     }
 }
 
@@ -139,7 +136,9 @@ fn Cli.Execute.run(+s: Cli.Contract.Spec, +av: Vec<String>, +g: Vec<String>) -> 
         Cli.Render.whole(Cli.Execution.offline(parsed), Cli.Result.failure(err.split(" ").get_str(0), err.concat("\n").concat(Cli.Registry.synopsis(s))))
     } else {
         let pinned = Cli.Execution.pin_read(parsed);
-        let lazy = pinned && Cli.Execution.defer_identity(parsed);
+        // WHY: The queue asks for its next job every half second and never shows which source it saw.
+        let poll = s.path == "merge" && Core.Args.flag_value(parsed.av, "--queue-worker") == "refill";
+        let lazy = (pinned || poll) && Cli.Execution.defer_identity(parsed);
         let ctx = Cli.Execution.selected(parsed, av, Core.Args.flag_value(g, "--branch"), lazy);
         let guard = Cli.Execution.guard(ctx);
         let q = Cli.Execution.attach(parsed, ctx);

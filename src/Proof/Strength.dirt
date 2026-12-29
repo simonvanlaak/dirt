@@ -1,0 +1,183 @@
+@public struct Proof.Strength.Index { names: Vec<String>, terms: Vec<String>, params: Vec<String>, lost: Vec<String>, refs: Map<String, String>, graph: Ir.ProofGraph.Index }
+
+struct Proof.Strength.Shape { rows: String, term: String, gap: String }
+
+fn Proof.Strength.collect(+blank: Proof.Strength.Index, +m: IrMod, +syms: SymTables, +rows: Vec<u64>) -> Proof.Strength.Index {
+    for ix = blank; j in 0..rows.len() {
+        let i = rows.get_u64(j);
+        // WHY: A let may alias a parameter, so inline every binding before looking at call arguments.
+        let raw = Proof.Strength.lowered(Ir.EmitSmtSlice.checked_expr(m, i, syms));
+        let term = Smt.Term.instantiate(raw.len(), raw, Core.Str.empty_str_map());
+        Proof.Strength.entry(ix, m.decls.kinds.get_str(i), m.decls.names.get_str(i), m.decls.smt_decls.get_str(i), raw, term)
+    }
+}
+
+fn Proof.Strength.composed(+ty: String, +sf: Map<String, String>) -> bool { ty.starts_with("Option<") || ty.starts_with("Result<") || sf.contains("$fields:".concat(ty)) }
+
+fn Proof.Strength.declare(fuel: u64, +sym: String, +ty: String, +refs: Map<String, String>, +syms: SymTables) -> Proof.Strength.Shape {
+    let base = syms.struct_fields.get_str("$ref_base:".concat(ty));
+    let blank = Proof.Strength.Shape { rows: "", term: "", gap: "" };
+    if fuel == 0 { Proof.Strength.Shape { rows: "", term: "", gap: "recursive_sort" } } else {
+        let refined = Proof.Strength.refine(Proof.Strength.declare(fuel -| 1, sym, base, refs, syms), syms.struct_fields.get_str("$ref_pstart:".concat(ty)), refs.get_str(ty));
+        let fields = for acc = blank; i in 0..Check.Types.tup_arity(ty) {
+            Proof.Strength.join(acc, Proof.Strength.declare(fuel -| 1, f"${sym}__${i}", Check.Types.tup_elem_at(ty, i), refs, syms))
+        };
+        Proof.Strength.either(base, ty.starts_with("Tuple<"), refined, fields, Proof.Strength.leaf(sym, ty, syms))
+    }
+}
+
+fn Proof.Strength.either(+base: String, tuple: bool, +refined: Proof.Strength.Shape, +fields: Proof.Strength.Shape, +leaf: Proof.Strength.Shape) -> Proof.Strength.Shape {
+    if base != "" { refined }
+    else if tuple { Proof.Strength.Shape { rows: fields.rows, term: f"(mk__Tuple${fields.term})", gap: fields.gap } }
+    else { leaf }
+}
+
+fn Proof.Strength.entry(+ix: Proof.Strength.Index, +kind: String, +name: String, +params: String, +raw: String, +term: String) -> Proof.Strength.Index {
+    if kind == "ref" { Proof.Strength.Index { names: ix.names, terms: ix.terms, params: ix.params, lost: ix.lost, refs: ix.refs.insert(name, raw), graph: ix.graph } }
+    else if raw == "" { Proof.Strength.Index { names: ix.names, terms: ix.terms, params: ix.params, lost: ix.lost.push(name), refs: ix.refs, graph: ix.graph } }
+    else { Proof.Strength.Index { names: ix.names.push(name), terms: ix.terms.push(term), params: ix.params.push(params), lost: ix.lost, refs: ix.refs, graph: ix.graph } }
+}
+
+fn Proof.Strength.enum_row(+out: String, +name: String, known: bool, +tags: String) -> String {
+    if !known || out.contains(f"((${name} 0))") { out } else { f"${out}(declare-datatypes ((${name} 0)) ((${tags})))\n" }
+}
+
+fn Proof.Strength.enums(+types: String, +syms: SymTables) -> String {
+    let words = types.replace("<", " ").replace(">", " ").replace(",", " ").split(" ");
+    for out = ""; i in 0..words.len() {
+        let name = words.get_str(i);
+        let tags = syms.struct_fields.get_str("$enum_variants:".concat(name)).split(",");
+        let row = for acc = ""; j in 0..tags.len() { f"${acc} (dt__${name}__${tags.get_str(j)})" };
+        Proof.Strength.enum_row(out, name, syms.enum_set.contains(name), row)
+    }
+}
+
+fn Proof.Strength.flat_gap(+ty: String) -> String {
+    let head = ty.split("<").get_str(0);
+    if head == "Unit" { "unit_sort" }
+    else if head == "f64" { "float_sort" }
+    else if head == "Tuple" { "nested_tuple" }
+    else if " StrBuf Bytes Vec Map ".contains(f" ${head} ") { "collection_sort" }
+    else { "" }
+}
+
+fn Proof.Strength.graph(+m: IrMod, +syms: SymTables) -> Ir.ProofGraph.Index {
+    let (order, lines) = Ir.EmitSmtSlice.collect_defs_loop(m.decls.names.len(), m, 0, syms, Core.Str.empty_strs(), Core.Str.empty_str_map());
+    Ir.ProofGraph.index(order, lines)
+}
+
+@public fn Proof.Strength.index(+m: IrMod, +syms: SymTables) -> Proof.Strength.Index {
+    let none = Core.Str.empty_strs();
+    let blank = Proof.Strength.Index { names: none, terms: none, params: none, lost: none, refs: Core.Str.empty_str_map(), graph: Proof.Strength.graph(m, syms) };
+    Proof.Strength.collect(blank, m, syms, Proof.Strength.positions(m.decls.kinds))
+}
+
+fn Proof.Strength.join(+a: Proof.Strength.Shape, +b: Proof.Strength.Shape) -> Proof.Strength.Shape {
+    Proof.Strength.Shape { rows: a.rows.concat(b.rows), term: f"${a.term} ${b.term}", gap: Smt.UniqueSpec.first(a.gap, b.gap) }
+}
+
+fn Proof.Strength.leaf(+sym: String, +ty: String, +syms: SymTables) -> Proof.Strength.Shape {
+    // WHY: The emitter drops fields without an error when its fuel ends, so count them against the type.
+    let row = Ir.EmitSmtAdt.decl_param(4096, sym, ty, syms);
+    let sf = syms.struct_fields;
+    let gap = Proof.Strength.whole(Proof.Strength.sort_gap(8, ty, sf, syms.enum_set), Proof.Strength.width(8, ty, sf), Smt.UniqueRule.leaves(row.stmts).len());
+    Proof.Strength.Shape { rows: row.stmts, term: row.expr, gap: gap }
+}
+
+fn Proof.Strength.leaf_gap(+ty: String, +sf: Map<String, String>, +enums: Map<String, u64>) -> String {
+    let flat = Proof.Strength.flat_gap(ty);
+    if Proof.Strength.scalar(ty, enums) { "" }
+    else if flat != "" { flat }
+    else if sf.contains("$ref_base:".concat(ty)) { "dropped_refinement" }
+    else if ty.contains("|") || sf.contains("$err_root:".concat(ty)) { "error_sort" }
+    else if Proof.Strength.composed(ty, sf) { "inner" }
+    else if sf.contains("$enum_variants:".concat(ty)) { "payload_enum" }
+    else { "opaque_sort" }
+}
+
+fn Proof.Strength.lowered(+r: ExprRes) -> String { if r.err == "" { r.expr } else { "" } }
+
+fn Proof.Strength.parts(+ty: String, +sf: Map<String, String>) -> Vec<String> {
+    let fields = sf.get_str("$fields:".concat(ty)).split(",");
+    if ty.starts_with("Option<") { Core.Str.empty_strs().push(Core.Ast.opt_inner(ty)) }
+    else if ty.starts_with("Result<") { Core.Str.empty_strs().push(Core.Util.res_ok_ty(ty)).push(Core.Util.res_err_ty(ty)) }
+    else { for out = Core.Str.empty_strs(); i in 0..fields.len() { out.push(fields.get_str(i).split(":").get_str(1)) } }
+}
+
+fn Proof.Strength.positions(+kinds: Vec<String>) -> Vec<u64> {
+    for out = Core.Util.empty_u64s(); i in 0..kinds.len() { if Proof.Strength.wanted(kinds.get_str(i)) { out.push(i) } else { out } }
+}
+
+@public fn Proof.Strength.problem(+name: String, lost: bool, +ix: Proof.Strength.Index, +syms: SymTables) -> Smt.UniqueSpec.Problem needs { Arena } {
+    let own = "fn__".concat(name);
+    let pure = syms.fn_needs.get_str(name).is_empty();
+    let ptys = syms.struct_fields.get_str("$fn_ptys:".concat(name));
+    let types = if ptys.is_empty() { Core.Str.empty_strs() } else { ptys.split(";") };
+    let (inputs, terms) = for (all, terms) = (Proof.Strength.Shape { rows: "", term: "", gap: "" }, Core.Str.empty_strs()); i in 0..types.len() {
+        let one = Proof.Strength.declare(8, f"v__$x${i}", types.get_str(i), ix.refs, syms);
+        (Proof.Strength.join(all, one), terms.push(one.term))
+    };
+    let result = Proof.Strength.declare(8, "v__$r", syms.fn_ret.get_str(name), ix.refs, syms);
+    let rows = inputs.rows.concat(result.rows);
+    // WHY: Field paths join with "__", so a.b and a__b can share one name and hide a free field.
+    let type_gap = Smt.UniqueSpec.first(Smt.UniqueSpec.first(result.gap, inputs.gap), Smt.UniqueSpec.collision(Smt.UniqueRule.leaves(rows)));
+    let bounds = Smt.UniqueSpec.symbol_gap("", Proof.Strength.slice(ix.graph, rows).concat(rows), own);
+    let (laws, claim, blocked) = for (used, all, why) = (Core.Str.empty_strs(), "", ""); i in 0..(if pure { ix.names.len() } else { 0 }) {
+        let term = ix.terms.get_str(i);
+        let found = if term.contains(own) { Smt.UniqueSpec.calls(4096, term, own, Core.Str.empty_strs()) } else { Core.Str.empty_strs() };
+        if found.is_empty() { (used, all, why) } else {
+            let gaps = for out = Core.Str.empty_strs(); call in found { out.push(Smt.UniqueSpec.call_gap(Core.Util.sexp_args(call), ix.params.get_str(i).split(";"), types)) };
+            let form = Smt.UniqueSpec.only(gaps);
+            let early = Smt.UniqueSpec.first(form, Smt.UniqueSpec.first(type_gap, if term.contains("v__$") { "reserved_symbol" } else { bounds }));
+            let next = if early.is_empty() { Smt.UniqueSpec.clause(term, found.get_str(0), terms, result.term) } else { "" };
+            let gap = if early.is_empty() { Smt.UniqueSpec.symbol_gap(next, Proof.Strength.slice(ix.graph, next), own) } else { early };
+            let more = if all.is_empty() { next } else { f"(and ${all} ${next})" };
+            (used.push(ix.names.get_str(i)), if gap.is_empty() { more } else { all }, Smt.UniqueSpec.first(why, gap))
+        }
+    };
+    let none = if !pure { "effectful" } else if laws.is_empty() && !lost { "no_direct_law" } else { "" };
+    let hidden = if lost { "unlowered_law" } else { "" };
+    let tags = Proof.Strength.enums(ptys.replace(";", " ").concat(" ").concat(syms.fn_ret.get_str(name)), syms);
+    let defs = if claim.is_empty() { "" } else { Proof.Strength.slice(ix.graph, f"${claim}\n${rows}") };
+    Smt.UniqueSpec.Problem {
+        laws: laws, blocked: Smt.UniqueSpec.first(none, Smt.UniqueSpec.first(blocked, hidden)),
+        head: f"(set-logic ALL)\n${tags}${defs}",
+        inputs: inputs.rows, result: result.rows, shape: result.term, claim: claim,
+        call: if types.is_empty() { own } else { f"(${own}${inputs.term})" }
+    }
+}
+
+fn Proof.Strength.refine(+inner: Proof.Strength.Shape, +start: String, +pred: String) -> Proof.Strength.Shape {
+    // WHY: "0" marks a refinement without any predicate.
+    if start == "0" || inner.gap != "" { inner }
+    else if pred == "" || pred.contains("v__$") { Proof.Strength.Shape { rows: "", term: "", gap: "dropped_refinement" } }
+    else { Proof.Strength.Shape { rows: f"${inner.rows}(assert (let ((v__self ${inner.term})) ${pred}))\n", term: inner.term, gap: "" } }
+}
+
+fn Proof.Strength.scalar(+ty: String, +enums: Map<String, u64>) -> bool {
+    ty == "bool" || ty == "String" || Syntax.Types.is_int_type(ty) || enums.contains(ty)
+}
+
+@public fn Proof.Strength.slice(+graph: Ir.ProofGraph.Index, +seed: String) -> String { Ir.ProofGraph.slice(seed, "", graph, Core.Str.empty_strs(), Core.Str.empty_strs()) }
+
+fn Proof.Strength.sort_gap(fuel: u64, +ty: String, +sf: Map<String, String>, +enums: Map<String, u64>) -> String {
+    let leaf = Proof.Strength.leaf_gap(ty, sf, enums);
+    let inner = Proof.Strength.parts(ty, sf);
+    if fuel == 0 { "recursive_sort" } else if leaf != "inner" { leaf } else {
+        for gap = ""; i in 0..inner.len() { Smt.UniqueSpec.first(gap, Proof.Strength.sort_gap(fuel -| 1, inner.get_str(i), sf, enums)) }
+    }
+}
+
+fn Proof.Strength.tags(+ty: String) -> u64 { if ty.starts_with("Option<") || ty.starts_with("Result<") { 1 } else { 0 } }
+
+fn Proof.Strength.wanted(+kind: String) -> bool { kind == "law" || kind == "cached_law" || kind == "ref" }
+
+fn Proof.Strength.whole(+gap: String, want: u64, got: u64) -> String { if want == got { gap } else { Smt.UniqueSpec.first(gap, "incomplete_sort") } }
+
+fn Proof.Strength.width(fuel: u64, +ty: String, +sf: Map<String, String>) -> u64 {
+    let inner = Proof.Strength.parts(ty, sf);
+    if fuel == 0 { 0 } else if Proof.Strength.composed(ty, sf) {
+        for n = Proof.Strength.tags(ty); i in 0..inner.len() { n +% Proof.Strength.width(fuel -| 1, inner.get_str(i), sf) }
+    } else { 1 }
+}
+

@@ -1,0 +1,160 @@
+struct Smt.UniqueModel.Example { inputs: String, actual: String, other: String }
+
+fn Smt.UniqueModel.boolean(+v: String) -> bool { v == "true" || v == "false" }
+
+fn Smt.UniqueModel.by_sort(+sort: String, integer: bool, boolean: bool, quoted: bool, tagged: bool) -> bool {
+    if sort == "Int" { integer } else if sort == "Bool" { boolean } else if sort == "String" { quoted } else { tagged }
+}
+
+fn Smt.UniqueModel.checked_env(+rows: String, +head: String, +evidence: String) -> Map<String, String> needs { Arena } {
+    // WHY: Evidence may come from the cache. Only one well-typed value per declared name may reach the claims.
+    let raw = Smt.UniqueModel.env(evidence);
+    let names = Smt.UniqueRule.leaves(rows);
+    let ls = rows.split("\n");
+    let typed = for ok = evidence.trim().split("\n").len() == names.len(); row in ls {
+        let part = row.split(" ");
+        ok && (!row.starts_with("(declare-const ") || Smt.UniqueModel.typed(part.get_str(2).split(")").get_str(0), raw.get_str(part.get_str(1)), head))
+    };
+    for env = Core.Str.empty_str_map(); name in names { if typed { env.insert(name, raw.get_str(name)) } else { env } }
+}
+
+fn Smt.UniqueModel.choice(total: u64, trial: u64, left: u64, i: u64) -> u64 {
+    if total <= 2048 { left } else if trial < 8 { trial } else { ((trial +% 1) *% (i *% 7919 +% 2654435761)).wrap_div(131072) }
+}
+
+fn Smt.UniqueModel.confirms(+p: Smt.UniqueSpec.Problem, +evidence: String) -> bool needs { Arena } {
+    // WHY: A search result is only a hint. Every range, refinement and law must hold for both results.
+    let rows = f"${p.inputs}${p.result}${Smt.UniqueModel.twin(p.result)}";
+    let env = Smt.UniqueModel.checked_env(rows, p.head, evidence);
+    let facts = Smt.UniqueModel.facts(rows).push(p.claim).push(Smt.UniqueModel.twin(p.claim));
+    let held = for ok = env.len() > 0; fact in facts { if !ok { break false } else { Smt.UniqueModel.value(p.head, fact, env) == 1 } };
+    held && Smt.UniqueModel.value(p.head, f"(= ${p.shape} ${Smt.UniqueModel.twin(p.shape)})", env) == 0
+}
+
+fn Smt.UniqueModel.drawn(+s: Smt.Falsify.Space, i: u64, at: u64) -> String { f"${s.names.get_str(i)} ${s.choices.get_str(i).split("\n").get_str(at.wrap_rem(s.sizes.get_u64(i)))}\n" }
+
+fn Smt.UniqueModel.env(+text: String) -> Map<String, String> {
+    let ls = text.split("\n");
+    for out = Core.Str.empty_str_map(); i in 0..ls.len() {
+        let name = ls.get_str(i).split(" ").get_str(0);
+        out.insert(name, ls.get_str(i).slice(name.len() +% 1, ls.get_str(i).len()))
+    }
+}
+
+fn Smt.UniqueModel.example(+p: Smt.UniqueSpec.Problem, +defs: String, +names: Vec<String>, +evidence: String) -> Smt.UniqueModel.Example needs { Arena } {
+    // WHY: Only this display unfolds the body. The verdict itself never depends on it.
+    let head = f"(set-logic ALL)\n${defs}";
+    let env = Smt.UniqueModel.env(evidence);
+    let r = Smt.UniqueModel.render(evidence, "v__$r", "");
+    let s = Smt.UniqueModel.render(evidence, "v__$s", "");
+    let hits_r = Smt.UniqueModel.value(head, f"(= ${p.shape} ${p.call})", env);
+    let hits_s = Smt.UniqueModel.value(head, f"(= ${Smt.UniqueModel.twin(p.shape)} ${p.call})", env);
+    let inputs = for out = ""; i in 0..names.len() { Smt.UniqueModel.listed(out, Smt.UniqueModel.render(evidence, f"v__$x${i}", names.get_str(i))) };
+    if hits_r == 1 { Smt.UniqueModel.Example { inputs: inputs, actual: r, other: s } }
+    else if hits_s == 1 { Smt.UniqueModel.Example { inputs: inputs, actual: s, other: r } }
+    else { Smt.UniqueModel.Example { inputs: inputs, actual: "", other: f"${r} or ${s}" } }
+}
+
+fn Smt.UniqueModel.facts(+rows: String) -> Vec<String> {
+    let ls = rows.split("\n");
+    for out = Core.Str.empty_strs(); i in 0..ls.len() { if ls.get_str(i).starts_with("(assert ") { out.push(ls.get_str(i).slice(8, ls.get_str(i).len() -| 1)) } else { out } }
+}
+
+fn Smt.UniqueModel.grow(total: u64, size: u64) -> u64 { if total > 2048 { total } else { total *% size } }
+
+fn Smt.UniqueModel.holds(+term: String, +env: String, +defs: Map<String, String>) -> bool needs { Arena } {
+    let mark = Arena.mark();
+    let closed = Smt.Term.instantiate(term.len() +% 1, term, Smt.UniqueModel.env(env));
+    let ok = Smt.Native.fast_norm_expr(128, Smt.fast_inline_one(48, closed, defs)) == "true";
+    let _reset = Arena.reset(mark);
+    ok
+}
+
+fn Smt.UniqueModel.integer(+v: String) -> bool {
+    let digits = v.slice(3, v.len() -| 1);
+    Smt.UniqueModel.natural(v) || (digits != "0" && v == f"(- ${digits})" && Smt.UniqueModel.natural(digits))
+}
+
+fn Smt.UniqueModel.item(+row: String, +mark: String, +name: String) -> String {
+    let key = row.split(" ").get_str(0);
+    let label = name.concat(key.slice(mark.len(), key.len()).replace("__", "."));
+    let value = row.slice(key.len() +% 1, row.len());
+    if key != mark && !key.starts_with(mark.concat("__")) { "" } else if label == "" { value } else { f"${label}=${value}" }
+}
+
+fn Smt.UniqueModel.listed(+out: String, +item: String) -> String {
+    if item == "" { out } else if out == "" { item } else { f"${out}, ${item}" }
+}
+
+fn Smt.UniqueModel.natural(+v: String) -> bool { Smt.Exact.word(v) && (v == "0" || !v.starts_with("0")) }
+
+fn Smt.UniqueModel.pick(+s: Smt.Falsify.Space, from: u64, to: u64, trial: u64) -> String {
+    let total = Smt.UniqueModel.product(s.sizes, from, to);
+    for out = ""; i in from..to { out.concat(Smt.UniqueModel.drawn(s, i, Smt.UniqueModel.choice(total, trial, trial.wrap_div(Smt.UniqueModel.product(s.sizes, from, i)), i))) }
+}
+
+fn Smt.UniqueModel.product(+sizes: Vec<u64>, from: u64, to: u64) -> u64 { for n = 1.to_u64(); i in from..to { Smt.UniqueModel.grow(n, sizes.get_u64(i)) } }
+
+fn Smt.UniqueModel.quoted(+v: String) -> bool { Smt.Str.is_lit(v) && Smt.UniqueRule.same(Core.Fmt.dirt_quote(Smt.Str.unquote(v)), v) }
+
+fn Smt.UniqueModel.render(+rows: String, +mark: String, +name: String) -> String {
+    let ls = rows.split("\n");
+    for out = ""; i in 0..ls.len() { Smt.UniqueModel.listed(out, Smt.UniqueModel.item(ls.get_str(i), mark, name)) }
+}
+
+fn Smt.UniqueModel.search(+p: Smt.UniqueSpec.Problem) -> String needs { Arena } {
+    let space = Smt.UniqueModel.space(p);
+    let split = for n = 0.to_u64(); name in space.names { if Smt.UniqueRule.settled(name) { n +% 1 } else { n } };
+    let head = p.head.split("\n");
+    let defs = Smt.fast_extract_defs_loop(head.len(), head, 0, Map::new());
+    let term = for out = p.claim; fact in Smt.UniqueModel.facts(f"${p.inputs}${p.result}") { if fact.starts_with("(let ") { f"(and ${fact} ${out})" } else { out } };
+    // WHY: Allocations bound the work. Unlike a clock, they give every host the same tries.
+    let began = MemStats::alloc_count();
+    for none = ""; i in 0..48 {
+        let at = Smt.UniqueModel.pick(space, 0, split, i);
+        let (_one, both) = for (one, two) = ("", ""); j in 0..64 {
+            let r = Smt.UniqueModel.pick(space, split, space.names.len(), j);
+            if MemStats::alloc_count() -| began > 2000000 { break (one, two) }
+            else if r == one || !Smt.UniqueModel.holds(term, at.concat(r), defs) { (one, two) }
+            else if one.is_empty() { (r, two) } else { break (one, f"${at}${one}${Smt.UniqueModel.twin(r)}") }
+        };
+        if !both.is_empty() && Smt.UniqueModel.confirms(p, both) { break both } else { none }
+    }
+}
+
+fn Smt.UniqueModel.space(+p: Smt.UniqueSpec.Problem) -> Smt.Falsify.Space needs { Arena } {
+    let body = f"${p.claim}\n${p.head}";
+    let s = Smt.Falsify.space(f"${p.inputs}${p.result}".split("\n"), p.head, body.slice(0, 16384));
+    let (lines, sizes) = for (ls, ns) = (Core.Str.empty_strs(), Core.Util.empty_u64s()); i in 0..s.names.len() {
+        let line = Smt.UniqueModel.variants(s.choices.get_str(i), !Smt.UniqueRule.settled(s.names.get_str(i)));
+        (ls.push(line), ns.push(line.split("\n").len()))
+    };
+    Smt.Falsify.Space { names: s.names, sorts: s.sorts, choices: lines, sizes: sizes, total: s.total }
+}
+
+fn Smt.UniqueModel.tagged(+sort: String, +v: String, +head: String) -> bool { v.starts_with(f"dt__${sort}__") && !v.contains(" ") && !v.contains(")") && head.contains(f"(${v})") }
+
+fn Smt.UniqueModel.twin(+text: String) -> String { text.replace("v__$r", "v__$s") }
+
+fn Smt.UniqueModel.typed(+sort: String, +v: String, +head: String) -> bool {
+    // WHY: One spelling per value, so two spellings of one answer can never pass as two answers.
+    Smt.UniqueModel.by_sort(sort, Smt.UniqueModel.integer(v), Smt.UniqueModel.boolean(v), Smt.UniqueModel.quoted(v), Smt.UniqueModel.tagged(sort, v, head))
+}
+
+fn Smt.UniqueModel.value(+head: String, +term: String, +env: Map<String, String>) -> u64 needs { Arena } {
+    let mark = Arena.mark();
+    let closed = Smt.Term.instantiate(term.len() +% 1, term, env);
+    let got = if closed.contains("v__$") { "" } else { Smt.Replay.start(f"${head}(assert (not ${closed}))\n(check-sat)\n", true).0 };
+    let code = if got == "true" { 1.to_u64() } else if got == "false" { 0 } else { 2 };
+    let _reset = Arena.reset(mark);
+    code
+}
+
+fn Smt.UniqueModel.variants(+line: String, result: bool) -> String {
+    // WHY: Prefix laws admit longer strings and length guards need one, so extend the quoted candidates.
+    let items = line.split("\n");
+    if !line.starts_with("\"") { line }
+    else if result { for out = line; i in 0..items.len() { f"${out}\n${items.get_str(i).slice(0, items.get_str(i).len() -| 1)}a\"" } }
+    else { line.concat("\n\"abcdefghijklmnopqrstuvwxyz\"") }
+}
+

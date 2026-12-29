@@ -1,0 +1,26 @@
+host_test Test.QueueIdle.selftest_orphans_count_towards_the_job() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-orphan-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-orphan-") == false { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _t = Db.Queue.ensure_tables(db);
+            let _a = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "a").set("status", "verifying").set("output", "check"));
+            let _b = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "b").set("status", "verifying").set("output", "check"));
+            let +early = r#"(sh -c 'python3 -c "import time; x = bytearray(200 << 20); time.sleep(4)" &'); sleep 4; exit 0"#;
+            let +late = r#"(sh -c '(sleep 2; exec python3 -c "import time; x = bytearray(200 << 20); time.sleep(3)") & sleep 1.5'); sleep 4; exit 0"#;
+            let +cmd = Core.Str.empty_strs().push("env").push("-u").push("DIRT_X").push("sh").push("-c");
+            let +plan = Db.QueueBudget.Plan { mb: 8, cap: 0, tests: 1 };
+            let +one = Db.QueueBudget.run_job(0, db, "1", cmd.push(early), plan, "");
+            let +two = Db.QueueBudget.run_job(0, db, "2", cmd.push(late), plan, "");
+            let +big = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("output").where_eq("status", "done").order_by("id", "ASC"));
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            let +peaks = big.split("peak_tree_mb=");
+            let first = Core.Str.str_to_u64(peaks.get_str(1).split("\n").get_str(0));
+            let second = Core.Str.str_to_u64(peaks.get_str(2).split("\n").get_str(0));
+            assert(one == 0 && two == 0 && peaks.len() == 3, f"both jobs finish: ${big}")
+                .wrap_add(assert(first >= 200 && second >= 200, f"processes without a living parent still count: ${big}"))
+        }
+    }
+}
+

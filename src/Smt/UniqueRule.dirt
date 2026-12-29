@@ -1,0 +1,57 @@
+fn Smt.UniqueRule.combine(hit: bool, +p: Vec<String>, neg: bool, equation: bool, +x: String, +y: String, +z: String) -> String {
+    let op = p.get_str(0);
+    let a = p.get_str(1);
+    let b = p.get_str(2);
+    if hit { "true" }
+    else if p.len() == 2 && op == "not" { x }
+    else if p.len() == 4 && op == "ite" && Smt.UniqueRule.settled(a) { f"(ite ${a} ${y} ${z})" }
+    else if p.len() != 3 { "false" }
+    else if op == "=>" { Smt.UniqueRule.join("or", neg, f"(not ${a})", b, x, y) }
+    else if op == "and" || op == "or" { Smt.UniqueRule.join(op, neg, a, b, x, y) }
+    else if op == "=" && !neg && equation { "true" }
+    else { "false" }
+}
+
+fn Smt.UniqueRule.either(+guard: String, neg: bool, +rest: String) -> String {
+    // WHY: Once the side without the result fails, the other side must hold and may fix the result.
+    if !Smt.UniqueRule.settled(guard) { "false" } else if neg { f"(and ${guard} ${rest})" } else { f"(and (not ${guard}) ${rest})" }
+}
+
+fn Smt.UniqueRule.equation(+a: String, +b: String, +leaf: String, +shape: String) -> bool {
+    ((a == leaf || a == shape) && Smt.UniqueRule.settled(b)) || ((b == leaf || b == shape) && Smt.UniqueRule.settled(a))
+}
+
+fn Smt.UniqueRule.every(+claim: String, +leaves: Vec<String>, +shape: String) -> String {
+    for all = "true"; i in 0..leaves.len() { f"(and ${Smt.UniqueRule.fixes(256, claim, false, leaves.get_str(i), shape)} ${all})" }
+}
+
+fn Smt.UniqueRule.fixes(fuel: u64, +term: String, neg: bool, +leaf: String, +shape: String) -> String {
+    let p = Core.Util.sexp_args(term);
+    if fuel == 0 || term == "" { "false" } else {
+        let part = for out = Core.Str.empty_strs(); i in 0..p.len() { out.push(Smt.UniqueRule.fixes(fuel -| 1, p.get_str(i), Smt.UniqueRule.turned(p.get_str(0), i, neg), leaf, shape)) };
+        Smt.UniqueRule.combine(Smt.UniqueRule.same(term, leaf), p, neg, Smt.UniqueRule.equation(p.get_str(1), p.get_str(2), leaf, shape), part.get_str(1), part.get_str(2), part.get_str(3))
+    }
+}
+
+fn Smt.UniqueRule.goal(+p: Smt.UniqueSpec.Problem) -> String {
+    Smt.UniqueRule.every(Smt.Native.fast_norm_expr(64, p.claim), Smt.UniqueRule.leaves(p.result), p.shape)
+}
+
+fn Smt.UniqueRule.join(+op: String, neg: bool, +a: String, +b: String, +x: String, +y: String) -> String {
+    let every = if neg { op != "and" } else { op == "and" };
+    if every { f"(or ${x} ${y})" }
+    else if Smt.UniqueRule.settled(a) { Smt.UniqueRule.either(a, neg, y) }
+    else { Smt.UniqueRule.either(b, neg, x) }
+}
+
+fn Smt.UniqueRule.leaves(+rows: String) -> Vec<String> {
+    let ls = rows.split("\n");
+    for out = Core.Str.empty_strs(); i in 0..ls.len() { if ls.get_str(i).starts_with("(declare-const ") { out.push(ls.get_str(i).split(" ").get_str(1)) } else { out } }
+}
+
+fn Smt.UniqueRule.same(+a: String, +b: String) -> bool { a == b }
+
+fn Smt.UniqueRule.settled(+term: String) -> bool { !term.contains("v__$r") }
+
+fn Smt.UniqueRule.turned(+op: String, i: u64, neg: bool) -> bool { if i == 1 && (op == "not" || op == "=>") { !neg } else { neg } }
+

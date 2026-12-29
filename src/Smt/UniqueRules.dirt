@@ -1,0 +1,57 @@
+law Smt.UniqueRules.combine_hit(p: Vec<String>, neg: bool, same: bool, x: String, y: String, z: String) -> { Smt.UniqueRule.combine(true, p, neg, same, x, y, z) == "true" }
+
+law Smt.UniqueRules.combine_ite(p: Vec<String>, neg: bool, same: bool, x: String, y: String, z: String) -> {
+    p.len() != 4 || Smt.UniqueRule.combine(false, p, neg, same, x, y, z) == (if p.get_str(0) == "ite" && !p.get_str(1).contains("v__$r") { f"(ite ${p.get_str(1)} ${y} ${z})" } else { "false" })
+}
+
+law Smt.UniqueRules.combine_not(p: Vec<String>, neg: bool, same: bool, x: String, y: String, z: String) -> {
+    p.len() != 2 || Smt.UniqueRule.combine(false, p, neg, same, x, y, z) == (if p.get_str(0) == "not" { x } else { "false" })
+}
+
+law Smt.UniqueRules.combine_other(p: Vec<String>, neg: bool, same: bool, x: String, y: String, z: String) -> {
+    p.len() == 2 || p.len() == 3 || p.len() == 4 || Smt.UniqueRule.combine(false, p, neg, same, x, y, z) == "false"
+}
+
+law Smt.UniqueRules.combine_pair(p: Vec<String>, neg: bool, same: bool, x: String, y: String, z: String) -> {
+    let op = p.get_str(0);
+    p.len() != 3 || Smt.UniqueRule.combine(false, p, neg, same, x, y, z) == (if op == "=>" { Smt.UniqueRule.join("or", neg, f"(not ${p.get_str(1)})", p.get_str(2), x, y) }
+        else if op == "and" { Smt.UniqueRule.join("and", neg, p.get_str(1), p.get_str(2), x, y) }
+        else if op == "or" { Smt.UniqueRule.join("or", neg, p.get_str(1), p.get_str(2), x, y) }
+        else if op == "=" && !neg && same { "true" } else { "false" })
+}
+
+law Smt.UniqueRules.either_spec(guard: String, neg: bool, rest: String) -> {
+    Smt.UniqueRule.either(guard, neg, rest) == (if guard.contains("v__$r") { "false" } else if neg { f"(and ${guard} ${rest})" } else { f"(and (not ${guard}) ${rest})" })
+}
+
+law Smt.UniqueRules.equation_spec(a: String, b: String, leaf: String, shape: String) -> {
+    Smt.UniqueRule.equation(a, b, leaf, shape) == (((a == leaf || a == shape) && !b.contains("v__$r")) || ((b == leaf || b == shape) && !a.contains("v__$r")))
+}
+
+law Smt.UniqueRules.every_empty(claim: String, shape: String) -> { Smt.UniqueRule.every(claim, Core.Str.empty_strs(), shape) == "true" }
+
+law Smt.UniqueRules.fixes_leaf(neg: bool, shape: String) -> {
+    Smt.UniqueRule.fixes(1, "v__$r", neg, "v__$r", shape) == "true" && Smt.UniqueRule.fixes(1, "v__$x0", neg, "v__$r", shape) == "false" && Smt.UniqueRule.fixes(1, "", neg, "", shape) == "false"
+}
+
+law Smt.UniqueRules.goal_spec(p: Smt.UniqueSpec.Problem) -> { Smt.UniqueRule.goal(p) == Smt.UniqueRule.every(Smt.Native.fast_norm_expr(64, p.claim), Smt.UniqueRule.leaves(p.result), p.shape) }
+
+law Smt.UniqueRules.join_spec(op: String, neg: bool, a: String, b: String, x: String, y: String) -> {
+    let out = Smt.UniqueRule.join(op, neg, a, b, x, y);
+    let one = if a.contains("v__$r") { Smt.UniqueRule.either(b, neg, x) } else { Smt.UniqueRule.either(a, neg, y) };
+    if neg { out == (if op == "and" { one } else { f"(or ${x} ${y})" }) } else { out == (if op == "and" { f"(or ${x} ${y})" } else { one }) }
+}
+
+law Smt.UniqueRules.leaves_spec(row: String) -> {
+    row != "(declare-const v__$r Int)" || (Smt.UniqueRule.leaves("(declare-const v__$r Int)") == Core.Str.empty_strs().push("v__$r")
+        && Smt.UniqueRule.leaves("(assert (>= v__$r 0))") == Core.Str.empty_strs())
+}
+
+law Smt.UniqueRules.same_spec(a: String, b: String) -> { Smt.UniqueRule.same(a, b) == (a == b) }
+
+law Smt.UniqueRules.settled_spec(term: String) -> { Smt.UniqueRule.settled(term) == !term.contains("v__$r") }
+
+law Smt.UniqueRules.turned_spec(op: String, i: u64, neg: bool) -> {
+    Smt.UniqueRule.turned(op, i, neg) == (if i != 1 { neg } else if op == "not" || op == "=>" { !neg } else { neg })
+}
+

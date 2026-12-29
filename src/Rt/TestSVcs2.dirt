@@ -41,7 +41,7 @@ host_test Rt.TestSVcs2.suite_merge_gate_blocks_uncovered_fn() {
     let +f143 = Check.Types.check_out("merge_gate_blocks_uncovered_fn", Core.Proc.run_out(dirt, "merge", mgdb, "uncov_br", "", ""), "6\n", "LawRequired (lonely)");
     let _wvac = Core.Fs.write_ok("/tmp/dt_mg_vac.dirt", "fn pick2(x: u64) -> u64 { if x == 0 { 10 } else { 20 } }\nlaw vac_law(x: u64) -> { pick2(x) >= 0 }\n");
     let _mgt2 = Core.Proc.run_out(dirt, "tee", mgdb, "vac_br", "/tmp/dt_mg_vac.dirt", "");
-    let +f144 = Check.Types.check_out("merge_gate_blocks_vacuous_law_weaklaw", Core.Proc.run_out(dirt, "merge", mgdb, "vac_br", "", ""), "6\n", "WeakLaw (pick2)");
+    let +f144 = Check.Types.check_out("merge_gate_blocks_vacuous_law_weaklaw", Core.Proc.run_out(dirt, "merge", mgdb, "vac_br", "", ""), "6\n", "VacuousLaw (pick2)");
     let _whtb = Core.Fs.write_ok("/tmp/dt_mg_htbad.dirt", "fn hfn(p: String) -> bool needs { Fs } { Fs.exists(p) }\nhost_test hfn_bad() { if provide { RealFs } { hfn(\"/tmp/dt_mg_htbad.dirt\") } == false { 0 } else { 1 } }\n");
     let _mgt3 = Core.Proc.run_out(dirt, "tee", mgdb, "htbad_br", "/tmp/dt_mg_htbad.dirt", "");
     let +f145 = Check.Types.check_out("merge_gate_blocks_failing_host_test", Core.Proc.run_out(dirt, "merge", mgdb, "htbad_br", "", ""), "1\n", "HostTestFailed");
@@ -71,13 +71,15 @@ host_test Rt.TestSVcs2.suite_mutation_gate_kills_strong_law() {
     let +weak = Core.Proc.run_out(dirt, "test", "mutate", mdb, "weak", "pick");
     let _p = Core.Fs.write_ok(f"${job}/dt_mut_weak.dirt", "fn score(x: u64) -> u64 { if x == 0 { 0 } else { if x == 7 { 1 } else { 2 } } }\nlaw zero(x: u64) -> { (score(x) == 0) == (x == 0) }\n");
     let _t = Core.Proc.run_out(dirt, "tee", mdb, "partial", f"${job}/dt_mut_weak.dirt", "");
+    let +audit = Core.Proc.run_out(dirt, "test", "mutate", mdb, "partial", "score");
     let +partial = Core.Proc.run_out(dirt, "merge", mdb, "partial", "", "");
     let _eq = Core.Fs.write_ok(f"${job}/dt_mut_weak.dirt", "fn same(x: u64) -> u64 { if x == 7 { x } else { x } }\nlaw identity(x: u64) -> { same(x) == x }\n");
     let _et = Core.Proc.run_out(dirt, "tee", mdb, "equivalent", f"${job}/dt_mut_weak.dirt", "");
     let +same = Core.Proc.run_out(dirt, "test", "mutate", mdb, "equivalent", "same");
     let _cleanup = Core.Proc.run_out("rm", "-rf", job, "", "", "");
     f50.wrap_add(f51)
-        .wrap_add(assert(partial.starts_with("6\n") && partial.contains("survivors=2"), partial))
+        .wrap_add(assert(audit.starts_with("6\n") && audit.contains("WeakLaw (score)") && audit.contains("mutation_survival: 2/"), audit))
+        .wrap_add(assert(partial.starts_with("0\n") && partial.contains("\nloose score(") && partial.contains("WeakLaw") == false, partial))
         .wrap_add(assert(same.starts_with("0\n") && same.contains("equivalent=1"), same))
         .wrap_add(assert(strong.contains("property_coverage: 1/1") && strong.contains("survival_rate_bps=0"), strong))
         .wrap_add(assert(weak.contains("survival_rate_bps=10000"), weak))

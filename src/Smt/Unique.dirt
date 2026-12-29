@@ -1,0 +1,120 @@
+struct Smt.Unique.Verdict { outcome: String, reason: String, evidence: String }
+
+fn Smt.Unique.checks(+script: String, +code: String) -> bool needs { Arena } {
+    let mark = Arena.mark();
+    let ok = !code.is_empty() && Smt.Replay.check(script, code);
+    let _reset = Arena.reset(mark);
+    ok
+}
+
+fn Smt.Unique.decide(+blocked: String, +vacuous: String, +pinned: String, +loose: String, exhausted: bool) -> Smt.Unique.Verdict {
+    if pinned != "" { Smt.Unique.Verdict { outcome: "pinned", reason: "", evidence: pinned } }
+    else if blocked != "" { Smt.Unique.Verdict { outcome: "unsupported", reason: blocked, evidence: "" } }
+    else if vacuous != "" { Smt.Unique.Verdict { outcome: "vacuous", reason: "", evidence: vacuous } }
+    else if loose != "" { Smt.Unique.Verdict { outcome: "loose", reason: "", evidence: loose } }
+    else if exhausted { Smt.Unique.Verdict { outcome: "resource_exceeded", reason: "", evidence: "" } }
+    else { Smt.Unique.Verdict { outcome: "unknown", reason: "", evidence: "" } }
+}
+
+fn Smt.Unique.derive(+script: String, shallow: bool) -> (String, bool) needs { Arena } {
+    let mark = Arena.mark();
+    let (goal, bounds) = Smt.Replay.start(script, shallow);
+    let huge = goal.len() > 131072;
+    let (code, left) = if huge || goal.is_empty() { ("", 1.to_u64()) } else { Smt.Derive.search(48, 4096, goal, bounds) };
+    let over = huge || left == 0;
+    let _reset = if code.is_empty() { Arena.reset(mark) } else { true };
+    (code, over)
+}
+
+fn Smt.Unique.exhausts(+p: Smt.UniqueSpec.Problem, +goal: String) -> bool needs { Arena } {
+    let mark = Arena.mark();
+    let over = Smt.Unique.model(p, goal).exhausted;
+    let _reset = Arena.reset(mark);
+    over
+}
+
+fn Smt.Unique.fixed(+p: Smt.UniqueSpec.Problem) -> String needs { Arena } {
+    let goal = Smt.UniqueRule.goal(p);
+    let code = if goal.contains("true") { Smt.Unique.prove(p, goal).0 } else { "" };
+    if code.is_empty() { "" } else { "FIX:".concat(code) }
+}
+
+fn Smt.Unique.goal(+p: Smt.UniqueSpec.Problem) -> String {
+    if Smt.Unique.is_bool(p) { f"(not (and (let ((${p.shape} true)) ${p.claim}) (let ((${p.shape} false)) ${p.claim})))" }
+    else { f"(=> ${p.claim} (=> ${Smt.UniqueModel.twin(p.claim)} (= ${p.shape} ${Smt.UniqueModel.twin(p.shape)})))" }
+}
+
+fn Smt.Unique.is_bool(+p: Smt.UniqueSpec.Problem) -> bool { p.result == f"(declare-const ${p.shape} Bool)\n" }
+
+fn Smt.Unique.key(+p: Smt.UniqueSpec.Problem) -> String {
+    Core.Hash.content_hash(f"dirt-unique/2|${p.blocked}\n${p.head}${p.inputs}${p.result}${p.shape}\n${p.claim}")
+}
+
+fn Smt.Unique.model(+p: Smt.UniqueSpec.Problem, +goal: String) -> Smt.BvModel.Answer { Smt.BvModel.find(Smt.Unique.names(p), p.head, goal) }
+
+fn Smt.Unique.names(+p: Smt.UniqueSpec.Problem) -> Vec<String> {
+    // WHY: A bool goal already holds both answers in place, so only its inputs are left to find.
+    if Smt.Unique.is_bool(p) { Smt.UniqueRule.leaves(p.inputs) } else { Smt.UniqueRule.leaves(f"${p.inputs}${p.result}${Smt.UniqueModel.twin(p.result)}") }
+}
+
+fn Smt.Unique.probe(+p: Smt.UniqueSpec.Problem, +goal: String, stage: u64) -> u64 needs { Arena } {
+    // WHY: A failed search can fill gigabytes. Try it in a closed scope and let only this number out.
+    let mark = Arena.mark();
+    let script = Smt.Unique.query(p, goal);
+    let (code, over) = if stage < 2 { Smt.Unique.derive(script, stage == 0) } else { ("", false) };
+    let proved = if stage < 2 { !code.is_empty() && Smt.Replay.check(script, code) } else { Smt.Bv.prove(script) };
+    let _reset = Arena.reset(mark);
+    if proved { 1 } else if over || (stage == 2 && Smt.Unique.exhausts(p, goal)) { 2 } else { 0 }
+}
+
+fn Smt.Unique.prove(+p: Smt.UniqueSpec.Problem, +goal: String) -> (String, bool) needs { Arena } {
+    let early = if p.head.contains("(define-fun-rec ") { Smt.Unique.probe(p, goal, 0) } else { 0 };
+    let full = if early == 1 { 0 } else { Smt.Unique.probe(p, goal, 1) };
+    let native = early == 1 || full == 1;
+    let word = if native { 0 } else { Smt.Unique.probe(p, goal, 2) };
+    if native { (Smt.Unique.derive(Smt.Unique.query(p, goal), early == 1).0, false) }
+    else if word == 1 { ("BV64", false) }
+    else { ("", early == 2 || full == 2 || word == 2) }
+}
+
+fn Smt.Unique.query(+p: Smt.UniqueSpec.Problem, +goal: String) -> String {
+    f"${p.head}${p.inputs}${p.result}${Smt.UniqueModel.twin(p.result)}(assert (not ${goal}))\n(check-sat)\n"
+}
+
+fn Smt.Unique.rechecks(+p: Smt.UniqueSpec.Problem, +v: Smt.Unique.Verdict) -> bool needs { Arena } {
+    let fixed = v.evidence.starts_with("FIX:");
+    let free = v.outcome == "vacuous";
+    let goal = if free { p.claim } else if fixed { Smt.UniqueRule.goal(p) } else { Smt.Unique.goal(p) };
+    if p.claim.is_empty() || v.evidence.is_empty() { false }
+    else if v.outcome == "loose" { p.blocked.is_empty() && Smt.UniqueModel.confirms(p, v.evidence) }
+    else { (v.outcome == "pinned" || (free && p.blocked.is_empty())) && Smt.Unique.checks(Smt.Unique.query(p, goal), v.evidence.strip_prefix("FIX:")) }
+}
+
+fn Smt.Unique.solve(+p: Smt.UniqueSpec.Problem) -> Smt.Unique.Verdict needs { Arena } {
+    if p.claim.is_empty() { Smt.Unique.decide(Smt.UniqueSpec.first(p.blocked, "no_direct_law"), "", "", "", false) } else {
+        let open = p.blocked.is_empty();
+        // WHY: An empty refined domain satisfies every goal, so rule that out before accepting a fixed result.
+        let refined = f"${p.inputs}${p.result}".contains("(assert (let ");
+        let early = if refined { "" } else { Smt.Unique.fixed(p) };
+        let free = if early.is_empty() { Smt.Unique.prove(p, p.claim).0 } else { "" };
+        let seen = if open && early.is_empty() && free.is_empty() { Smt.UniqueModel.search(p) } else { "" };
+        let fixed = if refined && free.is_empty() && seen.is_empty() { Smt.Unique.fixed(p) } else { early };
+        if !free.is_empty() || !seen.is_empty() || !fixed.is_empty() { Smt.Unique.decide(p.blocked, free, fixed, seen, false) } else {
+            let goal = Smt.Unique.goal(p);
+            let (code, over) = Smt.Unique.prove(p, goal);
+            let loose = if open && code.is_empty() { Smt.Unique.witness(p, goal) } else { "" };
+            Smt.Unique.decide(p.blocked, "", code, loose, over)
+        }
+    }
+}
+
+fn Smt.Unique.witness(+p: Smt.UniqueSpec.Problem, +goal: String) -> String needs { Arena } {
+    let mark = Arena.mark();
+    let model = Smt.Unique.model(p, goal).model;
+    let full = if Smt.Unique.is_bool(p) { model.concat("v__$r false\nv__$s true\n") } else { model };
+    if Smt.UniqueModel.confirms(p, full) { full } else {
+        let _reset = Arena.reset(mark);
+        ""
+    }
+}
+

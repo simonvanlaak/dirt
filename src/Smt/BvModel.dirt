@@ -1,0 +1,33 @@
+struct Smt.BvModel.Answer { exhausted: bool, model: String }
+
+fn Smt.BvModel.bit(acc: u64, id: u64, v: u64) -> u64 { if id.wrap_rem(16) == v { acc +% Smt.BvModel.mask(id) } else { acc } }
+
+fn Smt.BvModel.falsifying(fuel: u64, +nodes: Vec<u64>, x: u64, +out: Vec<u64>) -> Vec<u64> {
+    // WHY: Every reduced node except the true leaf reaches false, so one descent finds a falsifying assignment.
+    if fuel == 0 || x < 2 { out } else { Smt.BvModel.falsifying(fuel -| 1, nodes, Smt.BvModel.next(nodes.get_u64(x)), Smt.BvModel.taken(nodes.get_u64(x), out)) }
+}
+
+fn Smt.BvModel.find(+names: Vec<String>, +head: String, +goal: String) -> Smt.BvModel.Answer {
+    // WHY: This is only a hint and its caller validates every value, so unlike the prover it needs no range checks.
+    let vars = for m = Core.Util.empty_u64_map(); i in 0..names.len() { m.insert(names.get_str(i), m.len()) };
+    let rows = head.split("\n");
+    let defs = Smt.fast_extract_defs_loop(rows.len(), rows, 0, Map::new());
+    let (s, root) = Smt.Bv.eval(64, Smt.Bdd.init(), Smt.Term.instantiate(64, goal, Core.Str.empty_str_map()), vars, defs);
+    let set = Smt.BvModel.falsifying(1024, s.nodes, root.get_u64(0), Core.Util.empty_u64s());
+    let model = for out = ""; i in 0..names.len() { f"${out}${names.get_str(i)} ${Smt.BvModel.word(set, vars.get_u64(names.get_str(i)))}\n" };
+    Smt.BvModel.Answer { exhausted: !s.good, model: model }
+}
+
+fn Smt.BvModel.mask(id: u64) -> u64 { 1.to_u64().shl(id.wrap_div(16)) }
+
+fn Smt.BvModel.next(node: u64) -> u64 {
+    let low = node.wrap_div(1048576).wrap_rem(1048576);
+    if low == 1 { node.wrap_rem(1048576) } else { low }
+}
+
+fn Smt.BvModel.taken(node: u64, +out: Vec<u64>) -> Vec<u64> {
+    if node.wrap_div(1048576).wrap_rem(1048576) == 1 { out.push(node.wrap_div(1099511627776)) } else { out }
+}
+
+fn Smt.BvModel.word(+set: Vec<u64>, v: u64) -> u64 { for acc = 0.to_u64(); i in 0..set.len() { Smt.BvModel.bit(acc, set.get_u64(i), v) } }
+

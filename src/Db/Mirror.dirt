@@ -1,6 +1,7 @@
 const Db.Mirror.GATE: String = r#"set -u
 GATE_REL=.github/scripts/ci-gate.sh
 # Run the repository's GitHub CI gate on the exact commit before it is pushed.
+# The gate sets its own memory limit, so it must not inherit a smaller one from this process.
 gate() {
   git -C "$REPO" cat-file -e "$1:$GATE_REL" 2>/dev/null || return 0
   GATE_TREE="$(git -C "$REPO" rev-parse "$1^{tree}")" || return 1
@@ -10,7 +11,7 @@ gate() {
   if git clone -q --shared --no-checkout "$COMMON" "$STAGE/gate" >"$GATE_LOG" 2>&1 \
     && git -C "$STAGE/gate" checkout -q --detach "$1" >>"$GATE_LOG" 2>&1 \
     && git -C "$STAGE/gate" remote remove origin >>"$GATE_LOG" 2>&1 \
-    && (cd "$STAGE/gate" && sh -c "$HOST_GATE" /tmp/dirt-merge-v1 env -i HOME="$HOME" PATH="$PATH" bash "$GATE_REL") </dev/null >>"$GATE_LOG" 2>&1; then
+    && (cd "$STAGE/gate" && ulimit -S -d "$(ulimit -H -d)" && sh -c "$HOST_GATE" /tmp/dirt-merge-v1 env -i HOME="$HOME" PATH="$PATH" bash "$GATE_REL") </dev/null >>"$GATE_LOG" 2>&1; then
     rm -rf "$STAGE/gate"
     printf '%s\n' "$GATE_TREE" > "$COMMON/dirt-gate.ok"
     return 0
