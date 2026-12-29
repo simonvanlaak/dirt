@@ -1,0 +1,471 @@
+DIRT_BAG_V1
+PKG:@dirt/verify
+VER:0.1.0
+ROOT:a3de865e09d23ef83ee9173ec06b15bd53d083f9e6b3e68beb1ea8eb923f1715
+NEEDS:
+FFI:
+---BODY---
+enum Verify.Verdict {
+    Proved,
+    Bounded { count: u64 },
+    Sampled { count: u64 },
+    Violated { message: String, token: String },
+    Unknown { reason: String }
+}
+
+struct Verify.ReachTracker { names: Vec<String>, seen: Map<String, bool>, hits: Map<String, bool>, checked: bool }
+
+struct Verify.Trial { seed: Option<u64>, tape: Vec<u64>, used: Vec<u64>, discarded: bool, failed: String, detail: String, reach: Verify.ReachTracker }
+
+struct Verify.Run.Campaign { passed: u64, attempts: u64, reach: Verify.ReachTracker, last: Verify.Trial }
+
+struct Verify.Run.Hunt { best: Verify.Trial, slot: u64, quiet: u64, runs: u64 }
+
+struct Verify.Graph.State { value: Vec<u64>, path: Vec<String> }
+
+struct Verify.Graph.Space { states: Vec<Verify.Graph.State>, steps: Vec<Verify.Graph.State>, seen: Map<String, bool>, cut: bool }
+
+/// One rule for generated input: draw values from t, mark checks on it, and return it.
+/// Provide a layer of this effect, then call Verify.property(seed, trials).
+effect Verify.Property { @infallible fn check(t: Verify.Trial) -> Verify.Trial; }
+
+/// A finite state machine. step returns None when the action is not enabled, holds is the invariant.
+/// Provide a layer of this effect, then call Verify.explore(max_states, max_depth).
+effect Verify.Model {
+    @infallible fn init() -> Vec<u64>;
+    @infallible fn actions() -> Vec<String>;
+    @infallible fn step(state: Vec<u64>, action: String) -> Option<Vec<u64>>;
+    @infallible fn holds(state: Vec<u64>) -> bool;
+}
+
+/// The implementation under test: start fresh, apply the actions in order and return the model state.
+/// Provide it next to its Verify.Model, then call Verify.conform(max_states, max_depth).
+effect Verify.Subject { @infallible fn run(actions: Vec<String>) -> Vec<u64>; }
+
+fn Verify.ok(v: Verify.Verdict) -> bool {
+    match v {
+        Verify.Verdict::Violated { message, token } => false,
+        Verify.Verdict::Unknown { reason } => false,
+        _ => true,
+    }
+}
+
+fn Verify.render(v: Verify.Verdict) -> String {
+    match v {
+        Verify.Verdict::Proved => "Proved",
+        Verify.Verdict::Bounded { count } => f"Bounded(${count})",
+        Verify.Verdict::Sampled { count } => f"Sampled(${count})",
+        Verify.Verdict::Violated { message, token } => if token.is_empty() { f"Violated: ${message}" } else { f"Violated: ${message} [replay ${token}]" },
+        Verify.Verdict::Unknown { reason } => f"Unknown: ${reason}",
+    }
+}
+
+fn Verify.Tape.encode(tape: Vec<u64>) -> String { for out = "v1"; draw in tape { f"${out}.${draw}" } }
+
+fn Verify.Tape.decode(token: String) -> Option<Vec<u64>> {
+    let parts = token.split(".");
+    let tape = for out = Vec::new(); i in 1..parts.len() { out.push(match parts.get_str(i).parse_u64() { Some(n) => n, None => 0 }) };
+    if Verify.Tape.encode(tape) == token { Some(tape) } else { None }
+}
+
+fn Verify.Tape.clamp(v: u64, low: u64, high: u64) -> u64 { if v < low || low > high { low } else if v > high { high } else { v } }
+
+fn Verify.Tape.hash(seed: u64, i: u64) -> u64 {
+    let a = seed +% (i +% 1) *% 11400714819323198485;
+    let b = a.bit_xor(a.shr(30)) *% 13787848793156543929;
+    let c = b.bit_xor(b.shr(27)) *% 10723151780598845931;
+    c.bit_xor(c.shr(31))
+}
+
+fn Verify.Tape.random(kind: u64, h: u64, span: u64) -> u64 {
+    // WHY: Off-by-one bugs live near the ends, so a quarter of wide draws land within 15 of one.
+    let near = h.wrap_rem(16);
+    let v = if span < 16 || kind.wrap_rem(8) > 1 { if h <= span { h } else { h.wrap_rem(span +| 1) } }
+        else if kind.wrap_rem(8) == 0 { near }
+        else { span -| near };
+    Verify.Tape.clamp(v, 0, span)
+}
+
+fn Verify.Tape.trial(seed: Option<u64>, tape: Vec<u64>, reach: Verify.ReachTracker) -> Verify.Trial {
+    Verify.Trial { seed: seed, tape: tape, used: Vec::new(), discarded: false, failed: "", detail: "", reach: Verify.ReachTracker { names: reach.names, seen: reach.seen, hits: reach.hits, checked: false } }
+}
+
+fn Verify.Tape.next(t: Verify.Trial, span: u64) -> u64 {
+    let i = t.used.len();
+    match t.tape.get(i) {
+        Some(v) => if v > span { span } else { v },
+        None => match t.seed { Some(s) => Verify.Tape.random(Verify.Tape.hash(s, i *% 2), Verify.Tape.hash(s, i *% 2 +% 1), span), None => 0 },
+    }
+}
+
+fn Verify.int(t: Verify.Trial, low: u64, high: u64) -> (u64, Verify.Trial) {
+    let v = Verify.Tape.next(t, high -| low);
+    (Verify.Tape.clamp(low +| v, low, high), Verify.Trial { seed: t.seed, tape: t.tape, used: t.used.push(v), discarded: t.discarded, failed: t.failed, detail: t.detail, reach: t.reach })
+}
+
+fn Verify.bool(t: Verify.Trial) -> (bool, Verify.Trial) {
+    let (v, t) = Verify.int(t, 0, 1);
+    (v == 1, t)
+}
+
+fn Verify.pick(t: Verify.Trial, count: u64) -> (u64, Verify.Trial) {
+    let (v, t) = Verify.int(t, 0, count -| 1);
+    (v, Verify.assume(t, count > 0))
+}
+
+fn Verify.Tape.fill(rem: u64, t: Verify.Trial, low: u64, high: u64, out: Vec<u64>) -> (Vec<u64>, Verify.Trial) {
+    // WHY: One stop draw before each item lets shrinking delete an item with two adjacent draws.
+    if rem == 0 { (out, t) } else {
+        let (go, t) = Verify.int(t, 0, if rem > 15 { 15 } else { rem });
+        if go == 0 { (out, t) } else {
+            let (x, t) = Verify.int(t, low, high);
+            Verify.Tape.fill(rem -| 1, t, low, high, out.push(x))
+        }
+    }
+}
+
+fn Verify.ints(t: Verify.Trial, max_len: u64, low: u64, high: u64) -> (Vec<u64>, Verify.Trial) { Verify.Tape.fill(max_len, t, low, high, Vec::new()) }
+
+fn Verify.Tape.spell(rem: u64, xs: Vec<u64>) -> String {
+    if rem == 0 { "" } else {
+        let x = xs.get_u64(rem -| 1);
+        let letter = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~".slice(x, x +| 1);
+        Verify.Tape.spell(rem -| 1, xs).concat(letter)
+    }
+}
+
+fn Verify.text(t: Verify.Trial, max_len: u64) -> (String, Verify.Trial) {
+    let (xs, t) = Verify.ints(t, max_len, 0, 94);
+    (Verify.Tape.spell(xs.len(), xs), t)
+}
+
+fn Verify.Run.fail(t: Verify.Trial, name: String, detail: String) -> Verify.Trial {
+    if t.discarded || t.failed != "" { t } else {
+        Verify.Trial { seed: t.seed, tape: t.tape, used: t.used, discarded: false, failed: if name == "" { "unnamed" } else { name }, detail: detail, reach: t.reach }
+    }
+}
+
+fn Verify.Reach.new() -> Verify.ReachTracker { Verify.ReachTracker { names: Vec::new(), seen: Map::new(), hits: Map::new(), checked: false } }
+
+fn Verify.Reach.mark(r: Verify.ReachTracker, name: String, hit: bool) -> Verify.ReachTracker {
+    Verify.ReachTracker { names: if r.seen.contains(name) { r.names } else { r.names.push(name) }, seen: r.seen.insert(name, true), hits: if hit { r.hits.insert(name, true) } else { r.hits }, checked: r.checked }
+}
+
+fn Verify.Reach.missing(r: Verify.ReachTracker) -> Option<String> {
+    let at = Verify.Reach.open(r.names.len(), r);
+    if at == 0 { None } else { Some(r.names.get_str(at -| 1)) }
+}
+
+fn Verify.Reach.note(t: Verify.Trial, r: Verify.ReachTracker) -> Verify.Trial {
+    if t.discarded || t.failed != "" { t } else {
+        Verify.Trial { seed: t.seed, tape: t.tape, used: t.used, discarded: false, failed: "", detail: "", reach: Verify.ReachTracker { names: r.names, seen: r.seen, hits: r.hits, checked: true } }
+    }
+}
+
+fn Verify.sometimes(t: Verify.Trial, name: String, cond: bool) -> Verify.Trial { Verify.Reach.note(t, Verify.Reach.mark(t.reach, name, cond)) }
+
+fn Verify.reachable(t: Verify.Trial, name: String) -> Verify.Trial { Verify.sometimes(t, name, true) }
+
+fn Verify.always(t: Verify.Trial, name: String, cond: bool) -> Verify.Trial {
+    if cond { Verify.Reach.note(t, t.reach) } else { Verify.Run.fail(t, name, "was false") }
+}
+
+fn Verify.compare(t: Verify.Trial, name: String, expected: String, actual: String) -> Verify.Trial {
+    if expected == actual { Verify.Reach.note(t, t.reach) } else { Verify.Run.fail(t, name, f"expected ${expected}, got ${actual}") }
+}
+
+fn Verify.assume(t: Verify.Trial, cond: bool) -> Verify.Trial {
+    if cond || t.failed != "" { t } else {
+        Verify.Trial { seed: t.seed, tape: t.tape, used: t.used, discarded: true, failed: "", detail: "", reach: t.reach }
+    }
+}
+
+fn Verify.Run.begin(reach: Verify.ReachTracker) -> Verify.Run.Campaign {
+    Verify.Run.Campaign { passed: 0, attempts: 0, reach: reach, last: Verify.Tape.trial(None, Vec::new(), reach) }
+}
+
+fn Verify.Run.absorb(c: Verify.Run.Campaign, t: Verify.Trial) -> Verify.Run.Campaign {
+    let passed = t.failed == "" && t.discarded == false && t.reach.checked;
+    Verify.Run.Campaign { passed: if passed { c.passed +| 1 } else { c.passed }, attempts: c.attempts +| 1, reach: if passed { t.reach } else { c.reach }, last: t }
+}
+
+fn Verify.Tape.lower(rem: u64, a: Vec<u64>, b: Vec<u64>) -> bool {
+    if rem == 0 { false } else {
+        let x = a.get_u64(a.len() -| rem);
+        let y = b.get_u64(a.len() -| rem);
+        if x == y { Verify.Tape.lower(rem -| 1, a, b) } else { x < y }
+    }
+}
+
+fn Verify.Tape.smaller(a: Vec<u64>, b: Vec<u64>) -> bool { if a.len() == b.len() { Verify.Tape.lower(a.len(), a, b) } else { a.len() < b.len() } }
+
+fn Verify.Tape.edit(rem: u64, tape: Vec<u64>, from: u64, size: u64, at: u64, value: u64) -> Vec<u64> {
+    if rem == 0 { Vec::new() } else {
+        let i = rem -| 1;
+        let out = Verify.Tape.edit(rem -| 1, tape, from, size, at, value);
+        if i >= from && i < from +| size { out } else { out.push(if i == at { value } else { tape.get_u64(i) }) }
+    }
+}
+
+fn Verify.Tape.halve(rem: u64, v: u64) -> u64 { if rem == 0 { v } else { Verify.Tape.halve(rem -| 1, v).wrap_div(2) } }
+
+fn Verify.Tape.candidate(tape: Vec<u64>, slot: u64) -> Vec<u64> {
+    // WHY: Per draw: 4 deletions (8, 4, 2, 1 draws), 1 fusion of two items, 64 decrements (v, v/2, v/4, ...).
+    let i = slot.wrap_div(69);
+    let op = slot.wrap_rem(69);
+    let v = tape.get_u64(i);
+    let size = if op > 4 { 0 } else if op == 4 { 2 } else { Verify.Tape.halve(op, 8) };
+    let at = if op == 4 { i +| 2 } else { i };
+    let value = if op == 4 { v +| tape.get_u64(at) } else { v -| Verify.Tape.halve(op -| 5, v) };
+    Verify.Tape.edit(tape.len(), tape, i, size, at, value)
+}
+
+fn Verify.Run.keep(best: Verify.Trial, t: Verify.Trial) -> Verify.Trial {
+    if t.failed == best.failed && Verify.Tape.smaller(t.used, best.used) { t } else { best }
+}
+
+fn Verify.Run.shrink(first: Verify.Trial) -> Verify.Trial needs { Verify.Property } {
+    let start = Verify.Run.Hunt { best: first, slot: 0, quiet: 0, runs: 0 };
+    let end = for h = start; _i in 0..1000000 {
+        let slots = h.best.used.len() *% 69;
+        if h.quiet >= slots || h.runs >= 5000 { break h } else {
+            let slot = h.slot.wrap_rem(slots);
+            let tape = Verify.Tape.candidate(h.best.used, slot);
+            if Verify.Tape.smaller(tape, h.best.used) {
+                let next = Verify.Run.keep(h.best, Verify.Property.check(Verify.Tape.trial(None, tape, first.reach)));
+                let won = Verify.Tape.smaller(next.used, h.best.used);
+                Verify.Run.Hunt { best: next, slot: if won { slot } else { slot +| 1 }, quiet: if won { 0 } else { h.quiet +| 1 }, runs: h.runs +| 1 }
+            } else { Verify.Run.Hunt { best: h.best, slot: slot +| 1, quiet: h.quiet +| 1, runs: h.runs } }
+        }
+    };
+    end.best
+}
+
+fn Verify.Run.judge(c: Verify.Run.Campaign, trials: u64) -> Verify.Verdict {
+    if c.last.failed != "" { Verify.Verdict::Violated { message: f"${c.last.failed}: ${c.last.detail}", token: Verify.Tape.encode(c.last.used) } }
+    else if trials == 0 { Verify.Verdict::Unknown { reason: "no trials requested" } }
+    else if c.passed < trials { Verify.Verdict::Unknown { reason: f"only ${c.passed} of ${trials} trials met the assumptions and checked something in ${c.attempts} attempts" } }
+    else {
+        match Verify.Reach.missing(c.reach) {
+            Some(name) => Verify.Verdict::Unknown { reason: f"never reached: ${name}" },
+            None => Verify.Verdict::Sampled { count: c.passed },
+        }
+    }
+}
+
+fn Verify.property_reaching(seed: u64, trials: u64, names: Vec<String>) -> Verify.Verdict needs { Verify.Property } {
+    let reach = for r = Verify.Reach.new(); name in names { Verify.Reach.mark(r, name, false) };
+    let end = for c = Verify.Run.begin(reach); i in 0..Verify.Run.attempts(trials) {
+        if c.passed >= trials || c.last.failed != "" { break c } else {
+            let t = Verify.Property.check(Verify.Tape.trial(Some(seed *% 1000003 +% i), Vec::new(), c.reach));
+            Verify.Run.absorb(c, if t.failed == "" { t } else { Verify.Run.shrink(t) })
+        }
+    };
+    Verify.Run.judge(end, trials)
+}
+
+fn Verify.property(seed: u64, trials: u64) -> Verify.Verdict needs { Verify.Property } { Verify.property_reaching(seed, trials, Vec::new()) }
+
+fn Verify.replay(token: String) -> Verify.Verdict needs { Verify.Property } {
+    match Verify.Tape.decode(token) {
+        None => Verify.Verdict::Unknown { reason: "malformed replay token" },
+        Some(tape) => Verify.Run.replayed(tape, Verify.Property.check(Verify.Tape.trial(None, tape, Verify.Reach.new()))),
+    }
+}
+
+fn Verify.Graph.visit(s: Verify.Graph.Space, next: Verify.Graph.State, max_states: u64, max_depth: u64) -> Verify.Graph.Space {
+    let key = Verify.Tape.encode(next.value);
+    let deep = next.path.len() > max_depth;
+    if s.seen.contains(key) { Verify.Graph.Space { states: s.states, steps: if deep { s.steps } else { s.steps.push(next) }, seen: s.seen, cut: s.cut } }
+    else if deep || s.states.len() >= max_states { Verify.Graph.Space { states: s.states, steps: s.steps, seen: s.seen, cut: true } }
+    else { Verify.Graph.Space { states: s.states.push(next), steps: s.steps.push(next), seen: s.seen.insert(key, true), cut: s.cut } }
+}
+
+fn Verify.Graph.walk(max_states: u64, max_depth: u64) -> Verify.Graph.Space needs { Verify.Model } {
+    let names = Verify.Model.actions();
+    let first = Verify.Graph.State { value: Verify.Model.init(), path: Vec::new() };
+    let start = Verify.Graph.Space { states: Vec::new().push(first), steps: Vec::new().push(first), seen: Map::new().insert(Verify.Tape.encode(first.value), true), cut: false };
+    for s = start; i in 0..max_states {
+        match s.states.get(i) {
+            None => { break s },
+            Some(from) => for s2 = s; name in names {
+                match Verify.Model.step(from.value, name) {
+                    None => s2,
+                    Some(value) => Verify.Graph.visit(s2, Verify.Graph.State { value: value, path: from.path.push(name) }, max_states, max_depth),
+                }
+            },
+        }
+    }
+}
+
+fn Verify.Graph.trace(rem: u64, path: Vec<String>) -> String {
+    if rem == 0 { "init" } else { f"${Verify.Graph.trace(rem -| 1, path)} ${path.get_str(rem -| 1)}" }
+}
+
+fn Verify.explore(max_states: u64, max_depth: u64) -> Verify.Verdict needs { Verify.Model } {
+    let s = Verify.Graph.walk(max_states, max_depth);
+    for v = Verify.Graph.explored(s, max_states); state in s.states {
+        if Verify.Model.holds(state.value) { v } else { break Verify.Verdict::Violated { message: f"invariant broken after: ${Verify.Graph.trace(state.path.len(), state.path)}", token: "" } }
+    }
+}
+
+fn Verify.conform(max_states: u64, max_depth: u64) -> Verify.Verdict needs { Verify.Model, Verify.Subject } {
+    let s = Verify.Graph.walk(max_states, max_depth);
+    for v = Verify.Graph.conformed(s); step in s.steps {
+        let expected = Verify.Tape.encode(step.value);
+        let actual = Verify.Tape.encode(Verify.Subject.run(step.path));
+        if expected == actual { v } else { break Verify.Verdict::Violated { message: f"expected ${expected}, got ${actual} after: ${Verify.Graph.trace(step.path.len(), step.path)}", token: "" } }
+    }
+}
+
+law Verify.TapeLaws.int_records_draw(t: Verify.Trial, low: u64, high: u64) -> { let next = Verify.int(t, low, high).1; next.used == t.used.push(Verify.Tape.next(t, high -| low)) && next.failed == t.failed && next.discarded == t.discarded } proof { opaque Verify.Tape.next; {==} }
+
+law Verify.TapeLaws.replayed_draw(t: Verify.Trial, span: u64) -> { match t.tape.get(t.used.len()) { Some(v) => v > span || Verify.Tape.next(t, span) == v, None => match t.seed { Some(s) => true, None => Verify.Tape.next(t, span) == 0 } } } proof { opaque Verify.Tape.random, Verify.Tape.hash; {==} }
+
+law Verify.Laws.assume_stops(t: Verify.Trial, name: String) -> { let d = Verify.assume(t, false); (d.discarded || t.failed != "") && Verify.always(d, name, false).failed == t.failed }
+
+law Verify.Laws.first_failure_wins(t: Verify.Trial, name: String, a: String, b: String) -> { if t.failed != "" { Verify.always(t, name, false).failed == t.failed && Verify.compare(t, name, a, b).failed == t.failed } else { true } }
+
+law Verify.Laws.always_fails(t: Verify.Trial, name: String) -> { if t.failed == "" && t.discarded == false { Verify.always(t, name, false).failed != "" && Verify.always(t, name, true).failed == "" } else { true } }
+
+law Verify.Laws.render_shows(n: u64, m: String, t: String) -> { Verify.render(Verify.Verdict::Sampled { count: n }) == f"Sampled(${n})" && Verify.render(Verify.Verdict::Bounded { count: n }) == f"Bounded(${n})" && Verify.render(Verify.Verdict::Unknown { reason: m }) == f"Unknown: ${m}" && Verify.render(Verify.Verdict::Violated { message: m, token: t }).contains(m) }
+
+law Verify.Laws.judged_failure(c: Verify.Run.Campaign, trials: u64) -> { if c.last.failed != "" { Verify.ok(Verify.Run.judge(c, trials)) == false } else { true } }
+
+law Verify.Laws.judged_short(c: Verify.Run.Campaign, trials: u64) -> { if c.passed < trials || trials == 0 { Verify.ok(Verify.Run.judge(c, trials)) == false } else { true } }
+
+law Verify.Laws.absorb_counts(c: Verify.Run.Campaign, t: Verify.Trial) -> { let n = Verify.Run.absorb(c, t); n.attempts == c.attempts +| 1 && (if t.failed == "" && t.discarded == false && t.reach.checked { n.passed == c.passed +| 1 && n.reach == t.reach } else { n.passed == c.passed && n.reach == c.reach }) }
+
+law Verify.TapeLaws.no_items(t: Verify.Trial, low: u64, high: u64) -> { Verify.ints(t, 0, low, high).0.len() == 0 }
+
+law Verify.Laws.compare_equal(t: Verify.Trial, name: String, a: String) -> { t.failed != "" || Verify.compare(t, name, a, a).failed == "" }
+
+law Verify.Laws.compare_differs(t: Verify.Trial, name: String, a: String, b: String) -> { t.failed != "" || t.discarded || a == b || Verify.compare(t, name, a, b).failed != "" }
+
+law Verify.Laws.verdicts(n: u64, m: String, t: String) -> { Verify.ok(Verify.Verdict::Proved) && Verify.ok(Verify.Verdict::Bounded { count: n }) && Verify.ok(Verify.Verdict::Sampled { count: n }) && Verify.ok(Verify.Verdict::Violated { message: m, token: t }) == false && Verify.ok(Verify.Verdict::Unknown { reason: m }) == false }
+
+law Verify.TapeLaws.decoded_is_canonical(token: String) -> { match Verify.Tape.decode(token) { Some(tape) => Verify.Tape.encode(tape) == token, None => true } }
+
+law Verify.Laws.keep_never_grows(best: Verify.Trial, t: Verify.Trial) -> { let k = Verify.Run.keep(best, t); k.used == best.used || Verify.Tape.smaller(k.used, best.used) } proof { opaque Verify.Tape.smaller; {==} }
+
+law Verify.Laws.keep_same_failure(best: Verify.Trial, t: Verify.Trial) -> { Verify.Run.keep(best, t).failed == best.failed } proof { opaque Verify.Tape.smaller; {==} }
+
+law Verify.TapeLaws.random_in_bounds(kind: u64, h: u64, span: u64) -> { Verify.Tape.random(kind, h, span) <= span }
+
+law Verify.TapeLaws.int_in_bounds(t: Verify.Trial, low: u64, high: u64) -> { let v = Verify.int(t, low, high).0; if low <= high { low <= v && v <= high } else { v == low } } proof { opaque Verify.Tape.next; {==} }
+
+law Verify.TapeLaws.bool_draw(t: Verify.Trial) -> { Verify.bool(t).0 == (Verify.int(t, 0, 1).0 == 1) } proof { opaque Verify.Tape.next; {==} }
+
+law Verify.TapeLaws.lower_irreflexive(rem: u64, a: Vec<u64>) -> { Verify.Tape.lower(rem, a, a) == false } proof { match rem { 0 => {==}, _ => { rewrite IH; {==} } } }
+
+law Verify.Laws.judged_missing(c: Verify.Run.Campaign, trials: u64) -> { Verify.Reach.open(c.reach.names.len(), c.reach) == 0 || Verify.ok(Verify.Run.judge(c, trials)) == false } proof { opaque Verify.Reach.open, Verify.Tape.encode; {==} }
+
+law Verify.TapeLaws.next_in_bounds(t: Verify.Trial, span: u64) -> { Verify.Tape.next(t, span) <= span }
+
+law Verify.TapeLaws.pick_is_int(t: Verify.Trial, count: u64) -> { Verify.pick(t, count).0 == Verify.int(t, 0, count -| 1).0 } proof { opaque Verify.int; {==} }
+
+law Verify.Laws.mark_hits(r: Verify.ReachTracker, name: String) -> { Verify.Reach.mark(r, name, true).hits.contains(name) && Verify.Reach.mark(r, name, false).hits == r.hits }
+
+law Verify.Laws.sometimes_hits(t: Verify.Trial, name: String) -> { if t.failed == "" && t.discarded == false { Verify.sometimes(t, name, true).reach.hits.contains(name) } else { true } }
+
+law Verify.Laws.sometimes_waits(t: Verify.Trial, name: String) -> { Verify.sometimes(t, name, false).reach.hits == t.reach.hits }
+
+law Verify.Laws.reachable_hits(t: Verify.Trial, name: String) -> { if t.failed == "" && t.discarded == false { Verify.reachable(t, name).reach.hits.contains(name) } else { true } }
+
+law Verify.Laws.fresh_unhit(name: String) -> { Verify.Reach.new().hits.contains(name) == false }
+
+law Verify.TapeLaws.smaller_is_shorter(a: Vec<u64>, b: Vec<u64>) -> { if a.len() == b.len() { true } else { Verify.Tape.smaller(a, b) == (a.len() < b.len()) } }
+
+law Verify.TapeLaws.smaller_irreflexive(a: Vec<u64>) -> { Verify.Tape.smaller(a, a) == false } proof { opaque Verify.Tape.lower; use Verify.TapeLaws.lower_irreflexive(a.len(), a); {==} }
+
+law Verify.Laws.trace_one(path: Vec<String>) -> { Verify.Graph.trace(1, path) == f"init ${path.get_str(0)}" }
+
+law Verify.TapeLaws.fill_none(t: Verify.Trial, low: u64, high: u64, out: Vec<u64>) -> { Verify.Tape.fill(0, t, low, high, out).0 == out }
+
+law Verify.TapeLaws.trial_fresh(tape: Vec<u64>, r: Verify.ReachTracker) -> { let t = Verify.Tape.trial(None, tape, r); t.tape == tape && t.used.len() == 0 && t.failed == "" && t.discarded == false && t.reach.checked == false && t.reach.names == r.names && t.reach.hits == r.hits && t.reach.seen == r.seen }
+
+law Verify.Laws.fail_names(t: Verify.Trial, name: String, detail: String) -> { t.failed != "" || t.discarded || (Verify.Run.fail(t, name, detail).detail == detail && (name == "" || Verify.Run.fail(t, name, detail).failed == name)) }
+
+law Verify.Laws.note_checks(t: Verify.Trial, r: Verify.ReachTracker) -> { t.failed != "" || t.discarded || Verify.Reach.note(t, r).reach.checked }
+
+law Verify.TapeLaws.edit_one(tape: Vec<u64>, v: u64, size: u64) -> { Verify.Tape.edit(1, tape, 1, size, 1, v) == Vec::new().push(tape.get_u64(0)) && Verify.Tape.edit(1, tape, 1, size, 0, v) == Vec::new().push(v) && Verify.Tape.edit(1, tape, 0, size +| 1, 0, v).len() == 0 }
+
+law Verify.TapeLaws.candidate_empty(tape: Vec<u64>, slot: u64) -> { tape.len() != 0 || Verify.Tape.candidate(tape, slot).len() == 0 }
+
+law Verify.TapeLaws.halve_steps(v: u64) -> { Verify.Tape.halve(0, v) == v && Verify.Tape.halve(1, v) == v.wrap_div(2) && Verify.Tape.halve(2, v) == v.wrap_div(2).wrap_div(2) }
+
+law Verify.TapeLaws.text_none(t: Verify.Trial) -> { Verify.text(t, 0).0 == "" }
+
+law Verify.Laws.begin_empty(r: Verify.ReachTracker) -> { let c = Verify.Run.begin(r); c.reach == r && c.passed == 0 && c.attempts == 0 && c.last.failed == "" }
+
+law Verify.TapeLaws.clamp_in_bounds(v: u64, low: u64, high: u64) -> { let x = Verify.Tape.clamp(v, low, high); if v < low || low > high { x == low } else if v > high { x == high } else { x == v } }
+
+fn Verify.Reach.open(rem: u64, r: Verify.ReachTracker) -> u64 {
+    // WHY: Position + 1 of a name without a hit, 0 when all are hit, so any text is a valid name.
+    if rem == 0 { 0 } else if r.hits.contains(r.names.get_str(rem -| 1)) { Verify.Reach.open(rem -| 1, r) } else { rem }
+}
+
+fn Verify.Run.attempts(trials: u64) -> u64 { 
+    let two = trials +| trials;
+    let four = two +| two;
+    four +| four +| two
+}
+
+fn Verify.Run.replayed(tape: Vec<u64>, t: Verify.Trial) -> Verify.Verdict {
+    if t.discarded { Verify.Verdict::Unknown { reason: "the replayed trial was discarded" } }
+    else if t.used == tape {
+        if t.failed != "" { Verify.Verdict::Violated { message: f"${t.failed}: ${t.detail}", token: Verify.Tape.encode(tape) } }
+        else if t.reach.checked { Verify.Verdict::Sampled { count: 1 } }
+        else { Verify.Verdict::Unknown { reason: "the replayed trial checked nothing" } }
+    } else { Verify.Verdict::Unknown { reason: "the property no longer draws exactly this tape" } }
+}
+
+fn Verify.Graph.explored(s: Verify.Graph.Space, max_states: u64) -> Verify.Verdict {
+    if max_states == 0 { Verify.Verdict::Unknown { reason: "no states requested" } }
+    else if s.cut { Verify.Verdict::Bounded { count: s.states.len() } }
+    else if s.steps.len() < 2 { Verify.Verdict::Unknown { reason: "no action is enabled in the initial state" } }
+    else { Verify.Verdict::Proved }
+}
+
+fn Verify.Graph.conformed(s: Verify.Graph.Space) -> Verify.Verdict {
+    if s.steps.len() < 2 { Verify.Verdict::Unknown { reason: "no action was compared within the limits" } }
+    else { Verify.Verdict::Sampled { count: s.steps.len() } }
+}
+
+law Verify.TapeLaws.random_covers(kind: u64, v: u64, span: u64) -> { v > span || (span >= 16 && kind.wrap_rem(8) <= 1) || Verify.Tape.random(kind, v, span) == v }
+
+law Verify.TapeLaws.pick_in_bounds(t: Verify.Trial, count: u64) -> { if count > 0 { Verify.pick(t, count).0 <= count -| 1 } else { Verify.pick(t, count).1.discarded || t.failed != "" } } proof { opaque Verify.Tape.next; {==} }
+
+law Verify.Laws.visit_excluded(s: Verify.Graph.Space, next: Verify.Graph.State, n: u64, d: u64) -> { let g = Verify.Graph.visit(s, next, n, d); s.seen.contains(Verify.Tape.encode(next.value)) || (next.path.len() <= d && s.states.len() < n) || (g.cut && g.steps == s.steps && g.states == s.states) } proof { opaque Verify.Tape.encode; {==} }
+
+law Verify.Laws.visit_admitted(s: Verify.Graph.Space, next: Verify.Graph.State, n: u64, d: u64) -> { let g = Verify.Graph.visit(s, next, n, d); s.seen.contains(Verify.Tape.encode(next.value)) || next.path.len() > d || s.states.len() >= n || (g.seen.contains(Verify.Tape.encode(next.value)) && g.states == s.states.push(next) && g.steps == s.steps.push(next) && g.cut == s.cut) } proof { opaque Verify.Tape.encode; {==} }
+
+law Verify.Laws.visit_duplicate(s: Verify.Graph.Space, next: Verify.Graph.State, n: u64, d: u64) -> { let g = Verify.Graph.visit(s, next, n, d); s.seen.contains(Verify.Tape.encode(next.value)) == false || (g.states == s.states && g.seen == s.seen && g.cut == s.cut) } proof { opaque Verify.Tape.encode; {==} }
+
+law Verify.Laws.visit_depth(s: Verify.Graph.Space, next: Verify.Graph.State, n: u64, d: u64) -> { next.path.len() <= d || Verify.Graph.visit(s, next, n, d).steps == s.steps } proof { opaque Verify.Tape.encode; {==} }
+
+law Verify.Laws.conformed_vacuous(s: Verify.Graph.Space) -> { s.steps.len() >= 2 || Verify.ok(Verify.Graph.conformed(s)) == false }
+
+law Verify.Laws.explored_cut(s: Verify.Graph.Space, n: u64) -> { s.cut == false || Verify.Graph.explored(s, n) != Verify.Verdict::Proved }
+
+law Verify.Laws.open_finds(rem: u64, r: Verify.ReachTracker) -> { rem == 0 || r.hits.contains(r.names.get_str(rem -| 1)) || Verify.Reach.open(rem, r) == rem }
+
+law Verify.Laws.open_passes(rem: u64, r: Verify.ReachTracker) -> { rem == 0 || r.hits.contains(r.names.get_str(rem -| 1)) == false || Verify.Reach.open(rem, r) == Verify.Reach.open(rem -| 1, r) }
+
+law Verify.Laws.missing_open(r: Verify.ReachTracker) -> { match Verify.Reach.missing(r) { Some(name) => Verify.Reach.open(r.names.len(), r) != 0, None => Verify.Reach.open(r.names.len(), r) == 0 } } proof { opaque Verify.Reach.open; {==} }
+
+law Verify.Laws.replayed_drift(tape: Vec<u64>, t: Verify.Trial) -> { t.used == tape || Verify.ok(Verify.Run.replayed(tape, t)) == false } proof { opaque Verify.Tape.encode; {==} }
+
+law Verify.Laws.replayed_failure(tape: Vec<u64>, t: Verify.Trial) -> { t.failed == "" || Verify.ok(Verify.Run.replayed(tape, t)) == false } proof { opaque Verify.Tape.encode; {==} }
+
+law Verify.Laws.attempts_cover(trials: u64) -> { Verify.Run.attempts(trials) >= trials }
+
+law Verify.Laws.attempts_saturate(trials: u64) -> { trials <= 1844674407370955161 || Verify.Run.attempts(trials) == 18446744073709551615 }
+
+law Verify.Laws.explored_none(s: Verify.Graph.Space, n: u64) -> { n != 0 || Verify.ok(Verify.Graph.explored(s, n)) == false }
+
+law Verify.Laws.explored_idle(s: Verify.Graph.Space, n: u64) -> { s.cut || s.steps.len() >= 2 || Verify.ok(Verify.Graph.explored(s, n)) == false }
+
+law Verify.Laws.replayed_discard(tape: Vec<u64>, t: Verify.Trial) -> { if t.discarded { Verify.ok(Verify.Run.replayed(tape, t)) == false } else { true } }
+
+law Verify.Laws.replayed_unchecked(tape: Vec<u64>, t: Verify.Trial) -> { if t.failed == "" && t.reach.checked == false { Verify.ok(Verify.Run.replayed(tape, t)) == false } else { true } }

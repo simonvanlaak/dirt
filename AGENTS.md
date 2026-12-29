@@ -18,6 +18,7 @@ Every change, including docs and config, gets exactly one review by a different 
 
 - The author is the model that wrote most of the change. If the reviewer is unavailable, use the remaining model in the table and say so. Never review your own change or merge unreviewed.
 - For Dirt changes, run `dirt check` first. Give the reviewer the branch, the intent, and the diff, without your own verdict. Ask for what the gates cannot prove: wrong or weak contracts, laws that miss the intent, unneeded capabilities, and scope creep.
+- The reviewer reads the list of edited and removed laws and tests that `dirt check --gates` and `dirt merge` print, and flags each one that hides a lost guarantee. The reviewer also flags any rule that should hold for all inputs but is tested only by examples, when a law or refinement would prove it.
 - The reviewer is read-only: it reports findings and does not edit, merge, or start another review. If `dirt merge` opens a PR that needs a model verdict, the same reviewer records it with `dirt pr approve` or `dirt pr reject`; that is part of the same review.
 - The author fixes valid findings, or states why a finding is rejected, reruns `dirt check` for Dirt changes, and merges. Do not start a second review round.
 
