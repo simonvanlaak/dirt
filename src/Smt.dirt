@@ -126,28 +126,38 @@ fn Smt.fast_inline_args(fuel: u64, +ps: Vec<String>, idx: u64, +fdefs: Map<Strin
 }
 
 fn Smt.fast_inline_one(fuel:u64,+expr:String,+defs:Map<String,String>) -> String {
-    if fuel == 0 { expr } else {
+    if fuel == 0 || expr.len() > 16777216 { expr } else {
         let t = Core.Sexp.trim(expr);
+        let known = defs.get_str(t);
         let p = Core.Util.sexp_args(t);
         let h = p.get_str(0);
         let a = p.get_str(1);
         let b = p.get_str(2);
-        if p.len() == 3 && p.get_str(0) == ">=" && b == "0" && Smt.Native.fast_is_nonneg(6,a,Map::new()) { "true" }
+        let ite = p.len() == 4 && p.get_str(0) == "ite";
+        if known != "" && !known.starts_with("(define-fun") { known }
+        else if p.len() == 3 && p.get_str(0) == ">=" && b == "0" && Smt.Native.fast_is_nonneg(6,a,Map::new()) { "true" }
         else if p.len() == 3 && p.get_str(0) == "=" && Smt.Term.same_after_call(2,a,b,defs) { "true" }
         else if p.len() == 3 && p.get_str(0) == "let" {
             Smt.fast_inline_one(fuel.sat_sub(1),Smt.Term.instantiate(t.len() +% 1,t,Map::new()),defs)
-        } else if p.len() == 4 && p.get_str(0) == "ite" {
-            let c = Smt.Native.fast_norm_expr(8,Smt.fast_inline_one(fuel.sat_sub(1),a,defs));
-            let e = p.get_str(3);
-            if c == "true" { Smt.fast_inline_one(fuel.sat_sub(1),b,defs) }
-            else if c == "false" { Smt.fast_inline_one(fuel.sat_sub(1),e,defs) }
-            else {
-                let x = Smt.fast_inline_one(fuel.sat_sub(1),Smt.Prove.apply_eq_guards(8,c,b),defs);
-                let y = Smt.fast_inline_one(fuel.sat_sub(1),e,defs);
+        } else if ite || (p.len() == 3 && " and or => ".contains(f" ${h} ")) {
+            let raw = Smt.Native.fast_norm_expr(32,if ite { Smt.fast_inline_one(fuel -| 1,a,defs) } else { Smt.fast_inline_one(fuel -| 2,a,defs) });
+            let fact = defs.get_str(raw);
+            let c = if " true false ".contains(f" ${fact} ") { fact } else { raw };
+            let or = p.get_str(0) == "or";
+            let yes = if or { "true" } else { b };
+            let no = if ite { p.get_str(3) } else if or { b } else if p.get_str(0) == "and" { "false" } else { "true" };
+            if c == "true" { Smt.fast_inline_one(fuel -| 1,yes,defs) }
+            else if c == "false" { Smt.fast_inline_one(fuel -| 1,no,defs) }
+            else if ite {
+                let x = Smt.fast_inline_one(fuel -| 1,yes,Smt.Prove.assume(8,c,true,defs));
+                let y = Smt.fast_inline_one(fuel -| 1,no,Smt.Prove.assume(8,c,false,defs));
                 f"(ite ${c} ${x} ${y})"
+            } else {
+                let y = Smt.fast_inline_one(fuel -| 3,b,Smt.Prove.assume(8,c,!or,defs));
+                Smt.Native.fast_norm_expr(6,f"(${h} ${c} ${y})")
             }
         } else if p.len() < 2 {
-            let df = Core.Util.sexp_args(defs.get_str(t));
+            let df = Core.Util.sexp_args(known);
             if df.len() == 5 { Smt.fast_inline_one(fuel.sat_sub(1),df.get_str(4),defs) } else { t }
         } else {
             let field = if p.len() == 2 && h.starts_with("fld__") { Smt.Term.project(h,a,defs) } else { "" };
@@ -173,6 +183,7 @@ fn Smt.fast_inline_one(fuel:u64,+expr:String,+defs:Map<String,String>) -> String
         }
     }
 }
+
 
 fn Smt.fast_prove_goal(fuel: u64, +goal: String, +nonneg: Map<String, String>) -> bool {
     Smt.Prove.goal_b(fuel, 32768, goal, nonneg).0

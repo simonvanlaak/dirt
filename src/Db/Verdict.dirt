@@ -1,12 +1,43 @@
-fn Db.Verdict.record_failure(+db_path: String, +branch: String, +lname: String, +version: String, +compiler: String, +smt: String, bounded: bool) -> (bool, String) needs { Sqlite, Arena } {
+fn Db.Verdict.opaque(+s: String) -> String needs { Arena } {
+    let body = for b = StrBuf::new(); line in s.split("\n") {
+        if line.starts_with("(define-fun-rec ") { b } else { b.push(line).push("\n") }
+    };
+    let code = Smt.Derive.issue(body.finish().strip_suffix("\n"));
+    let mark = Arena.mark();
+    let ok = code != "" && Smt.Replay.check(s, code);
+    let _reset = Arena.reset(mark);
+    if ok { code } else { "" }
+}
+
+fn Db.Verdict.probe(+s: String) -> (String, u64) needs { Arena } {
+    let auto = s.len() >= 4096 && s.starts_with("(set-logic ALL)\n") && !s.contains("\n;ENTRY:");
+    let rows = if auto { s.split("\n") } else { Core.Str.empty_strs() };
+    let (n, producer) = for (k, p) = (0.to_u64(), false); line in rows {
+        if line.starts_with("(define-fun-rec ") { (k +| 1, p || Core.Util.sexp_args(line).get_str(3) == "String") } else { (k, p) }
+    };
+    let symbolic = producer && for found = false; row in rows {
+        found || (row.starts_with("(declare-const ") && row.ends_with(" String)"))
+    };
+    let plan = if auto { Db.Verdict.strategy(s.len(), n, symbolic, s.contains(" Int)") && !s.contains(" String)")) } else { 0 };
+    let code = if plan == 1 { "BV64" } else { "FOLD64" };
+    let mark = if plan == 0 { 16 } else { Arena.mark() };
+    let ok = plan != 0 && Smt.Replay.check(s, code);
+    let _reset = if plan == 0 { true } else { Arena.reset(mark) };
+    (if ok { code } else { "" }, plan)
+}
+
+fn Db.Verdict.record_failure(+db_path: String, +branch: String, +lname: String, +version: String, +compiler: String, +smt: String, +ready: Map<String, String>) -> (bool, String) needs { Sqlite, Arena } {
     let +sh = Core.Hash.z3_verdict_key(smt, version, "500000", compiler);
     let _u = if db_path != "" {
         Core.Sql.run(db_path, Core.Sql.insert_or_replace("verdicts").set("branch", branch).set("law_name", lname).set("hash", sh).set_str_lit("status", "fail"))
     } else {
         "OK"
     };
-    Smt.Falsify.explain(lname, smt, bounded)
+    let told = ready.get_str(Smt.Cert.subject(lname, smt));
+    let parts = told.split("\n");
+    if parts.get_str(0) != "failed" { Smt.Falsify.explain(lname, smt, false) } else { (parts.get_str(1) == "falsified", told.slice(parts.get_str(0).len() +| parts.get_str(1).len() +| 2, told.len())) }
 }
+
 
 fn Db.Verdict.save(+db:String,+br:String,+name:String,+s:String,+key:String,+goal:String,+engine:String,+code:String,hit:bool) -> (u64,u64) needs { Sqlite } {
     let rc = if db=="" { 2.to_u64() } else { Smt.Cert.persist(db,br,name,s,key,goal,code,hit) };
@@ -25,40 +56,15 @@ fn Db.Verdict.strategy(bytes:u64, folds:u64, producer:bool, words:bool) -> u64 {
 }
 
 fn Db.Verdict.verify(+db:String,+br:String,+name:String,+s:String,+key:String,+goal:String,+engine:String,reuse:bool,+trusted:Map<String,u64>,profile:bool) -> (u64,u64) needs { Fs,Process,Io,Sqlite,Arena } {
-    let auto = s.len() >= 4096 && s.starts_with("(set-logic ALL)\n") && !s.contains("\n;ENTRY:");
-    let rows = if auto { s.split("\n") } else { Core.Str.empty_strs() };
-    let (n,producer) = for (k,p) = (0.to_u64(),false); line in rows {
-        if line.starts_with("(define-fun-rec ") { (k +| 1,p || Core.Util.sexp_args(line).get_str(3)=="String") } else { (k,p) }
-    };
-    let symbolic = producer && for found = false; row in rows {
-        found || (row.starts_with("(declare-const ") && row.ends_with(" String)"))
-    };
-    let plan = if auto { Db.Verdict.strategy(s.len(),n,symbolic,s.contains(" Int)") && !s.contains(" String)")) } else { 0 };
+    let (quick, plan) = Db.Verdict.probe(s);
     let _phase = if profile && plan != 0 { Db.Stats.proof_sample(name,if plan==1 { "word" } else { "fold" },s.len(),0) } else { true };
-    let mark = if plan == 0 { 0 } else { Arena.mark() };
-    let ok = if plan==1 { Smt.Replay.check(s,"BV64") } else if plan==2 { Smt.Replay.check(s,"FOLD64") } else { false };
-    let _reset = if plan == 0 { true } else { Arena.reset(mark) };
-    if ok {
-        let code = if plan==1 { "BV64" } else { "FOLD64" };
-        Db.Verdict.save(db,br,name,s,key,goal,engine,code,false)
-    } else if plan==2 {
-        // WHY: Search with opaque folds first, then fall back to full verification if opaque folds cannot discharge the law.
-        let prior = if reuse && db!="" { Smt.Cert.lookup(db,br,name,s) } else { "" };
-        let hit = prior!="" && Smt.Replay.check(s,prior);
-        let candidate = if hit { prior } else {
-            let body = for b = StrBuf::new(); line in rows {
-                if line.starts_with("(define-fun-rec ") { b } else { b.push(line).push("\n") }
-            };
-            Smt.Derive.issue(body.finish().strip_suffix("\n"))
-        };
-        if candidate=="" || (!hit && !Smt.Replay.check(s,candidate)) {
-            if engine!="" { Db.StageProof.verify(db,br,name,s,key,goal,engine) }
-            else { (Db.Receipt.verify(db,br,name,s,key,goal,reuse,trusted),0.to_u64()) }
-        } else {
-            Db.Verdict.save(db,br,name,s,key,goal,engine,candidate,hit)
-        }
-    } else if engine!="" { Db.StageProof.verify(db,br,name,s,key,goal,engine) }
-    else { (Db.Receipt.verify(db,br,name,s,key,goal,reuse,trusted),0.to_u64()) }
+    if quick != "" { Db.Verdict.save(db,br,name,s,key,goal,engine,quick,false) } else {
+        let (rc, reason) = if engine!="" { Db.StageProof.verify(db,br,name,s,key,goal,engine) }
+            else { (Db.Receipt.verify(db,br,name,s,key,goal,reuse,trusted),0.to_u64()) };
+        // WHY: No known law needs opaque folds, and a failed opaque search has cost 5 GiB. Try it only when full search fails.
+        let last = if rc == 0 && plan == 2 { Db.Verdict.opaque(s) } else { "" };
+        if last == "" { (rc, reason) } else { Db.Verdict.save(db,br,name,s,key,goal,engine,last,false) }
+    }
 }
 
 law Db.Verdict.strategy_spec(bytes:u64, folds:u64, producer:bool, words:bool) -> {

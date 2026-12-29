@@ -165,7 +165,7 @@ fn Db.Build.db_check_finish_ir(
     let +z3 = Core.Hash.probe_z3_version();
     let +compiler = Db.Identity.prover_key(db, branch);
     let +checked = Db.Build.prepare_law_cache(db, branch, cr, stage_engine, z3, compiler, reuse, trusted);
-    let +proved = Db.Build.verify_laws_arena_inner(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch, z3, compiler, checked, 0, 0, 0, "", Core.Str.empty_strs(), 0, as_json, reuse, stage_engine, started, 0, 0, 0, profile);
+    let +proved = Db.Build.prove_all(cr, db, branch, z3, compiler, checked, as_json, reuse, stage_engine, started, profile);
     let +vrc = Db.LawReq.all_verified(db, branch, cr.law_names.len(), proved);
     if vrc != 0 {
         let _j = if as_json { Io.println(Db.History.fmt_check_law_fail_json(db, branch)) } else { true };
@@ -437,6 +437,11 @@ fn Db.Build.prepare_law_cache(+db: String, +branch: String, +cr: CompileRes, +st
     }
 }
 
+fn Db.Build.prove_all(+cr: CompileRes, +db: String, +branch: String, +z3: String, +compiler: String, +trusted: Map<String, u64>, quiet: bool, reuse: bool, +engine: String, started: u64, profile: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let +ready = Db.ProofPool.ready(db, branch, cr, z3, compiler, trusted, reuse, engine, profile);
+    Db.Build.verify_laws_arena_inner(cr.law_names.len().wrap_add(1), 0, cr.law_names, cr.law_smts, cr.law_labels, db, branch, z3, compiler, trusted, 0, 0, 0, "", Core.Str.empty_strs(), 0, quiet, reuse, engine, started, 0, 0, 0, profile, ready)
+}
+
 fn Db.Build.rfind_ident_start(rem: u64, +src: String, idx: u64) -> u64 {
     if rem == 0 || idx == 0 {
         idx
@@ -565,7 +570,9 @@ fn Db.Build.verify_laws_arena(
         let +z3_ver = Core.Hash.probe_z3_version();
         let +comp_h = if db_path != "" { Db.Identity.prover_key(db_path, branch) } else { "" };
         let +cached_v = Db.Build.load_cached_verdicts(db_path, branch, Core.Util.empty_u64_map());
-        Db.Build.verify_laws_arena_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, comp_h, cached_v, 0, 0, 0, "", Core.Str.empty_strs(), 0, false, true, "", 0, 0, 0, 0, false)
+        let +cr = CompileRes { c_code: "", wasm_code: "", law_names: law_names, law_smts: law_smts, law_labels: law_labels, err: "" };
+        let +ready = Db.ProofPool.ready(db_path, branch, cr, z3_ver, comp_h, cached_v, true, "", false);
+        Db.Build.verify_laws_arena_inner(rem, idx, law_names, law_smts, law_labels, db_path, branch, z3_ver, comp_h, cached_v, 0, 0, 0, "", Core.Str.empty_strs(), 0, false, true, "", 0, 0, 0, 0, false, ready)
     }
 }
 
@@ -594,6 +601,7 @@ fn Db.Build.verify_laws_arena_inner(
     changed: u64,
     invalid: u64,
     profile: bool,
+    +ready: Map<String, String>,
 ) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     if rem == 0 || idx >= law_names.len() {
         let _stage = if stage_engine.len() > 0 && quiet == false {
@@ -618,7 +626,7 @@ fn Db.Build.verify_laws_arena_inner(
         } else if reuse && stage_engine == "" && (trusted.contains(f"pass:${lname}|${sh}") || trusted.contains(f"goal:${lname}|${goal}")) {
             (1.to_u64(), 0.to_u64())
         } else {
-            Db.Verdict.verify(db_path,branch,lname,smt,sh,goal,stage_engine,reuse,trusted,profile)
+            Db.ProofPool.verdict(db_path, branch, lname, smt, sh, goal, stage_engine, reuse, trusted, profile, ready)
         };
         let +nm = if reason == 1 { missing +| 1 } else { missing };
         let +ncg = if reason == 2 { changed +| 1 } else { changed };
@@ -637,13 +645,13 @@ fn Db.Build.verify_laws_arena_inner(
                 f"${extra}, ${albl}"
             };
             let +nc = if is_cached { cached.wrap_add(1) } else { cached };
-            Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, trusted, if verdict == 4 { hits +| 1 } else { hits }, passed.wrap_add(1), nc, ex, fail_lines, err_rc, quiet, reuse, stage_engine, started, nm, ncg, ni, profile)
+            Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, trusted, if verdict == 4 { hits +| 1 } else { hits }, passed.wrap_add(1), nc, ex, fail_lines, err_rc, quiet, reuse, stage_engine, started, nm, ncg, ni, profile, ready)
         } else {
-            let (falsified, msg) = Db.Verdict.record_failure(db_path, branch, lname, z3_ver, compiler_hash, smt, reason == 4);
+            let (falsified, msg) = Db.Verdict.record_failure(db_path, branch, lname, z3_ver, compiler_hash, smt, ready);
             let _ce = if profile { Db.Stats.proof_sample(lname, "searched", smt.len(), verdict) } else { true };
             let +rc1 = if falsified { 6 } else if smt.starts_with("Z3H:") { 5 } else { 6 };
             let +nrc = if err_rc == 6 || rc1 == 6 { 6 } else { rc1 };
-            Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, trusted, hits, passed, cached, extra, fail_lines.push(msg), nrc, quiet, reuse, stage_engine, started, nm, ncg, ni, profile)
+            Db.Build.verify_laws_arena_inner(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, law_labels, db_path, branch, z3_ver, compiler_hash, trusted, hits, passed, cached, extra, fail_lines.push(msg), nrc, quiet, reuse, stage_engine, started, nm, ncg, ni, profile, ready)
         }
     }
 }

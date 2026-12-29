@@ -15,6 +15,17 @@ fn Smt.Replay.binary(tag: String, op: String, a: String, b: String, h: Map<Strin
     else { Smt.Replay.logical(tag, op, a, b, h) }
 }
 
+fn Smt.Replay.cases(+vars: Vec<String>, goal: String) -> String {
+    for t = goal; i in 0..vars.len() {
+        let v = vars.get_str(i);
+        if t.len() > 1048576 { "" } else {
+            let yes = Smt.Native.fast_norm_expr(128, Smt.Term.replace(t, v, "true"));
+            let no = Smt.Native.fast_norm_expr(128, Smt.Term.replace(t, v, "false"));
+            Smt.Native.fast_norm_bool("and", yes, no)
+        }
+    }
+}
+
 fn Smt.Replay.check(+script: String, +code: String) -> bool {
     let parts = Smt.Replay.obligations(script);
     let steps = code.split(".");
@@ -222,7 +233,7 @@ fn Smt.Replay.start(+script: String, shallow: bool) -> (String, Map<String, Stri
         let cases_hint = manual && ls.get_str(0).contains("match ");
         let all = Smt.fast_extract_defs_loop(i, ls, 0, Map::new());
         let defs = if manual && !cases_hint { all.insert("$base", "1") } else { all };
-        let goal = Smt.Prove.pre_subst_guard(Smt.Term.instantiate(neg.get_str(1).len() +% 1, neg.get_str(1), Core.Str.empty_str_map()));
+        let goal = Smt.Term.instantiate(neg.get_str(1).len() +% 1, neg.get_str(1), Core.Str.empty_str_map());
         let proof_line = ls.get_str(0);
         let ind = cases_hint && proof_line.contains("IH") && proof_line.starts_with("Z3H:;PROOF:match ") && script.contains("(assert (let ") == false;
         // WHY: Try one symbolic unfolding first. Full expansion is still available for deeper proofs and old receipts.
@@ -232,15 +243,7 @@ fn Smt.Replay.start(+script: String, shallow: bool) -> (String, Map<String, Stri
         let norm = Smt.Native.fast_norm_expr(128, Smt.Native.strip_safe_mod(16, inl, bounds));
         let g = Smt.Native.wrap_ref_asserts(i, ls, 0, defs, norm);
         let vars = Smt.Native.extract_bools_loop(i, ls, 0, Vec::new());
-        let cases = for t = g; j in 0..vars.len() {
-            if t == "" || t.len() > 1048576 { break "" } else {
-                let v = vars.get_str(j);
-                let yes = Smt.Term.replace(t, v, "true");
-                let no = Smt.Term.replace(t, v, "false");
-                if yes == no { yes } else { f"(and ${yes} ${no})" }
-            }
-        };
-        (cases, bounds)
+        (Smt.Replay.cases(vars, g), bounds)
     }
 }
 
