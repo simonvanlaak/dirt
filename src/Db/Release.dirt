@@ -1,0 +1,46 @@
+const Db.Release.PUSHED: String = r#"git -C "$0" fetch -q --no-tags "$1" "+refs/heads/$2:refs/dirt/release-tip" && git -C "$0" show refs/dirt/release-tip:VERSION"#;
+
+const Db.Release.RELEASED: String = r#"cd "$1" || exit 1
+timeout 20 "$0" release view --json tagName --jq .tagName 2>/dev/null && exit 0
+timeout 20 "$0" release view --json tagName 2>&1
+exit 1"#;
+
+fn Db.Release.answer(+out: String) -> String {
+    // WHY: "" means unknown. A project without any release is a known state, so it can get its first one.
+    if out.starts_with("0\n") {
+        let +tag = out.slice(2, out.len()).trim();
+        if tag.starts_with("v") { tag.slice(1, tag.len()) } else { tag }
+    } else if out.contains("release not found") { "none" } else { "" }
+}
+
+fn Db.Release.follow(+db: String, failed: bool, +gh_override: String) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+    // WHY: Git and GitHub hold the facts. A remembered version is wrong after a failed build or an upgrade.
+    let +dir = Core.Util.resolve_rel_to_db(db, ".");
+    let +remote = Db.Release.setting(db, "git_remote", "origin");
+    let +gh = Db.Version.gh_bin_for_remote(dir, remote, gh_override);
+    if gh == "" { 0 } else {
+        let +pushed = Db.Release.answer(Core.Proc.run_out("sh", "-c", Db.Release.PUSHED, dir, remote, Db.Release.setting(db, "git_branch", "main")));
+        let +released = Db.Release.answer(Core.Proc.run_out("sh", "-c", Db.Release.RELEASED, gh, dir, ""));
+        if Db.Release.is_due(released, pushed, failed) { Db.Version.maybe_dispatch_gh_ci_with(db, "", pushed, f"pushed v${pushed}, released ${released}", gh_override) } else { 0 }
+    }
+}
+
+fn Db.Release.is_due(+released: String, +pushed: String, failed: bool) -> bool {
+    // WHY: The push gate starts from the newest release. After a failed push, even a patch release may unblock it.
+    if released == "" || Db.Release.line(pushed) == "" { false }
+    else if Db.Release.line(released) == "" { failed == false && Db.Version.is_boundary_version(pushed) }
+    else if failed { released != pushed } else { Db.Release.same_line(released, pushed) == false }
+}
+
+fn Db.Release.line(+ver: String) -> String {
+    let +parts = ver.split(".");
+    if parts.len() == 3 { f"${parts.get_str(0)}.${parts.get_str(1)}" } else { "" }
+}
+
+fn Db.Release.same_line(+old_ver: String, +new_ver: String) -> bool { Db.Release.line(old_ver) == Db.Release.line(new_ver) }
+
+fn Db.Release.setting(+db: String, +column: String, +fallback: String) -> String needs { Sqlite } {
+    let +row = Core.Sql.run(db, Core.Sql.from("remotes").select(column).where_eq("name", "main"));
+    if row == "" || row == "OK" { fallback } else if row.starts_with("ERROR") { "" } else { row }
+}
+

@@ -82,6 +82,36 @@ host_test Test.Asset.selftest_hydrate() {
     } } } }
 }
 
+host_test Test.Asset.selftest_plain_links() {
+    provide { RealArena, RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
+        let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-link-test-XXXXXX", "", "", "")).trim();
+        let +db = f"${base}/a.db";
+        let _i = Db.Store.db_init(db);
+        let _w = Core.Fs.write_ok(f"${base}/one.txt", "one");
+        let _p = Db.Store.db_tee_src_core(db, "work", "Page.plain", "fn Page.plain(x: String) -> String { f\"<b>${x}</b><img src=\\\"/logo.png\\\">\" }", "link a file in plain text");
+        let _r = Db.Store.db_tee_src_core(db, "work", "Page.raw", "const Page.raw: String = r#\"<img srcset='/a.webp 1x, /b.webp 2x'>\"#;", "link two files in a raw string");
+        let _s = Db.Store.db_tee_src_core(db, "work", "Page.spaced", "const Page.spaced: String = r#\"<p title='a>b' ><IMG alt='x' SRC = '/up.png'><img src=/bare.jpg\talt=x><img srcset='/s1.png 1x,/s2.webp 2x'><i src='/d/up.png'>\"#;", "write links in unusual ways");
+        let _f = Db.Store.db_tee_src_core(db, "work", "Page.fine", "const Page.fine: String = r#\"src=/t.png <a href='https://e.test/?src=/q.png'><div data-src='/l.png'>src=/u.png</div>\"#;", "text that only looks like a link");
+        let +before = Db.Link.check(db, "work");
+        let _a = Db.Asset.cp(db, "work", Core.Str.empty_strs().push(f"${base}/one.txt").push("Brand.ONE"), "").0;
+        let +found = Db.Link.check(db, "work");
+        let +refused = Db.Asset.gate(db, "work");
+        let _g = Db.Store.db_tee_src_core(db, "work", "Page.plain", "fn Page.plain(x: String) -> String { // <img src=\"/old.png\">\n f\"<a href=\\\"/app/runs\\\"><img src=\\\"${Brand.ONE.route}\\\"><img src=\\\"/user/${x}.png\\\">\" }", "use the stored route");
+        let _v = Db.Store.db_tee_src_core(db, "work", "Page.spaced", "const Page.spaced: String = \"none\";", "remove the links");
+        let _h = Db.Store.db_tee_src_core(db, "work", "Page.raw", "const Page.raw: String = r#\"<img src='https://a.test/a.png'>\"#;", "link outside");
+        let +after = Db.Link.check(db, "work");
+        let +accepted = Db.Asset.gate(db, "work");
+        let _c = Core.Proc.run_out("rm", "-rf", "--", base, "", "");
+        assert_eq(before, "", "projects without stored files keep plain links")
+            .wrap_add(assert(found.contains("PlainFileLink (Page.plain: /logo.png)"), f"a plain link is reported: ${found}"))
+            .wrap_add(assert(found.contains("(Page.raw: /a.webp, /b.webp)"), f"every srcset entry is reported: ${found}"))
+            .wrap_add(assert(found.contains("(Page.spaced: /up.png, /bare.jpg, /s1.png, /s2.webp, /d/up.png)"), f"spaces, capitals and missing quotes are read: ${found}"))
+            .wrap_add(assert(found.contains("Page.fine") == false, f"text and other attributes pass: ${found}"))
+            .wrap_add(assert(after == "", f"stored, outside, page and computed links pass: ${after}"))
+            .wrap_add(assert(refused == 6 && accepted == 0, f"the gate follows the check: ${refused} ${accepted}"))
+    } } } }
+}
+
 host_test Test.Asset.selftest_refusals() {
     provide { RealArena, RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-asset-test-XXXXXX", "", "", "")).trim();

@@ -1,3 +1,7 @@
+fn Syntax.LocalLaws.arm_of(before: u64, +name: String, kind: u64, close: u64) -> TokStream {
+    TokStream { kinds: Vec::new().push(before).push(1).push(4).push(kind).push(close).push(16), texts: Vec::new().push("{").push(name).push("(").push("5").push(")").push("=>"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" }
+}
+
 fn Syntax.LocalLaws.pattern(before: u64, +name: String, close: u64) -> TokStream {
     TokStream { kinds: Vec::new().push(4).push(before).push(1).push(close).push(16), texts: Vec::new().push("(").push("a").push(name).push(")").push("=>"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" }
 }
@@ -6,12 +10,21 @@ fn Syntax.LocalLaws.three(a: u64, +x: String, b: u64, +y: String, c: u64, +z: St
     TokStream { kinds: Vec::new().push(a).push(b).push(c), texts: Vec::new().push(x).push(y).push(z), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" }
 }
 
+law Syntax.LocalLaws.arm_ends_a_pattern(close: u64) -> {
+    let +ts = Syntax.LocalLaws.arm_of(6, "Some", 2, close);
+    Syntax.Local.arm(ts, 5) == (if close == 5 || close == 7 { Syntax.Local.payload(ts, Syntax.Local.opener(5, ts, 3, 0), 5) } else { 6 })
+}
+
 law Syntax.LocalLaws.bad_reads_spelling(prev: u64, kind: u64, +name: String) -> {
-    Syntax.Local.bad(Syntax.LocalLaws.three(prev, "a", kind, name, 17, "="), 1) == (kind == 1 && (Syntax.Ascii.is_upper(name.byte_at(0)) || prev == 14))
+    Syntax.Local.bad(Syntax.LocalLaws.three(prev, "a", kind, name, 17, "="), 1) == (kind == 2 || kind == 3 || (kind == 1 && (Syntax.Ascii.is_upper(name.byte_at(0)) || prev == 14)))
 }
 
 law Syntax.LocalLaws.builtin_types_keep_their_error(+word: String) -> {
     Syntax.Local.lower_type(Syntax.LocalLaws.three(1, word, 1, "u64", 17, "="), 1) == (word == "effect" || word == "enum")
+}
+
+law Syntax.LocalLaws.calls_are_no_patterns(+name: String) -> {
+    Syntax.Local.starts(Syntax.LocalLaws.arm_of(6, name, 2, 5), 2) == Syntax.Ascii.is_upper(name.byte_at(0))
 }
 
 law Syntax.LocalLaws.closure_names_start_lower(prev: u64) -> {
@@ -19,7 +32,7 @@ law Syntax.LocalLaws.closure_names_start_lower(prev: u64) -> {
 }
 
 law Syntax.LocalLaws.closure_types_are_no_locals(kind: u64) -> {
-    Syntax.Local.first(3, Syntax.LocalLaws.three(1, "x", kind, "?", 1, "Demo"), 0, 27) == (if kind == 11 || kind == 27 { 3 } else { 2 })
+    Syntax.Local.first(3, Syntax.LocalLaws.three(1, "x", kind, "?", 1, "Demo"), 0, 27) == (if kind == 11 || kind == 27 { 3 } else if kind == 2 || kind == 3 { 1 } else { 2 })
 }
 
 law Syntax.LocalLaws.declarations_bind_no_local(+word: String) -> {
@@ -34,6 +47,19 @@ law Syntax.LocalLaws.err_reports_binder(+name: String) -> {
 law Syntax.LocalLaws.first_skips_qualifiers(next: u64) -> {
     Syntax.Local.first(1, Syntax.LocalLaws.three(1, "Demo", next, "x", 17, "="), 0, 17) == (if next == 4 || next == 12 { 3 } else { 0 })
         && Syntax.Local.first(0, Syntax.LocalLaws.three(1, "Demo", next, "x", 17, "="), 0, 17) == 3
+}
+
+law Syntax.LocalLaws.guard_calls_take_values(kind: u64) -> {
+    Syntax.Local.payload(Syntax.LocalLaws.arm_of(18, "Some", kind, 5), 2, 5) == 6
+}
+
+law Syntax.LocalLaws.head_skips_qualifiers(prev: u64, +text: String) -> {
+    Syntax.Local.head(1, Syntax.LocalLaws.three(1, text, prev, "::", 1, "Some"), 2) == (if prev == 12 || prev == 14 { 0 } else { 2 })
+}
+
+law Syntax.LocalLaws.instead_shows_the_value(+value: String) -> {
+    Syntax.Local.instead(Syntax.LocalLaws.three(1, "Some", 4, "(", 2, value), 2) == f"write 'Some(n) => if n == ${value} { ... } else { ... }'"
+        && Syntax.Local.instead(Syntax.LocalLaws.three(1, "x", 11, ":", 2, value), 2) == f"write 'x: n' and compare in the arm: '=> if n == ${value} { ... } else { ... }'"
 }
 
 law Syntax.LocalLaws.let_name_starts_lower(+name: String) -> {
@@ -55,6 +81,10 @@ law Syntax.LocalLaws.only_patterns_are_searched(close: u64) -> {
     Syntax.Local.proof_bound(ts, 4) == (if close == 5 || close == 7 { Syntax.Local.first(4, ts, Syntax.Local.opener(4, ts, 2, 0), 16) } else { 5 })
 }
 
+law Syntax.LocalLaws.only_values_are_literals(kind: u64, +text: String) -> {
+    Syntax.Local.literal(Syntax.LocalLaws.three(1, "a", kind, text, 17, "="), 1) == (kind == 2 || kind == 3)
+}
+
 law Syntax.LocalLaws.opener_skips_closed(kind: u64) -> {
     Syntax.Local.opener(2, Syntax.LocalLaws.three(4, "(", kind, "x", 5, ")"), 2, 0) == 0
         && Syntax.Local.opener(2, Syntax.LocalLaws.three(4, "(", kind, "x", 1, "a"), 2, 0) == (if kind == 4 || kind == 6 { 1 } else { 0 })
@@ -66,6 +96,14 @@ law Syntax.LocalLaws.pattern_payload_has_no_dot(before: u64) -> {
 
 law Syntax.LocalLaws.pattern_payload_starts_lower(+name: String) -> {
     Syntax.Local.first(3, Syntax.LocalLaws.pattern(10, name, 5), 1, 16) == (if Syntax.Ascii.is_upper(name.byte_at(0)) { 2 } else { 5 })
+}
+
+law Syntax.LocalLaws.pattern_starts_an_arm(before: u64) -> {
+    before == 12 || before == 14 || Syntax.Local.starts(Syntax.LocalLaws.arm_of(before, "Some", 2, 5), 2) == (before == 6 || before == 7 || before == 10)
+}
+
+law Syntax.LocalLaws.payload_is_a_name(kind: u64) -> {
+    Syntax.Local.payload(Syntax.LocalLaws.arm_of(6, "Some", kind, 1), 2, 4) == (if kind == 2 || kind == 3 { 3 } else { 6 })
 }
 
 law Syntax.LocalLaws.proof_starts_and_ends(+word: String, prev: u64, inside: bool) -> {
@@ -80,6 +118,10 @@ law Syntax.LocalLaws.type_names_start_upper(+name: String) -> {
 law Syntax.LocalLaws.types_start_upper(+word: String) -> {
     (word == "type" || Syntax.Local.lower_type(Syntax.LocalLaws.three(1, word, 1, "clk", 6, "{"), 1) == (word == "effect" || word == "enum"))
         && Syntax.Local.lower_type(Syntax.LocalLaws.three(1, word, 1, "Clk", 6, "{"), 1) == false
+}
+
+law Syntax.LocalLaws.value_finds_a_literal(kind: u64, +text: String) -> {
+    Syntax.Local.value(2, Syntax.LocalLaws.three(1, "a", kind, text, 17, "="), 0, 2) == (if kind == 2 || kind == 3 { 1 } else { 3 })
 }
 
 law Syntax.LocalLaws.whole_joins_segments(+name: String, dot: u64) -> {

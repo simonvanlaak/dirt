@@ -1,0 +1,28 @@
+// WHY: Each level of nesting costs at most two steps and at least two characters.
+fn Check.Subst.fill(+ty: String, +tmap: Map<String, String>) -> String { Check.Types.subst_type_name(ty.len() *% 2 +% 2, ty, tmap) }
+
+fn Check.Subst.joined_args(+first: String, +rest: String) -> String { f"${first},${rest}" }
+
+fn Check.Subst.params(+names: String, +args: String) -> Map<String, String> { Check.Types.build_tparam_map(names.len() +% 1, names, 0, args, 0, Core.Str.empty_str_map()) }
+
+fn Check.Subst.subst_args(rem: u64, +args: String, +tmap: Map<String, String>) -> String {
+    if rem == 0 { "FuelExhausted:".concat(args) } else {
+        let +end = Core.Ast.find_top_comma(args.len() +| 2, args, 0, 0);
+        let +first = Check.Types.subst_type_name(rem.sat_sub(1), args.slice(0, end), tmap);
+        if end >= args.len() { first } else { Check.Subst.joined_args(first, Check.Subst.subst_args(rem.sat_sub(1), args.slice(end +| 1, args.len()), tmap)) }
+    }
+}
+
+law Check.Subst.fill_spec(+a: String) -> {
+    let +tm = Core.Str.empty_str_map().insert("T", a);
+    Check.Subst.fill("T", tm) == a && Check.Subst.fill("Vec<T>", tm) == f"Vec<${a}>" && Check.Subst.fill("Op<T>", tm) == f"Op<${a}>"
+}
+
+law Check.Subst.joined_args_spec(first: String, rest: String) -> { Check.Subst.joined_args(first, rest) == first.concat(",").concat(rest) }
+
+law Check.Subst.params_spec(+n: String, +a: String) -> {
+    Check.Subst.params(n, a) == Check.Types.build_tparam_map(n.len() +% 1, n, 0, a, 0, Core.Str.empty_str_map()) && Check.Subst.params("", a) == Core.Str.empty_str_map()
+}
+
+law Check.Subst.subst_args_spec(args: String, tmap: Map<String, String>) -> { Check.Subst.subst_args(0, args, tmap) == "FuelExhausted:".concat(args) }
+

@@ -1,0 +1,102 @@
+fn Db.Link.add(+acc: String, +item: String) -> String {
+    if acc == "" { item } else if f", ${acc}, ".contains(f", ${item}, ") { acc } else { f"${acc}, ${item}" }
+}
+
+fn Db.Link.attrs(rem: u64, +text: String, +acc: String) -> String {
+    let +head = Db.Style.cut(text, "=");
+    // WHY: The tag ends at > outside a value, and a tag without = has no more values.
+    if rem == 0 || head.len() == text.len() || head.contains(">") { acc } else {
+        let +after = text.slice(head.len().wrap_add(1), text.len()).trim();
+        let +quote = Db.Link.quote(after);
+        let +value = Db.Link.value(after, quote);
+        let +name = Db.Link.name(head);
+        let +words = Db.Link.words(name, value);
+        let +rest = after.slice(value.len().wrap_add(quote.len().wrap_mul(2)), after.len());
+        Db.Link.attrs(rem.sat_sub(1), rest, if Db.Link.is_link(name) { Db.Link.files(words.len(), words, acc) } else { acc })
+    }
+}
+
+fn Db.Link.check(+db: String, +branch: String) -> String needs { Sqlite } {
+    // WHY: A project that stores no files keeps its plain links. The first stored file turns the check on.
+    if Db.Literal.list(db, branch, "Asset", "").len() == 0 { "" } else {
+        let +ends = for acc = Core.Sql.pred(); end in [".png", ".jp", ".webp", ".svg", ".woff2", ".PNG", ".JP", ".WEBP", ".SVG"] { acc.where_contains("src", end) };
+        let +rows = Core.Sql.run(db, Core.Sql.from("defs").select("name").where_eq("branch", branch).where_in("kind", ["fn", "const"]).where_contains("src", "<").where_or(ends).order_by("name", ""));
+        if rows.starts_with("ERROR") { "error: DbReadFailed (file links)" } else if Db.Literal.blank(rows) { "" } else {
+            for acc = ""; name in rows.split("\n") {
+                Db.Link.join(acc, Db.Link.read_fault(name, Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", branch).where_eq("name", name))))
+            }
+        }
+    }
+}
+
+fn Db.Link.fault(+name: String, +urls: String) -> String {
+    if urls == "" { "" } else { f"error: PlainFileLink (${name}: ${urls}) | hint: store the file with dirt cp FILE Ns.NAME, then use Ns.NAME.route in the f-string" }
+}
+
+fn Db.Link.files(left: u64, +words: Vec<String>, +acc: String) -> String {
+    if left == 0 { acc } else {
+        let +word = words.get_str(words.len().sat_sub(left));
+        Db.Link.files(left.sat_sub(1), words, if Db.Link.is_file(word) { Db.Link.add(acc, word) } else { acc })
+    }
+}
+
+fn Db.Link.found(+tokens: String) -> String {
+    let +parts = Db.Link.spaced(tokens).split("<");
+    Db.Link.tags(parts.len().sat_sub(1), parts, "")
+}
+
+fn Db.Link.is_camera(+path: String) -> bool {
+    path.ends_with(".PNG") || path.ends_with(".JPG") || path.ends_with(".JPEG") || path.ends_with(".WEBP") || path.ends_with(".SVG")
+}
+
+fn Db.Link.is_file(+url: String) -> bool {
+    // WHY: A path with ${} or a bare quote is built at run time. It cannot be checked here, so it passes.
+    let +local = url.starts_with("/") && url.starts_with("//") == false && url.contains("${") == false && url.contains("\"") == false;
+    if local { Db.Link.is_stored(Db.Style.cut(Db.Style.cut(url, "?"), "#")) } else { false }
+}
+
+fn Db.Link.is_link(+name: String) -> bool { name == "src" || name == "href" || name == "poster" || name == "srcset" }
+
+fn Db.Link.is_stored(+path: String) -> bool {
+    // WHY: dirt cp stores these endings. Page routes, built scripts and exported stylesheets have no stored file.
+    path.ends_with(".png") || path.ends_with(".jpg") || path.ends_with(".jpeg") || path.ends_with(".webp") || path.ends_with(".svg") || path.ends_with(".woff2") || Db.Link.is_camera(path)
+}
+
+fn Db.Link.join(+first: String, +next: String) -> String {
+    if first == "" { next } else if next == "" { first } else { f"${first}\n${next}" }
+}
+
+fn Db.Link.name(+head: String) -> String {
+    let +words = head.replace("\"", " ").trim().split(" ");
+    Db.Control.ascii_lower(words.get_str(words.len().sat_sub(1)))
+}
+
+fn Db.Link.quote(+after: String) -> String {
+    // WHY: Inside a Dirt string an HTML quote is written with a backslash. A bare quote ends the Dirt string.
+    if after.starts_with("\\\"") { "\\\"" } else if after.starts_with("'") { "'" } else { "" }
+}
+
+fn Db.Link.read_fault(+name: String, +src: String) -> String {
+    if src == "" || src.starts_with("ERROR") { f"error: DbReadFailed (file links in ${name})" } else { Db.Link.fault(name, Db.Link.found(Db.Literal.tokens(src))) }
+}
+
+fn Db.Link.spaced(+tokens: String) -> String {
+    tokens.replace("\\n", " ").replace("\\t", " ").replace("\\r", " ").replace("\n", " ").replace("\t", " ").replace("\r", " ")
+}
+
+fn Db.Link.tags(left: u64, +parts: Vec<String>, +acc: String) -> String {
+    if left == 0 { acc } else {
+        let +tag = parts.get_str(parts.len().sat_sub(left));
+        Db.Link.tags(left.sat_sub(1), parts, Db.Link.attrs(tag.split("=").len(), tag, acc))
+    }
+}
+
+fn Db.Link.value(+after: String, +quote: String) -> String {
+    if quote == "" { Db.Style.cut(Db.Style.cut(after, " "), ">") } else { Db.Style.cut(after.slice(quote.len(), after.len()), quote) }
+}
+
+fn Db.Link.words(+name: String, +value: String) -> Vec<String> {
+    // WHY: Only srcset holds several files. Elsewhere a comma or space belongs to the one path.
+    if name == "srcset" { value.replace(",", " ").split(" ") } else { Core.Str.empty_strs().push(value.trim()) }
+}
+

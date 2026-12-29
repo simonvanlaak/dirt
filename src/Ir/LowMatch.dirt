@@ -452,14 +452,14 @@ fn Ir.LowMatch.gfn_args(
         }
     } else if ts.kinds.get_u64(pos) == 5 {
         let +pn = pnames.get_str(idx);
-        let +pty = Check.Types.subst_type_name(16, ptys.get_str(idx), tmap);
+        let +pty = Check.Subst.fill(ptys.get_str(idx), tmap);
         Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("ArityMismatch", ts, pos, f"generic call '${txt}' missing argument for '${pn}: ${pty}'", ""))
     } else {
         let +r = Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos, syms, vtypes.insert("$tail", "0"), ar, ds, counter, 0, "", 1);
         if r.err != "" {
             r
         } else {
-            let +pty = Check.Types.subst_type_name(16, ptys.get_str(idx), tmap);
+            let +pty = Check.Subst.fill(ptys.get_str(idx), tmap);
             if Check.Types.gfn_arg_ok(syms, pty, r.ty) == false {
                 Ir.Arena.low_err(r.arena, r.decls, pos, r.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"generic call '${txt}' argument type '${r.ty}' does not match parameter type '${pty}'", ""))
             } else {
@@ -486,7 +486,7 @@ fn Ir.LowMatch.gfn_build_env(
         (gvt, c_params, smt_params)
     } else {
         let +pn = pnames.get_str(idx);
-        let +pty = Check.Types.subst_type_name(16, ptys.get_str(idx), tmap);
+        let +pty = Check.Subst.fill(ptys.get_str(idx), tmap);
         let +cty = Check.Types.c_type_of(pty);
         let +sep = if idx == 0 { "" } else { ", " };
         let +ssep = if idx == 0 { "" } else { " " };
@@ -514,11 +514,11 @@ fn Ir.LowMatch.gfn_call(
         let +ar_ang = Syntax.Token.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(2), 1, "<");
         let +targs = ar_ang.expr.slice(1, ar_ang.expr.len().sat_sub(1));
         let +tparams = syms.struct_fields.get_str("$gfn_tparams:".concat(txt));
-        let +tmap = Check.Types.build_tparam_map(16, tparams, 0, targs, 0, Core.Str.empty_str_map());
+        let +tmap = Check.Subst.params(tparams, targs);
         let +gpos = Core.Str.str_to_u64(syms.struct_fields.get_str("$gfn_pos:".concat(txt)));
         let +gpr = Ir.Parameters.parse_params(ts, gpos, syms.enum_set);
         let +gtr = Check.TypeRef.parse_type_ref(ts, gpr.pos.wrap_add(1));
-        let +ret_bty = Check.Types.subst_type_name(16, gtr.bty, tmap);
+        let +ret_bty = Check.Subst.fill(gtr.bty, tmap);
         let +pnames = if gpr.param_names_csv == "" { Core.Str.empty_strs() } else { gpr.param_names_csv.split(",") };
         let +ptys_s = gpr.vtypes.get_str("$ptys");
         let +ptys = if ptys_s == "" { Core.Str.empty_strs() } else { ptys_s.split(";") };
@@ -538,7 +538,7 @@ fn Ir.LowMatch.gfn_call(
                 let +ds0 = Ir.Arena.decls_mark_mono(arg_r.decls, mname, arg_r.arena.op.len());
                 let +gvt0 = Core.Str.empty_str_map().insert("$params", tparams).insert("$args", targs).insert("$cur_fn", mname).insert("$cur_ret", ret_bty).insert("$fn_ret", ret_bty).insert("$tail", "0");
                 let (gvt, c_params, smt_params) = Ir.LowMatch.gfn_build_env(pnames.len().wrap_add(1), pnames, ptys, 0, tmap, syms.enum_set, gvt0, "", "");
-                let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, gtr.pos.wrap_add(1), syms, gvt, arg_r.arena, ds0, 1, 0, "", 1);
+                let +br = Ir.LowMod.body(fuel.sat_sub(1), ts, gtr.pos.wrap_add(1), f"fn '${txt}<${targs}>'", ret_bty, syms, gvt, arg_r.arena, ds0);
                 if br.err != "" {
                     br
                 } else {

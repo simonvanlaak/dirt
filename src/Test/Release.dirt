@@ -1,0 +1,28 @@
+host_test Test.Release.selftest_follows_remote() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo, RealArena } {
+        let +root = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-release-test-XXXXXX", "", "", "")).trim();
+        let +db = f"${root}/work/dirt.db";
+        let +gh = f"${root}/gh.sh";
+        let +log_file = f"${root}/log";
+        let _s = Core.Proc.run_out("sh", "-c", "git init -q --bare \"$0/bare.git\" && git init -q -b main \"$0/work\" && git -C \"$0/work\" config user.name t && git -C \"$0/work\" config user.email t@t.test", root, "", "");
+        let _w = Core.Fs.write_ok(gh, f"#!/bin/sh\ncase \"$1\" in\nrun) echo '0 1000';;\nrelease) cat '${root}/released'; grep -q '^v' '${root}/released';;\nworkflow) echo \"$*\" >> '${log_file}';;\nesac\n");
+        let _x = Core.Proc.run_out("chmod", "+x", gh, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _r = Core.Sql.run(db, Core.Sql.insert_or_replace("remotes").set("name", "main").set("export_path", "src/").set("git_remote", f"${root}/bare.git").set("git_branch", "main"));
+        let +offline = Db.Release.follow(db, true, gh);
+        let +steps = for acc = ""; step in ["0.2.1/release not found/ok", "0.3.0/release not found/ok", "0.3.4/v0.3.0/ok", "0.3.4/v0.3.0/failed", "0.3.4/v0.3.4/failed", "0.5.3/v0.3.4/ok", "0.6.0/server error/ok"] {
+            let +part = step.split("/");
+            let _v = Core.Fs.write_ok(f"${root}/released", part.get_str(1).concat("\n"));
+            let _p = Core.Proc.run_out("sh", "-c", "cd \"$0/work\" && echo \"$1\" > VERSION && git add VERSION && git commit -q --allow-empty -m \"$1\" && git push -q ../bare.git HEAD:refs/heads/main", root, part.get_str(0), "");
+            let _d = Core.Sql.run(db, Core.Sql.delete_from("meta").where_eq("key", "gh_ci_last_dispatch_s"));
+            let _f = Db.Release.follow(db, part.get_str(2) == "failed", gh);
+            acc.concat(Core.Fs.read_or(log_file, "").split("\n").len().sat_sub(1).to_string())
+        };
+        let +log = Core.Fs.read_or(log_file, "");
+        let _c = Core.Proc.run_out("rm", "-rf", "--", root, "", "");
+        assert_eq(offline, 0, "an empty remote is no error")
+            .wrap_add(assert_eq(steps, "0112233", "a release for a first boundary, a failed push and a new line only"))
+            .wrap_add(assert(log.contains("pushed v0.3.0, released none") && log.contains("pushed v0.3.4, released 0.3.0") && log.contains("pushed v0.5.3, released 0.3.4"), f"each start names both versions: ${log}"))
+    } } } } }
+}
+

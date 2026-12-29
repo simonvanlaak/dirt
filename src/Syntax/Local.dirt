@@ -1,5 +1,14 @@
+fn Syntax.Local.arm(+ts: TokStream, i: u64) -> u64 {
+    let +prev = ts.kinds.get_u64(i -| 1);
+    if (prev == 5 || prev == 7) && (ts.kinds.get_u64(i) == 16 || ts.texts.get_str(i) == "if") {
+        Syntax.Local.payload(ts, Syntax.Local.opener(i, ts, i -| 2, 0), i)
+    } else {
+        ts.kinds.len()
+    }
+}
+
 fn Syntax.Local.bad(+ts: TokStream, i: u64) -> bool {
-    ts.kinds.get_u64(i) == 1 && (Syntax.Ascii.is_upper(ts.texts.get_str(i).byte_at(0)) || ts.kinds.get_u64(i -| 1) == 14)
+    Syntax.Local.literal(ts, i) || (ts.kinds.get_u64(i) == 1 && (Syntax.Ascii.is_upper(ts.texts.get_str(i).byte_at(0)) || ts.kinds.get_u64(i -| 1) == 14))
 }
 
 fn Syntax.Local.bound(+ts: TokStream, i: u64) -> u64 {
@@ -24,7 +33,7 @@ fn Syntax.Local.bound(+ts: TokStream, i: u64) -> u64 {
 
 fn Syntax.Local.err(rem: u64, +ts: TokStream, i: u64, proof: bool) -> String {
     let +inside = Syntax.Local.in_proof(ts, i, proof);
-    let +in_pattern = if inside { Syntax.Local.proof_bound(ts, i) } else { ts.kinds.len() };
+    let +in_pattern = if inside { Syntax.Local.proof_bound(ts, i) } else { Syntax.Local.arm(ts, i) };
     let +at = if in_pattern < ts.kinds.len() { in_pattern } else { Syntax.Local.bound(ts, i) };
     if rem == 0 || i >= ts.kinds.len() {
         ""
@@ -49,6 +58,11 @@ fn Syntax.Local.first(rem: u64, +ts: TokStream, i: u64, end: u64) -> u64 {
     }
 }
 
+fn Syntax.Local.head(rem: u64, +ts: TokStream, i: u64) -> u64 {
+    let +prev = ts.kinds.get_u64(i -| 1);
+    if rem == 0 || i < 2 || (prev != 12 && prev != 14) { i } else { Syntax.Local.head(rem -| 1, ts, i -| 2) }
+}
+
 fn Syntax.Local.in_proof(+ts: TokStream, i: u64, inside: bool) -> bool {
     let +prev = ts.kinds.get_u64(i -| 1);
     let +next = ts.kinds.get_u64(i +| 1);
@@ -56,6 +70,24 @@ fn Syntax.Local.in_proof(+ts: TokStream, i: u64, inside: bool) -> bool {
     else if ts.texts.get_str(i) == "proof" && (next == 6 || next == 1) { true }
     // WHY: Two names after a closing brace start the next declaration.
     else { inside && (prev != 7 || next != 1) }
+}
+
+fn Syntax.Local.instead(+ts: TokStream, at: u64) -> String {
+    let +text = ts.texts.get_str(at);
+    let +value = if ts.kinds.get_u64(at) == 3 { f"\"${text}\"" } else { text };
+    let +owner = ts.texts.get_str(at -| 2);
+    let +prev = ts.kinds.get_u64(at -| 1);
+    if prev == 4 && Syntax.Ascii.is_upper(owner.byte_at(0)) {
+        f"write '${owner}(n) => if n == ${value} { ... } else { ... }'"
+    } else if prev == 11 {
+        f"write '${owner}: n' and compare in the arm: '=> if n == ${value} { ... } else { ... }'"
+    } else {
+        "write a plain name such as n"
+    }
+}
+
+fn Syntax.Local.literal(+ts: TokStream, i: u64) -> bool {
+    ts.kinds.get_u64(i) == 2 || ts.kinds.get_u64(i) == 3
 }
 
 fn Syntax.Local.lower_type(+ts: TokStream, i: u64) -> bool {
@@ -74,6 +106,10 @@ fn Syntax.Local.opener(rem: u64, +ts: TokStream, i: u64, depth: u64) -> u64 {
     }
 }
 
+fn Syntax.Local.payload(+ts: TokStream, open: u64, end: u64) -> u64 {
+    if Syntax.Local.starts(ts, open) { Syntax.Local.value(end, ts, open +| 1, end) } else { ts.kinds.len() }
+}
+
 fn Syntax.Local.proof_bound(+ts: TokStream, i: u64) -> u64 {
     let +prev = ts.kinds.get_u64(i -| 1);
     if ts.kinds.get_u64(i) == 16 && (prev == 5 || prev == 7) {
@@ -86,7 +122,17 @@ fn Syntax.Local.proof_bound(+ts: TokStream, i: u64) -> u64 {
 fn Syntax.Local.report(+ts: TokStream, at: u64) -> String {
     let +name = Syntax.Local.whole(at, ts, at);
     let +hint = if name.contains(".") && Syntax.Ascii.is_upper(name.byte_at(0)) == false { f"rename it to ${name.replace(".", "_")}" } else { "rename it to snake_case. Upper-case names are types, effects, constants and namespaces" };
-    Core.Fmt.fmt_diag("NamingViolation", ts, at, f"local name '${name}' must start with a lower-case letter or '_' and contain no dot", hint)
+    if Syntax.Local.literal(ts, at) { Core.Fmt.fmt_diag("NamingViolation", ts, at, "a value stands where a local name belongs", Syntax.Local.instead(ts, at)) } else { Core.Fmt.fmt_diag("NamingViolation", ts, at, f"local name '${name}' must start with a lower-case letter or '_' and contain no dot", hint) }
+}
+
+fn Syntax.Local.starts(+ts: TokStream, open: u64) -> bool {
+    let +before = ts.kinds.get_u64(Syntax.Local.head(open, ts, open -| 1) -| 1);
+    // WHY: A pattern starts an arm. A call such as Some(5) in a guard follows an operator or 'if'.
+    Syntax.Ascii.is_upper(ts.texts.get_str(open -| 1).byte_at(0)) && (before == 6 || before == 7 || before == 10)
+}
+
+fn Syntax.Local.value(rem: u64, +ts: TokStream, i: u64, end: u64) -> u64 {
+    if rem == 0 || i >= end { ts.kinds.len() } else if Syntax.Local.literal(ts, i) { i } else { Syntax.Local.value(rem -| 1, ts, i +| 1, end) }
 }
 
 fn Syntax.Local.whole(rem: u64, +ts: TokStream, i: u64) -> String {

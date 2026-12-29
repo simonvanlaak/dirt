@@ -1,14 +1,15 @@
 fn Ir.Generic.field_type(+fields: Map<String, String>, +owner: String, +name: String) -> String {
     let +ty = fields.get_str(owner.concat(".").concat(name));
-    if ty != "" || owner.ends_with(">") == false { ty } else {
+    let +variant = if owner.contains(">::") { "::".concat(owner.split(">::").get_str(1)) } else { "" };
+    if ty != "" || (variant == "" && owner.ends_with(">") == false) { ty } else {
         let +base = owner.split("<").get_str(0);
-        let +param = fields.get_str("$gstruct_tparams:".concat(base));
+        let +param = fields.get_str(if variant == "" { "$gstruct_tparams:" } else { "$genum_tparams:" }.concat(base));
         if param == "" { ty } else {
-            let +args = owner.slice(base.len().wrap_add(1), owner.len().sat_sub(1));
-            let +raw = fields.get_str(base.concat(".").concat(name));
+            let +args = owner.slice(base.len().wrap_add(1), owner.len() -| variant.len() -| 1);
+            let +raw = fields.get_str(base.concat(variant).concat(".").concat(name));
             if raw == param && param.contains(",") == false { args } else {
-                let +tm = Check.Types.build_tparam_map(16, param, 0, args, 0, Core.Str.empty_str_map());
-                Check.Types.subst_type_name(16, raw, tm)
+                let +tm = Check.Subst.params(param, args);
+                Check.Subst.fill(raw, tm)
             }
         }
     }
@@ -17,8 +18,8 @@ fn Ir.Generic.field_type(+fields: Map<String, String>, +owner: String, +name: St
 fn Ir.Generic.instance(+name: String, +env: Map<String, String>) -> String {
     let +p = env.get_str("$params");
     if p == "" { name } else if name == p && p.contains(",") == false { env.get_str("$args") } else {
-        let +tm = Check.Types.build_tparam_map(16, p, 0, env.get_str("$args"), 0, Core.Str.empty_str_map());
-        Check.Types.subst_type_name(16, name, tm)
+        let +tm = Check.Subst.params(p, env.get_str("$args"));
+        Check.Subst.fill(name, tm)
     }
 }
 
@@ -32,5 +33,10 @@ law Ir.Generic.capacity_field(+s: String) -> {
         && Ir.Generic.field_type(fields, "Raw", "data") == "u64"
         && Ir.Generic.field_type(fields, "Raw", "missing") == ""
         && Check.Types.subst_type_name(4, "Bucket<T>", Core.Str.empty_str_map().insert("T", "u64")) == "Bucket<u64>"
+}
+
+law Ir.Generic.variant_field(kind: String) -> {
+    let +fields = Core.Str.empty_str_map().insert("$genum_tparams:Op", "T").insert("Op::Yes.v", "T").insert("Op::Yes.w", kind);
+    Ir.Generic.field_type(fields, "Op<u64>::Yes", "v") == "u64" && Ir.Generic.field_type(fields, "Op::Yes", "w") == kind
 }
 

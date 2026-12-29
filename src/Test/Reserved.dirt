@@ -1,0 +1,72 @@
+const Test.Reserved.PURE: String = r#"fn Tt.rebound(q: u64) -> u64 { let +n = q; let +_sh1 = 100; let +n = n +% 1; n +% _sh1 }
+fn Tt.given(q: u64, _sh1: u64) -> u64 { let +n = q; let +n = n +% 1; n +% _sh1 }
+fn Tt.opened(q: u64) -> u64 { let +n = q; let +_sh1 = 100; let Some(+n) = Some(n +% 1) else { return 0; }; n +% _sh1 }
+fn Tt.looped(q: u64) -> u64 { let +_facc1 = 100; let (a, b) = for (a, b) = (q, 1); x in 0..1 { (a +% x, b +% _facc1) }; a +% b }
+law Tt.rebound_adds(q: u64) -> { Tt.rebound(q) == q +% 101 }
+law Tt.given_adds(q: u64, r: u64) -> { Tt.given(q, r) == q +% 1 +% r }
+law Tt.looped_adds(q: u64) -> { Tt.looped(q) == q +% 101 }
+fn Tt.right(n: u64, bit: u64) -> u64 { if n == 102 { bit } else { 0 } }
+fn main() -> u64 { Tt.right(Tt.rebound(1), 1) +% Tt.right(Tt.given(1, 100), 2) +% Tt.right(Tt.opened(1), 4) +% Tt.right(Tt.looped(1), 8) }
+"#;
+
+const Test.Reserved.HOSTED: String = r#"@register(Rr, "a")
+fn Hh.a(x: u64, y: u64) -> u64 { x *% 10 +% y }
+@register(Rr, "b")
+fn Hh.b(x: u64, y: u64) -> u64 { y }
+fn Tt.key() -> u64 { let +__reg_k1 = 7; let +k = "a"; dispatch Rr(k, 3, __reg_k1) else 0 }
+fn Tt.arg() -> u64 { let +__reg_a1_0 = 7; let +k = "a"; dispatch Rr(k, 3, __reg_a1_0) else 0 }
+fn Tt.all() -> u64 { let +__col_a1_0 = 7; let +v = collect Rr(3, __col_a1_0); v.get_u64(0) +% v.get_u64(1) }
+fn main() -> u64 { provide { RealIo, RealAsync } {
+    let +a = "22"; let +__env = "4444"; let +b = "1";
+    let +held = Async.par_map(Vec::new().push("a"), |x| x.concat(a).concat(__env).concat(b)).get_str(0).len();
+    let +taken = Async.par_map(Vec::new().push("a"), |__env| __env.concat(a)).get_str(0).len();
+    let _p = Io.println(f"${Tt.key().to_string()} ${Tt.arg().to_string()} ${Tt.all().to_string()} ${held.to_string()} ${taken.to_string()}");
+    0
+} }
+"#;
+
+fn Test.Reserved.run(+src: String, script: bool) -> String needs { Fs, Process, Env } {
+    let +own = Env.get("DIRT_BRANCH_BIN");
+    let +dirt = if own != "" { own } else { Env.get("DIRT_SELF_BIN") };
+    let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-reserved-XXXXXX", "", "", ""));
+    let _w = Core.Fs.write_ok(dir.concat("/a.dirt"), src);
+    let +more = if script { f"; '${dirt}' init >/dev/null && '${dirt}' script a.dirt" } else { "" };
+    let +out = Core.Proc.run_out("sh", "-c", f"cd ${dir} && '${dirt}' a.dirt a 2>&1; ./a; echo exit $?${more}", "", "", "");
+    let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+    out
+}
+
+host_test Test.Reserved.selftest_binders_are_plain_names() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +bad = "let +\"$sh1\" = 77; 2 @@ let 5 = q; 2 @@ let (\"$a\", b) = (1, 2); b @@ for \"$a\" = 0; i in 0..3 { 1 } @@ for a = 0; \"$i\" in 0..3 { 1 } @@ let f = |\"$x\"| 3; f(1) @@ let Some(\"$x\") = Some(q) else { return 0; }; 1 @@ match Some(100) { Some(5) => 1, None => 0 } @@ match Some(q) { Some(\"$x\") => 1, None => 0 } @@ match Some(q) { None => 0, Option::Some(5) if q == 1 => 1, Some(y) => 2 } @@ match Pp::Pt { x: q } { Pp::Pt { x: \"$a\" } => 1 }";
+        let +refused = for n = 0; body in bad.split(" @@ ") {
+            let +out = Test.Reserved.run(f"enum Pp { Pt { x: u64 } }\nfn t(q: u64) -> u64 { ${body} }\nfn main() -> u64 { t(1) }\n", false);
+            n +% assert(out.contains("a value stands where a local name belongs"), f"${body}: ${out}")
+        };
+        let +param = Test.Reserved.run("fn t(\"$a\": u64) -> u64 { 2 }\nfn main() -> u64 { t(1) }\n", false);
+        let +fine = Test.Reserved.run("fn id(x: u64) -> u64 { x }\nfn t(q: u64) -> u64 { 7; match Some(q) { Some(x) if x == id(5) => 3, Some(_) => 4, None => 0 } }\nfn main() -> u64 { t(5) }\n", false);
+        let +number = Test.Reserved.run("fn main() -> u64 { match Some(100) { Some(5) => 1, None => 0 } }\n", false);
+        let +field = Test.Reserved.run("enum Pp { Pt { x: u64 } }\nfn main() -> u64 { match Pp::Pt { x: 1 } { Pp::Pt { x: 5 } => 1 } }\n", false);
+        let +advice = Test.Reserved.run("fn main() -> u64 { match Some(100) { Some(n) => if n == 5 { 1 } else { 2 }, None => 0 } }\n", false);
+        let +hints = assert(number.contains("write 'Some(n) => if n == 5 { ... } else { ... }'"), number)
+            +% assert(field.contains("write 'x: n' and compare in the arm: '=> if n == 5 { ... } else { ... }'"), field)
+            +% assert(advice.contains("exit 2"), f"the advice compiles: ${advice}");
+        hints +% refused +% assert(param.contains("a value stands where a local name belongs"), param) +% assert(fine.contains("exit 3"), f"values in guards stay: ${fine}")
+    }
+}
+
+host_test Test.Reserved.selftest_generated_call_names_stay_apart() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +out = Test.Reserved.run(Test.Reserved.HOSTED, false);
+        assert(out.contains("\n37 37 44 8 3\n"), f"registry calls and workers read the source names: ${out}")
+    }
+}
+
+host_test Test.Reserved.selftest_generated_locals_stay_apart() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +out = Test.Reserved.run(Test.Reserved.PURE, true);
+        assert(out.contains("laws: 3/3 passed"), f"the true laws are proved: ${out}")
+            +% assert(out.contains("\nexit 15\n") && out.trim().ends_with("\n15"), f"native and script read the source names: ${out}")
+    }
+}
+

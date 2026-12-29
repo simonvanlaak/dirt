@@ -44,6 +44,24 @@ fn Ir.LowMod.assert_call(
     }
 }
 
+fn Ir.LowMod.body(fuel: u64, +ts: TokStream, start: u64, +owner: String, +ret: String, +syms: SymTables, +vtypes: Map<String, String>, ar: IrArena, ds: IrDecls) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, start, 0, "FuelExhausted")
+    } else {
+        let +out = Ir.Low.expr(fuel, 0, ts, start, syms, vtypes, ar, ds, 1, 0, "", 1);
+        let +problem = Ir.LowMod.body_problem(ts, Ir.LowMod.result_at(ts, start, out.pos), out.pos, owner, out.ty, ret);
+        if out.err != "" || problem == "" { out } else { Ir.Arena.low_err(out.arena, out.decls, out.pos, 0, problem) }
+    }
+}
+
+fn Ir.LowMod.body_problem(+ts: TokStream, decl: u64, end: u64, +owner: String, +got: String, +want: String) -> String {
+    if ts.kinds.get_u64(end) != 7 {
+        Core.Fmt.fmt_diag("SyntaxError", ts, end, f"expected '}' at end of ${owner}", "")
+    } else if Check.Types.types_compat(got, want) { "" } else {
+        Core.Fmt.fmt_diag("TypeMismatch", ts, decl, f"${owner} returns '${got}', expected '${want}'", Core.Fmt.hallucination_hint(want))
+    }
+}
+
 fn Ir.LowMod.fields_json_ok(rem: u64, +flds: Vec<String>, idx: u64, +syms: SymTables) -> bool {
     let (ok, w) = Ir.LowJson.collect_deps(rem, flds, idx, syms, Core.Str.empty_strs());
     if ok {
@@ -484,6 +502,15 @@ fn Ir.LowMod.ns_builtin_p2(fuel: u64,
     }
 }
 
+// WHY: The last statement gives the value, so the message points there.
+fn Ir.LowMod.result_at(+ts: TokStream, +start: u64, end: u64) -> u64 {
+    let (at, _depth) = for (at, depth) = (start, 0.to_u64()); i in start..end {
+        let +kind = ts.kinds.get_u64(i);
+        if kind == 6 || kind == 4 { (at, depth +% 1) } else if kind == 7 || kind == 5 { (at, depth -| 1) } else if kind == 13 && depth == 0 { (i +% 1, depth) } else { (at, depth) }
+    };
+    at
+}
+
 fn Ir.LowMod.typed(+types: String, +ts: TokStream, +syms: SymTables) -> IrMod {
     if types == "" {
         Ir.LowMod.mod_loop(ts.kinds.len() +| 2, ts, 0, syms, Ir.Arena.new(), Ir.Arena.decls_new())
@@ -491,6 +518,14 @@ fn Ir.LowMod.typed(+types: String, +ts: TokStream, +syms: SymTables) -> IrMod {
         IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: types }
     }
 }
+
+law Ir.LowMod.body_problem_spec(ts: TokStream, decl: u64, end: u64, owner: String, got: String, want: String) -> {
+    Ir.LowMod.body_problem(ts, decl, end, owner, got, want) == (if ts.kinds.get_u64(end) != 7 {
+        Core.Fmt.fmt_diag("SyntaxError", ts, end, f"expected '}' at end of ${owner}", "")
+    } else if Check.Types.types_compat(got, want) { "" } else {
+        Core.Fmt.fmt_diag("TypeMismatch", ts, decl, f"${owner} returns '${got}', expected '${want}'", Core.Fmt.hallucination_hint(want))
+    })
+} proof { opaque Check.Types.types_compat, Core.Fmt.hallucination_hint, Core.Fmt.fmt_diag; {==} }
 
 law Ir.LowMod.typed_spec(+types: String) -> {
     let +syms = Ir.Payload.sample(Map::new());
