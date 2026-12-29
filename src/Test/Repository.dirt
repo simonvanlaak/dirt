@@ -422,12 +422,22 @@ host_test Test.Repository.selftest_namespace_budgets() {
         let _t2 = Db.Store.db_tee_src_core(db, "bad_br", "Aa.Bb.Cc.Dd.Ee.Ff.Gg.Hh.Ii.deep", "fn Aa.deep(x: u64) -> u64 { x }", "too deep");
         let +rc_bad = Db.Policy.db_check_budgets(db, "bad_br", true);
         let +v_bad = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("branch", "bad_br").where_eq("law_name", "$budgets"));
+        let packed = for s = "fn Pack.f(x: u64) -> u64 { x }\n"; i in 0..60 { f"${s}law Pack.l${i}(x: u64) -> { Pack.f(x) == x }\n" };
+        let clause = for c = ""; _i in 0..20 { c.concat("Pack.f(x) == x && ") };
+        let long = for s = packed; i in 0..40 { f"${s}law Pack.long${i}(x: u64) -> { ${clause}x == x }\n" };
+        let _w2 = Core.Fs.write_ok(srcf, packed);
+        let _t3 = Db.Store.db_tee_batch(db, "law_br", srcf, "compact laws");
+        let _w3 = Core.Fs.write_ok(srcf2, long);
+        let _t4 = Db.Store.db_tee_batch(db, "long_br", srcf2, "large laws");
+        let compact = Db.Policy.db_check_budgets(db, "law_br", true) +% Db.Policy.src_check_budgets(packed, true);
+        let large = Db.Policy.db_check_budgets(db, "long_br", true) == 7 && Db.Policy.src_check_budgets(long, true) == 7;
         let _cl = Core.Proc.run_out("rm", "-f", db, srcf, srcf2, "");
         assert(rc_list == 0, "budget list ok")
             .wrap_add(assert(rc_set == 7, "budget set rejected as immutable"))
             .wrap_add(assert(rc_rm == 7, "budget rm rejected as immutable"))
             .wrap_add(assert(rc_ok == 0, "clean namespace passes hardcoded budgets"))
             .wrap_add(assert_eq(v_ok, "pass", "pass verdict recorded"))
+            .wrap_add(assert(compact == 0 && large, f"compact laws are free, larger laws count: ${compact} ${large}"))
             .wrap_add(assert(rc_bad == 7, "depth > 8 blocked by hardcoded language budget"))
             .wrap_add(assert_eq(v_bad, "fail", "fail verdict recorded"))
     } } } }

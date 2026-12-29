@@ -28,42 +28,6 @@ host_test Test.QueueExit.selftest_doomed_jobs_leave_early() {
     }
 }
 
-host_test Test.QueueExit.selftest_missing_law_precedes_proofs() {
-    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo, RealArena } {
-        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-lawfirst-XXXXXX", "", "", "");
-        if mk.starts_with("0\n/tmp/apparent-dev-dirt-lawfirst-") == false { 1 } else {
-            let +dir = Core.Text.first_out_line(mk);
-            let +db = dir.concat("/fixture.db");
-            let _init = Db.Store.db_init(db);
-            let _br = Db.Vcs.db_branch_create(db, "bare");
-            let _a = Db.Store.db_tee_src_core(db, "bare", "proved", "fn proved(x: u64) -> u64 { x.wrap_add(1) }", "a");
-            let _l = Db.Store.db_tee_src_core(db, "bare", "false_law", "law false_law(x: u64) -> { proved(x) == x }", "law");
-            let +b0 = Env.get("DIRT_BRANCH_BIN");
-            let +dirt = if b0 != "" { b0 } else { Db.Runner.self_exe_path() };
-            let +wrong = Core.Proc.run_out(dirt, "check", db, "bare", "", "");
-            let _f = Db.Vcs.db_branch_create(db, "_m_full");
-            let _fa = Db.Store.db_tee_src_core(db, "_m_full", "proved", "fn proved(x: u64) -> u64 { x.wrap_add(1) }", "a");
-            let _fl = Db.Store.db_tee_src_core(db, "_m_full", "false_law", "law false_law(x: u64) -> { proved(x) == x }", "law");
-            let +staged = Core.Proc.run_out(dirt, "check", db, "_m_full", "--no-gates", "");
-            let _b = Db.Store.db_tee_src_core(db, "bare", "lonely", "fn lonely(x: u64) -> u64 { x.wrap_add(2) }", "b");
-            let +local = Core.Proc.run_out(dirt, "check", db, "bare", "", "");
-            let _s = Db.Vcs.db_branch_create(db, "_m_bare");
-            let _c = Core.Sql.run(db, Core.Sql.update("defs").set("branch", "_m_bare").where_eq("branch", "bare"));
-            let _d = Core.Sql.run(db, Core.Sql.update("def_deps").set("branch", "_m_bare").where_eq("branch", "bare"));
-            let +early = Core.Proc.run_out(dirt, "check", db, "_m_bare", "--no-gates", "");
-            let (im, syms) = Emit.Build.lower_dirt_ir_opts("", false, false);
-            let +seen = Db.Strict.reject_early(db, "_m_bare", im, syms, true, false);
-            let _drop = Core.Sql.run(db, Core.Sql.drop_table("def_deps"));
-            let +unsure = Db.Strict.reject_early(db, "_m_bare", im, syms, true, false);
-            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
-            assert(wrong.starts_with("6\n") && wrong.contains("LawFalsified") && local.contains("LawFalsified"), f"local checks still reject a false law first: ${wrong} ${local}")
-                .wrap_add(assert(early.starts_with("6\n") && early.contains("LawRequired (lonely)") && early.contains("LawFalsified") == false && early.contains("laws: ") == false, f"missing laws are reported before proofs run: ${early}"))
-                .wrap_add(assert(staged.starts_with("6\n") && staged.contains("LawFalsified"), f"a staged branch with every law present still runs its proofs: ${staged}"))
-                .wrap_add(assert(seen == 6 && unsure == 0, "a failed coverage lookup leaves the verdict to the full check"))
-        }
-    }
-}
-
 host_test Test.QueueExit.selftest_parallel_mutants() {
     provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo, RealArena } {
         let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-mutpool-N-XXXXXX", "", "", "");
@@ -151,32 +115,6 @@ host_test Test.QueueExit.selftest_waiting_look_keeps_no_memory() {
             let +state = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status").where_int_eq("id", "1"));
             let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
             assert(looks == 30 && state == "queued", f"a job that can still merge stays queued: ${looks.to_string()} ${state}").wrap_add(assert(before > 0 && after.sat_sub(before) < 8192, f"thirty looks at a 1 MiB branch keep no memory: ${before.to_string()} -> ${after.to_string()}"))
-        }
-    }
-}
-
-host_test Test.QueueExit.selftest_weak_law_stops_mutation() {
-    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
-        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-weakstop-XXXXXX", "", "", "");
-        if mk.starts_with("0\n/tmp/apparent-dev-dirt-weakstop-") == false { 1 } else {
-            let +dir = Core.Text.first_out_line(mk);
-            let +db = dir.concat("/fixture.db");
-            let _init = Db.Store.db_init(db);
-            let _t = Db.Queue.ensure_tables(db);
-            let _meta = Db.Schema.ensure_meta(db);
-            let _br = Db.Vcs.db_branch_create(db, "weak");
-            let _a = Db.Store.db_tee_src_core(db, "weak", "weak_a", "fn weak_a(x: u64) -> u64 { x.wrap_add(1) }", "a");
-            let _b = Db.Store.db_tee_src_core(db, "weak", "weak_b", "fn weak_b(x: u64) -> u64 { x.wrap_add(2) }", "b");
-            let _l = Db.Store.db_tee_src_core(db, "weak", "law_ab", "law law_ab(x: u64) -> { weak_a(x) == weak_a(x) && weak_b(x) == weak_b(x) }", "law");
-            let _job = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "weak").set("status", "verifying"));
-            let +q = Core.Sql.from("merge_queue").select("output").where_int_eq("id", "1");
-            let +cut = Db.Mut.check_merge_mutants_sliced(9, db, "weak", "weak_a\nweak_b", 0, "", "", Core.Str.empty_strs(), "1", 2, 0, 0, 0, 0, 1);
-            let +short = Core.Sql.run_ro(db, q);
-            let +all = Db.Mut.check_merge_mutants_sliced(9, db, "weak", "weak_a\nweak_b", 0, "", "", Core.Str.empty_strs(), "1", 2, 0, 0, 0, 0, 0);
-            let +full = Core.Sql.run_ro(db, q);
-            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
-            assert(cut == 6 && short.starts_with("mut 1/2 ") && short.contains(" weak=1 "), f"an expired grace stops after a weak law: rc=${cut.to_string()} ${short}")
-                .wrap_add(assert(all == 6 && full.starts_with("mut 2/2 ") && full.contains(" weak=2 "), f"cheap failures share one report: rc=${all.to_string()} ${full}"))
         }
     }
 }

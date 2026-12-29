@@ -1,5 +1,9 @@
 law Cli.StrengthLaws.below_spec(gap: String, note: String) -> { Cli.ProofStrength.below(gap, note) == (if note != "" { f"${gap}  ${note}" } else { "" }) }
 
+law Cli.StrengthLaws.bucket_one(label: String, na: bool) -> {
+    Cli.ProofStrength.bucket(Core.Str.empty_strs().push(label), na) == (if label != "none" && Smt.Unique.not_applicable(label) == na { Core.Str.empty_strs().push(label) } else { Core.Str.empty_strs() })
+}
+
 law Cli.StrengthLaws.line_spec(name: String, row: Cli.ProofStrength.Row) -> {
     let e = row.example;
     Cli.ProofStrength.line(name, row) == (if row.outcome != "loose" { if row.reason != "" { f"${row.outcome} ${name}: ${row.reason}" } else { f"${row.outcome} ${name}" } }
@@ -18,7 +22,7 @@ law Cli.StrengthLaws.noting_spec(record: String, note: String) -> {
 }
 
 law Cli.StrengthLaws.outcomes_complete(c: Map<String, u64>) -> {
-    Cli.ProofStrength.outcomes(c) == f"pinned=${c.get_u64("pinned")} loose=${c.get_u64("loose")} vacuous=${c.get_u64("vacuous")} unknown=${c.get_u64("unknown")} resource_exceeded=${c.get_u64("resource_exceeded")} unsupported=${c.get_u64("unsupported")}"
+    Cli.ProofStrength.outcomes(c) == f"pinned=${c.get_u64("pinned")} loose=${c.get_u64("loose")} vacuous=${c.get_u64("vacuous")} unknown=${c.get_u64("unknown")} resource_exceeded=${c.get_u64("resource_exceeded")} unsupported=${c.get_u64("unsupported")} not_applicable=${c.get_u64("not_applicable")}"
 }
 
 law Cli.StrengthLaws.plain_bool(shape: String, got: String) -> {
@@ -38,9 +42,12 @@ law Cli.StrengthLaws.rows_spec(lines: Vec<String>, records: Vec<String>, details
 }
 
 law Cli.StrengthLaws.summary_spec(t: Cli.ProofStrength.Tally, total: u64, ms: u64) -> {
-    Cli.ProofStrength.summary(t, total, ms).get_str(1) == Cli.ProofStrength.outcomes(t.counts)
-        && Cli.ProofStrength.summary(t, total, ms).get_str(2) == "unsupported:".concat(Cli.ProofStrength.tally(t.counts, "unsupported:", Cli.ProofStrength.reasons()))
-}
+    let s = Cli.ProofStrength.summary(t, total, ms);
+    let rs = Cli.ProofStrength.reasons();
+    s.get_str(1) == Cli.ProofStrength.outcomes(t.counts)
+        && s.get_str(2) == "unsupported:".concat(Cli.ProofStrength.tally(t.counts, "unsupported:", Cli.ProofStrength.bucket(rs, false)))
+        && s.get_str(3) == "not_applicable:".concat(Cli.ProofStrength.tally(t.counts, "not_applicable:", Cli.ProofStrength.bucket(rs, true)))
+} proof { opaque Cli.ProofStrength.bucket, Cli.ProofStrength.tally, Cli.ProofStrength.outcomes, Cli.ProofStrength.reasons; {==} }
 
 law Cli.StrengthLaws.tally_one(prefix: String, label: String, counts: Map<String, u64>) -> {
     Cli.ProofStrength.tally(counts, prefix, Core.Str.empty_strs().push(label)) == Cli.ProofStrength.noted("", label, counts.get_u64(prefix.concat(label)))

@@ -254,10 +254,11 @@ host_test Test.Policy.selftest_policy_gates_locked_down() {
         let +t_set = Db.Topology.db_topology_cli(db, "set", "b1", "App", "stream");
         let +t_rm = Db.Topology.db_topology_cli(db, "rm", "b1", "App", "");
         let _u1 = Db.Store.db_tee_src_core(db, "b1", "_hidden", "fn _hidden(x: u64) -> u64 { x.wrap_add(1) }", "underscore fn");
-        let +m_und = Db.Vcs.db_merge(db, "b1", false, false);
+        let +m_und = Db.Evidence.changed(db, "b1");
         let _b2 = Db.Vcs.db_branch_create(db, "b2");
         let _r1 = Db.Store.db_tee_src_core(db, "b2", "App.sneaky", "@runtime(core)\nfn App.sneaky(x: u64) -> u64 { x.wrap_add(1) }", "fake runtime");
-        let +m_rt = Db.Vcs.db_merge(db, "b2", false, false);
+        let _at = Db.Store.ensure_def_attrs(db, "b2");
+        let +m_rt = Db.Evidence.changed(db, "b2");
         let _pr = Db.Ops.db_propose(db, "b1", "main", false, "test pr");
         let +pr_app = Db.Ops.db_pr_cli(db, "approve", "1", "", "");
         let +tc_p1 = Db.Ops.db_toolchain_pin(db);
@@ -275,8 +276,8 @@ host_test Test.Policy.selftest_policy_gates_locked_down() {
             .wrap_add(assert_eq(v_rm, 7, "vis rm blocked"))
             .wrap_add(assert_eq(t_set, 0, "topology set succeeds"))
             .wrap_add(assert_eq(t_rm, 7, "topology rm blocked"))
-            .wrap_add(assert_eq(m_und, 6, "underscore-prefixed fn cannot bypass coverage"))
-            .wrap_add(assert_eq(m_rt, 6, "non-Rt @runtime fn cannot bypass coverage"))
+            .wrap_add(assert_eq(m_und, "_hidden\t0\t0", "an underscore-prefixed fn is listed as uncovered"))
+            .wrap_add(assert_eq(m_rt, "App.sneaky\t0\t0", "a non-Rt @runtime fn is listed as uncovered"))
             .wrap_add(assert_eq(pr_app, 7, "automated actor cannot self-approve PR"))
             .wrap_add(assert_eq(tc_p1, 0, "initial toolchain pin succeeds"))
             .wrap_add(assert_eq(tc_p2, 7, "automated actor cannot re-pin toolchain"))

@@ -1,3 +1,7 @@
+fn Test.Bags.vouch(+db: String) -> String needs { Process, Sqlite } {
+    Db.Identity.record_check(db, "v1", Core.Hash.content_hash(Db.Identity.check_inputs(db, "v1")))
+}
+
 host_test Test.Bags.selftest_bag_deps_and_resolver() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealHttp } { provide { RealIo } {
         let +base = "/tmp/dt_bag_deps_test";
@@ -52,6 +56,45 @@ host_test Test.Bags.selftest_bag_upgrade_and_list() {
             .wrap_add(assert_eq(latest_ver, "0.1.1", f"bumped version: ${latest_ver}"))
             .wrap_add(assert_eq(latest_ns, "Lib", f"preserved namespace: ${latest_ns}"))
     } } } } }
+}
+
+host_test Test.Bags.selftest_publish_evidence() {
+    provide { RealFs, RealProcess, RealSqlite, RealHttp, CapIo, RealIoCap } {
+        let base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-bag-test-XXXXXX", "", "", "")).trim();
+        let db = f"${base}/pub.db";
+        let out = f"${base}/out.bag";
+        let lost = f"${base}/lost.bag";
+        let _i = Db.Store.db_init(db);
+        let _d = for acc = ""; def in ["Lib.a/fn Lib.a(x: u64) -> u64 { x }", "Lib.a_law/law Lib.a_law(x: u64) -> { Lib.a(x) == x }", "Lib.b/fn Lib.b(x: u64) -> u64 { x }", "Lib.say/fn Lib.say() -> bool needs { Io } { Io.println(\"x\") }"] {
+            acc.concat(Db.Store.db_tee_src_core(db, "v1", def.split("/").get_str(0), def.split("/").get_str(1), "add"))
+        };
+        let _c0 = IoCap.clear();
+        let early = Db.Bags.publish_with_deps(db, "v1", "@dirt/lib", "Lib", out, "");
+        let unknown = IoCap.drain();
+        let _k1 = Test.Bags.vouch(db);
+        let _c1 = IoCap.clear();
+        let own = Db.Bags.publish_with_deps(db, "v1", "@dirt/lib", "Lib", out, "");
+        let first = IoCap.drain();
+        let _k3 = Test.Bags.vouch(db);
+        let _c2 = IoCap.clear();
+        let other = Db.Bags.publish_with_deps(db, "v1", "@acme/lib", "Lib", out, "");
+        let third = IoCap.drain();
+        let _m = Db.Store.db_tee_src_core(db, "v1", "Lib.a", "@public fn Lib.a(x: u64) -> u64 { x }", "mark");
+        let _k2 = Test.Bags.vouch(db);
+        let _c3 = IoCap.clear();
+        let marked = Db.Bags.publish_with_deps(db, "v1", "@dirt/lib", "Lib", out, "");
+        let narrow = IoCap.drain();
+        let _x = Core.Sql.run(db, Core.Sql.drop_table("def_attrs"));
+        let _y = Core.Sql.run(db, Core.Sql.create_table("def_attrs").col("other", "TEXT", ""));
+        let broken = Db.Bags.publish_with_deps(db, "v1", "@dirt/lib", "Lib", lost, "");
+        let unwritten = Fs.exists(lost) == false;
+        let _r = Core.Proc.run_out("rm", "-rf", "--", base, "", "");
+        assert(early == 0 && unknown.contains("evidence: Unknown") && unknown.contains("Proved") == false, f"an unchecked source has no grade: ${unknown}")
+            .wrap_add(assert(own == 0 && first.contains("evidence: 1 Proved, 0 Sampled, 2 Uncovered") && first.contains("lawless: Lib.b |"), f"a first-party bag lists pure functions without a law: ${first}"))
+            .wrap_add(assert(other == 0 && third.contains("2 Uncovered") && third.contains("lawless") == false, f"other bags show grades only: ${third}"))
+            .wrap_add(assert(marked == 0 && narrow.contains("evidence: 1 Proved, 0 Sampled, 0 Uncovered") && narrow.contains("lawless") == false, f"public marks narrow the report: ${narrow}"))
+            .wrap_add(assert(broken == 3 && unwritten, f"an unreadable database stops publishing: ${broken}"))
+    }
 }
 
 host_test Test.Bags.selftest_similar_namespaces() {

@@ -6,16 +6,15 @@ fn Db.Refactor.batch_clean_tmp(+db: String, +tmp: String) -> String needs { Sqli
         .push(Core.Sql.delete_from("def_iface").where_eq("branch", tmp))
         .push(Core.Sql.delete_from("def_attrs").where_eq("branch", tmp))
         .push(Core.Sql.delete_from("rationale").where_eq("branch", tmp));
-    Core.Sql.run_tx(db, Db.Moves.forget(db, tx, tmp))
+    Core.Sql.run_tx(db, tx)
 }
 
 fn Db.Refactor.batch_commit_tmp(+db: String, +branch: String, +tmp: String) -> String needs { Sqlite } {
     // WHY: Nobody else writes to the work copy, so marks read from its sources now are the committed marks.
     let +attrs = Db.Store.ensure_def_attrs(db, tmp);
-    let +all = Db.Schema.copy_branch_tx_ex(branch, tmp, true, Db.Compact.has_defs_blobs(db))
+    let +tx = Db.Schema.copy_branch_tx_ex(branch, tmp, true, Db.Compact.has_defs_blobs(db))
         .push(Core.Sql.delete_from("def_attrs").where_eq("branch", branch))
         .push(Core.Sql.insert_into("def_attrs").from_select("branch, def_name, attr, arg", Core.Sql.from("def_attrs").select(f"${Core.Query.sql_quote(branch)}, def_name, attr, arg").where_eq("branch", tmp)));
-    let +tx = Db.Moves.copy(db, all, tmp, branch);
     if attrs != 0 { "ERROR: attribute rows are unreadable" } else { Core.Sql.run(db, tx.push(Core.Sql.insert_into("snapshots").set("branch", branch).set_str_lit("action", "batch").set_str_lit("detail", "applied"))) }
 }
 
@@ -25,7 +24,7 @@ fn Db.Refactor.batch_copy_tmp(+db: String, +tmp: String, +branch: String) -> Str
     let +tx = Db.Schema.copy_branch_tx_ex(tmp, branch, false, Db.Compact.has_defs_blobs(db))
         .push(Core.Sql.delete_from("def_attrs").where_eq("branch", tmp))
         .push(Core.Sql.insert_into("def_attrs").from_select("branch, def_name, attr, arg", Core.Sql.from("def_attrs").select(f"${Core.Query.sql_quote(tmp)}, def_name, attr, arg").where_eq("branch", branch)));
-    if attrs != 0 { "ERROR: attribute rows are unreadable" } else { Core.Sql.run(db, Db.Moves.copy(db, tx, branch, tmp)) }
+    if attrs != 0 { "ERROR: attribute rows are unreadable" } else { Core.Sql.run(db, tx) }
 }
 
 fn Db.Refactor.batch_mv(+db: String, +branch: String, +header: String, +msg: String) -> String needs { Sqlite } {
@@ -190,14 +189,14 @@ fn Db.Refactor.mv_one_core(+db: String, +branch: String, +old_name: String, +new
     let +exists = Core.Sql.run(db, Core.Sql.from("defs").select("1").where_eq("branch", branch).where_eq("name", new_name).limit(1));
     if old_name == "" || new_name == "" || old_name == new_name {
         f"error: InvalidMove (${old_name} -> ${new_name})"
-    } else if Db.Moves.none(osrc) {
+    } else if Core.Str.no_rows(osrc) {
         f"error: DefNotFound (${old_name})"
     } else if exists == "1" {
         f"error: DefExists (${new_name})"
     } else {
         let +nsrc = Db.Canon.rewrite_ident_in_src(osrc, old_name, new_name);
         let +callers = Core.Sql.run(db, Core.Sql.from("def_deps").select("def_name").where_eq("branch", branch).where_eq("dep_name", old_name));
-        let +unclear = if Db.Moves.none(nsrc) { old_name } else { Db.Refactor.mv_unclear(db, branch, callers, old_name, new_name) };
+        let +unclear = if Core.Str.no_rows(nsrc) { old_name } else { Db.Refactor.mv_unclear(db, branch, callers, old_name, new_name) };
         if unclear != "" {
             f"error: RenameUnclear (${unclear} may bind ${old_name} locally) | hint: rename that local first, nothing was changed"
         } else if Core.Sql.run(db, Core.Sql.update("defs").set("name", new_name).where_eq("branch", branch).where_eq("name", old_name)).starts_with("ERROR") {
@@ -205,12 +204,12 @@ fn Db.Refactor.mv_one_core(+db: String, +branch: String, +old_name: String, +new
         } else {
             let _rs = Core.Sql.run(db, Core.Sql.update("defs").set("src", nsrc).where_eq("branch", branch).where_eq("name", new_name));
             let _sm = Db.History.mv_sync_meta(db, branch, old_name, new_name, nsrc, msg);
-            let _rc = if Db.Moves.none(callers) { 0 } else {
+            let _rc = if Core.Str.no_rows(callers) { 0 } else {
                 Db.Vcs.db_mv_callers_loop(callers.len().wrap_add(1), db, branch, callers, 0, old_name, new_name)
             };
             let _d1 = Core.Sql.run(db, Core.Sql.update("def_deps").set("def_name", new_name).where_eq("branch", branch).where_eq("def_name", old_name));
-            let _d2 = Core.Sql.run(db, Core.Sql.update("def_deps").set("dep_name", new_name).where_eq("branch", branch).where_eq("dep_name", old_name));
-            if Db.Moves.record(db, branch, old_name, new_name) && Db.Portable.rename(db, branch, old_name, new_name) { f"renamed: ${old_name} -> ${new_name}" } else { "error: DbWriteFailed" }
+            let last = Core.Sql.run(db, Core.Sql.update("def_deps").set("dep_name", new_name).where_eq("branch", branch).where_eq("dep_name", old_name));
+            if !last.starts_with("ERROR") { f"renamed: ${old_name} -> ${new_name}" } else { "error: DbWriteFailed" }
         }
     }
 }

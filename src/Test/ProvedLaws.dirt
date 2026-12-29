@@ -19,7 +19,6 @@ fn Test.ProvedLaws.edit(+db: String, +name: String) -> String needs { Sqlite } {
     else if name == "package" { Core.Sql.run(db, Core.Sql.insert_into("packages").set("pkg_name", "p").set("root_hash", "r").set("namespace", "P").set("version", "1.0.0")) }
     else if name == "native library" { Core.Sql.run(db, Core.Sql.insert_into("native_libs").set("soname", "libx.so").set("resolved_path", "/x").set("lib_hash", "h")) }
     else if name == "version" { Core.Sql.run(db, Core.Sql.insert_into("snapshots").set("branch", "main").set("action", "version-set").set("detail", "9.9.9")) }
-    else if name == "obligation" { Core.Sql.run(db, Core.Sql.insert_into("example_obligations").set("id", "a").set("deps", "inc").set("goal", "true")) }
     else { "unknown edit" }
 }
 
@@ -51,12 +50,11 @@ host_test Test.ProvedLaws.selftest_every_input_changes_the_key() {
             let _create = Db.Vcs.db_branch_create(db, "dev");
             let _seed = Test.ProvedLaws.prepare(db);
             let _pk = Core.Sql.run(db, Core.Sql.create_table("packages").col("pkg_name", "TEXT", "NOT NULL").col("root_hash", "TEXT", "NOT NULL").col("namespace", "TEXT", "NOT NULL").col("version", "TEXT", "NOT NULL DEFAULT ''").col("needs_csv", "TEXT", "NOT NULL DEFAULT ''").col("ffi_libs", "TEXT", "NOT NULL DEFAULT ''"));
-            let _nl = Core.Sql.run(db, Core.Sql.create_table("native_libs").col("soname", "TEXT", "PRIMARY KEY").col("resolved_path", "TEXT", "NOT NULL").col("lib_hash", "TEXT", "NOT NULL"));
             let +before = Test.ProvedLaws.key(db);
-            let _ob = Core.Sql.run(db, Core.Sql.create_table("example_obligations").col("id", "TEXT", "PRIMARY KEY").col("deps", "TEXT", "NOT NULL").col("goal", "TEXT", "NOT NULL"));
+            let _nl = Core.Sql.run(db, Core.Sql.create_table("native_libs").col("soname", "TEXT", "PRIMARY KEY").col("resolved_path", "TEXT", "NOT NULL").col("lib_hash", "TEXT", "NOT NULL"));
             let +first = Test.ProvedLaws.key(db);
             let +again = Test.ProvedLaws.key(db);
-            let +edits = "comment,doc,law,manual proof,own attribute,main attribute,main source,main comment,main dependency,package,native library,version,obligation";
+            let +edits = "comment,doc,law,manual proof,own attribute,main attribute,main source,main comment,main dependency,package,native library,version";
             let +missed = Test.ProvedLaws.missed(db, edits, first);
             let +inputs = Db.Identity.check_inputs(db, "dev");
             let +base = Db.ProvedLaws.key(db, "dev", inputs);
@@ -210,32 +208,6 @@ host_test Test.ProvedLaws.selftest_small_programs_notice_main() {
             let _rm = Core.Proc.run_out("rm", "-rf", "--", job, "", "");
             assert(cold.starts_with("0\n") && warm.starts_with("0\n"), f"both checks pass: ${warm}")
                 .wrap_add(assert(moved.starts_with("0\n") && moved.contains("phase=lower"), f"a moved main is checked again: ${moved}"))
-        }
-    }
-}
-
-host_test Test.ProvedLaws.selftest_strength_is_judged_on_reuse() {
-    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
-        let +job = Test.Upgrade.fixture();
-        if job == "" { 1 } else {
-            let +db = job.concat("/dirt.db");
-            let _create = Db.Vcs.db_branch_create(db, "dev");
-            let _seed = Test.ProvedLaws.prepare(db);
-            let _pin = Db.Store.db_batch_core(db, "dev", "@@tee\nfn same(x: u64) -> u64 { x }\nlaw same_ok(x: u64) -> { same(x) == x }\n", "pinned", false, false);
-            let +landed = Test.Upgrade.invoke(job, "dev", "merge", "");
-            let _next = Db.Vcs.db_branch_create(db, "next");
-            let _law = Db.Store.db_tee_src_core(db, "next", "same_ok", "law same_ok(x: u64) -> { same(x) >= 0 }", "vacuous");
-            let _first = Test.Upgrade.invoke(job, "next", "check", "--gates");
-            let +vacuous = Test.Upgrade.invoke(job, "next", "check", "--gates");
-            let _side = Db.Vcs.db_branch_create(db, "side");
-            let _weak = Db.Store.db_tee_src_core(db, "side", "same_ok", "law same_ok(x: u64) -> { same(x) >= x }", "weaker");
-            let _once = Test.Upgrade.invoke(job, "side", "check", "--gates");
-            let +weaker = Test.Upgrade.invoke(job, "side", "check", "--gates");
-            let _rm = Core.Proc.run_out("rm", "-rf", "--", job, "", "");
-            let +mark = "34/34 reused";
-            assert(landed.starts_with("0\n"), f"the pinned law lands: ${landed}")
-                .wrap_add(assert(vacuous.starts_with("6\n") && vacuous.contains(mark) && vacuous.contains("error: VacuousLaw (same)"), f"a vacuous law blocks on a hit: ${vacuous}"))
-                .wrap_add(assert(weaker.contains(mark) && weaker.contains("StrengthShift"), f"a weaker law is reported on a hit: ${weaker}"))
         }
     }
 }

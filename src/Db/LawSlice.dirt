@@ -1,0 +1,18 @@
+fn Db.LawSlice.slice(+db: String, +st: String, +cands_nl: String, include_laws: bool) -> String needs { Sqlite } {
+    if cands_nl == "" || cands_nl == "OK" || cands_nl.starts_with("ERROR") {
+        ""
+    } else {
+        let +csv = ",".concat(cands_nl.replace("\n", ",")).concat(",");
+        let +base = Core.Query.with_where(Core.Sql.from("defs").select("name").where_eq("branch", st), "AND", "',' || name || ','", "", "INSTR", csv);
+        // WHY: LIMIT materializes impls once, and CROSS JOIN keeps need outermost, so every step is an index or tiny scan.
+        let +impls = Core.Sql.from("defs").select("name").where_eq("branch", st).where_eq("kind", "impl").limit(9223372036854775807);
+        let +deps = Core.QueryDdl.join_on(Core.Sql.from_as("need", "n").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", Core.Sql.pred().where_eq("d.branch", st).where_col("d.def_name", "=", "n.name"));
+        let +rec = deps.union(Core.Query.with_join(Core.Sql.from_as("need", "n").select("i.name"), "CROSS JOIN", "impls", "i", "i.name LIKE ('%' || n.name || '__%')"));
+        let +keep = Core.Sql.pred().where_in("kind", Core.Query.decl_kinds()).where_in_sub("name", Core.Sql.from("need").select("name"));
+        let +q = Core.Sql.from("defs").with_cte("impls", "name", impls).with_recursive("need", "name", base, rec).select("src || char(10)").where_eq("branch", st).where_ne("name", "main");
+        let +filtered = if include_laws { q } else { q.where_ne("kind", "law") };
+        let +res = Core.Sql.run(db, filtered.where_or(keep).order_by(Core.Query.decl_kind_order(), "").order_by("ord", "").order_by("name", ""));
+        if res == "OK" || res.starts_with("ERROR") { "" } else { res }
+    }
+}
+

@@ -171,23 +171,12 @@ fn Db.Build.db_check_finish_ir(
         let _j = if as_json { Io.println(Db.History.fmt_check_law_fail_json(db, branch)) } else { true };
         vrc
     } else {
-        let (lr, ht) = Db.LawReq.check_gates_with_ir(db, branch, im, syms, has_ir, only_changed);
-        let +missing = if lr.is_empty() { Db.Obligations.recheck(db, branch, reuse) } else { "" };
-        let +on_main = branch == "main";
-        if lr.is_empty() == false {
-            let +note = Db.Strict.same_as_main(db, branch, lr);
-            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "LawRequired", lr, "add a law for each pure function and a manual proof if automation fails".concat(note), as_json));
-            6
-        } else if missing != "" {
-            let +prior = if on_main == false && (missing.contains("@") || missing.starts_with("DirtObligation.")) { " Compare dirt diff --names and rebase if main added obligations." } else { "" };
-            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "UnprovedExample", missing, f"retain the example or prove each assertion with a quantified law.${prior}${Db.HostEdit.explain(db, branch, missing)} Inspect dirt proof explain ${missing}", as_json));
-            6
-        } else if ht.starts_with("EXT:") {
-            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "HostTestOutsideExternBoundary", ht.slice(4, ht.len()), "host_test is only allowed in extern-owning modules (Rt.* or modules declaring extern); write a law instead", as_json));
-            6
+        let ht = Db.LawReq.check_gates_with_ir(db, branch, im, syms, has_ir, only_changed);
+        if ht.starts_with("ERROR") {
+            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "DbReadFailed", ht, "the host test boundary could not be read", as_json));
+            3
         } else if ht != "" {
-            let +hint = Db.Strict.same_as_main(db, branch, ht);
-            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "PureHostTest", ht, "each assertion and the host_test verdict must depend on host behavior. Use a law for pure assertions.".concat(hint), as_json));
+            let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "HostTestOutsideExternBoundary", ht, "host_test is only allowed in extern-owning modules (Rt.* or modules declaring extern); write a law instead", as_json));
             6
         } else if Db.SqlPolicy.check_no_raw_sql(db, branch) != 0 {
             7
@@ -289,8 +278,7 @@ fn Db.Build.finish_check_ir(
         }
     } else {
         let _stage = if profile { Db.Stats.proof_sample("-", "stage", 0, 0) } else { true };
-        let +early = Db.Strict.reject_early(db, branch, im, syms, scoped, as_json);
-        let +rc = if early != 0 { early } else { Db.Build.db_check_finish_ir(db, branch, ch, tools, as_json, cr, im, syms, true, scoped, reuse, slot, trusted, headers, keys, profile) };
+        let +rc = Db.Build.db_check_finish_ir(db, branch, ch, tools, as_json, cr, im, syms, true, scoped, reuse, slot, trusted, headers, keys, profile);
         let _drift = if rc == 9 {
             let +current = Db.Identity.check_inputs(db, branch);
             let +changed = for diff = ""; field in "source_blake3 closure_blake3 workspace_version compiler_sha256 compiler_build prover backend host toolchain sqlite_sha256 pq_sha256 declared resolved mode target config policy".split(" ") {

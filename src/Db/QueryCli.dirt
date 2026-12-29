@@ -95,7 +95,7 @@ fn Db.QueryCli.db_branch_prune_loop(rem: u64, +db: String, +cur: String, +brs: V
                 Core.Sql.run(db, Core.Sql.from_sub(Core.QueryCompile.with_except(Core.Sql.from(dtbl).select("name, hash").where_eq("branch", b), Core.Sql.from(dtbl).select("name, hash").where_eq("branch", "main"))).select("COUNT(*)"))
             };
             if is_batch || diff_cnt == "0" {
-                let _d = Core.Sql.run_tx(db, Db.Moves.forget(db, Db.Schema.branch_drop_full_tx_ex(b, ub, ue), b));
+                let _d = Core.Sql.run_tx(db, Db.Schema.branch_drop_full_tx_ex(b, ub, ue));
                 Db.QueryCli.db_branch_prune_loop(rem.sat_sub(1), db, cur, brs, idx.wrap_add(1), pruned.wrap_add(1))
             } else {
                 Db.QueryCli.db_branch_prune_loop(rem.sat_sub(1), db, cur, brs, idx.wrap_add(1), pruned)
@@ -564,7 +564,7 @@ fn Db.QueryCli.warn_ns_budget_loop(rem: u64, +db: String, +branch: String, +name
         if ns == "" || seen.get_u64(ns) == 1 {
             Db.QueryCli.warn_ns_budget_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), seen)
         } else {
-            let +bytes = Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("defs").select("COALESCE(SUM(LENGTH(src)), 0)").where_eq("branch", branch).where_starts_with("name", ns.concat("."))));
+            let +bytes = Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("defs").select(f"COALESCE(SUM(CASE WHEN kind = 'law' AND LENGTH(src) <= ${Db.Budget.COMPACT_LAW *% 4} THEN 0 ELSE LENGTH(src) END), 0)").where_eq("branch", branch).where_starts_with("name", ns.concat("."))));
             let +est_toks = bytes.wrap_div(4);
             let _w = if est_toks >= 7200 { Io.println(f"budget_warn: namespace ${ns} is near/over 8000-token limit (~${est_toks.to_string()} est tokens) — consider splitting before merge") } else { true };
             Db.QueryCli.warn_ns_budget_loop(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), seen.insert(ns, 1))

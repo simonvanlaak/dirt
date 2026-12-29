@@ -1,3 +1,8 @@
+fn Test.Attrs.bare(+db: String, +br: String) -> String needs { Sqlite } {
+    let _own = Db.Store.ensure_def_attrs(db, br);
+    Core.Text.summarize_csv(Db.Evidence.count(Db.Evidence.changed(db, br)).uncovered, 12)
+}
+
 fn Test.Attrs.marks(+db: String, +branch: String) -> String needs { Sqlite } {
     let _sync = Db.Store.ensure_def_attrs(db, branch);
     Core.Sql.run_ro(db, Core.Sql.from("def_attrs").select("COALESCE(GROUP_CONCAT(def_name || ':' || attr || ':' || arg, ' '), '')").where_eq("branch", branch))
@@ -49,25 +54,26 @@ host_test Test.Attrs.selftest_gate_reads_marks_from_source() {
         let _b1 = Db.Vcs.db_branch_create(db, "plain");
         let _t1 = Db.Store.db_tee_src_core(db, "plain", "App.new", "@runtime(ext) fn App.new(n: u64) -> u64 { n }", "marked");
         let _t2 = Db.Store.db_batch_core(db, "plain", "@@tee\nfn App.new(n: u64) -> u64 { n +% 2 }\nfn Rt.App.seed(n: u64) -> u64 { n +% 3 }\n", "plain", false, false);
-        let +plain = Db.LawReq.check(db, "plain");
+        let +plain = Test.Attrs.bare(db, "plain");
+        let _rule = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "proof_required").set("value", "App.,Rt.App."));
         let +rc_plain = Db.Merge.merge_once(db, "plain", false, false);
         let _b2 = Db.Vcs.db_branch_create(db, "marked");
-        let _t3 = Db.Store.db_batch_core(db, "marked", "@@tee\n@runtime(ext) fn App.rt(n: u64) -> u64 { n }\nfn App.bare(n: u64) -> u64 { n +% 4 }\n", "marked", false, false);
-        let +written = Core.Sql.run_ro(db, Core.Sql.from("def_attrs").select("COUNT(*)").where_eq("branch", "marked").where_eq("def_name", "App.rt"));
-        let +marked = Db.LawReq.check(db, "marked");
-        let _lost = Core.Sql.run(db, Core.Sql.delete_from("def_attrs").where_eq("branch", "marked").where_eq("def_name", "App.rt"));
-        let _fake = Core.Sql.run(db, Core.Sql.insert_into("def_attrs").set("branch", "marked").set("def_name", "App.bare").set("attr", "runtime").set("arg", "ext"));
-        let +missed = Db.LawReq.check(db, "marked");
+        let _t3 = Db.Store.db_batch_core(db, "marked", "@@tee\n@runtime(ext) fn Rt.App.rt(n: u64) -> u64 { n }\nfn Rt.App.bare(n: u64) -> u64 { n +% 4 }\n", "marked", false, false);
+        let +written = Core.Sql.run_ro(db, Core.Sql.from("def_attrs").select("COUNT(*)").where_eq("branch", "marked").where_eq("def_name", "Rt.App.rt"));
+        let +marked = Test.Attrs.bare(db, "marked");
+        let _lost = Core.Sql.run(db, Core.Sql.delete_from("def_attrs").where_eq("branch", "marked").where_eq("def_name", "Rt.App.rt"));
+        let _fake = Core.Sql.run(db, Core.Sql.insert_into("def_attrs").set("branch", "marked").set("def_name", "Rt.App.bare").set("attr", "runtime").set("arg", "ext"));
+        let +missed = Test.Attrs.bare(db, "marked");
         let _t4 = Db.Store.db_batch_core(db, "plain", "@@tee\nlaw App.new_spec(n: u64) -> { App.new(n) == n +% 2 }\nlaw App.seed_spec(n: u64) -> { Rt.App.seed(n) == n +% 3 }\n", "laws", false, false);
         let _stale = Core.Sql.run(db, Core.Sql.insert_into("def_attrs").set("branch", "plain").set("def_name", "App.new").set("attr", "runtime").set("arg", "ext"));
         let +rc_laws = Db.Merge.merge_once(db, "plain", false, false);
         let +landed = Core.Sql.run_ro(db, Core.Sql.from("def_attrs").select("COUNT(*)").where_eq("branch", "main"));
         let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
         assert(rc_base == 0 && seeded == "Rt.App.seed:runtime:ext", f"the base holds one mark: ${rc_base} ${seeded}")
-            .wrap_add(assert(plain.contains("App.new") && plain.contains("Rt.App.seed"), f"a function that lost its mark through batch needs a law: ${plain}"))
-            .wrap_add(assert(rc_plain != 0, "the merge refuses it as well"))
-            .wrap_add(assert(written == "1" && marked == "App.bare", f"batch stores the mark of a new runtime function: ${written} ${marked}"))
-            .wrap_add(assert(missed == "App.bare", f"rows changed behind the gate do not count: ${missed}"))
+            .wrap_add(assert(plain.contains("App.new") && plain.contains("Rt.App.seed"), f"a function that lost its mark through batch is uncovered: ${plain}"))
+            .wrap_add(assert(rc_plain != 0, "a namespace that requires proofs refuses it"))
+            .wrap_add(assert(written == "1" && marked == "Rt.App.bare", f"batch stores the mark of a new runtime function: ${written} ${marked}"))
+            .wrap_add(assert(missed == "Rt.App.bare", f"rows changed behind the gate do not count: ${missed}"))
             .wrap_add(assert(rc_laws == 0 && landed == "0", f"a stale mark does not reach main: ${rc_laws} ${landed}"))
     }
 }

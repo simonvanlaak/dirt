@@ -95,7 +95,7 @@ fn Db.QueueRun.check_compose_invariants(+db: String) -> bool needs { Fs, Process
     let +brc = Db.Policy.db_check_budgets(db, "main", false);
     let +vrc = if brc == 0 { Db.Policy.db_check_visibility(db, "main") } else { brc };
     let +trc = if vrc == 0 { Db.Topology.db_check_topology(db, "main") } else { vrc };
-    trc == 0
+    trc == 0 && Db.Evidence.enforce(db, "main") == 0
 }
 
 fn Db.QueueRun.claim(+db: String, +id: String, +seen: String, spare_oom: bool) -> bool needs { Sqlite } {
@@ -233,14 +233,6 @@ fn Db.QueueRun.memory_room(limit: u64) -> u64 needs { Fs, Process } {
     let +free = Db.QueueBudget.retry_room(Db.QueueHost.free_mb(), Db.QueueHost.quiet());
     let +cap = Db.QueueBudget.tighter(Db.QueueHost.hard_mb(), limit);
     if cap == 0 || free < cap { free } else { cap }
-}
-
-fn Db.QueueRun.mut_progress(+db: String, +job: String, done: u64, total: u64, cached: u64, ran: u64, weak: u64) -> String needs { Fs, Sqlite } {
-    if job == "" { "OK" } else {
-        let +rss = Db.Stats.parse_proc_kb(Core.Fs.read_or("/proc/self/status", ""), "VmRSS:").wrap_div(1024);
-        let +skip = done.sat_sub(cached).sat_sub(ran);
-        Db.QueueRun.publish(db, job, f"mut ${done.to_string()}/${total.to_string()} cached=${cached.to_string()} ran=${ran.to_string()} skipped=${skip.to_string()} weak=${weak.to_string()} rss=${rss.to_string()}MB")
-    }
 }
 
 fn Db.QueueRun.note_wait(+db: String, +text: String) -> u64 needs { Sqlite, Fs } {

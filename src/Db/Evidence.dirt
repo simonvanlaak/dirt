@@ -1,0 +1,104 @@
+struct Db.Evidence.Grades { proved: u64, sampled: u64, uncovered: Vec<String>, err: String }
+
+fn Db.Evidence.changed(+db: String, +br: String) -> String needs { Sqlite } {
+    let q = Db.Evidence.functions(br).select("s.name || char(9) || (l.name IS NOT NULL) || char(9) || (t.name IS NOT NULL)")
+        .left_join("defs", "m", "m.branch = 'main' AND m.name = s.name").where_col("s.hash", "!=", "COALESCE(m.hash, '')");
+    Core.Sql.run_ro(db, q.order_by("s.name", ""))
+}
+
+fn Db.Evidence.closure(+q: DbQuery, +name: String, +br: String, tests: bool) -> DbQuery {
+    q.with_recursive(name, "name", Db.Schema.lcov_base(br, tests), Db.Schema.cov_rec(br, name))
+}
+
+fn Db.Evidence.count(+rows: String) -> Db.Evidence.Grades {
+    if Core.Str.no_rows(rows) { Db.Evidence.Grades { proved: 0, sampled: 0, uncovered: Core.Str.empty_strs(), err: Core.Str.row_error(rows) } } else { Db.Evidence.tally(rows) }
+}
+
+fn Db.Evidence.enforce(+db: String, +br: String) -> u64 needs { Sqlite, Io } {
+    let (err, bare, open) = Db.Evidence.required(db, br);
+    let _open = if open.is_empty() { true } else { Io.println(f"proof_required: ${Core.Text.summarize_csv(open, 12)} | advisory: functions with effects are not enforced. State an effect law or move the rule into a pure function") };
+    if err != "" {
+        let _e = Io.println(f"error: DbReadFailed (proof_required: ${err})");
+        3
+    } else if bare.is_empty() { 0 } else {
+        let _e = Io.println(f"error: LawMissing (${Core.Text.summarize_csv(bare, 12)}) | hint: [proof_required] in dirt.toml demands that a law reaches every pure function in these namespaces");
+        6
+    }
+}
+
+fn Db.Evidence.functions(+br: String) -> DbQuery {
+    // WHY: Rt.* runtime functions run in every binary, so no law or test names them.
+    let runtime = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", br).where_col("a.def_name", "=", "s.name").where_eq("a.attr", "runtime").where_starts_with("s.name", "Rt.");
+    let q = Db.Evidence.closure(Db.Evidence.closure(Core.Sql.from_as("defs", "s"), "lcov", br, false), "tcov", br, true);
+    q.left_join("lcov", "l", "l.name = s.name").left_join("tcov", "t", "t.name = s.name")
+        .where_eq("s.branch", br).where_eq("s.kind", "fn").where_ne("s.name", "main").where_not_exists(runtime)
+}
+
+fn Db.Evidence.json(+g: Db.Evidence.Grades) -> String {
+    let names = for out = ""; name in g.uncovered { out.concat(if out == "" { "" } else { "," }).concat("\"").concat(name.json_escape()).concat("\"") };
+    f"\"evidence\":{\"proved\":${g.proved},\"sampled\":${g.sampled},\"uncovered\":[${names}]}"
+}
+
+fn Db.Evidence.label(law: bool, test: bool) -> String {
+    if law { "Proved" } else if test { "Sampled" } else { "Uncovered" }
+}
+
+fn Db.Evidence.report(+db: String, +br: String) -> u64 needs { Sqlite, Io } {
+    let g = Db.Evidence.count(Db.Evidence.changed(db, br));
+    if g.err != "" {
+        // WHY: Coverage is advisory, an unreadable database is not.
+        let _e = Io.println(f"error: DbReadFailed (coverage lookup: ${g.err})");
+        3
+    } else {
+        let _p = Io.println(Db.Evidence.text(g));
+        Db.Evidence.enforce(db, br)
+    }
+}
+
+fn Db.Evidence.required(+db: String, +br: String) -> (String, Vec<String>, Vec<String>) needs { Sqlite } {
+    let none = Core.Str.empty_strs();
+    let raw = Db.ProofRequired.stored(db);
+    if raw.starts_with("ERROR") { (raw, none, none) } else {
+        for (err, bare, open) = ("", none, none); ns in raw.split(",") {
+            let rows = if ns == "" { "" } else { Core.Sql.run_ro(db, Db.Evidence.under(Db.Evidence.functions(br).select("s.name"), ns).where_null("l.name").order_by("s.name", "")) };
+            if rows.starts_with("ERROR") { break (rows, bare, open) } else {
+                for (e, pure, eff) = (err, bare, open); name in rows.split("\n") {
+                    if name == "" || name == "OK" { (e, pure, eff) } else {
+                        let src = Db.Schema.get_def_src(db, br, name);
+                        if src.starts_with("ERROR") { break (src, pure, eff) }
+                        else if Db.Mirror.extract_needs_csv(src) == "" { (e, pure.push(name), eff) }
+                        else { (e, pure, eff.push(name)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn Db.Evidence.tally(+rows: String) -> Db.Evidence.Grades {
+    let (p, s, u) = for (p, s, u) = (0.to_u64(), 0.to_u64(), Core.Str.empty_strs()); row in rows.split("\n") {
+        let col = row.split("\t");
+        let grade = Db.Evidence.label(col.get_str(1) == "1", col.get_str(2) == "1");
+        if grade == "Proved" { (p +| 1, s, u) } else if grade == "Sampled" { (p, s +| 1, u) } else { (p, s, u.push(col.get_str(0))) }
+    };
+    Db.Evidence.Grades { proved: p, sampled: s, uncovered: u, err: "" }
+}
+
+fn Db.Evidence.text(+g: Db.Evidence.Grades) -> String {
+    let sum = f"evidence: ${g.proved} Proved, ${g.sampled} Sampled, ${g.uncovered.len()} Uncovered (changed functions)";
+    if g.uncovered.is_empty() { sum } else {
+        f"${sum}\nuncovered: ${Core.Text.summarize_csv(g.uncovered, 40)} | advisory: no law or test reaches these functions"
+    }
+}
+
+fn Db.Evidence.under(+q: DbQuery, +ns: String) -> DbQuery {
+    if ns.ends_with(".") { q.where_starts_with("s.name", ns) } else { q.where_eq("s.name", ns) }
+}
+
+law Db.Evidence.count_keeps_errors(rows: String) -> { rows == "" || Core.Str.row_error(rows) == "" || Db.Evidence.count(rows).err == rows }
+
+law Db.Evidence.label_spec(law: bool, test: bool) -> {
+    let got = Db.Evidence.label(law, test);
+    (got == "Proved") == law && (got == "Sampled") == (!law && test) && (got == "Uncovered") == (!law && !test)
+}
+

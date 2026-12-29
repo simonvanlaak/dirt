@@ -1,0 +1,63 @@
+fn Db.ProofRequired.add(+out: String, +ns: String) -> String {
+    // WHY: Every entry enforces, whatever its value says. A typo must not switch the rule off.
+    if ns == "" { out } else if out == "" { ns } else { out.concat(",").concat(ns) }
+}
+
+fn Db.ProofRequired.key(+row: String) -> String {
+    // WHY: The value never switches a rule off. A row that names no function or namespace is an error, not a comment.
+    let name = Db.Control.unquote_toml_val(row.split("=").get_str(0));
+    if row.contains("=") && name != "" && (for ok = true; i in 0..name.len() { ok && (name.byte_at(i) == 46 || Syntax.Ascii.is_ident_cont(name.byte_at(i))) }) { name } else { f"ERROR: [proof_required] ${row}" }
+}
+
+fn Db.ProofRequired.parse(+raw: String) -> (bool, String) {
+    let (_in, seen, out) = for (in_sec, seen, out) = (false, false, ""); line in raw.split("\n") {
+        let row = line.split("#").get_str(0).trim();
+        if row.starts_with("[") { (row == "[proof_required]", seen || row == "[proof_required]", out) }
+        else if in_sec && row != "" {
+            let name = Db.ProofRequired.key(row);
+            if name.starts_with("ERROR") { break (true, true, name) } else { (in_sec, seen, Db.ProofRequired.add(out, name)) }
+        } else { (in_sec, seen, out) }
+    };
+    (seen, out)
+}
+
+fn Db.ProofRequired.section(+list: String) -> String {
+    if Core.Str.no_rows(list) { "" } else {
+        for out = "\n[proof_required]\n"; ns in list.split(",") { f"${out}\"${ns}\" = \"law\"\n" }
+    }
+}
+
+fn Db.ProofRequired.shown(+list: String) -> String { if list == "" { "none" } else { list } }
+
+fn Db.ProofRequired.store(+db: String, +want: String) -> String needs { Sqlite } {
+    // WHY: A lost write would leave the old rule in force without a sign, so the stored value is read back.
+    let put = if want.starts_with("ERROR") { want } else { Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "proof_required").set("value", want)) };
+    let now = Db.ProofRequired.stored(db);
+    if put.starts_with("ERROR") { put } else if now == want || now.starts_with("ERROR") { now } else { "ERROR: proof_required was not stored" }
+}
+
+fn Db.ProofRequired.stored(+db: String) -> String needs { Sqlite } {
+    let _t = Db.Schema.ensure_meta(db);
+    let raw = Core.Sql.run_ro(db, Core.Sql.from("meta").select("value").where_eq("key", "proof_required"));
+    if raw == "OK" { "" } else { raw }
+}
+
+fn Db.ProofRequired.sync(+db: String) -> String needs { Fs, Sqlite, Io } {
+    // WHY: A file without the section keeps the stored rule. Only an empty section clears it, and that is printed.
+    let path = if db.starts_with("postgres") { "" } else { Db.Repo.repo_root_of(db).concat("dirt.toml") };
+    let (seen, want) = Db.ProofRequired.parse(if path == "" { "" } else { Core.Fs.read_or(path, "") });
+    let had = Db.ProofRequired.stored(db);
+    if !seen || want == had || had.starts_with("ERROR") { had } else {
+        let now = Db.ProofRequired.store(db, want);
+        let _p = Io.println(if now.starts_with("ERROR") { f"error: PolicyInvalid (${now})" } else { f"proof_required: ${Db.ProofRequired.shown(had)} -> ${Db.ProofRequired.shown(want)}" });
+        now
+    }
+}
+
+law Db.ProofRequired.add_spec(out: String, ns: String) -> {
+    let got = Db.ProofRequired.add(out, ns);
+    (ns != "" || got == out) && (ns == "" || out != "" || got == ns) && (ns == "" || out == "" || got == out.concat(",").concat(ns))
+}
+
+law Db.ProofRequired.shown_spec(list: String) -> { Db.ProofRequired.shown(list) != "" && (list == "" || Db.ProofRequired.shown(list) == list) }
+

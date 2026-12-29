@@ -67,7 +67,8 @@ host_test Test.Strength.selftest_command() {
             let absent = Cli.ProofStrength.execute(Cli.Parse.call(spec, db, "nowhere", none, none));
             let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
             let text = for out = "\n"; line in all.lines { f"${out}${line}\n" };
-            assert(all.status == 0 && text.contains("\npinned half\n") && text.contains("\nloose cap(") && text.contains("\nunsupported bare: no_direct_law\n"), f"every function is listed ${text}")
+            let json = for out = "\n"; row in all.records { f"${out}${row}\n" };
+            assert(all.status == 0 && text.contains("\npinned half\n") && text.contains("\nloose cap(") && text.contains("\nnot_applicable bare: no_direct_law\n") && text.contains("\npinned=1 loose=1 vacuous=0 unknown=0 resource_exceeded=0 unsupported=0 not_applicable=1\n") && text.contains("\nunsupported:\n") && text.contains("\nnot_applicable: no_direct_law=1\n") && json.contains("\"outcome\":\"not_applicable\",\"reason\":\"no_direct_law\""), f"every function is listed ${text} ${json}")
                 .wrap_add(assert(again.status == 0 && again.lines.get_str(0).contains("functions=1 ") && again.lines.get_str(0).ends_with("cached=1") && again.lines.get_str(1).starts_with("pinned=1 loose=0 "), "a prefix selects functions and reuses stored answers"))
                 .wrap_add(assert(absent.status == 3 && absent.lines.len() < 2, "an unknown branch is an error"))
         }
@@ -124,7 +125,7 @@ law pick_ok(a: u64, b: u64) -> { pick(a, b) == a || pick(a, b) == b }
 law part_ok(x: u64) -> { x > 10 || part(x) == x }
 law rare_ok(x: u64) -> { x *% 2 == 246913578024690 || rare(x) == x }
 law flag_ok(x: u64) -> { !flag(x) || x > 5 }
-law pt_ok(x: u64) -> { pt(x).a == x }"#, "loose cap(x=0): returns 0, its laws also allow 1\nloose top(a=0, b=0): returns 0, its laws also allow 1\nloose pick(a=1, b=0): returns 1, its laws also allow 0\nloose pt(x=0): returns .a=0, .b=true, its laws also allow .a=0, .b=false\nloose rare(x=123456789012345): its laws allow 0 or 9223372036854775808\npinned=0 loose=7 vacuous=0 unknown=0 resource_exceeded=0 unsupported=0")
+law pt_ok(x: u64) -> { pt(x).a == x }"#, "loose cap(x=0): returns 0, its laws also allow 1\nloose top(a=0, b=0): returns 0, its laws also allow 1\nloose pick(a=1, b=0): returns 1, its laws also allow 0\nloose pt(x=0): returns .a=0, .b=true, its laws also allow .a=0, .b=false\nloose rare(x=123456789012345): its laws allow 0 or 9223372036854775808\npinned=0 loose=7 vacuous=0 unknown=0 resource_exceeded=0 unsupported=0 not_applicable=0")
     }
 }
 
@@ -152,7 +153,7 @@ law tup_ok(x: u64) -> { let (a, b) = tup(x); a == x && b == (x > 1) }
 law pt_ok(x: u64) -> { pt(x).a == x && pt(x).b }
 law col_ok(c: Color) -> { col(c) == c }
 law sml_ok(x: Small) -> { sml(x) == x }
-law sgn_ok(x: i64) -> { sgn(x) == x }"#, "pinned half\npinned top\npinned enc\npinned even\npinned tup\npinned pt\npinned col\npinned sml\npinned sgn\nunsupported dec: computed_args\npinned=9 loose=0 vacuous=0 unknown=0 resource_exceeded=0 unsupported=1")
+law sgn_ok(x: i64) -> { sgn(x) == x }"#, "pinned half\npinned top\npinned enc\npinned even\npinned tup\npinned pt\npinned col\npinned sml\npinned sgn\nunsupported dec: computed_args\npinned=9 loose=0 vacuous=0 unknown=0 resource_exceeded=0 unsupported=1 not_applicable=0")
     }
 }
 
@@ -188,7 +189,7 @@ host_test Test.Strength.selftest_unlowered_law() {
 fn low(x: i64) -> bool { true }
 law bad_weak(x: i64) -> { x == 0 || bad(x) }
 law bad_strong(x: i64) -> { bad(x) && x.wrap_div(1) == x }
-law low_strong(x: i64) -> { low(x) && x.wrap_div(1) == x }"#, "unsupported bad: unlowered_law\nunsupported low: unlowered_law\npinned=0 loose=0 vacuous=0 unknown=0 resource_exceeded=0 unsupported=2")
+law low_strong(x: i64) -> { low(x) && x.wrap_div(1) == x }"#, "unsupported bad: unlowered_law\nunsupported low: unlowered_law\npinned=0 loose=0 vacuous=0 unknown=0 resource_exceeded=0 unsupported=2 not_applicable=0")
     }
 }
 
@@ -205,6 +206,7 @@ fn sym(a: u64, b: u64) -> u64 { a +% b }
 fn vec(x: u64) -> Vec<u64> { Vec::new().push(x) }
 fn opt(x: u64) -> Option<u64> { if x == 0 { None } else { Some(x) } }
 fn bare(x: u64) -> u64 { x }
+fn eff(x: u64) -> bool needs { Io } { Io.println(x.to_string()) }
 fn mix(x: u64) -> u64 { x }
 law dbl_ok(x: u64) -> { dbl(x *% 2) == x *% 2 }
 law cnt_ok(x: u64, k: u64) -> { (k < cnt(x)) == (k < x) }
@@ -216,7 +218,7 @@ law sym_ok(a: u64, b: u64) -> { sym(a, b) == sym(b, a) }
 law vec_ok(x: u64) -> { vec(x).len() == 1 }
 law opt_ok(x: u64) -> { match opt(x) { Some(v) => v == x && x != 0, None => x == 0 } }
 law mix_low(x: u64) -> { mix(x) >= x }
-law mix_all(x: u64, k: u64) -> { k < mix(x) || k >= x }"#, "unsupported dbl: computed_args\nunsupported cnt: extra_params\nunsupported dup: duplicate_args\nunsupported zer: constant_args\nunsupported nar: computed_args\nunsupported ali: self_reference\nunsupported sym: multi_call\nunsupported vec: collection_sort\nunsupported bare: no_direct_law\nunsupported mix: extra_params\nunknown opt")
+law mix_all(x: u64, k: u64) -> { k < mix(x) || k >= x }"#, "unsupported dbl: computed_args\nunsupported cnt: extra_params\nunsupported dup: duplicate_args\nunsupported zer: constant_args\nunsupported nar: computed_args\nunsupported ali: self_reference\nunsupported sym: multi_call\nunsupported vec: collection_sort\nnot_applicable bare: no_direct_law\nnot_applicable eff: effectful\nunsupported mix: extra_params\nunknown opt\npinned=1 loose=0 vacuous=0 unknown=1 resource_exceeded=0 unsupported=9 not_applicable=2\nunsupported: computed_args=2 constant_args=1 duplicate_args=1 multi_call=1 extra_params=2 collection_sort=1 self_reference=1\nnot_applicable: no_direct_law=1 effectful=1")
     }
 }
 
@@ -231,7 +233,7 @@ fn nev(x: Never) -> u64 { 1 }
 law any_ok(x: u64) -> { any(x) >= 0 }
 law far_ok(x: u64) -> { x < 18446744073709551615 || far(x) >= 0 }
 law sml_ok(x: Small) -> { sml(x).value() <= 10 }
-law nev_ok(x: Never) -> { nev(x) == 1 }"#, "vacuous any\nvacuous far\nvacuous sml\nvacuous nev\npinned=0 loose=0 vacuous=4 unknown=0 resource_exceeded=0 unsupported=0")
+law nev_ok(x: Never) -> { nev(x) == 1 }"#, "vacuous any\nvacuous far\nvacuous sml\nvacuous nev\npinned=0 loose=0 vacuous=4 unknown=0 resource_exceeded=0 unsupported=0 not_applicable=0")
     }
 }
 

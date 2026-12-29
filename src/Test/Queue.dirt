@@ -38,8 +38,7 @@ fn Test.Queue.check_progress(+db: String) -> u64 needs { Fs, Process, Sqlite, Io
     let +job = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("MAX(id)"));
     let _begin = Db.QueueRun.publish(db, job, "staging");
     let _check = Db.QueueRun.publish(db, job, "check");
-    let _first_mut = Db.QueueRun.mut_progress(db, job, 0, 30, 0, 0, 0);
-    let _mut = Db.QueueRun.mut_progress(db, job, 25, 30, 12, 10, 1);
+    let _tests = Db.QueueRun.publish(db, job, "mut 25/30");
     let +q = Core.Sql.from("merge_queue").select("output").where_int_eq("id", job);
     let +snap = Core.Sql.run_ro(db, q);
     let +show = Db.QueueRun.dispatch_merge_cli(Vec::new(), db, "--queue");
@@ -52,8 +51,8 @@ fn Test.Queue.check_progress(+db: String) -> u64 needs { Fs, Process, Sqlite, Io
     let +throttle = Db.QueueRun.progress_line(job, snap, 29, "mut", 10);
     let +beat = Db.QueueRun.progress_line(job, snap, 30, "mut", 10);
     let +change = Db.QueueRun.progress_line(job, "commit", 11, "mut", 10);
-    assert(show == 0 && out == saved && out.starts_with("final") && snap.starts_with("mut 25/30 cached=12 ran=10 skipped=3 weak=1 rss="), f"isolated snapshot: ${snap}")
-        .wrap_add(assert(out.contains("merge_stage_ms: staging=") && out.contains(" check=") && out.contains(" mut=") && out.contains("[mut 25/30 cached=12 ran=10 skipped=3 weak=1") && out.contains("[mut 0/30") == false, f"timed final receipt: ${out}"))
+    assert(show == 0 && out == saved && out.starts_with("final") && snap.starts_with("mut 25/30"), f"isolated snapshot: ${snap}")
+        .wrap_add(assert(out.contains("merge_stage_ms: staging=") && out.contains(" check=") && out.contains(" mut=") && out.contains("[mut 25/30"), f"timed final receipt: ${out}"))
         .wrap_add(assert(silent == "" && first.contains("stage=mut") && throttle == "" && beat != "" && change.contains("stage=commit"), "grace, interval and stage changes"))
 }
 
@@ -130,7 +129,6 @@ host_test Test.Queue.selftest_cache_reuse_and_commute() {
             let +db2 = dir.concat("/commute.db");
             let _init2 = Db.Store.db_init(db2);
             let +blobs = Db.Compact.has_defs_blobs(db2);
-            let _ddl = Core.Sql.run(db2, Core.Sql.create_table("example_obligations").col("id", "TEXT", "PRIMARY KEY").col("deps", "TEXT", "NOT NULL").col("goal", "TEXT", "NOT NULL"));
             let _c1 = Db.Vcs.db_branch_create(db2, "c_one");
             let _c2 = Db.Vcs.db_branch_create(db2, "c_two");
             let _f1 = Db.Store.db_tee_src_core(db2, "c_one", "Db.One.f", "fn Db.One.f(x: u64) -> u64 { x.sat_add(1) }", "one");
@@ -145,7 +143,7 @@ host_test Test.Queue.selftest_cache_reuse_and_commute() {
             assert(hfp.len() == 64 && pk0 == pk1 && pk2 != pk0, f"stable prover_key on app edits, changes on Smt edits: pk0=${pk0} pk1=${pk1} pk2=${pk2}")
                 .wrap_add(assert(app_comp == false && smt_comp == true, f"changes_compiler distinguishes app vs compiler: app=${app_comp} smt=${smt_comp}"))
                 .wrap_add(assert(pred != "" && lanes >= 1 && lanes <= 2, f"predict_version=${pred} lanes=${lanes}"))
-                .wrap_add(assert(comm_rc == 0 && has_both && cv.len() >= 0, f"disjoint code edits commute with example_obligations table present: rc=${comm_rc} both=${has_both}"))
+                .wrap_add(assert(comm_rc == 0 && has_both && cv.len() >= 0, f"disjoint code edits commute: rc=${comm_rc} both=${has_both}"))
         }
     }
 }
@@ -328,7 +326,6 @@ host_test Test.Queue.selftest_incr_check_and_subprocess_buckets() {
             let _e1 = Db.Store.db_tee_src_core(db, "dev", "Db.Ops.helper", "fn Db.Ops.helper(x: u64) -> u64 { x.sat_add(1) }", "edit db");
             let +after_db = Db.QueryCli.select_affected_tests(db, "dev", "fp");
             let (inc_ok, _im, _sy) = Db.Build.try_incr_lower(db, "dev", true);
-            let +uc = Db.Strict.uncovered_changed(db, "dev");
             let +ch = Db.Strict.changed_hosts(db, "dev");
             let _e2 = Db.Store.db_tee_src_core(db, "dev", "Emit.Build.compile_dirt_source", "fn Emit.Build.compile_dirt_source(x: u64) -> u64 { x.sat_add(2) }", "edit emit");
             let +after_comp = Db.QueryCli.select_affected_tests(db, "dev", "fp");
@@ -336,7 +333,7 @@ host_test Test.Queue.selftest_incr_check_and_subprocess_buckets() {
             assert(saved == 2 && (hit0 == "" || hit0 == "OK"), f"both bucket passes cached: saved=${saved} hit0=${hit0}")
                 .wrap_add(assert(after_db.contains("Test.Cli.sub") && after_db.contains("Rt.TestSLang.sub") == false, f"Db edit invalidates CLI bucket only: ${after_db}"))
                 .wrap_add(assert(after_comp.contains("Test.Cli.sub") && after_comp.contains("Rt.TestSLang.sub"), f"Emit edit invalidates both buckets: ${after_comp}"))
-                .wrap_add(assert(inc_ok && uc.contains("Db.Ops.helper") && (ch == "" || ch == "OK"), f"incr lower and scoped gates: inc=${inc_ok} uc=${uc} ch=${ch}"))
+                .wrap_add(assert(inc_ok && (ch == "" || ch == "OK"), f"incr lower and scoped gates: inc=${inc_ok} ch=${ch}"))
         }
     }
 }

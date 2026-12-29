@@ -73,11 +73,8 @@ fn Db.Merge.commit_staged_direct(
         let +main_moved = Core.Hash.content_hash(old_main_src) != exp_main_h;
         let +ub = Db.Compact.has_defs_blobs(db);
         let +ue = Db.Compact.has_cov_edges(db);
-        let +retired = if main_moved { Core.Sql.run_ro(db, Db.ExampleProof.removed(st, "main").limit(1)) } else { "" };
-        let +has_retired = retired != "" && retired != "OK";
-        let +disjoint = main_moved && src_branch != "main" && Db.Merge.is_commutative(db, src_branch, snap_br) && Db.Strength.composes(db, src_branch);
-        let +moved = main_moved && Db.Moves.load(db, st).len() != 0;
-        if main_moved && (disjoint == false || has_retired || moved) {
+        let +disjoint = main_moved && src_branch != "main" && Db.Merge.is_commutative(db, src_branch, snap_br);
+        if main_moved && disjoint == false {
             let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
             19
         } else {
@@ -89,12 +86,12 @@ fn Db.Merge.commit_staged_direct(
                 Db.Merge.apply_delta_to_main(db, st, src_branch, snap_br)
             } else {
                 let _pm = Core.Sql.run_tx(db, Db.Merge.promote_meta_tx(Core.Sql.tx(), st));
-                Db.Obligations.promote(db, st, Db.Merge.promote_tx_ex(st, src_branch, snap_br, ub, ue))
+                Core.Sql.run_tx(db, Db.Merge.promote_tx_ex(st, src_branch, snap_br, ub, ue))
             };
             if pr.starts_with("ERROR") {
                 let _e = Io.println("error: DbMergeFailed");
                 3
-            } else if main_moved && src_branch != "main" && (Db.QueueRun.check_compose_invariants(db) == false || Db.Obligations.replay(db, "main") != "") {
+            } else if main_moved && src_branch != "main" && Db.QueueRun.check_compose_invariants(db) == false {
                 let _rb = if sn0 != "0" && sn0 != "" { Db.Ops.db_rollback(db, f"s${sn0}") } else { 0 };
                 let _e = Io.println(f"error: GlobalInvariantViolationOnCompose (${src_branch}; rolled back main to s${sn0})");
                 7
@@ -208,16 +205,10 @@ fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: bool, keep: bo
         } else {
             let +st_h0 = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, st));
             let _early = Db.QueueRun.publish(db, job, "preflight");
-            let +missing = Db.Obligations.plan(db, st, "main", Core.Sql.tx(), false).0;
-            let +crc = if missing != "" {
-                let _bad = Io.println(f"error: UnprovedExample (${missing}) | hint: retain the example or prove its assertions.${Db.HostEdit.explain(db, st, missing)} Inspect dirt proof explain ${missing}");
-                6
-            } else {
-                let _edited = Db.HostEdit.report(db, st);
-                let _checking = Db.QueueRun.publish(db, job, "check");
-                Db.Ops.branch_check_or_cached(db, st, src_branch)
-            };
-            let (grc, loosened) = if crc == 0 { Db.Asset.merge_gates(db, st, job) } else { (crc, false) };
+            let (listed, weaker) = Db.Shift.print(db, st, job);
+            let _checking = Db.QueueRun.publish(db, job, "check");
+            let +crc = if listed != 0 { listed } else { Db.Ops.branch_check_or_cached(db, st, src_branch) };
+            let grc = if crc == 0 { Db.Asset.merge_gates(db, st, job) } else { crc };
             if grc != 0 {
                 let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
                 let _e = if grc == 137 { true } else { Io.println("error: UnverifiedMerge") };
@@ -228,9 +219,8 @@ fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: bool, keep: bo
                     let +src_h = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, src_branch));
                     let +appr = Core.Sql.run(db, Core.Sql.from_as("proposals", "p").select("p.id").join("pr_approvals", "a", "a.pr_id = p.id").where_eq("p.src_branch", src_branch).where_eq("p.status", "approved").where_eq("a.branch_hash", src_h).limit(1));
                     if appr == "" || appr == "OK" || appr.starts_with("ERROR") {
-                        let (shifted, lvl) = Db.Control.needs_pr_gate(db, src_branch);
-                        // WHY: A changed helper can loosen a law without moving any signature.
-                        (shifted || lvl == 1 && loosened, lvl)
+                        let (held, lvl) = Db.Control.needs_pr_gate(db, src_branch);
+                        (held || lvl == 1 && weaker, lvl)
                     } else {
                         (false, Db.Control.read_level(db))
                     }
@@ -240,7 +230,7 @@ fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: bool, keep: bo
                 if gate_block {
                     let _clg = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
                     let _pt = Db.Ops.pr_ensure_tables(db);
-                    let +pr_msg = if ctrl_lvl == 0 { "auto-pr: control_level=0 (all changes require PR)" } else { "auto-pr: boundary, capability or law strength shift" };
+                    let +pr_msg = if ctrl_lvl == 0 { "auto-pr: control_level=0 (all changes require PR)" } else { "auto-pr: boundary, capability, law or test expectation shift" };
                     let _ip = Core.Sql.run(db, Core.Sql.insert_into("proposals").set("src_branch", src_branch).set("target_branch", "main").set_int("is_refactor", "0").set("status", "open").set("msg", pr_msg));
                     let +pid = Core.Sql.run(db, Core.Sql.from("proposals").select("MAX(id)").where_eq("src_branch", src_branch));
                     let _pm = Db.Review.record_pr_meta(db, pid, src_branch, "");
@@ -315,7 +305,10 @@ fn Db.Merge.preflight_mode(+db: String, +br: String, as_json: bool, reuse: bool)
         let +brc = Db.Policy.budget_mode(db, br, as_json, reuse);
         let +vrc = Db.Policy.db_check_visibility(db, br);
         let +trc = Db.Topology.db_check_topology(db, br);
-        if grc != 0 { grc } else if brc != 0 { brc } else if vrc != 0 || trc != 0 { 7 } else { Db.Strength.finish(db, br) }
+        if grc != 0 { grc } else if brc != 0 { brc } else if vrc != 0 || trc != 0 { 7 } else {
+            let _ok = Io.println("gates: ok");
+            0
+        }
     }
 }
 

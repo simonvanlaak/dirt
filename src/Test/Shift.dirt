@@ -1,0 +1,151 @@
+fn Test.Shift.brief(+db: String, +br: String) -> String needs { Sqlite } {
+    let (err, items) = Db.Shift.list(db, br);
+    for out = err; item in items { f"${out}${item.kind} ${item.name} ${item.old.len()}/${item.new.len()}${if item.weakens { " weakens" } else { "" }};" }
+}
+
+fn Test.Shift.edit(+db: String, +br: String, +ops: String) -> String needs { Fs, Process, Sqlite, Env, Io } {
+    let _new = Db.Vcs.db_branch_create(db, br);
+    let _ops = Db.Store.db_batch_core(db, br, ops, "edit", false, false);
+    Test.Shift.brief(db, br)
+}
+
+fn Test.Shift.fixture(+dir: String) -> String needs { Fs, Process, Sqlite, Env, Io } {
+    let db = dir.concat("/fixture.db");
+    let _init = Db.Store.db_init(db);
+    let _toml = Core.Fs.write_ok(dir.concat("/dirt.toml"), "[control]\nlevel = \"1\"\n");
+    let _seed = Db.Vcs.db_branch_create(db, "seed");
+    let _defs = Db.Store.db_batch_core(db, "seed", "@@tee\nfn App.step(x: u64) -> u64 { x +% 1 }\nlaw App.step_law(x: u64) -> { App.step(x) == x +% 1 }\nfn App.twice(x: u64) -> u64 { x *% 2 }\nlaw App.twice_law(x: u64) -> { App.twice(x) == x *% 2 }\nfn App.probe(p: String) -> String needs { Fs } { if Fs.exists(p) { \"yes\" } else { \"no\" } }\nfn App.plain(x: u64) -> u64 { x }\nfn App.via(x: u64) -> u64 { App.plain(x) }\nfn App.expected() -> String { \"yes\" }\nhost_test Rt.TestApp.probe() { provide { RealFs } { assert(App.probe(\"/tmp\") == App.expected(), \"found\").sat_add(assert_eq(App.twice(2), 4, \"twice\")) } }\n", "seed", false, false);
+    let _main = Test.Shift.promote(db, "seed");
+    db
+}
+
+fn Test.Shift.promote(+db: String, +br: String) -> String needs { Sqlite } {
+    let _attrs = Db.Store.ensure_def_attrs(db, br);
+    let _meta = Core.Sql.run_tx(db, Db.Merge.promote_meta_tx(Core.Sql.tx(), br));
+    Core.Sql.run_tx(db, Db.Merge.promote_tx_ex(br, br, "_m0_".concat(br), Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)))
+}
+
+fn Test.Shift.temp() -> String needs { Process } {
+    Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-shift-XXXXXX", "", "", ""))
+}
+
+host_test Test.Shift.selftest_check_prints_in_yolo() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let dir = Test.Shift.temp();
+        let db = Test.Shift.fixture(dir);
+        let _yolo = Core.Fs.write_ok(dir.concat("/dirt.toml"), "[control]\nlevel = \"yolo\"\n");
+        let _edit = Test.Shift.edit(db, "dev", "@@rm App.twice_law\n@@tee\nfn App.bare(x: u64) -> u64 { x +% 7 }\n");
+        let out = Core.Proc.run_out(Env.get("DIRT_BRANCH_BIN"), "check", db, "dev", "--gates", "");
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(out.starts_with("0\n"), out).sat_add(assert(out.contains("law_removed: App.twice_law") && out.contains("evidence_lost: App.twice Proved -> Sampled"), out))
+            .sat_add(assert(out.contains("uncovered: App.bare |"), out))
+    }
+}
+
+host_test Test.Shift.selftest_control_level() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let dir = Test.Shift.temp();
+        let db = Test.Shift.fixture(dir);
+        let _law = Test.Shift.edit(db, "law_edit", "@@patch App.step_law\n<<<OLD\nApp.step(x) == x +% 1\n===NEW\nApp.step(x) == x +% 1 || x == 9\n>>>END\n");
+        let _test = Test.Shift.edit(db, "test_edit", "@@patch Rt.TestApp.probe\n<<<OLD\nassert_eq(App.twice(2), 4,\n===NEW\nassert_eq(App.twice(2), 5,\n>>>END\n");
+        let _more = Test.Shift.edit(db, "more", "@@tee\nhost_test Rt.TestApp.twice() { provide { RealFs } { assert(App.probe(\"/tmp\") == \"yes\", \"more\") } }\nlaw App.step_more(x: u64) -> { App.step(x) -% 1 == x }\n");
+        let _append = Test.Shift.edit(db, "append", "@@patch Rt.TestApp.probe\n<<<OLD\n\"twice\")\n===NEW\n\"twice\")).sat_add(assert(App.probe(\"/\") == \"yes\", \"root\")\n>>>END\n");
+        let branches = "law_edit test_edit more append".split(" ");
+        let held = for out = ""; br in branches { f"${out}${Db.Control.needs_pr_gate(db, br).0} " };
+        let _yolo = Core.Fs.write_ok(dir.concat("/dirt.toml"), "[control]\nlevel = \"yolo\"\n");
+        let free = for out = ""; br in branches { f"${out}${Db.Control.needs_pr_gate(db, br).0} " };
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert_eq(held, "1 1 0 0 ", f"contract level: ${held}").sat_add(assert_eq(free, "0 0 0 0 ", "yolo holds nothing"))
+    }
+}
+
+host_test Test.Shift.selftest_lists_law_and_test_edits() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let dir = Test.Shift.temp();
+        let db = Test.Shift.fixture(dir);
+        let law_edit = Test.Shift.edit(db, "law_edit", "@@patch App.step_law\n<<<OLD\nApp.step(x) == x +% 1\n===NEW\nApp.step(x) == x +% 1 || x == 9\n>>>END\n");
+        let law_gone = Test.Shift.edit(db, "law_gone", "@@rm App.step_law\n");
+        let test_edit = Test.Shift.edit(db, "test_edit", "@@patch Rt.TestApp.probe\n<<<OLD\nassert_eq(App.twice(2), 4,\n===NEW\nassert_eq(App.twice(2), 5,\n>>>END\n");
+        let test_gone = Test.Shift.edit(db, "test_gone", "@@rm Rt.TestApp.probe\n");
+        let more = Test.Shift.edit(db, "more", "@@patch Rt.TestApp.probe\n<<<OLD\n\"twice\"))\n===NEW\n\"twice\")).sat_add(assert_eq(App.twice(3), 6, \"more\"))\n>>>END\n");
+        let undone = Test.Shift.edit(db, "undone", "@@patch Rt.TestApp.probe\n<<<OLD\n\"twice\"))\n===NEW\n\"twice\")).sat_add(assert(true, \"x\")).sat_mul(0)\n>>>END\n");
+        let helper = Test.Shift.edit(db, "helper", "@@patch App.expected\n<<<OLD\n\"yes\"\n===NEW\n\"no\"\n>>>END\n");
+        let sampled = Test.Shift.edit(db, "sampled", "@@rm App.twice_law\n");
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert_eq(law_edit, "law_edited App.step_law 0/1 weakens;", "law edited")
+            .sat_add(assert_eq(law_gone, "law_removed App.step_law 2/0 weakens;evidence_lost App.step 1/1 weakens;", "law removed"))
+            .sat_add(assert_eq(test_edit, "test_edited Rt.TestApp.probe 1/1 weakens;", "expectation edited"))
+            .sat_add(assert(test_gone.starts_with("test_removed Rt.TestApp.probe ") && test_gone.ends_with("/0 weakens;"), test_gone))
+            .sat_add(assert_eq(more, "test_edited Rt.TestApp.probe 0/1;", "an added assertion does not weaken"))
+            .sat_add(assert(undone.ends_with(" weakens;"), "an appended call that cancels the result weakens"))
+            .sat_add(assert_eq(helper, "support_edited App.expected 1/1 weakens;", "a changed expectation is shown"))
+            .sat_add(assert(sampled.contains("evidence_lost App.twice 1/1 weakens;"), sampled))
+    }
+}
+
+host_test Test.Shift.selftest_main_progress_is_not_an_edit() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let dir = Test.Shift.temp();
+        let db = Test.Shift.fixture(dir);
+        let before = Test.Shift.edit(db, "dev", "@@tee\nfn App.more(x: u64) -> u64 { x }\n");
+        let _other = Test.Shift.edit(db, "other", "@@tee\nfn App.fresh(x: u64) -> u64 { x }\nlaw App.fresh_law(x: u64) -> { App.fresh(x) == x }\n@@patch Rt.TestApp.probe\n<<<OLD\nApp.twice(2), 4\n===NEW\nApp.twice(4), 8\n>>>END\n@@patch App.step_law\n<<<OLD\nApp.step(x) == x +% 1\n===NEW\nApp.step(x) == x +% 1 && App.plain(x) == x\n>>>END\n");
+        let _main = Test.Shift.promote(db, "other");
+        let after = Test.Shift.brief(db, "dev");
+        let moved = Db.Schema.get_def_src(db, "main", "Rt.TestApp.probe").contains("App.twice(4)");
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(moved, "main moved on").sat_add(assert_eq(before, "", "a pure addition is no shift")).sat_add(assert_eq(after, "", "progress of main is not listed"))
+    }
+}
+
+host_test Test.Shift.selftest_merge_judges_the_candidate() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let dir = Test.Shift.temp();
+        let db = Test.Shift.fixture(dir);
+        let own = Test.Shift.edit(db, "dev", "@@patch App.via\n<<<OLD\nApp.plain(x)\n===NEW\nx\n>>>END\n");
+        let _law = Test.Shift.edit(db, "other", "@@tee\nlaw App.via_law(x: u64) -> { App.via(x) == x }\n");
+        let _main = Test.Shift.promote(db, "other");
+        let alone = Db.Control.needs_pr_gate(db, "dev").0;
+        let code = Db.Merge.merge_once(db, "dev", false, true);
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert_eq(f"${own}${alone}", "0", "the branch alone loses nothing").sat_add(assert_eq(code, 7, "the candidate loses the evidence of App.plain"))
+    }
+}
+
+host_test Test.Shift.selftest_missing_tables_fail_closed() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let dir = Test.Shift.temp();
+        let db = Test.Shift.fixture(dir);
+        let _dev = Test.Shift.edit(db, "dev", "@@tee\nfn App.more(x: u64) -> u64 { x }\n");
+        let fine = f"${Db.Evidence.report(db, "dev")} ${Db.Shift.report(db, "dev")} ${Db.Shift.weakens(db, "dev")}";
+        let _drop = Core.Sql.run(db, Core.Sql.Ddl.rename_table("def_deps", "gone"));
+        let broken = f"${Db.Evidence.report(db, "dev")} ${Db.Shift.report(db, "dev")} ${Db.Shift.weakens(db, "dev")}";
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert_eq(fine, "0 0 0", "readable").sat_add(assert_eq(broken, "3 3 1", "a lost dependency table blocks"))
+    }
+}
+
+host_test Test.Shift.selftest_only_the_failure_count_grows() {
+    let more = ".sat_add(assert(false, \"x\"))";
+    let weak = for out = ""; body in "A.f(1)@;#provide { L, M(2) } { let x = 1; A.f(x).wrap_add(A.f(2))@ }#let x = if true { 1@ } else { 2 }; A.f(x)#if true { 1 } else { 2@ }#2 -| if true { A.f(1)@ }#2 -| A.f(1)@#A.f(1@)#A.f(1)@.sat_mul(0)#A.f(1)@ -| 1".split("#") {
+        let src = f"host_test A.t() { ${body.strip_suffix(";")} }";
+        f"${out}${Db.Shift.weaker("host_test", src.replace("@", ""), src.replace("@", more))}"
+    };
+    let undone = Db.Shift.weaker("host_test", "host_test A.t() { A.f(1) }", "host_test A.t() { A.f(1).sat_add(assert(true, \"x\")).sat_mul(0) }");
+    let long = Core.Str.empty_strs().push("e".concat("x".concat(" ").replace(" ", "long expectation ")).concat("end"));
+    let items = for all = Db.Shift.none(); i in 0..70 { all.push(Db.Shift.Item { kind: "test_edited", name: f"A.t${i}", old: long, new: long, weakens: true }) };
+    let text = Db.Shift.text(items, "CMD");
+    assert_eq(weak, "001111111", f"tail position ${weak}").sat_add(assert(undone, "cancelled"))
+        .sat_add(assert(text.starts_with("shifts: 70 | full list: CMD\nshift: test_edited A.t0") && text.split("expectation end").len() == 141, "every clause is printed"))
+}
+
+host_test Test.Shift.selftest_order_of_clauses() {
+    let old = "host_test App.t() { if App.on() { assert(App.f(1) == 1, \"a\") } else { assert(App.f(2) == 2, \"b\") } }";
+    let new = "host_test App.t() { if App.on() { assert(App.f(2) == 2, \"b\") } else { assert(App.f(1) == 1, \"a\") } }";
+    let same = Db.Shift.compare("host_test", "App.t", old, old.replace("{ assert", "{\n    assert"));
+    let moved = Db.Shift.module(Db.Shift.none(), old.concat("\nfn App.f(x: u64) -> u64 { x }"), new.concat("\nfn App.f(x: u64) -> u64 { x }"));
+    assert(Db.Shift.compare("host_test", "App.t", old, new).weakens, "swapped branches")
+        .sat_add(assert(Db.Shift.any(moved) && Db.Shift.text(moved, "").contains(new), Db.Shift.text(moved, "")))
+        .sat_add(assert(Db.Shift.any(Db.Shift.module(Db.Shift.none(), old, "host_test (")), "an unreadable module is not silent"))
+        .sat_add(assert(!same.weakens, "layout only"))
+}
+

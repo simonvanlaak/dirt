@@ -1,0 +1,48 @@
+fn Test.ProofRequired.code(+db: String, +rules: String) -> u64 needs { Sqlite, Io } {
+    let _w = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "proof_required").set("value", rules));
+    Db.Evidence.report(db, "dev")
+}
+
+host_test Test.ProofRequired.selftest_blocks_pure_functions_without_law() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let dir = Test.Shift.temp();
+        let db = Test.Shift.fixture(dir);
+        let _dev = Test.Shift.edit(db, "dev", "@@tee\nfn Pay.sum(x: u64) -> u64 { x +% 3 }\nfn Pay.sums(x: u64) -> u64 { x }\nlaw Pay.sums_law(x: u64) -> { Pay.sums(x) == x }\nfn Pay.read(p: String) -> String needs { Fs } { if Fs.exists(p) { \"a\" } else { \"b\" } }\n");
+        let codes = for out = ""; rules in " |Pay.|Pay.sum|Pay.sums|Pay|Pay.read|App.step".split("|") { f"${out}${Test.ProofRequired.code(db, rules.trim())} " };
+        let _set = Test.ProofRequired.code(db, "Pay.");
+        let (err, bare, open) = Db.Evidence.required(db, "dev");
+        let _law = Db.Store.db_batch_core(db, "dev", "@@tee\nlaw Pay.sum_law(x: u64) -> { Pay.sum(x) == x +% 3 }\n", "law", false, false);
+        let proved = Test.ProofRequired.code(db, "Pay.");
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert_eq(codes, "0 6 6 0 0 0 0 ", "prefix, exact name, effects")
+            .sat_add(assert_eq(f"${err}|${Core.Text.summarize_csv(bare, 9)}|${Core.Text.summarize_csv(open, 9)}", "|Pay.sum|Pay.read", "only the pure function blocks"))
+            .sat_add(assert_eq(proved, 0, "a law satisfies the rule"))
+    }
+}
+
+host_test Test.ProofRequired.selftest_toml_round_trip() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let dir = Test.Shift.temp();
+        let db = Test.Shift.fixture(dir);
+        let file = dir.concat("/dirt.toml");
+        let _rule = Core.Fs.write_ok(file, "[control]\nlevel = \"1\"\n\n[proof_required] # enforce\n# rules\n\"App.\" = \"law\"\nPay.sum = \"law\"\n\n[visibility]\nOther = \"x\"\n");
+        let set = Db.ProofRequired.sync(db);
+        let text = Db.Repo.dirt_toml_text(db);
+        let (seen, again) = Db.ProofRequired.parse(text);
+        let _none = Core.Fs.write_ok(file, "[control]\nlevel = \"1\"\n");
+        let kept = Db.ProofRequired.sync(db);
+        let _empty = Core.Fs.write_ok(file, "[proof_required]\n");
+        let cleared = Db.ProofRequired.sync(db).concat(Db.ProofRequired.stored(db));
+        let _text = Core.Fs.write_ok(file, text);
+        let _load = Db.Repo.load_dirt_toml(db, dir.concat("/"));
+        let loaded = Db.ProofRequired.stored(db);
+        let _bad = Core.Fs.write_ok(file, "[proof_required]\nApp. \"law\"\n");
+        let refused = Db.ProofRequired.sync(db);
+        let still = Db.ProofRequired.stored(db);
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert_eq(set, "App.,Pay.sum", "stored").sat_add(assert(seen && again == set, text)).sat_add(assert_eq(kept, set, "no section keeps the rule"))
+            .sat_add(assert_eq(cleared, "", "an empty section clears it")).sat_add(assert_eq(loaded, set, "the exported file restores it"))
+            .sat_add(assert(refused.starts_with("ERROR") && still == set && text.contains("\"App.\" = "), f"a malformed row is refused: ${refused} ${still}"))
+    }
+}
+

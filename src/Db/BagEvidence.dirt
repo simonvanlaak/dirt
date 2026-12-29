@@ -1,0 +1,39 @@
+fn Db.BagEvidence.lawless(+db: String, +br: String, +rows: String) -> (String, Vec<String>) needs { Sqlite } {
+    for (err, names) = ("", Core.Str.empty_strs()); row in rows.split("\n") {
+        let col = row.split("\t");
+        if col.get_str(1) != "0" { (err, names) } else {
+            let src = Db.Schema.get_def_src(db, br, col.get_str(0));
+            if src.starts_with("ERROR") { break (src, names) }
+            else if Db.Mirror.extract_needs_csv(src) == "" { (err, names.push(col.get_str(0))) }
+            else { (err, names) }
+        }
+    }
+}
+
+fn Db.BagEvidence.report(+db: String, +br: String, +pkg: String, +own: Vec<String>) -> u64 needs { Process, Sqlite, Io } {
+    let attrs = Db.Store.ensure_def_attrs(db, br);
+    let rows = if attrs == 0 { Db.BagEvidence.rows(db, br, own) } else { "ERROR: attribute lookup" };
+    let g = Db.Evidence.count(rows);
+    let (err, open) = if g.err == "" && pkg.starts_with("@dirt/") { Db.BagEvidence.lawless(db, br, rows) } else { (g.err, Core.Str.empty_strs()) };
+    if err != "" {
+        let _e = Io.println(f"error: DbReadFailed (bag evidence: ${err})");
+        3
+    } else if !Db.Identity.passed(db, Db.Identity.check_inputs(db, br)) {
+        // WHY: Reachability alone proves nothing. Only a passed check of this exact source does.
+        let _u = Io.println(f"evidence: Unknown (public functions of ${pkg}) | run dirt check on ${br} first, this source has no passed check");
+        0
+    } else {
+        let _p = Io.println(f"evidence: ${g.proved} Proved, ${g.sampled} Sampled, ${g.uncovered.len()} Uncovered (public functions of ${pkg})");
+        let _o = if open.is_empty() { true } else { Io.println(f"lawless: ${Core.Text.summarize_csv(open, 40)} | advisory: no law reaches these public pure functions of a shared bag") };
+        0
+    }
+}
+
+fn Db.BagEvidence.rows(+db: String, +br: String, +own: Vec<String>) -> String needs { Sqlite } {
+    // WHY: A bag that marks no function @public exposes all of them.
+    let marked = Core.Sql.from_as("def_attrs", "p").select("1").where_eq("p.branch", br).where_col("p.def_name", "=", "s.name").where_eq("p.attr", "public");
+    let q = Db.Evidence.functions(br).select("s.name || char(9) || (l.name IS NOT NULL) || char(9) || (t.name IS NOT NULL)").where_in("s.name", own).order_by("s.name", "");
+    let raw = Core.Sql.run_ro(db, q.where_exists(marked));
+    if raw == "" || raw == "OK" { Core.Sql.run_ro(db, q) } else { raw }
+}
+

@@ -13,11 +13,11 @@ host_test Test.Incremental.concurrent_laws() {
             let _stage = Core.Sql.run_tx(db, Db.Merge.stage_tx_ex("_m_second", "second", "_m0_second", blobs));
             let +inputs = h.concat("|").concat(Db.Identity.source(db, "_m_second")).concat("|").concat(Db.Identity.source(db, "second"));
             let _main = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("first", "first", "_m0_first", blobs, edges));
-            let _ddl = Core.Sql.run(db, Core.Sql.create_table("example_obligations").col("id", "TEXT", "PRIMARY KEY").col("deps", "TEXT", "NOT NULL").col("goal", "TEXT", "NOT NULL"));
-            let _bad = Core.Sql.run(db, Core.Sql.insert_into("example_obligations").set("id", "invalid").set("deps", "missing").set("goal", ""));
+            let _bare = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("kind", "fn").set("ord", "9").set("name", "Pay.fee").set("hash", "fee").set("src", "fn Pay.fee(x: u64) -> u64 { x }"));
+            let _rule = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "proof_required").set("value", "Pay."));
             let +failed = Db.Merge.commit_staged_direct(db, "second", "_m_second", "_m0_second", inputs, false, false);
             let +prior = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main").where_eq("kind", "law"));
-            let _clear = Core.Sql.run(db, Core.Sql.delete_from("example_obligations").where_eq("id", "invalid"));
+            let _clear = Core.Sql.run(db, Core.Sql.delete_from("meta").where_eq("key", "proof_required"));
             let _drop = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex("_m_second", "_m0_second", blobs, edges));
             let _erase = Db.Vcs.db_branch_create(db, "third");
             let _third = Db.Store.db_tee_src_core(db, "third", "Ir.three", "law Ir.three(x: u64) -> { x.sat_add(5) >= x }", "three");
@@ -31,7 +31,7 @@ host_test Test.Incremental.concurrent_laws() {
             let _fn = Db.Store.db_tee_src_core(db, "executable", "Other.app", "fn Other.app(x: u64) -> u64 { x }", "fn");
             let +blocked = !Db.Incremental.compatible(db, "executable", "executable") && !Db.Incremental.evidence_only(db, "executable");
             let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
-            assert(failed != 0 && prior == "1", "invalid combined obligations cannot modify main")
+            assert(failed != 0 && prior == "1", "a combined main without a required law is rolled back")
                 .wrap_add(assert(rc == 0 && count == "3", f"compose on moved main keeps all laws rc=${rc} count=${count}"))
                 .wrap_add(assert(blocked, "an executable delta requires fresh checks"))
         }

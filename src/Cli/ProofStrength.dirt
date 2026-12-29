@@ -2,6 +2,8 @@ struct Cli.ProofStrength.Row { outcome: String, reason: String, laws: u64, examp
 
 struct Cli.ProofStrength.Tally { counts: Map<String, u64>, lines: Vec<String>, records: Vec<String>, cached: u64 }
 
+struct Cli.ProofStrength.Side { index: Proof.Strength.Index, syms: SymTables, params: Map<String, String>, lost: Map<String, u64>, err: String }
+
 fn Cli.ProofStrength.actual(+p: Smt.UniqueSpec.Problem, +defs: String, +evidence: String) -> String needs { Arena } {
     // WHY: Display only. A result that does not reduce to one plain value is left out, never guessed.
     let ls = defs.split("\n");
@@ -11,11 +13,15 @@ fn Cli.ProofStrength.actual(+p: Smt.UniqueSpec.Problem, +defs: String, +evidence
     }
 }
 
-fn Cli.ProofStrength.assess(+db: String, +compiler: String, reuse: bool, +name: String, +side: Cli.StrengthGate.Side) -> (Cli.ProofStrength.Row, String) needs { Sqlite, Arena } {
+fn Cli.ProofStrength.assess(+db: String, +compiler: String, reuse: bool, +name: String, +side: Cli.ProofStrength.Side) -> (Cli.ProofStrength.Row, String) needs { Sqlite, Arena } {
     let lost = side.lost.contains(name);
     let (at, laws) = Cli.ProofStrength.excluded(name, lost, side.index, side.syms);
     let blank = Smt.UniqueModel.Example { inputs: "", actual: "", other: "" };
-    if at != 0 { (Cli.ProofStrength.Row { outcome: "unsupported", reason: Cli.ProofStrength.reasons().get_str(at), laws: laws, example: blank, cached: false }, "") } else {
+    if at != 0 {
+        let reason = Cli.ProofStrength.reasons().get_str(at);
+        let outcome = if Smt.Unique.not_applicable(reason) { "not_applicable" } else { "unsupported" };
+        (Cli.ProofStrength.Row { outcome: outcome, reason: reason, laws: laws, example: blank, cached: false }, "")
+    } else {
         let p = Proof.Strength.problem(name, lost, side.index, side.syms);
         let (v, cached) = Cli.ProofStrength.settle(db, compiler, reuse, p);
         let loose = v.outcome == "loose";
@@ -27,6 +33,13 @@ fn Cli.ProofStrength.assess(+db: String, +compiler: String, reuse: bool, +name: 
 }
 
 fn Cli.ProofStrength.below(+gap: String, +note: String) -> String { if note == "" { "" } else { f"${gap}  ${note}" } }
+
+fn Cli.ProofStrength.bucket(+labels: Vec<String>, na: bool) -> Vec<String> {
+    for out = Core.Str.empty_strs(); i in 0..labels.len() {
+        let r = labels.get_str(i);
+        if r != "none" && Smt.Unique.not_applicable(r) == na { out.push(r) } else { out }
+    }
+}
 
 fn Cli.ProofStrength.excluded(+name: String, lost: bool, +ix: Proof.Strength.Index, +syms: SymTables) -> (u64, u64) needs { Arena } {
     // WHY: Most functions end here. Keep only a table position so their large proof slices are released.
@@ -79,7 +92,7 @@ fn Cli.ProofStrength.noting(+record: String, +note: String) -> String {
 }
 
 fn Cli.ProofStrength.outcomes(+c: Map<String, u64>) -> String {
-    f"pinned=${c.get_u64("pinned")} loose=${c.get_u64("loose")} vacuous=${c.get_u64("vacuous")} unknown=${c.get_u64("unknown")} resource_exceeded=${c.get_u64("resource_exceeded")} unsupported=${c.get_u64("unsupported")}"
+    f"pinned=${c.get_u64("pinned")} loose=${c.get_u64("loose")} vacuous=${c.get_u64("vacuous")} unknown=${c.get_u64("unknown")} resource_exceeded=${c.get_u64("resource_exceeded")} unsupported=${c.get_u64("unsupported")} not_applicable=${c.get_u64("not_applicable")}"
 }
 
 fn Cli.ProofStrength.plain(+shape: String, +got: String) -> String {
@@ -113,7 +126,7 @@ fn Cli.ProofStrength.record(+name: String, +row: Cli.ProofStrength.Row, mutated:
 
 fn Cli.ProofStrength.report(+c: Cli.Contract.Call, +m: IrMod, +syms: SymTables) -> Cli.Contract.Result needs { Fs, Sqlite, Arena } {
     let began = Cli.ProofStrength.uptime();
-    let side = Cli.StrengthGate.side(c.db, c.branch, m, syms);
+    let side = Cli.ProofStrength.side(c.db, c.branch, m, syms);
     let prefix = c.operands.get_str(0);
     let all = c.options.contains("--all");
     let passed = Cli.ProofStrength.mutated(c.db);
@@ -123,7 +136,7 @@ fn Cli.ProofStrength.report(+c: Cli.Contract.Call, +m: IrMod, +syms: SymTables) 
         if m.decls.kinds.get_str(i) != "fn" || !name.starts_with(prefix) { (acc, n) } else {
             let (row, note) = Cli.ProofStrength.assess(c.db, c.context.compiler, !c.options.contains("--no-cache"), name, side);
             let hit = passed.contains(name);
-            let why = f"unsupported:${row.reason}";
+            let why = f"${row.outcome}:${row.reason}";
             let kept = f"mutated:${row.outcome}";
             let one = acc.counts.insert(row.outcome, acc.counts.get_u64(row.outcome) +% 1);
             let two = if row.reason.is_empty() { one } else { one.insert(why, one.get_u64(why) +% 1) };
@@ -153,6 +166,14 @@ fn Cli.ProofStrength.settle(+db: String, +compiler: String, reuse: bool, +p: Smt
     }
 }
 
+fn Cli.ProofStrength.side(+db: String, +branch: String, +m: IrMod, +syms: SymTables) -> Cli.ProofStrength.Side needs { Sqlite } {
+    let index = Proof.Strength.index(m, syms);
+    let params = for out = Core.Str.empty_str_map(); i in 0..m.decls.names.len() {
+        if m.decls.kinds.get_str(i) == "fn" { out.insert(m.decls.names.get_str(i), m.decls.extra2.get_str(i)) } else { out }
+    };
+    Cli.ProofStrength.Side { index: index, syms: syms, params: params, lost: Cli.ProofStrength.hidden(db, branch, index.lost), err: m.err }
+}
+
 fn Cli.ProofStrength.solved(+db: String, +key: String, +compiler: String, +p: Smt.UniqueSpec.Problem) -> bool needs { Sqlite, Arena } {
     let mark = Arena.mark();
     let v = Smt.Unique.solve(p);
@@ -162,9 +183,11 @@ fn Cli.ProofStrength.solved(+db: String, +key: String, +compiler: String, +p: Sm
 }
 
 fn Cli.ProofStrength.summary(+t: Cli.ProofStrength.Tally, total: u64, ms: u64) -> Vec<String> {
+    let rs = Cli.ProofStrength.reasons();
     Core.Str.empty_strs().push(f"strength report, never blocks: functions=${total} elapsed_ms=${ms} cached=${t.cached}")
         .push(Cli.ProofStrength.outcomes(t.counts))
-        .push("unsupported:".concat(Cli.ProofStrength.tally(t.counts, "unsupported:", Cli.ProofStrength.reasons())))
+        .push("unsupported:".concat(Cli.ProofStrength.tally(t.counts, "unsupported:", Cli.ProofStrength.bucket(rs, false))))
+        .push("not_applicable:".concat(Cli.ProofStrength.tally(t.counts, "not_applicable:", Cli.ProofStrength.bucket(rs, true))))
         .push(f"mutation gate passed before, for this or an older version: pinned=${t.counts.get_u64("mutated:pinned")} loose=${t.counts.get_u64("mutated:loose")}")
 }
 

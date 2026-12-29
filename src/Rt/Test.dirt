@@ -455,16 +455,18 @@ host_test Rt.Test.selftest_hard_compiler_gates() {
         let +f1 = Db.Runner.run_negative_case(dirt, "vacuous_law_fn_eq_fn_rejected", "/tmp/dt_hg_vac1.dirt", vac1, "5\n", "error[VacuousLaw]: (vac_eq)");
         let +vac2 = "law vac_true(x: u64) -> { true }\nfn main() -> u64 { 0 }\n";
         let +f2 = Db.Runner.run_negative_case(dirt, "vacuous_law_true_rejected", "/tmp/dt_hg_vac2.dirt", vac2, "5\n", "error[VacuousLaw]: (vac_true)");
+        let vac3 = "fn a(x: u64) -> u64 { x +| 1 }\nfn b(x: u64) -> u64 { x +| 2 }\nlaw vac_both(x: u64) -> { a(x) == a(x) && b(x) == b(x) }\nfn main() -> u64 { 0 }\n";
+        let f5 = Db.Runner.run_negative_case(dirt, "vacuous_conjunction_rejected", "/tmp/dt_hg_vac3.dirt", vac3, "5\n", "error[VacuousLaw]: (vac_both)");
         let +hdb = "/tmp/dt_hard_gates.dirt.db";
         let _cl = Core.Proc.run_out("rm", "-rf", hdb, "", "", "");
         let _in = Core.Proc.run_out(dirt, "init", hdb, "", "", "");
         let _w3 = Core.Fs.write_ok("/tmp/dt_hg_lr.dirt", "fn inc_pure(x: u64) -> u64 { x.sat_add(1) }\n");
         let _t3 = Core.Proc.run_out(dirt, "tee", hdb, "hg_lr", "/tmp/dt_hg_lr.dirt", "");
-        let +f3 = Check.Types.check_out("dirt_check_blocks_uncovered_pure_fn", Core.Proc.run_out(dirt, "check", hdb, "hg_lr", "", ""), "6\n", "LawRequired (inc_pure)");
+        let +f3 = Check.Types.check_out("dirt_check_passes_uncovered_pure_fn", Core.Proc.run_out(dirt, "check", hdb, "hg_lr", "", ""), "0\n", "check: ok");
         let _w4 = Core.Fs.write_ok("/tmp/dt_hg_ext.dirt", "host_test Core.bad_ht() { provide { RealIo } { 0 } }\n");
         let _t4 = Core.Proc.run_out(dirt, "tee", hdb, "hg_ext", "/tmp/dt_hg_ext.dirt", "");
         let +f4 = Check.Types.check_out("dirt_check_blocks_host_test_outside_extern_boundary", Core.Proc.run_out(dirt, "check", hdb, "hg_ext", "", ""), "6\n", "HostTestOutsideExternBoundary (Core.bad_ht)");
-        f1.wrap_add(f2).wrap_add(f3).wrap_add(f4)
+        f1.wrap_add(f2).wrap_add(f3).wrap_add(f4).wrap_add(f5)
     } } } }
 }
 
@@ -475,6 +477,7 @@ host_test Rt.Test.selftest_merge_gate_order_and_all_mutants() {
         let _i = Db.Store.db_init(db);
         let _b1 = Db.Vcs.db_branch_create(db, "uncov_shift");
         let _t1 = Db.Store.db_tee_src_core(db, "uncov_shift", "Api.uncov", "@public fn Api.uncov(x: u64) -> u64 { x.wrap_add(1) }", "uncov public");
+        let _l1 = Db.Store.db_tee_src_core(db, "uncov_shift", "Api.wrong", "law Api.wrong(x: u64) -> { Api.uncov(x) > x }", "false for the last value");
         let +rc_m1 = Db.Merge.merge_once(db, "uncov_shift", false, false);
         let +pr_cnt = Core.Sql.run(db, Core.Sql.from("proposals").select("COUNT(*)"));
         let +rc_g = Db.Merge.check_gates_preflight(db, "uncov_shift", false);
@@ -487,8 +490,8 @@ host_test Rt.Test.selftest_merge_gate_order_and_all_mutants() {
         let +mut_out = Core.Proc.run_out(dirt, "merge", db, "two_weak", "", "");
         let _cl = Core.Proc.run_out("rm", "-f", db, "", "", "");
         assert(rc_m1 == 6 && pr_cnt == "0", f"failing merge gate runs before contract_gate without opening PR: rc=${rc_m1} prs=${pr_cnt}")
-            .wrap_add(assert(rc_g == 6, f"check --gates catches UncoveredDef/LawRequired before merge: rc=${rc_g}"))
-            .wrap_add(assert(mut_out.starts_with("6\n") && mut_out.contains("VacuousLaw (") && mut_out.contains("weak_a") && mut_out.contains("weak_b"), f"VacuousLaw reports all unconstrained fns in one pass: ${mut_out}"))
+            .wrap_add(assert(rc_g == 6, f"check --gates catches the false law before merge: rc=${rc_g}"))
+            .wrap_add(assert(mut_out.starts_with("5\n") && mut_out.contains("VacuousLaw") && mut_out.contains("law_ab"), f"a conjunction of reflexive calls is vacuous: ${mut_out}"))
     } } } }
 }
 

@@ -135,81 +135,6 @@ fn Db.Mut.check_merge_mutants_all(
     }
 }
 
-fn Db.Mut.check_merge_mutants_sliced(
-    rem: u64,
-    +db: String,
-    +st: String,
-    +fn_rows: String,
-    idx: u64,
-    +prover: String,
-    +exe: String,
-    +weak: Vec<String>,
-    +job: String,
-    total: u64,
-    done: u64,
-    cached: u64,
-    ran: u64,
-    last_ms: u64,
-    stop_ms: u64,
-) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
-    if rem == 0 || idx >= fn_rows.len() {
-        let +wn = weak.len();
-        if wn == 0 {
-            0
-        } else if wn == 1 {
-            let +only = weak.get_str(0);
-            let +col = Core.Str.find_sub_loop(only.len().wrap_add(1), only, ": ", 0);
-            let +ofn = if col < only.len() { only.slice(0, col) } else { only };
-            let +orest = if col.wrap_add(2) < only.len() { only.slice(col.wrap_add(2), only.len()) } else { "" };
-            let _e = Io.println(f"error: WeakLaw (${ofn}): ${orest} | hint: one or more operator/branch mutations of ${ofn} still satisfied your laws; add clauses constraining each arithmetic op and branch outcome");
-            6
-        } else {
-            let _e = Io.println(f"error: WeakLaw (${Core.Text.summarize_csv(weak, 12)}) | hint: one or more operator/branch mutations of these ${wn.to_string()} fns still satisfied your laws; add clauses constraining each arithmetic op and branch outcome");
-            6
-        }
-    } else {
-        let _w = if idx == 0 {
-            let _r = Core.Sql.run(db, Core.Sql.from("meta").select("k").limit(1));
-            let _w0 = Core.Sql.run(db, Core.Sql.delete_from("verdicts").where_eq("branch", "$warmup_noop").where_eq("law_name", "$warmup_noop"));
-            0
-        } else {
-            0
-        };
-        let +nl = Core.Str.find_sub_loop(fn_rows.len().sat_sub(idx).wrap_add(1), fn_rows, "\n", idx);
-        let +fname = if nl <= fn_rows.len() { fn_rows.slice(idx, nl) } else { fn_rows.slice(idx, fn_rows.len()) };
-        let +ni = if nl < fn_rows.len() { nl.wrap_add(1) } else { fn_rows.len() };
-        if fname == "" || fname == "OK" {
-            Db.Mut.check_merge_mutants_sliced(rem.sat_sub(1), db, st, fn_rows, ni, prover, exe, weak, job, total, done, cached, ran, last_ms, stop_ms)
-        } else {
-            let +mk = Arena.mark();
-            let (fail_total, hit, tested, stopped) = Db.Mut.check_fn_scoped(db, st, fname, prover, exe);
-            let _rst = Arena.reset(mk);
-            if stopped {
-                let _msg = Io.println(f"error: MutationInterrupted (${fname}, exit 137) | hint: inspect the failing mutation and available memory");
-                // WHY: A surviving mutation already found is a real rejection, so later exhaustion must not hide it.
-                if weak.len() == 0 { 137 } else { Db.Mut.check_merge_mutants_sliced(rem.sat_sub(1), db, st, fn_rows, fn_rows.len(), prover, exe, weak, job, total, done, cached, ran, last_ms, stop_ms) }
-            } else if fail_total > 0 && tested == false {
-                let _e = Io.println(f"error: MutationBaselineFailed (${fname}) | hint: verify the original function and its dependencies with dirt check --full and dirt db reindex before retrying");
-                6
-            } else {
-                let +nweak = if fail_total > 0 { weak.push(f"${fname}: survivors=${fail_total.to_string()}") } else { weak };
-                let +nd = done.wrap_add(1);
-                let +nc = if hit { cached.wrap_add(1) } else { cached };
-                let +nr = if tested { ran.wrap_add(1) } else { ran };
-                let +now = if job == "" { 0 } else { Db.QueueRun.elapsed_ms() };
-                // WHY: One weak law already rejects the merge. A short grace still groups cheap failures in one report.
-                let +stop = Db.Mut.stop_at(stop_ms, now, nweak.len());
-                let +quit = Db.Mut.stop_due(stop, now) && nd < total;
-                let _cut = if quit { Io.println(f"mutation_stopped: checked ${nd.to_string()} of ${total.to_string()} fns after the first weak law | hint: check the rest with dirt test mutate FN before submitting again") } else { true };
-                let +send = quit || nd == total || now.sat_sub(last_ms) >= 5000;
-                let _pub = if send { Db.QueueRun.mut_progress(db, job, nd, total, nc, nr, nweak.len()) } else { "OK" };
-                let +stamp = if send { now } else { last_ms };
-                Db.Mut.check_merge_mutants_sliced(rem.sat_sub(1), db, st, fn_rows, if quit { fn_rows.len() } else { ni }, prover, exe, nweak, job, total, nd, nc, nr, stamp, stop)
-            }
-        }
-    }
-}
-
 fn Db.Mut.check_mut_file(+path: String) -> u64 needs { Fs, Process, Sqlite, Arena } {
     let +src = Core.Fs.read_or(path, "");
     if src == "" {
@@ -243,12 +168,13 @@ fn Db.Mut.check_mut_src_inproc(+ms: String) -> u64 needs { Fs, Process, Sqlite, 
 
 fn Db.Mut.check_orphan_proofs(+db: String, +br: String) -> String needs { Sqlite } {
     let +has_law = Core.Sql.from_as("defs", "l").select("1").where_eq("l.branch", br).where_eq("l.kind", "law").where_col("s.name", "=", "l.name || '.$proof'");
+    let +had = Core.Sql.from_as("defs", "o").select("1").where_eq("o.branch", "main").where_eq("o.kind", "law").where_col("s.name", "=", "o.name || '.$proof'");
     let +q = Core.Sql.from_as("defs", "s")
         .select("s.name")
         .left_join("defs", "m", "m.branch = 'main' AND m.name = s.name")
         .where_eq("s.branch", br)
         .where_eq("s.kind", "proof")
-        .where_col("s.hash", "!=", "COALESCE(m.hash, '')")
+        .where_or(Core.Sql.pred().where_col("s.hash", "!=", "COALESCE(m.hash, '')").where_exists(had))
         .where_not_exists(has_law)
         .order_by("s.name", "");
     let +raw = Core.Sql.run(db, q);
@@ -287,20 +213,6 @@ fn Db.Mut.fn_mut_slice_src(+db: String, +st: String, +fname: String) -> String n
     // WHY: Check shorter laws first so small counterexamples can stop expensive symbolic expansion.
     let +res = Core.Sql.run(db, Core.Sql.from("defs").with_cte("rev", "name", rev).with_cte("seeds", "name", seeds).with_cte("need", "name", need).select("src || char(10)").where_eq("branch", st).where_ne("kind", "host_test").where_or(nm_or).where_or(keep).order_by(Core.Query.decl_kind_order(), "").order_by("CASE WHEN kind='law' THEN length(src) ELSE 0 END", "").order_by("ord", "").order_by("name", ""));
     if res == "OK" || res.starts_with("ERROR") { "" } else { res }
-}
-
-fn Db.Mut.merge_gate(+db: String, +st: String, +job: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
-    let +fns = Db.ExampleProof.mutation_targets(db, st);
-    if fns.starts_with("ERROR") {
-        let _err = Io.println("error: MutationQueryFailed");
-        3
-    } else if fns == "OK" || fns == "" {
-        0
-    } else {
-        let +total = Db.Stats.count_nonempty_lines(fns);
-        let _start = Db.QueueRun.mut_progress(db, job, 0, total, 0, 0, 0);
-        Db.Mut.check_merge_mutants_sliced(fns.len().wrap_add(1), db, st, fns, 0, Core.Hash.probe_z3_version(), Db.Runner.self_exe_path(), Core.Str.empty_strs(), job, total, 0, 0, 0, 0, 0)
-    }
 }
 
 fn Db.Mut.run_fn_mutants_loop(
@@ -459,14 +371,6 @@ fn Db.Mut.stage2_selfcheck(+db: String, +st: String) -> u64 needs { Fs, Process,
     }
 }
 
-fn Db.Mut.stop_at(stop: u64, now: u64, weak: u64) -> u64 {
-    if stop > 0 || now == 0 || weak == 0 { stop } else { now.sat_add(20000) }
-}
-
-fn Db.Mut.stop_due(stop: u64, now: u64) -> bool {
-    stop > 0 && now >= stop
-}
-
 fn Db.Mut.unaccounted(total: u64, accounted: u64) -> u64 {
     if accounted > total { 1 } else { total -| accounted }
 }
@@ -483,16 +387,5 @@ fn Db.Mut.verify_scoped(+names: Vec<String>, +scripts: Vec<String>) -> u64 needs
 
 law Db.Mut.complete_accounting(total: u64, accounted: u64) -> {
     Db.Mut.unaccounted(total, accounted) == (if accounted > total { 1 } else { total -| accounted })
-}
-
-law Db.Mut.stop_at_spec(stop: u64, now: u64, weak: u64) -> {
-    let next = Db.Mut.stop_at(stop, now, weak);
-    let starts = stop == 0 && now > 0 && weak > 0;
-    (starts || next == stop) && (starts == false || next == now.sat_add(20000))
-}
-
-law Db.Mut.stop_due_spec(stop: u64, now: u64) -> {
-    let due = Db.Mut.stop_due(stop, now);
-    (stop != 0 || due == false) && (stop == 0 || due == (now >= stop))
 }
 

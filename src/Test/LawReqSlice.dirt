@@ -1,7 +1,7 @@
 fn Test.LawReqSlice.verdict(+db: String, incremental: bool) -> String needs { Process, Sqlite } {
     let (ok, im, syms) = Db.Build.try_incr_lower(db, "dev", incremental);
-    let (lr, ht) = Db.LawReq.check_gates_with_ir(db, "dev", im, syms, ok, true);
-    f"${ok}:${lr}:${ht}"
+    let ht = Db.LawReq.check_gates_with_ir(db, "dev", im, syms, ok, true);
+    f"${ok}:${ht}"
 }
 
 host_test Test.LawReqSlice.selftest_incremental_gate_agrees() {
@@ -21,14 +21,14 @@ host_test Test.LawReqSlice.selftest_incremental_gate_agrees() {
         let _e2 = Db.Store.db_batch_core(db, "dev", "@@patch App.step\n<<<OLD\nx +% 1\n===NEW\n1 +% x\n>>>END\n", "unrelated edit", false, false);
         let +ok_inc = Test.LawReqSlice.verdict(db, true);
         let +ok_full = Test.LawReqSlice.verdict(db, false);
-        let _e3 = Db.Store.db_batch_core(db, "dev", "@@tee\nfn App.bare(x: u64) -> u64 { x }\n", "missing law", false, false);
+        let _e3 = Db.Store.db_batch_core(db, "dev", "@@tee\nhost_test App.bare() { assert(App.step(1) == 2, \"step\") }\n", "test without a boundary", false, false);
         let _n2 = Db.Inspect.db_save_check_snap(db, "dev");
         let _e4 = Db.Store.db_batch_core(db, "dev", "@@patch App.step\n<<<OLD\n1 +% x\n===NEW\nx +% 1 +% 0\n>>>END\n", "unrelated edit", false, false);
         let +bad_inc = Test.LawReqSlice.verdict(db, true);
         let +bad_full = Test.LawReqSlice.verdict(db, false);
         let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
-        assert(ok_inc == "1::" && ok_full == "0::", f"an unchanged effectful function needs no law: ${ok_inc} ${ok_full}")
-            .wrap_add(assert(bad_inc == "1:App.bare:" && bad_full == "0:App.bare:", f"a missing law is still reported: ${bad_inc} ${bad_full}"))
+        assert(ok_inc == "1:" && ok_full == "0:", f"an unchanged test keeps its boundary: ${ok_inc} ${ok_full}")
+            .wrap_add(assert(bad_inc == "1:App.bare" && bad_full == "0:App.bare", f"a test without a boundary is still reported: ${bad_inc} ${bad_full}"))
     }
 }
 

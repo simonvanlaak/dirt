@@ -1,16 +1,3 @@
-fn Db.LawReq.all_provable_loop(rem: u64, +m: IrMod, +syms: SymTables, +names: Vec<String>, idx: u64) -> bool {
-    if rem == 0 || idx >= names.len() {
-        true
-    } else {
-        let +nm = names.get_str(idx);
-        if nm != "" && nm != "OK" && Db.LawReq.fn_is_provable(m, syms, nm) == false {
-            false
-        } else {
-            Db.LawReq.all_provable_loop(rem.sat_sub(1), m, syms, names, idx.wrap_add(1))
-        }
-    }
-}
-
 fn Db.LawReq.all_provable_tys(rem: u64, +tys: Vec<String>, idx: u64, +syms: SymTables) -> bool {
     if rem == 0 || idx >= tys.len() {
         true
@@ -42,21 +29,6 @@ fn Db.LawReq.all_verified(+db: String, +branch: String, verified: u64, rc: u64) 
     let +out = Db.LawReq.count_rc(rc, stored != "" && stored.starts_with("ERROR") == false, Core.Str.str_to_u64(stored), verified);
     let _e = if out != rc { Io.println(f"error: LawsUnverified (verified ${verified} of ${stored} laws on ${branch})") } else { true };
     out
-}
-
-fn Db.LawReq.arms_has_extern(fuel: u64, +m: IrMod, lhead: u64, +syms: SymTables, +env: Map<String, u64>, scan: bool) -> bool {
-    if fuel == 0 || lhead == 0 {
-        false
-    } else {
-        let +aid = m.arena.list_val.get_u64(lhead);
-        let +nxt = m.arena.list_nxt.get_u64(lhead);
-        let +gid = m.arena.a.get_u64(aid);
-        let +bid = m.arena.b.get_u64(aid);
-        let +bound = Db.HostBind.arm_env(m, aid, env);
-        (gid != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, gid, syms, bound, scan))
-            || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, bid, syms, bound, scan)
-            || Db.LawReq.arms_has_extern(fuel.sat_sub(1), m, nxt, syms, env, scan)
-    }
 }
 
 fn Db.LawReq.arms_scalar(fuel: u64, +m: IrMod, lhead: u64, +syms: SymTables, +cur_fn: String) -> bool {
@@ -108,15 +80,6 @@ fn Db.LawReq.callee_ok(fuel: u64, +m: IrMod, +cname: String, +syms: SymTables, +
     }
 }
 
-fn Db.LawReq.check(+db: String, +st: String) -> String needs { Sqlite } {
-    Db.LawReq.check_gates(db, st).0
-}
-
-fn Db.LawReq.check_gates(+db: String, +st: String) -> (String, String) needs { Sqlite } {
-    let (im, syms) = Emit.Build.lower_dirt_ir_opts("", false, false);
-    Db.LawReq.check_gates_with_ir(db, st, im, syms, false, false)
-}
-
 fn Db.LawReq.check_gates_with_ir(
     +db: String,
     +st: String,
@@ -124,57 +87,21 @@ fn Db.LawReq.check_gates_with_ir(
     +syms_in: SymTables,
     has_ir: bool,
     only_changed: bool,
-) -> (String, String) needs { Sqlite } {
-    let +attrs = Db.Store.ensure_def_attrs(db, st);
-    let +scoped = only_changed && st != "main";
-    let +lr_cands = if scoped { Db.Strict.uncovered_changed(db, st) } else { Db.Strict.uncovered(db, st) };
-    let +ht_cands = if scoped {
-        Db.Strict.changed_hosts(db, st)
-    } else {
+) -> String needs { Sqlite } {
+    let hosts = if only_changed && st != "main" { Db.Strict.changed_hosts(db, st) } else {
         Core.Sql.run_ro(db, Core.Sql.from("defs").select("name").where_eq("branch", st).where_eq("kind", "host_test").order_by("name", ""))
     };
-    let +has_lr = lr_cands != "OK" && lr_cands != "" && lr_cands.starts_with("ERROR") == false;
-    let +has_ht = ht_cands != "OK" && ht_cands != "" && ht_cands.starts_with("ERROR") == false;
-    if attrs != 0 { ("attribute lookup failed", "") } else if lr_cands.starts_with("ERROR") || ht_cands.starts_with("ERROR") { ("coverage lookup failed", "") } else if has_lr == false && has_ht == false {
-        ("", "")
-    } else {
-        let (im, syms) = if has_ir && syms_in.struct_fields.contains("$partial_lower") {
-            // WHY: The structural policy can inspect arbitrary roots. Never hand it a partial arena.
-            Emit.Build.lower_dirt_ir_opts(Db.Store.db_load_branch_src(db, st), false, true)
-        } else if has_ir && im_in.err == "" {
-            (im_in, syms_in)
-        } else {
-            Emit.Build.lower_dirt_ir_opts(Db.Store.db_load_branch_src(db, st), false, false)
-        };
-        if im.err != "" {
-            ("coverage analysis failed".concat(im.err), "")
-        } else {
-            let +fns = if has_lr { lr_cands } else { "" };
-            let +hosts = if has_ht { ht_cands } else { "" };
-            Db.Strict.confirm(db, st, syms, fns, hosts, Db.Strict.verdicts(db, st, im, syms, fns, hosts))
-        }
-    }
-}
-
-fn Db.LawReq.check_host_tests(+db: String, +st: String) -> String needs { Sqlite } {
-    let +cands = Core.Sql.run(db, Core.Sql.from_as("defs", "s").select("s.name").where_eq("s.branch", st).where_eq("s.kind", "host_test").order_by("s.name", ""));
-    if cands.starts_with("ERROR") {
-        "host test lookup failed"
-    } else if cands == "OK" || cands == "" {
-        ""
-    } else {
-        let +sl = Db.LawReq.slice_cands_src(db, st, cands);
-        let (im0, syms0) = if sl != "" {
-            Emit.Build.lower_dirt_ir_opts(sl, false, false)
-        } else {
-            Emit.Build.lower_dirt_ir_opts(Db.Store.db_load_branch_src(db, st), false, false)
-        };
-        let (im, syms) = if im0.err == "" { (im0, syms0) } else { Emit.Build.lower_dirt_ir_opts(Db.Store.db_load_branch_src(db, st), false, false) };
-        if im.err != "" {
-            "coverage analysis failed"
-        } else {
-            let +names = cands.split("\n");
-            Db.Strict.hosts(db, st, im, syms, names)
+    if Core.Str.no_rows(hosts) { Core.Str.row_error(hosts) } else {
+        let names = hosts.split("\n");
+        let rem = names.len() +| 1;
+        let whole = has_ir && im_in.err == "" && !syms_in.struct_fields.contains("$partial_lower");
+        let quick = if whole { Db.LawReq.ht_boundary_loop(rem, db, st, im_in, syms_in, names, 0, "") } else { "?" };
+        let needs_full = quick != "";
+        let src = if !needs_full { "" } else { Db.Store.db_load_branch_src(db, st) };
+        // WHY: A definition missing from a slice looks pure, so only full source, matched by its hash, may reject.
+        if !needs_full || (whole && syms_in.struct_fields.get_str("$proof_context") == src.concat(Emit.Core.std_prelude_for(src)).blake3()) { quick } else {
+            let (im, syms) = Emit.Build.lower_dirt_ir_opts(src, false, false);
+            if im.err != "" { "ERROR: ".concat(im.err) } else { Db.LawReq.ht_boundary_loop(rem, db, st, im, syms, names, 0, "") }
         }
     }
 }
@@ -213,20 +140,6 @@ fn Db.LawReq.eff_methods_ok(rem: u64, +eff: String, +methods: Vec<String>, idx: 
     }
 }
 
-fn Db.LawReq.filter_loop(rem: u64, +m: IrMod, +syms: SymTables, +names: Vec<String>, idx: u64, +acc: String) -> String {
-    if rem == 0 || idx >= names.len() {
-        acc
-    } else {
-        let +nm = names.get_str(idx);
-        let +next_acc = if nm != "" && nm != "OK" && Db.LawReq.fn_is_provable(m, syms, nm) {
-            if acc == "" { nm } else { f"${acc}, ${nm}" }
-        } else {
-            acc
-        };
-        Db.LawReq.filter_loop(rem.sat_sub(1), m, syms, names, idx.wrap_add(1), next_acc)
-    }
-}
-
 fn Db.LawReq.fmt_gate_err(+branch: String, +code: String, +items: String, +hint: String, as_json: bool) -> String {
     let +s = Core.Text.summarize_csv(items.split(", "), 12);
     if as_json {
@@ -257,21 +170,6 @@ fn Db.LawReq.fn_is_provable(+m: IrMod, +syms: SymTables, +fname: String) -> bool
                 Db.LawReq.node_scalar(512, m, root, syms, f"3|${fname}|") && Ir.EmitSmt.expr(512, m, root, syms, lmap).err == ""
             }
         }
-    }
-}
-
-fn Db.LawReq.host_baseline(+db: String, +st: String) -> String needs { Sqlite } {
-    // WHY: Only these pre-migration compiler tests can use provider-only checks.
-    // WHY: Matching main also prevents an edited or retired test from regaining an exception.
-    if Db.Policy.is_self_hosting(db) == false {
-        let +kept = Db.BagScope.unchanged(db, st, "host_test");
-        if kept == "" { "" } else { "\n$keep".concat(kept) }
-    } else {
-        let +frozen = "34346271df8b5abde12cea1bbf9a7a998b6a430d08d91cee505b58f3ed5fc392,4a83ebda205564b8faf1b64ced8be3e84ca76c2d0b58419537a21e6878cba0f5,05ba7168d5a7c3efab77f6e4fad1d40879a931a4bf133d966920207da8c66008,f4847b1fb15b18a93f2d0d89cf2d27145e54a3ec7f162a5d00a03a8aa5593f30,9c08f680d226055d3e940de4e5763a9685b6e25463242d347fd8e6ff0c866d3b,50aae841b26b8ad39e22340cf0beeae841e2646220ce6918f7d00109a9ddf1e6,6393517045372a95cb5a5f056392e34135900bea371067cc90cff6f76ee679fe,84fe87bb328cda2a3c5d658b0ec3b3d3dea07878b2a5dfb5833c2eec9204f01e,87889dc3ab3cd3ae58a979a750ca64cfc198de65645ded311e9cf03b7d9ffe79,600ad106ec186e27725f6b724d6b05ed06d8295762dba3706bb1977ec9213479,6c764667ad48cfb8e0af602e6fddf26ec53097cd33ad3fbefa4617ce322ca982,e147c299b9920c4e3498df99bd61b41059d95aab889564787e859bd46ebe1f4d,0c7d9283e9d4bf9cd883e1fda843b2d39e9edc99e4cbe0183ff4d6260c795d35,f9b6ccb3c9b28a6463451f94a7d8de087b4dcd183d8d7a237655d92ed12af8c8,880810d1e3a8de07d0ae14a1b9a4ec0c5d93d89dfe15a3e52da284a606c32988,97556832d906c3808b651ee6c9f7290448ef1acff62676c6eb8b3be37e9a750e,db94d0cd52736d2f56f6628cc6b9678f2e4814f7bcb3beca06a455d869f114db,afe86ee71220b93d1e635bc6e044873843a849200baf9e3aa98c8557f93eee7f,ef41377b38f430e9cd694ecb3bd907b74b951e4d3f9a307a5ec5af3416c98b9e,d799667bbf16671f0c64d2dc03a4a3770ab47181da5878de96edce87467f4e2d,858e033556502c98788fe2cbcd7f07d29854e549e279fae2815382008a634a8c,8f4d39d05f52ff45ad574e97cec5969bd21fd1c233a12d8f85a83368bc0fe250,c1742eaa732452ff9eb9ea0ea05084951fef1caa252a71a1304c1ba49fe1d6b3,b789737a4c5be9cd1feea858dbfd9e397163aaefe32751b71ac688c3d9ed4a1e,4167341879252508d6827940a0ca67da489a904fcb301f6cc56780fa078bcb05,933343184afd58aa7ef0af274962aea32adc23cf7f09c8b8a48af198d382c65b,2e6df07d7b6b12a125e3b655e64fdf38efdf4792c49802ed22a54bade3307d09,85a6afd0815842694d3eb5be0b819516a823130e9cd762fe46a63c5afeba442a,6ac96f803a86fcc0ada025d15d81d0fa111da89d4883b8fd4734750e03acd47f,289734313201c61ab27de5ee050c8363135dbe1572c9bfed80aff783001182f2,66070ef636d6669bb0e647f6a830cdd9f756067f6034cca231fa544da98eaa96,390e4008409c67e159b4e67dd9a49210298097558179f6814dfdebd42c78dca3,b2aa378c280a1b7243f8dec26219eb2146bc75646f6e26c4198a1feef875d151,4b820f2eaa0c624c5fff46aaecbb0172b28120f455f98db44d287c4a872bfd74,f7c3069a1b571df79fec147153346d312e88ad1528ea37e9f287e66298336313,aeb29c93541d144e60a4b2511daf018986e2bc6907e2332dec1010da82a56dc1,b5398e54842f4c91637d9bfbdf96f88feecb87ffc7f40f422ed7dab9d9f2e0b9,f979b7b5f799e56c900ce764a89ba4100701867de4229bcebd941517e6e32deb,73fbd61fd5fcf198be27e1ef0a67c677cb9c3df075f3f2d00affb5d4f13b92b9,c010674f809cd58e29383cb47165b6e171775c3b5bc69b0c0ff680068daaa655,7a405587280c00fb96e6cc82370e77ce5ae28e9b11cac9be345cc36a6a49cf8f,a529f20dd2f8822acccbf8341d3d03018d7a48ee88f243562abe97ea8fdcbd0c,def83d2414f3ad43bdb46e091e7c16b5074299e97ff62997b333c924620f2e71,58e2c12af207d156400ac0b1250594c01f781b2899c061b14544f3dbfb184805,c474c8de88819eacb142f91d0ccf64e667cf267a20b580db84e1ff115761b077,cefa7a741a085a3d65da8cf9b1526ea5c386e5c9153ad90e8b5ac36174c621d8,15b179b5d9b570d10d71ca8782d382265fda597bacda6038819a6b3d0257a252,c74acbd7ec17d2df8607a44cd139b3632d0af7322ed29d576855a48ee0260976,6ef2634b453140c3d5f300ce9e8452a6fcdec0f2582b9025270f73824ce3f9f4,0a85fa9ae21e36b317c0531f21001bbb480206e7e53a24e222efb79d62a826af,82717d0ad103e6a362de6327a51c884eb8f4771c77bcda6b89baa0c5a1ed668b,a396e6219abd3b1fdfa2e4649590e10124d9ef5455be14f0f878a1857368dd7b,b5a262ad81efabf27239fcf612d7ae7f9c571db884313d1df0a14b6eee079259,1685354fab970d1d26d587de5f843fd6c1deffaddf58f6cca5cd9a0b5dd38f2c,7c7d46814f3cf4846b18c73c95cf2bea5edb172314dfa680250fedef9d2c45af,4861159da6dcca00d61e1b659d03c155ecad4bf174c41d6db5e788e975882123,9ca9667c7b60535925001576c457140237b15279de553a0c587d3e2c827545cf,659491a96e94e08b319ae5313bc1a3c255e3606726b3c84d381e51c332b39546,40ee3d5bf08f0e9054a90727dc90e0ab6aac7545e78db28caf7405835996d5d3,892da9c2a32bf8bbecbdf33607b00ff86bad098906b88aba694ed5e52669ba8f,275fcbe115a327ac01047c279f22c30d239c98da9c05ff6c5beb375a57312d3a,e583522a76551bb61df18b0eff7d601ffb8287b7bd8c679ff3bc3484579969bd,d836edd2d80efdcf77e6dc057a91f79976e46d37425de888daeda3df27ea9fd2,15361ea762e34f3066583e480262fc4acede2f3cadf1589bb24bb20054450efb,3450e9ff191a71e05071dd38f1808a6076358025d894d5975e2a23f5d52f4f7e,31e7d2ab05eb4afb79b3f1de13f321bedc1c5eb7651edf96a0a77023a020cfd6,9673c35025c9e5b0c6de261efed04128ff5ef5f8b68c22071511bddcb0c4c20c,19d6316709df8095d036af6aa8f81df102f6d213b25e12811642047b5bc581f3,9258cc3015534f7e3d52be084af35562143f8b41a0ab19bc798c046d6fb2f694,592102bb48ec12b065b2a498dbd9f8916deda63a0b454e0f0f0be4749a39aa09,d697776c51b6276d1a6137722306a9bd2127531e1013a09e230a1e5740ae0d5a,6350ec6ef948c05b39e7ac0e7516daad96460737aa546a0cf794d09382908fc2,a27f5d1905c880311e7c1074067766f9cf4ddc1870590b11b0ce8bbb55d3c929,330d32aee24f265d1d94d5945726325219bcb61d7b3f51d4ae70385387016359,c2c3b151df54903146efb38f0e5d2f3475ae0eb46d2e136cd09bc95aa5e0fb3f,cc98ff24d262366a9a65e66070516a89fd1302553da527221e92a45f603bbe36,8593a3ff20616f82dc8aff506ca0b26d24abbd47152fed82a302cfcf38078b6d,980eb3196103ebfe264e42c4414aee648206a3a5901bb6668a40a5d4603b1375,69427d6eccd836cca76d9b58e3eb14e2cd0d1af7a201559b4177a9f8cc365f9c,1145fdac08930497b504a8a7bf0db9790aea0fe7552fa878873e23c355d0b261,1a2f05d5b6c8f9f017257c48be654384a0ff9e84006a2df13911ce3cfd9ed20b,761785ff1d564b5022e3bbd9049afa17e6155289eeda4722a4ca0e680a5cfb76,162bf1050478fe6697e857b5d1ee5d4f719421a5c93f148e718ab41e532d4f64,c67e09a7f57f748e4ef2ccd9f14d6b118da895a59fc9a0077528bae64b7e08c8,780f0183742b5b63420f9f27d0fc0f53fdd1fcbb9c167d526914c3ea017781f4,ef3cdbca24237588616e8604aab386d2418ddb285beb2d4f2dafd73b609e3395,75b912884407d736a2061163579341ba3b77f597acdbd92edc5283e1cbe1401b,d3678963ec9e8295bcd3c5b1ff59bfa29893992bd0f9b1e9bbcc408df0d373c3,e736c3fbadc8210e7e647bc052e0d39b6f23c16840ab4ab618535b7953d2c30d,6370a4b69ac706f037ba694dc5067ed57e57c98e021a62c3121cc1239715488d,a91b252bb979eff0755b777b7df8a69369091fa58f523caab9b84194e8612e11,1908b75bd94760775c9c2378a8665a8c4b3d737bee4ea3d0c5d62f74f2771136,6d0ad8b61cfcbf64926a4a740156c0f0f6f3cbba2f1bb18e2055ecd0a9a589ff,ab9f6f22fb90768ae9111d36ab88b4d13046d96a80ca25ff27f88bab98d6a52a,79a64335cff4421f2bce2e06a45cad7990e24b07a8b036392b1f93b6040e99ee,5318030755931fb02fbdd14b587ab2c70883a09164d1a4af6a6acf5d6a9e3a4d,c8e18aec914bc0cfb973eb2dc37bfcdf406eb2190f5bcd9676c453f38a29cad5,a0fee813bf4f35b4a954b30685301ee5d5355bf84c1e65134e08e132759c44e3,f1f7858dd8e98d771da6f72486219408f24db2a862355d3b0a3a2b469b4dba3e,0e2904b42645d5885e5f8116d4ad612bef4691732e25c887cefadf83ba22469c,d0db8709bc60f5afea89123a340d372e82f5afb2ae3b7c258ec308025a8fa8a8,e822507c107fa3ac080d25182bc81298592c94710bdd8fe3ee321f61ea6fab92,12ac6236f6c17877eaedfc3d29863d41c9183898c6b02fb7abf312e399105286,badea57dd1a56c9a28c1caf0742969e9b14f39571349d598d9affd5eb9ce52f1,f9f107315835635557162505ea43ee452e4bd66b0ef1d2ef44947c1d04b9a027".split(",");
-        let +same = Core.Sql.from_as("defs", "s").select("s.name")
-            .join("defs", "m", "m.branch = 'main' AND m.name = s.name AND m.hash = s.hash")
-            .where_eq("s.branch", st).where_eq("s.kind", "host_test").where_in("s.hash", frozen);
-        "\n".concat(Core.Sql.run_ro(db, same)).concat("\n")
     }
 }
 
@@ -311,48 +209,12 @@ fn Db.LawReq.ht_boundary_loop(rem: u64, +db: String, +st: String, +m: IrMod, +sy
     }
 }
 
-fn Db.LawReq.ht_filter_loop(rem: u64, +m: IrMod, +syms: SymTables, +names: Vec<String>, idx: u64, +acc: String, +baseline: String) -> String {
-    if rem == 0 || idx >= names.len() {
-        acc
-    } else {
-        let +nm = names.get_str(idx);
-        let +didx = if nm != "" && nm != "OK" { Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1), m.decls, 0, "host_test", nm) } else { m.decls.names.len() };
-        let +kept = baseline.starts_with("\n$keep\n") && baseline.contains(f"\n${nm}\n");
-        let +is_pure = if kept { false } else if didx < m.decls.names.len() {
-            let +root = m.decls.roots.get_u64(didx);
-            let +fuel = Db.HostCheck.traversal_fuel(m.arena.op.len());
-            let +empty = Core.Util.empty_u64_map();
-            let +env = if baseline.contains(f"\n${nm}\n") { empty.insert("$legacy", 1) } else { empty };
-            Db.LawReq.node_has_extern(fuel, m, root, syms, env, false) == false
-                || (env.contains("$legacy") == false && Db.LawReq.node_has_extern(fuel, m, root, syms, env, true))
-        } else {
-            false
-        };
-        let +next_acc = if is_pure {
-            if acc == "" { nm } else { f"${acc}, ${nm}" }
-        } else {
-            acc
-        };
-        Db.LawReq.ht_filter_loop(rem.sat_sub(1), m, syms, names, idx.wrap_add(1), next_acc, baseline)
-    }
-}
-
 fn Db.LawReq.is_provable_ty(+ty: String, +syms: SymTables) -> bool {
     ty != "" && ty != "Unit" && Smt.Adt.sort_full(32, ty, syms) != ""
 }
 
 fn Db.LawReq.is_scalar_ty(+ty: String) -> bool {
     ty == "u8" || ty == "u32" || ty == "u64" || ty == "i64" || ty == "Nat" || ty == "bool"
-}
-
-fn Db.LawReq.list_has_extern(fuel: u64, +m: IrMod, lhead: u64, +syms: SymTables, +env: Map<String, u64>, scan: bool) -> bool {
-    if fuel == 0 || lhead == 0 {
-        false
-    } else {
-        let +nid = m.arena.list_val.get_u64(lhead);
-        let +nxt = m.arena.list_nxt.get_u64(lhead);
-        Db.LawReq.node_has_extern(fuel.sat_sub(1), m, nid, syms, env, scan) || Db.LawReq.list_has_extern(fuel.sat_sub(1), m, nxt, syms, env, scan)
-    }
 }
 
 fn Db.LawReq.list_scalar(fuel: u64, +m: IrMod, lhead: u64, +syms: SymTables, +cur_fn: String) -> bool {
@@ -402,78 +264,6 @@ fn Db.LawReq.needs_lmap(
     }
 }
 
-fn Db.LawReq.new_pure_fns_loop(rem: u64, +syms: SymTables, +names: Vec<String>, idx: u64, +acc: String) -> String {
-    if rem == 0 || idx >= names.len() {
-        acc
-    } else {
-        let +nm = names.get_str(idx);
-        let +is_pure_new = if nm != "" && nm != "OK" {
-            let +ptys = syms.struct_fields.get_str("$fn_ptys:".concat(nm));
-            let +needs_s = syms.fn_needs.get_str(nm);
-            ptys != "" && needs_s == ""
-        } else {
-            false
-        };
-        let +next_acc = if is_pure_new {
-            if acc == "" { nm } else { f"${acc}, ${nm}" }
-        } else {
-            acc
-        };
-        Db.LawReq.new_pure_fns_loop(rem.sat_sub(1), syms, names, idx.wrap_add(1), next_acc)
-    }
-}
-
-fn Db.LawReq.node_has_extern(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +env: Map<String, u64>, scan: bool) -> bool {
-    if fuel == 0 || nid == 0 {
-        false
-    } else {
-        let +ar = m.arena;
-        let +op = ar.op.get_u64(nid);
-        let +a = ar.a.get_u64(nid);
-        let +b = ar.b.get_u64(nid);
-        let +c = ar.c.get_u64(nid);
-        let +d = ar.d.get_u64(nid);
-        let +key = ar.s2.get_str(nid);
-        let +name = ar.s1.get_str(nid);
-        let +legacy = env.contains("$legacy");
-        if op == 6 {
-            scan == false && env.get_u64(key) == 1
-        } else if op == 10 {
-            // WHY: Only a consumed binding can make the verdict depend on the host.
-            let +next = Db.HostBind.name(fuel.sat_sub(1), m, key, a, syms, env);
-            (scan && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan))
-                || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, next, scan)
-        } else if op == 36 {
-            let +host = Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, false)
-                || (d != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env, false));
-            if scan {
-                host == false || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan)
-                    || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env, scan)
-                    || (d != 0 && Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms, env, scan))
-            } else { host }
-        } else if op == 32 && legacy && d != 0 {
-            true
-        } else if op == 32 {
-            let +layers = env.insert("$eff:".concat(name), d);
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, layers, scan)
-        } else if op == 45 && scan == false {
-            Db.HostValue.whole(Db.HostPick.field(fuel.sat_sub(1), m, nid, syms, env)) == 1
-        } else if op == 13 || op == 57 || op == 41 || op == 45 || op == 50 || op == 51 || op == 22 || op == 24 || op == 42 || op == 46 || op == 48 || op == 49 || op == 52 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan)
-        } else if op == 16 || op == 25 || (op == 56 && name != "$quota") || op == 21 || op == 23 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env, scan)
-        } else if op == 14 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, b, syms, env, scan) || Db.LawReq.node_has_extern(fuel.sat_sub(1), m, c, syms, env, scan)
-        } else if op == 33 {
-            Db.LawReq.node_has_extern(fuel.sat_sub(1), m, a, syms, env, scan) || Db.LawReq.list_has_extern(fuel.sat_sub(1), m, b, syms, env, scan)
-        } else if op == 11 || op == 12 || op == 15 || op == 18 || op == 19 || op == 20 || op == 35 {
-            Db.HostBind.node(fuel.sat_sub(1), m, nid, syms, env, scan)
-        } else {
-            Db.HostCheck.call(fuel.sat_sub(1), m, nid, syms, env, scan)
-        }
-    }
-}
-
 fn Db.LawReq.node_scalar(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +cur_fn: String) -> bool {
     if fuel == 0 || nid == 0 {
         false
@@ -518,20 +308,6 @@ fn Db.LawReq.node_scalar(fuel: u64, +m: IrMod, nid: u64, +syms: SymTables, +cur_
             false
         }
     }
-}
-
-fn Db.LawReq.scoped(+db: String, +br: String, host: bool) -> String needs { Sqlite, Arena } {
-    // WHY: Each pass lowers an independent slice. Only a nonempty diagnostic must survive.
-    let mark = Arena.mark();
-    let issue = if host { Db.LawReq.check_host_tests(db, br) } else { Db.LawReq.check(db, br) };
-    if issue != "" { issue } else {
-        let _drop = Arena.reset(mark);
-        ""
-    }
-}
-
-fn Db.LawReq.slice_cands_src(+db: String, +st: String, +cands_nl: String) -> String needs { Sqlite } {
-    Db.ExampleProof.slice(db, st, cands_nl, false)
 }
 
 law Db.LawReq.count_rc_spec(rc: u64, readable: bool, stored: u64, verified: u64) -> {

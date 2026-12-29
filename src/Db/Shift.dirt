@@ -1,0 +1,306 @@
+struct Db.Shift.Item { kind: String, name: String, old: Vec<String>, new: Vec<String>, weakens: bool }
+
+fn Db.Shift.any(+items: Vec<Db.Shift.Item>) -> bool { for hit = false; item in items { hit || item.weakens } }
+
+fn Db.Shift.array(+items: Vec<String>) -> String {
+    let body = for out = ""; text in items { f"${out}${if out == "" { "" } else { "," }}\"${text.json_escape()}\"" };
+    f"[${body}]"
+}
+
+fn Db.Shift.asserts(+ts: TokStream, from: u64, end: u64) -> bool {
+    // WHY: A saturating sum cannot fall, so the old assertions still decide. Another call could cancel them.
+    let (ok, depth, step) = for (ok, depth, step) = (true, 0, 0); i in from..end {
+        let kind = ts.kinds.get_u64(i);
+        let text = ts.texts.get_str(i);
+        if depth == 0 { (ok && (if step == 0 { kind == 14 } else if step == 1 { text == "sat_add" } else { kind == 4 }), if step == 2 { 1 } else { 0 }, step +| 1) }
+        else if step == 3 { (ok && (text == "assert" || text == "assert_eq"), depth, 4) }
+        else if kind == 4 { (ok, depth +| 1, step) } else if kind == 5 { (ok, depth -| 1, if depth == 1 { 0 } else { step }) } else { (ok, depth, step) }
+    };
+    ok && depth == 0 && step == 0
+}
+
+fn Db.Shift.based(+db: String, +br: String) -> bool needs { Sqlite } {
+    Core.Sql.run_ro(db, Core.Sql.from("base_defs").select("1").where_eq("branch", br).limit(1)) == "1"
+}
+
+fn Db.Shift.checks(+name: String, +src: String) -> bool {
+    name.starts_with("Test.") || name.contains(".Test") || src.contains("assert(") || src.contains("assert_eq(")
+}
+
+fn Db.Shift.clauses(+src: String) -> Vec<String> {
+    let none = Core.Str.empty_strs();
+    let ts = Syntax.Lex.lex_source_unexpanded(src);
+    if ts.err != "" { Db.Shift.keep(none, src) } else {
+        let (out, from) = for (out, from) = (none, 0.to_u64()); i in 1..ts.texts.len() {
+            let at = ts.offsets.get_u64(i);
+            if ts.kinds.get_u64(i) != 0 && Db.Shift.cuts(ts.kinds.get_u64(i -| 1), ts.kinds.get_u64(i), ts.texts.get_str(i), ts.texts.get_str(i +| 1)) {
+                (Db.Shift.keep(out, Db.Shift.flat(src.slice(from, at))), at)
+            } else { (out, from) }
+        };
+        Db.Shift.keep(out, Db.Shift.flat(src.slice(from, src.len())))
+    }
+}
+
+fn Db.Shift.close(+ts: TokStream) -> u64 {
+    let len = ts.kinds.len();
+    for at = len; _i in 0..len { if at > 0 && (ts.kinds.get_u64(at -| 1) == 0 || ts.kinds.get_u64(at -| 1) == 7) { at -| 1 } else { at } }
+}
+
+fn Db.Shift.compare(+kind: String, +name: String, +old: String, +new: String) -> Db.Shift.Item {
+    let tag = if kind == "host_test" { "test" } else { kind };
+    let none = Core.Str.empty_strs();
+    let a = Db.Shift.clauses(old);
+    if new == "" { Db.Shift.Item { kind: tag.concat("_removed"), name: name, old: a, new: none, weakens: true } } else {
+        let b = Db.Shift.clauses(new);
+        let gone = Db.Shift.minus(a, b);
+        let more = Db.Shift.minus(b, a);
+        let weak = Db.Shift.weaker(kind, old, new);
+        let moved = weak && Db.Shift.side("", "", Db.Shift.minus(a, gone)) != Db.Shift.side("", "", Db.Shift.minus(b, more)) || weak && gone.is_empty() && more.is_empty();
+        Db.Shift.Item { kind: tag.concat("_edited"), name: name, old: if moved { none.push(Db.Shift.flat(old)) } else { gone }, new: if moved { none.push(Db.Shift.flat(new)) } else { more }, weakens: weak }
+    }
+}
+
+fn Db.Shift.cuts(prev: u64, kind: u64, +text: String, +next: String) -> bool {
+    // WHY: 6 and 7 are braces, 13 is a semicolon, 14 a dot. String tokens never match.
+    prev == 6 || prev == 7 || prev == 13 || kind == 7 || (kind == 14 && (next == "sat_add" || next == "wrap_add")) || (kind != 3 && (text == "&&" || text == "||"))
+}
+
+fn Db.Shift.details(+db: String, +br: String) -> String needs { Sqlite } {
+    let (_err, items) = Db.Shift.list(db, br);
+    Db.Evidence.json(Db.Evidence.count(Db.Evidence.changed(db, br))).concat(",").concat(Db.Shift.json(items))
+}
+
+fn Db.Shift.edited(+br: String) -> DbQuery {
+    let q = Core.Query.sql_quote(br);
+    Core.Sql.from_as("defs", "m").select("m.name || char(9) || m.kind || char(9) || (s.name IS NOT NULL) || char(9) || (b.name IS NOT NULL) || char(9) || (COALESCE(b.hash, '') = COALESCE(s.hash, '-'))")
+        .left_join("defs", "s", f"s.branch = ${q} AND s.name = m.name AND s.kind = m.kind").left_join("base_defs", "b", f"b.branch = ${q} AND b.name = m.name")
+        .where_eq("m.branch", "main").where_col("m.hash", "!=", "COALESCE(s.hash, '')").order_by("m.name", "")
+}
+
+fn Db.Shift.expectations(+db: String, +br: String) -> (String, Vec<Db.Shift.Item>) needs { Sqlite } {
+    let kinds = "law host_test module".split(" ");
+    let raw = Core.Sql.run_ro(db, Db.Shift.edited(br).where_in("m.kind", kinds));
+    let none = Db.Shift.none();
+    if raw.starts_with("ERROR") { (raw, none) } else {
+        for (err, items) = ("", none); row in Db.Shift.rows(raw, Db.Shift.based(db, br)) {
+            let name = row.split("\t").get_str(0);
+            let kind = row.split("\t").get_str(1);
+            let old = Db.Schema.get_def_src(db, "main", name);
+            let now = Db.Schema.get_def_src(db, br, name);
+            let new = if now == "OK" { "" } else { now };
+            if old.starts_with("ERROR") || new.starts_with("ERROR") { break (f"source of ${name}", items) }
+            else if kind == "module" { (err, Db.Shift.module(items, old, new)) }
+            else { (err, items.push(Db.Shift.compare(kind, name, old, new))) }
+        }
+    }
+}
+
+fn Db.Shift.flat(+text: String) -> String {
+    for out = ""; line in text.split("\n") {
+        let part = line.trim();
+        if part == "" { out } else if out == "" { part } else { out.concat(" ").concat(part) }
+    }
+}
+
+fn Db.Shift.json(+items: Vec<Db.Shift.Item>) -> String {
+    let body = for out = ""; item in items {
+        f"${out}${if out == "" { "" } else { "," }}{\"kind\":\"${item.kind}\",\"name\":\"${item.name.json_escape()}\",\"old\":${Db.Shift.array(item.old)},\"new\":${Db.Shift.array(item.new)},\"weakens\":${item.weakens.to_dbg()}}"
+    };
+    f"\"shifts\":[${body}]"
+}
+
+fn Db.Shift.keep(+out: Vec<String>, +text: String) -> Vec<String> {
+    if text == "" || text == "}" || text == "{" { out } else { out.push(text) }
+}
+
+fn Db.Shift.list(+db: String, +br: String) -> (String, Vec<Db.Shift.Item>) needs { Sqlite } {
+    let _attrs = Db.Store.ensure_def_attrs(db, br);
+    let (e1, first) = Db.Shift.expectations(db, br);
+    let (e2, lost) = Db.Shift.lost(db, br);
+    let (e3, help) = Db.Shift.support(db, br);
+    let some = for all = first; item in lost { all.push(item) };
+    let all = for all = some; item in help { all.push(item) };
+    (e1.concat(e2).concat(e3), all)
+}
+
+fn Db.Shift.lost(+db: String, +br: String) -> (String, Vec<Db.Shift.Item>) needs { Sqlite } {
+    let live = Db.Schema.lcov_base("main", false);
+    let base = Core.Sql.from_as("base_defs", "b").select("b.name").join("defs", "o", "o.branch = 'main' AND o.name = b.name AND o.hash = b.hash").where_eq("b.branch", br);
+    let seeds = if Db.Shift.based(db, br) { live.where_in_sub("name", base) } else { live };
+    let q = Db.Evidence.functions(br).with_recursive("before", "name", seeds, Db.Schema.cov_rec("main", "before"))
+        .select("s.name || char(9) || (t.name IS NOT NULL)").where_null("l.name").where_in_sub("s.name", Core.Sql.from("before").select("name"));
+    let raw = Core.Sql.run_ro(db, q.order_by("s.name", ""));
+    let none = Db.Shift.none();
+    if raw.starts_with("ERROR") { (raw, none) } else {
+        let items = for items = none; row in raw.split("\n") {
+            let col = row.split("\t");
+            if col.len() != 2 { items } else {
+                let now = Db.Evidence.label(false, col.get_str(1) == "1");
+                items.push(Db.Shift.Item { kind: "evidence_lost", name: col.get_str(0), old: Core.Str.empty_strs().push("Proved"), new: Core.Str.empty_strs().push(now), weakens: true })
+            }
+        };
+        ("", items)
+    }
+}
+
+fn Db.Shift.members(+src: String) -> SplitRes {
+    let all = Db.Version.parts(src);
+    let none = Core.Str.empty_strs();
+    let (names, kinds, srcs) = for (n, k, s) = (none, none, none); i in 0..all.names.len() {
+        let kind = all.kinds.get_str(i);
+        if kind == "law" || kind == "host_test" { (n.push(all.names.get_str(i)), k.push(kind), s.push(all.srcs.get_str(i))) } else { (n, k, s) }
+    };
+    SplitRes { names: names, kinds: kinds, srcs: srcs, tstarts: all.tstarts, tends: all.tends, name_set: all.name_set, err: all.err }
+}
+
+fn Db.Shift.minus(+a: Vec<String>, +b: Vec<String>) -> Vec<String> {
+    let have = for m = Core.Util.empty_u64_map(); text in b { m.insert(text, m.get_u64(text) +| 1) };
+    let (out, _left) = for (out, left) = (Core.Str.empty_strs(), have); text in a {
+        if left.get_u64(text) == 0 { (out.push(text), left) } else { (out, left.insert(text, left.get_u64(text) -| 1)) }
+    };
+    out
+}
+
+fn Db.Shift.module(+out: Vec<Db.Shift.Item>, +old: String, +new: String) -> Vec<Db.Shift.Item> {
+    let a = Db.Shift.members(old);
+    let b = Db.Shift.members(new);
+    if a.err != "" || b.err != "" { out.push(Db.Shift.compare("module", "unreadable module", old, new)) } else { for items = out; i in 0..a.names.len() {
+        let name = a.names.get_str(i);
+        let next = for found = ""; j in 0..b.names.len() { if b.names.get_str(j) == name && b.kinds.get_str(j) == a.kinds.get_str(i) { b.srcs.get_str(j) } else { found } };
+        let item = Db.Shift.compare(a.kinds.get_str(i), name, a.srcs.get_str(i), next);
+        if next != "" && item.old.is_empty() && item.new.is_empty() { items } else { items.push(item) }
+    } }
+}
+
+fn Db.Shift.none() -> Vec<Db.Shift.Item> { Vec::new() }
+
+fn Db.Shift.print(+db: String, +br: String, +job: String) -> (u64, bool) needs { Sqlite, Io } {
+    let (err, items) = Db.Shift.list(db, br);
+    let cmd = if job == "" { "dirt check --gates --full" } else { f"dirt merge --wait-job ${job} --full" };
+    let _list = if items.is_empty() { true } else { Io.println(Db.Shift.text(items, cmd)) };
+    if err == "" { (0, Db.Shift.any(items)) } else {
+        let _e = Io.println(f"error: DbReadFailed (shift listing: ${err})");
+        (3, true)
+    }
+}
+
+fn Db.Shift.report(+db: String, +br: String) -> u64 needs { Sqlite, Io } { Db.Shift.print(db, br, "").0 }
+
+fn Db.Shift.rows(+rows: String, based: bool) -> Vec<String> {
+    for out = Core.Str.empty_strs(); row in rows.split("\n") {
+        let col = row.split("\t");
+        if col.len() == 5 && Db.Shift.touched(based, col.get_str(2) == "1", col.get_str(3) == "1", col.get_str(4) == "1") { out.push(col.get_str(0).concat("\t").concat(col.get_str(1))) } else { out }
+    }
+}
+
+fn Db.Shift.same(+a: TokStream, +b: TokStream, upto: u64) -> bool {
+    for ok = a.err == "" && b.err == ""; i in 0..upto { ok && a.kinds.get_u64(i) == b.kinds.get_u64(i) && a.texts.get_str(i) == b.texts.get_str(i) }
+}
+
+fn Db.Shift.show(+item: Db.Shift.Item) -> String {
+    if item.kind == "evidence_lost" { f"evidence_lost: ${item.name} ${item.old.get_str(0)} -> ${item.new.get_str(0)}" } else {
+        let note = if item.kind == "support_edited" { " (only laws and tests reach it)" }
+            else if item.kind == "test_edited" && !item.weakens { " (assertions added, old ones unchanged)" }
+            else if item.old.is_empty() && item.new.is_empty() { " (layout changed)" } else { "" };
+        Db.Shift.side(Db.Shift.side(f"${item.kind}: ${item.name}${note}", "-", item.old), "+", item.new)
+    }
+}
+
+fn Db.Shift.side(+out: String, +sign: String, +items: Vec<String>) -> String {
+    for acc = out; text in items { f"${acc}\n  ${sign} ${text}" }
+}
+
+fn Db.Shift.support(+db: String, +br: String) -> (String, Vec<Db.Shift.Item>) needs { Sqlite } {
+    let raw = Core.Sql.run_ro(db, Db.Shift.unshipped(br));
+    let none = Db.Shift.none();
+    if raw.starts_with("ERROR") { (raw, none) } else {
+        let bare = Core.Sql.run_ro(db, Db.Evidence.closure(Db.Shift.unshipped(br), "proved", br, false).left_join("proved", "w", "w.name = m.name").where_null("w.name"));
+        for (err, items) = (if bare.starts_with("ERROR") { bare } else { "" }, none); row in Db.Shift.rows(raw, Db.Shift.based(db, br)) {
+            let name = row.split("\t").get_str(0);
+            let old = Db.Schema.get_def_src(db, "main", name);
+            let new = Db.Schema.get_def_src(db, br, name);
+            if old.starts_with("ERROR") || new.starts_with("ERROR") { break (f"source of ${name}", items) } else {
+                // WHY: A law speaks for what it reaches. Without one, a test may take its expectation from here.
+                let item = Db.Shift.compare("support", name, old, new);
+                let carries = Db.Shift.checks(name, old.concat(new)) || "\n".concat(bare).contains(f"\n${name}\t");
+                (err, items.push(Db.Shift.Item { kind: item.kind, name: name, old: item.old, new: item.new, weakens: item.weakens && carries }))
+            }
+        }
+    }
+}
+
+fn Db.Shift.tail(+ts: TokStream, end: u64) -> bool {
+    // WHY: One call chain inside provide blocks only, so its value is the failure count.
+    let len = ts.kinds.len();
+    let first = for at = len; i in 0..len { if at == len && ts.kinds.get_u64(i) == 6 { i +| 1 } else { at } };
+    let (body, _layers) = for (body, layers) = (first, false); i in first..end {
+        if layers { if ts.kinds.get_u64(i) == 7 { (if ts.kinds.get_u64(i +| 1) == 6 { i +| 2 } else { body }, false) } else { (body, true) } }
+        else { (body, i == body && ts.kinds.get_u64(i) == 1 && ts.texts.get_str(i) == "provide") }
+    };
+    let (depth, chain) = for (depth, chain) = (0, true); i in body..end {
+        let kind = ts.kinds.get_u64(i);
+        if kind == 4 || kind == 6 { (depth +| 1, chain && (kind == 4 || depth > 0)) } else if kind == 5 || kind == 7 { (depth -| 1, chain) }
+        else if depth > 0 { (depth, chain) } else if kind == 13 { (0, true) } else { (depth, chain && (kind == 1 || kind == 14)) }
+    };
+    body < end && depth == 0 && chain
+}
+
+fn Db.Shift.text(+items: Vec<Db.Shift.Item>, +cmd: String) -> String {
+    let names = for out = f"shifts: ${items.len()} | full list: ${cmd}"; item in items { f"${out}\nshift: ${item.kind} ${item.name}" };
+    for out = names; item in items { f"${out}\n${Db.Shift.show(item)}" }
+}
+
+fn Db.Shift.touched(based: bool, has: bool, known: bool, same: bool) -> bool {
+    // WHY: What main gained or changed after the branch point is not an edit of this branch.
+    if !based { true } else if !has { known } else { !known || !same }
+}
+
+fn Db.Shift.unshipped(+br: String) -> DbQuery {
+    // WHY: Nothing calls a root, or an attribute exposes it. What no root reaches exists for checks only.
+    let tests = Core.Str.empty_strs().push("law").push("proof").push("host_test");
+    let open = Core.Str.empty_strs().push("register").push("public").push("export").push("runtime");
+    let caller = Core.Sql.from_as("def_deps", "d").select("1").where_eq("d.branch", br).where_col("d.dep_name", "=", "r.name").where_col("d.def_name", "!=", "r.name");
+    let marked = Core.Sql.from_as("def_attrs", "a").select("1").where_eq("a.branch", br).where_col("a.def_name", "=", "r.name").where_in("a.attr", open);
+    let roots = Core.Sql.from_as("defs", "r").select("r.name").where_eq("r.branch", br).where_not_in("r.kind", tests)
+        .where_or(Core.Sql.pred().where_not_exists(caller).where_exists(marked));
+    Db.Evidence.closure(Db.Shift.edited(br).with_recursive("shipped", "name", roots, Db.Schema.cov_rec(br, "shipped")), "checked", br, true)
+        .where_in("m.kind", Core.Str.empty_strs().push("fn").push("const"))
+        .join("checked", "u", "u.name = m.name").left_join("shipped", "p", "p.name = m.name").where_null("p.name")
+}
+
+fn Db.Shift.weakens(+db: String, +br: String) -> bool needs { Sqlite } {
+    let (err, items) = Db.Shift.list(db, br);
+    err != "" || Db.Shift.any(items)
+}
+
+fn Db.Shift.weaker(+kind: String, +old: String, +new: String) -> bool {
+    let a = Syntax.Lex.lex_source_unexpanded(old);
+    let b = Syntax.Lex.lex_source_unexpanded(new);
+    let n = Db.Shift.close(a);
+    let m = Db.Shift.close(b);
+    let shape = a.kinds.len() -| n == b.kinds.len() -| m && n <= m && Db.Shift.same(a, b, n);
+    !shape || (n != m && (kind != "host_test" || !Db.Shift.tail(a, n) || !Db.Shift.asserts(b, n, m)))
+}
+
+law Db.Shift.checks_spec(name: String, src: String) -> {
+    let got = Db.Shift.checks(name, src);
+    (!name.starts_with("Test.") || got) && (!src.contains("assert(") || got) && (!src.contains("assert_eq(") || got)
+        && (name.starts_with("Test.") || name.contains(".Test") || src.contains("assert(") || src.contains("assert_eq(") || !got)
+}
+
+law Db.Shift.cuts_at_statements(prev: u64, kind: u64, text: String, next: String) -> {
+    let got = Db.Shift.cuts(prev, kind, text, next);
+    (prev != 13 || got) && (prev != 6 || got) && (kind != 7 || got) && (kind != 14 || next != "sat_add" || got)
+        && (prev == 6 || prev == 7 || prev == 13 || kind == 7 || kind == 14 || kind != 3 || !got)
+        && (prev == 6 || prev == 7 || prev == 13 || kind == 7 || kind == 14 || kind == 3 || got == (text == "&&" || text == "||"))
+}
+
+law Db.Shift.keep_spec(out: Vec<String>, text: String) -> {
+    Db.Shift.keep(out, text) == (if text == "" || text == "}" || text == "{" { out } else { out.push(text) })
+}
+
+law Db.Shift.touched_spec(based: bool, has: bool, known: bool, same: bool) -> {
+    let got = Db.Shift.touched(based, has, known, same);
+    (based || got) && (!based || has || got == known) && (!based || !has || got == (!known || !same))
+}
+
