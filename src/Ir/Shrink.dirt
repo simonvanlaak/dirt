@@ -1,0 +1,252 @@
+fn Ir.Shrink.above_zero(kind: u64, bound: u64, holds: bool) -> bool {
+    // WHY: Does "n <kind> bound", when it holds or fails, mean that n is not zero. Kinds are the lexer's numbers.
+    if holds { (kind == 19 && bound == 0) || kind == 9 || ((kind == 21 || kind == 18) && bound >= 1) }
+    else { (kind == 18 && bound == 0) || kind == 20 || (kind == 8 && bound >= 1) }
+}
+
+fn Ir.Shrink.arm(+ar: IrArena, arm: u64, scrutinee: u64, zero_done: bool, +facts: Map<String, u64>) -> Map<String, u64> {
+    let +kind = ar.s1.get_str(arm);
+    let +name = ar.s2.get_str(arm);
+    let +boxed = ar.op.get_u64(scrutinee) == 55 && ar.s1.get_str(scrutinee) == "unbox";
+    let +known = if boxed { Ir.Shrink.fact(ar, ar.a.get_u64(scrutinee), facts) == 3 } else { Ir.Shrink.fact(ar, scrutinee, facts) != 0 };
+    let +part = if known { 3 } else { 0 };
+    let +raised = Ir.Shrink.raise(ar, scrutinee, Ir.Shrink.arm_above(kind, name, zero_done), facts);
+    let +fields = Ir.Compiled.items(ar.list_val.len(), ar, ar.c.get_u64(arm), Vec::new());
+    let +bound = if Ir.Shrink.arm_binds(kind) { Ir.Shrink.hide(raised, Vec::new().push(name).push(ar.s3.get_str(arm))) } else { raised };
+    let +whole = if kind == "opt_some" { Ir.Shrink.put(bound, name, part) } else { bound };
+    if kind == "enum_pay" { for out = whole; field in fields { Ir.Shrink.put(out, ar.s2.get_str(field), part) } } else { whole }
+}
+
+fn Ir.Shrink.arm_above(+kind: String, +name: String, zero_done: bool) -> bool {
+    if kind == "int" { for all = true; one in name.split("|") { all && Ir.Shrink.digits(one) } } else { zero_done && "|_|var|".contains(f"|${kind}|") }
+}
+
+fn Ir.Shrink.arm_binds(+kind: String) -> bool {
+    "|int|_|enum_tag|opt_none|enum_pay|".contains(f"|${kind}|") == false
+}
+
+fn Ir.Shrink.bad(+syms: SymTables, +ar: IrArena, first: u64, root: u64, +param: String, +own: String, +peers: String, guarded: bool) -> String {
+    // WHY: Every recursive call must be among the proven ones. A call that the walk cannot reach counts as growing.
+    let +wanted = for out = Vec::new().push(own); peer in peers.split(",") { if peer == "" { out } else { out.push(peer) } };
+    let +cnames = for out = Core.Str.empty_strs(); one in wanted { out.push(Ir.Functions.cname(syms, one)) };
+    let +calls = for out = Core.Util.empty_u64s(); i in first..ar.op.len() { if Ir.Shrink.recurs(ar, i, wanted, cnames) { out.push(i) } else { out } };
+    if calls.len() == 0 { "" } else {
+        let +good = Ir.Shrink.walk(ar.op.len(), ar, root, Core.Util.empty_u64_map().insert(param, 1), own, peers, Core.Util.empty_u64_map());
+        for out = ""; call in calls { if out != "" || good.get_u64(call.to_string()) > (if guarded { 1 } else { 0 }) { out } else if ar.op.get_u64(call) == 35 { for name = own; one in wanted { if Ir.Functions.cname(syms, one) == ar.s2.get_str(call) { one } else { name } } } else { ar.s1.get_str(call) } }
+    }
+}
+
+fn Ir.Shrink.check(+ts: TokStream, pos: u64, +syms: SymTables, +ar: IrArena, first: u64, root: u64, +param: String, +own: String, guarded: bool) -> String {
+    let +callee = Ir.Shrink.bad(syms, ar, first, root, param, own, syms.struct_fields.get_str("$peers:".concat(own)), guarded);
+    if callee == "" { "" } else { Ir.Shrink.refuse(ts, pos, param, callee) }
+}
+
+fn Ir.Shrink.digits(+text: String) -> bool {
+    text != "0" && Core.Str.str_to_u64(text).to_string() == text
+}
+
+fn Ir.Shrink.fact(+ar: IrArena, node: u64, +facts: Map<String, u64>) -> u64 {
+    if ar.op.get_u64(node) == 6 { facts.get_u64(ar.s2.get_str(node)) } else { 0 }
+}
+
+fn Ir.Shrink.flip(kind: u64) -> u64 {
+    if kind == 8 { 9 } else if kind == 9 { 8 } else if kind == 20 { 21 } else if kind == 21 { 20 } else { kind }
+}
+
+fn Ir.Shrink.hide(+facts: Map<String, u64>, +names: Vec<String>) -> Map<String, u64> {
+    for out = facts; i in 0..names.len() { Ir.Shrink.put(out, names.get_str(i), 0) }
+}
+
+fn Ir.Shrink.learn(fuel: u64, +ar: IrArena, cond: u64, holds: bool, +facts: Map<String, u64>) -> Map<String, u64> {
+    if fuel == 0 { facts } else {
+        let +op = ar.op.get_u64(cond);
+        let +a = ar.a.get_u64(cond);
+        let +b = ar.b.get_u64(cond);
+        let +kind = ar.c.get_u64(cond);
+        if op == 22 { Ir.Shrink.learn(fuel -| 1, ar, a, holds == false, facts) }
+        else if op != 21 { facts }
+        else if (kind == 22 && holds) || (kind == 23 && holds == false) { Ir.Shrink.learn(fuel -| 1, ar, b, holds, Ir.Shrink.learn(fuel -| 1, ar, a, holds, facts)) }
+        else if Ir.Shrink.literal(ar, b) { Ir.Shrink.raise(ar, a, Ir.Shrink.above_zero(kind, Core.Str.str_to_u64(ar.s1.get_str(b)), holds), facts) }
+        else if Ir.Shrink.literal(ar, a) { Ir.Shrink.raise(ar, b, Ir.Shrink.above_zero(Ir.Shrink.flip(kind), Core.Str.str_to_u64(ar.s1.get_str(a)), holds), facts) }
+        else { facts }
+    }
+}
+
+fn Ir.Shrink.literal(+ar: IrArena, node: u64) -> bool {
+    ar.op.get_u64(node) == 1 && ar.d.get_u64(node) == 0
+}
+
+fn Ir.Shrink.not_larger(+ar: IrArena, node: u64, +facts: Map<String, u64>) -> bool {
+    // WHY: Between functions on one cycle the measure may stay equal. Ir.Term proves that some call shrinks it.
+    let +inner = ar.a.get_u64(node);
+    if ar.op.get_u64(node) == 23 { ar.s1.get_str(node) == "sat_sub" && Ir.Shrink.literal(ar, ar.b.get_u64(node)) && Ir.Shrink.fact(ar, inner, facts) != 0 && Syntax.Types.is_unsigned_int_type(ar.ty.get_str(inner)) }
+    else { Ir.Shrink.fact(ar, node, facts) != 0 }
+}
+
+fn Ir.Shrink.origin(+ar: IrArena, node: u64, +facts: Map<String, u64>) -> u64 {
+    Ir.Shrink.fact(ar, if ar.op.get_u64(node) == 23 { ar.a.get_u64(node) } else { node }, facts)
+}
+
+fn Ir.Shrink.plain(+op: u64) -> bool {
+    // WHY: These nodes bind nothing. A node missing here hides its calls, and a hidden call is refused.
+    op == 13 || (op >= 21 && op <= 25) || (op >= 31 && op <= 33) || op == 36 || (op >= 40 && op <= 46) || (op >= 48 && op <= 52) || (op >= 55 && op <= 57)
+}
+
+fn Ir.Shrink.put(+facts: Map<String, u64>, +name: String, fact: u64) -> Map<String, u64> {
+    let +new = fact;
+    if facts.get_u64(name) == new { facts } else { facts.insert(name, new) }
+}
+
+fn Ir.Shrink.raise(+ar: IrArena, node: u64, proven: bool, +facts: Map<String, u64>) -> Map<String, u64> {
+    if proven && Ir.Shrink.fact(ar, node, facts) == 1 && Syntax.Types.is_unsigned_int_type(ar.ty.get_str(node)) { facts.insert(ar.s2.get_str(node), 2) } else { facts }
+}
+
+fn Ir.Shrink.recurs(+ar: IrArena, node: u64, +wanted: Vec<String>, +cnames: Vec<String>) -> bool {
+    // WHY: A function passed to map or fold gets values that nobody compared, so it never counts as smaller.
+    let +op = ar.op.get_u64(node);
+    let +name = ar.s1.get_str(node);
+    if op == 30 { for hit = false; one in wanted { hit || one == name } }
+    else if op == 35 && ar.d.get_u64(node) == 1 { for hit = false; one in cnames { hit || ar.s2.get_str(node) == one } }
+    else { false }
+}
+
+fn Ir.Shrink.refuse(+ts: TokStream, pos: u64, +param: String, +callee: String) -> String {
+    let +least = if param == "" { "a first parameter that shrinks" } else { f"a smaller '${param}'" };
+    Core.Fmt.fmt_diag("NonTerminatingRecursion", ts, pos, f"recursive call to '${callee}' does not provably pass ${least}", if param == "" { "add a fuel parameter first, or declare 'needs { Diverge }'" } else { f"under a check that '${param}' is not 0 pass ${param} -| 1, or a field that a match on '${param}' binds" })
+}
+
+fn Ir.Shrink.sample(+shown: String, +bound: String) -> IrArena {
+    IrArena { op: Vec::new().push(0).push(6).push(1).push(23), ty: Vec::new().push("").push("u64").push("u64").push("u64"), s1: Vec::new().push("").push(shown).push("1").push("sat_sub"), s2: Vec::new().push("").push(bound).push("").push("u64"), s3: Vec::new().push("").push("").push("").push(""), a: Vec::new().push(0).push(0).push(0).push(1), b: Vec::new().push(0).push(0).push(0).push(2), c: Vec::new().push(0).push(0).push(0).push(0), d: Vec::new().push(0).push(0).push(0).push(0), list_val: Vec::new().push(0), list_nxt: Vec::new().push(0) }
+}
+
+fn Ir.Shrink.smaller(+ar: IrArena, node: u64, +facts: Map<String, u64>) -> bool {
+    // WHY: Only these shapes are smaller. Everything else, such as v +| 1 or a rebuilt value, is refused.
+    let +op = ar.op.get_u64(node);
+    let +inner = Ir.Shrink.fact(ar, ar.a.get_u64(node), facts);
+    let +step = ar.b.get_u64(node);
+    let +size = Core.Str.str_to_u64(ar.s1.get_str(step));
+    let +name = ar.s1.get_str(node);
+    if op == 6 { Ir.Shrink.fact(ar, node, facts) == 3 }
+    else if op == 23 { name == "sat_sub" && inner == 2 && Ir.Shrink.literal(ar, step) && size >= 1 && (size < 256 || ar.s2.get_str(node) == "u64") }
+    else { op == 55 && name == "unbox" && inner == 3 }
+}
+
+fn Ir.Shrink.walk(fuel: u64, +ar: IrArena, node: u64, +facts: Map<String, u64>, +own: String, +peers: String, +good: Map<String, u64>) -> Map<String, u64> {
+    if fuel == 0 || node == 0 { good } else {
+        let +op = ar.op.get_u64(node);
+        let +a = ar.a.get_u64(node);
+        let +b = ar.b.get_u64(node);
+        let +c = ar.c.get_u64(node);
+        let +d = ar.d.get_u64(node);
+        let +one = ar.s1.get_str(node);
+        let +two = ar.s2.get_str(node);
+        let +bound = Ir.Shrink.hide(facts, Vec::new().push(one).push(two));
+        if op == 10 {
+            Ir.Shrink.walk(fuel -| 1, ar, b, bound, own, peers, Ir.Shrink.walk(fuel -| 1, ar, a, facts, own, peers, good))
+        } else if op == 11 {
+            Ir.Shrink.walk(fuel -| 1, ar, b, Ir.Shrink.hide(bound, ar.s3.get_str(node).split(",")), own, peers, Ir.Shrink.walk(fuel -| 1, ar, a, facts, own, peers, good))
+        } else if op == 12 || op == 20 || op == 35 {
+            let +inner = if op == 35 { Ir.Shrink.hide(facts, two.split(",")) } else { bound };
+            let +first = Ir.Shrink.walk(fuel -| 1, ar, b, facts, own, peers, Ir.Shrink.walk(fuel -| 1, ar, a, facts, own, peers, good));
+            Ir.Shrink.walk(fuel -| 1, ar, c, inner, own, peers, first)
+        } else if op == 14 {
+            let +then = Ir.Shrink.walk(fuel -| 1, ar, b, Ir.Shrink.learn(fuel, ar, a, true, facts), own, peers, Ir.Shrink.walk(fuel -| 1, ar, a, facts, own, peers, good));
+            Ir.Shrink.walk(fuel -| 1, ar, c, Ir.Shrink.learn(fuel, ar, a, false, facts), own, peers, then)
+        } else if op == 15 {
+            Ir.Shrink.walk_match(fuel.sat_sub(1), ar, node, facts, own, peers, good)
+        } else if op == 18 {
+            let +start = Ir.Shrink.walk(fuel -| 1, ar, d, facts, own, peers, good);
+            Ir.Shrink.walk(fuel -| 1, ar, b, bound, own, peers, Ir.Shrink.walk(fuel -| 1, ar, a, bound, own, peers, start))
+        } else if op == 19 {
+            let +range = Ir.Shrink.walk(fuel -| 1, ar, b, facts, own, peers, Ir.Shrink.walk(fuel -| 1, ar, a, facts, own, peers, good));
+            Ir.Shrink.walk(fuel -| 1, ar, d, bound, own, peers, Ir.Shrink.walk(fuel -| 1, ar, c, facts, own, peers, range))
+        } else if op == 30 {
+            let +args = Ir.Compiled.items(ar.list_val.len(), ar, a, Vec::new());
+            let +first = args.get_u64(0);
+            let +ok = args.len() != 0 && (Ir.Shrink.smaller(ar, first, facts) || (one != own && Ir.Shrink.not_larger(ar, first, facts)));
+            for out = if ok { good.insert(node.to_string(), if Ir.Shrink.smaller(ar, first, facts) || Ir.Shrink.origin(ar, first, facts) > 1 { 2 } else { 1 }) } else { good }; arg in args { Ir.Shrink.walk(fuel -| 1, ar, arg, facts, own, peers, out) }
+        } else if op == 21 && (c == 22 || c == 23) {
+            Ir.Shrink.walk(fuel -| 1, ar, b, Ir.Shrink.learn(fuel, ar, a, c == 22, facts), own, peers, Ir.Shrink.walk(fuel -| 1, ar, a, facts, own, peers, good))
+        } else if Ir.Shrink.plain(op) {
+            for out = good; child in Ir.Compiled.children(ar, node) { Ir.Shrink.walk(fuel -| 1, ar, child, facts, own, peers, out) }
+        } else { good }
+    }
+}
+
+fn Ir.Shrink.walk_match(fuel: u64, +ar: IrArena, node: u64, +facts: Map<String, u64>, +own: String, +peers: String, +good: Map<String, u64>) -> Map<String, u64> {
+    if fuel == 0 { good } else {
+        let +a = ar.a.get_u64(node);
+        let +b = ar.b.get_u64(node);
+        let (all, _zero) = for (out, zero) = (Ir.Shrink.walk(fuel.sat_sub(1), ar, a, facts, own, peers, good), false); arm in Ir.Compiled.items(ar.list_val.len(), ar, b, Vec::new()) {
+            let +guard = ar.a.get_u64(arm);
+            let +now = Ir.Shrink.arm(ar, arm, a, zero, facts);
+            let +seen = Ir.Shrink.walk(fuel.sat_sub(1), ar, guard, now, own, peers, out);
+            let +ends = guard == 0 && ar.s1.get_str(arm) == "int" && f"|${ar.s2.get_str(arm)}|".contains("|0|");
+            (Ir.Shrink.walk(fuel.sat_sub(1), ar, ar.b.get_u64(arm), now, own, peers, seen), zero || ends)
+        };
+        all
+    }
+}
+
+law Ir.Shrink.above_zero_spec(n: u64, bound: u64) -> {
+    (n == 0 && n != bound && Ir.Shrink.above_zero(19, bound, true)) == false
+        && (n == 0 && n > bound && Ir.Shrink.above_zero(9, bound, true)) == false
+        && (n == 0 && n >= bound && Ir.Shrink.above_zero(21, bound, true)) == false
+        && (n == 0 && n == bound && Ir.Shrink.above_zero(18, bound, true)) == false
+        && (n == 0 && n != bound && Ir.Shrink.above_zero(18, bound, false)) == false
+        && (n == 0 && n > bound && Ir.Shrink.above_zero(20, bound, false)) == false
+        && (n == 0 && n >= bound && Ir.Shrink.above_zero(8, bound, false)) == false
+}
+
+law Ir.Shrink.above_zero_unknown(kind: u64, bound: u64, holds: bool) -> {
+    if kind == 8 || kind == 9 || kind == 18 || kind == 19 || kind == 20 || kind == 21 { true } else { Ir.Shrink.above_zero(kind, bound, holds) == false }
+}
+
+law Ir.Shrink.arm_binds_spec(kind: String) -> {
+    if kind == "var" || kind == "opt_some" || kind == "res_ok" || kind == "res_err" { Ir.Shrink.arm_binds(kind) } else if kind == "int" || kind == "_" { Ir.Shrink.arm_binds(kind) == false } else { true }
+}
+
+law Ir.Shrink.digits_spec(text: String) -> {
+    if text == "0" { Ir.Shrink.digits(text) == false } else { true }
+}
+
+law Ir.Shrink.flip_spec(kind: u64) -> {
+    Ir.Shrink.flip(Ir.Shrink.flip(kind)) == kind && Ir.Shrink.flip(8) == 9 && Ir.Shrink.flip(20) == 21 && Ir.Shrink.flip(18) == 18
+}
+
+law Ir.Shrink.hide_spec(name: String, fact: u64) -> {
+    Ir.Shrink.hide(Core.Util.empty_u64_map().insert(name, fact), Vec::new().push(name)).get_u64(name) == 0
+}
+
+law Ir.Shrink.literal_spec(shown: String, bound: String) -> {
+    Ir.Shrink.literal(Ir.Shrink.sample(shown, bound), 2) && Ir.Shrink.literal(Ir.Shrink.sample(shown, bound), 1) == false
+}
+
+law Ir.Shrink.not_larger_spec(shown: String, bound: String, fact: u64) -> {
+    Ir.Shrink.not_larger(Ir.Shrink.sample(shown, bound), 1, Core.Util.empty_u64_map().insert(bound, fact)) == (fact != 0)
+}
+
+law Ir.Shrink.origin_spec(shown: String, bound: String, fact: u64) -> {
+    Ir.Shrink.origin(Ir.Shrink.sample(shown, bound), 3, Core.Util.empty_u64_map().insert(bound, fact)) == fact
+}
+
+law Ir.Shrink.plain_spec(op: u64) -> {
+    if op == 10 || op == 11 || op == 12 || op == 14 || op == 15 || op == 16 || op == 18 || op == 19 || op == 20 || op == 30 || op == 35 { Ir.Shrink.plain(op) == false } else { true }
+}
+
+law Ir.Shrink.put_spec(name: String, fact: u64) -> {
+    Ir.Shrink.put(Core.Util.empty_u64_map(), name, fact).get_u64(name) == fact
+}
+
+law Ir.Shrink.raise_spec(shown: String, bound: String, proven: bool) -> {
+    Ir.Shrink.raise(Ir.Shrink.sample(shown, bound), 1, proven, Core.Util.empty_u64_map().insert(bound, 1)).get_u64(bound) == (if proven { 2 } else { 1 })
+}
+
+law Ir.Shrink.smaller_spec(shown: String, bound: String, fact: u64) -> {
+    Ir.Shrink.smaller(Ir.Shrink.sample(shown, bound), 1, Core.Util.empty_u64_map().insert(bound, fact)) == (fact == 3)
+}
+
+law Ir.Shrink.smaller_step(shown: String, bound: String, fact: u64) -> {
+    Ir.Shrink.smaller(Ir.Shrink.sample(shown, bound), 3, Core.Util.empty_u64_map().insert(bound, fact)) == (fact == 2)
+}
+

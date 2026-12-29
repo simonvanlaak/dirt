@@ -1,0 +1,319 @@
+struct Ir.Reach.Edges { from: Vec<String>, to: Vec<String>, how: Vec<String> }
+
+fn Ir.Reach.add(+edges: Ir.Reach.Edges, +owner: String, +target: String, +mark: String) -> Ir.Reach.Edges {
+    if target == "" { edges } else { Ir.Reach.Edges { from: edges.from.push(owner), to: edges.to.push(target), how: edges.how.push(mark) } }
+}
+
+fn Ir.Reach.aliases(+ts: TokStream, +fields: Map<String, String>, +layer_eff: Map<String, String>) -> Map<String, String> {
+    let (all, _g) = for (out, group) = (Core.Str.empty_str_map(), ""); i in 0..ts.kinds.len() {
+        let +kind = ts.kinds.get_u64(i);
+        let +owner = if kind == 1 || kind == 26 { fields.get_str(f"$at:${i}") } else { "" };
+        if owner == "" { (out, group) }
+        else if kind == 26 { (out, if ts.texts.get_str(i +| 1) == "register" { f"#${ts.texts.get_str(i +| 3)}" } else { group }) }
+        else {
+            let +key = Ir.Reach.place(ts.texts.get_str(i), owner, ts.texts.get_str(i +| 1));
+            let +named = Ir.Reach.also(out, key, owner);
+            let +effect = if owner.starts_with("layer ") { layer_eff.get_str(owner.slice(6, owner.len())).concat(".") } else { "" };
+            (Ir.Reach.also(Ir.Reach.also(named, effect, owner), group, owner), "")
+        }
+    };
+    all
+}
+
+fn Ir.Reach.also(+places: Map<String, String>, +key: String, +owner: String) -> Map<String, String> {
+    if key == "" { places } else { places.insert(key, f"${places.get_str(key)},${owner}") }
+}
+
+fn Ir.Reach.edges(+ts: TokStream, +syms: SymTables) -> Ir.Reach.Edges {
+    let +owners = Ir.Reach.owners(ts, syms.struct_fields);
+    let +places = Ir.Reach.aliases(ts, syms.struct_fields, syms.layer_eff);
+    let +none = Ir.Reach.Edges { from: Core.Str.empty_strs(), to: Core.Str.empty_strs(), how: Core.Str.empty_strs() };
+    let (told, _l) = for (all, level) = (none, 0); i in 0..ts.kinds.len() {
+        let +kind = ts.kinds.get_u64(i);
+        let +now = Ir.Reach.listed(kind, i != 0 && ts.texts.get_str(i -| 1) == "provide", level);
+        let +key = if kind == 1 { Ir.Reach.key(ts, i) } else { "" };
+        let +found = if kind == 1 { Ir.Reach.found(places, key, ts.texts.get_str(i), now != 0) } else { "" };
+        if found == "" || Ir.Reach.skips(owners.get_str(i), i, found, syms) { (all, now) }
+        else {
+            let +mark = if key.starts_with(".") { "." } else { "" };
+            let +targets = found.split(",");
+            (Ir.Reach.tie(targets.len(), all, owners.get_str(i), targets, mark), now)
+        }
+    };
+    for all = told; name in Ir.Reach.layers(ts, syms.struct_fields) {
+        let +needs = syms.struct_fields.get_str("$layer_needs:".concat(name));
+        if needs == "" || f",${needs},".contains(",Diverge,") { all } else { let +effects = needs.split(","); Ir.Reach.needed(effects.len(), all, "layer ".concat(name), effects, places) }
+    }
+}
+
+fn Ir.Reach.found(+places: Map<String, String>, +key: String, +name: String, listed: bool) -> String {
+    (if key == "" { "" } else { places.get_str(key) }).concat(if listed { places.get_str("layer ".concat(name)) } else { "" })
+}
+
+fn Ir.Reach.groups(+edges: Ir.Reach.Edges) -> Map<String, String> {
+    let +ahead = Ir.Reach.links(edges.from, edges.to);
+    let +behind = Ir.Reach.links(edges.to, edges.from);
+    for out = Core.Str.empty_str_map(); start in edges.from {
+        if out.contains(start) { out }
+        else {
+            let +after = Ir.Reach.spread(ahead, start, out);
+            let +before = Ir.Reach.spread(behind, start, out);
+            for all = out; name in edges.from { if after.contains(name) && before.contains(name) { all.insert(name, start) } else { all } }
+        }
+    }
+}
+
+fn Ir.Reach.key(+ts: TokStream, at: u64) -> String {
+    let +text = ts.texts.get_str(at);
+    let +next = ts.kinds.get_u64(at +| 1);
+    if ts.kinds.get_u64(at) != 1 { "" }
+    else if at != 0 && ts.kinds.get_u64(at -| 1) == 14 { if next == 4 { f".${text}" } else { "" } }
+    else if (text == "dispatch" || text == "collect") && next == 1 { f"#${ts.texts.get_str(at +| 1)}" }
+    else if next == 12 { f"${text}::" }
+    else { text }
+}
+
+fn Ir.Reach.layers(+ts: TokStream, +fields: Map<String, String>) -> Vec<String> {
+    for out = Core.Str.empty_strs(); i in 0..ts.kinds.len() {
+        if ts.texts.get_str(i) == "layer" && fields.get_str(f"$at:${i}") != "" { out.push(ts.texts.get_str(i +| 1)) } else { out }
+    }
+}
+
+fn Ir.Reach.links(+from: Vec<String>, +to: Vec<String>) -> Map<String, String> {
+    for out = Core.Str.empty_str_map(); i in 0..from.len() { Ir.Reach.also(out, from.get_str(i), to.get_str(i)) }
+}
+
+fn Ir.Reach.listed(kind: u64, opens: bool, level: u64) -> u64 {
+    if opens && level == 0 { if kind == 6 { 1 } else { 0 } }
+    else if level == 0 { 0 }
+    else if kind == 6 { level +| 1 }
+    else if kind == 7 { level -| 1 }
+    else { level }
+}
+
+fn Ir.Reach.lost(+ts: TokStream, at: u64, +noted: String) -> String {
+    if noted != "" { "" }
+    else { Core.Fmt.fmt_diag("UnseenDeclaration", ts, at, f"'${ts.texts.get_str(at)} ${ts.texts.get_str(at +| 1)}' was not checked for endless recursion", "this is a compiler defect, the declaration is refused to stay safe") }
+}
+
+fn Ir.Reach.mark(+edges: Ir.Reach.Edges, +prefix: String, +fields: Map<String, String>) -> Map<String, String> {
+    // WHY: PREFIX plus NAME lists what NAME mentions on its own cycle. A name on no cycle has no entry.
+    let +left = Ir.Reach.prune(edges);
+    let +groups = Ir.Reach.groups(left);
+    for out = fields; i in 0..left.from.len() {
+        let +x = left.from.get_str(i);
+        let +y = left.to.get_str(i);
+        if groups.get_str(x) != groups.get_str(y) { out }
+        else {
+            let +key = prefix.concat(x);
+            let +old = out.get_str(key);
+            if f",${old},".contains(f",${y},") { out } else { out.insert(key, if old == "" { y } else { f"${old},${y}" }) }
+        }
+    }
+}
+
+fn Ir.Reach.marks(+wide: Ir.Reach.Edges, +fields: Map<String, String>) -> Map<String, String> {
+    // WHY: Tokens cannot tell whose method .push is, so cycles that need a method wait for the lowered calls.
+    let +rows = for out = Core.Util.empty_u64s(); i in 0..wide.how.len() { if wide.how.get_str(i) == "" { out.push(i) } else { out } };
+    Ir.Reach.mark(Ir.Reach.pick(wide, rows), "$peers:", Ir.Reach.mark(wide, "$around:", fields))
+}
+
+fn Ir.Reach.needed(+rem: u64, +edges: Ir.Reach.Edges, +owner: String, +effects: Vec<String>, +places: Map<String, String>) -> Ir.Reach.Edges {
+    // WHY: Code outside a layer runs the layers its provide names. A layer that needs E runs whichever is provided last.
+    if rem == 0 { edges }
+    else {
+        let +targets = places.get_str(effects.get_str(effects.len() -| rem).trim().concat(".")).split(",");
+        Ir.Reach.needed(rem -| 1, Ir.Reach.tie(targets.len(), edges, owner, targets, ""), owner, effects, places)
+    }
+}
+
+fn Ir.Reach.note(+ts: TokStream, at: u64, +block: String, +syms: SymTables) -> SymTables {
+    // WHY: The pass that declares a name says where its code starts. A second search for starts could miss one.
+    let +owner = Ir.Reach.owner(ts, at, block);
+    let +kind = ts.texts.get_str(at);
+    let +twice = kind != "type" && Ir.Reach.place(kind, owner, ts.texts.get_str(at +| 1)) != "" && syms.struct_fields.contains("$owner:".concat(owner));
+    SymTables {
+        eff_ret: syms.eff_ret,
+        eff_methods: syms.eff_methods,
+        layer_eff: syms.layer_eff,
+        layer_extern: syms.layer_extern,
+        fn_ret: syms.fn_ret,
+        fn_needs: syms.fn_needs,
+        fn_export: syms.fn_export,
+        struct_fields: syms.struct_fields.insert(f"$at:${at}", owner).insert("$owner:".concat(owner), "1"),
+        enum_set: syms.enum_set,
+        c_types: syms.c_types,
+        c_effs: syms.c_effs,
+        c_fwd: syms.c_fwd,
+        wasm_fwd: syms.wasm_fwd,
+        smt_sorts: syms.smt_sorts,
+        smt_ctors: syms.smt_ctors,
+        main_ret: syms.main_ret,
+        err: if twice { Core.Fmt.fmt_diag("DuplicateDeclaration", ts, at +| 1, f"'${owner}' is declared twice", "rename or remove one of them") } else { syms.err },
+    }
+}
+
+fn Ir.Reach.owner(+ts: TokStream, at: u64, +block: String) -> String {
+    let +kind = ts.texts.get_str(at);
+    let +name = ts.texts.get_str(at +| 1);
+    if kind == "fn" && block != "" { f"${block}__${name}" }
+    else if kind == "fn" || kind == "const" || kind == "host_test" { name }
+    else if kind == "extern" { f"layer ${ts.texts.get_str(at +| 2)}" }
+    else { f"${kind} ${name}" }
+}
+
+fn Ir.Reach.owners(+ts: TokStream, +fields: Map<String, String>) -> Vec<String> {
+    let (all, _o) = for (out, owner) = (Core.Str.empty_strs(), ""); i in 0..ts.kinds.len() {
+        let +kind = ts.kinds.get_u64(i);
+        let +noted = if kind == 1 || kind == 26 { fields.get_str(f"$at:${i}") } else { "" };
+        let +now = if noted == "" { owner } else { noted };
+        (out.push(now), now)
+    };
+    all
+}
+
+fn Ir.Reach.pick(+edges: Ir.Reach.Edges, +rows: Vec<u64>) -> Ir.Reach.Edges {
+    let (from, to, how) = for (a, b, c) = (Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs()); i in rows { (a.push(edges.from.get_str(i)), b.push(edges.to.get_str(i)), c.push(edges.how.get_str(i))) };
+    Ir.Reach.Edges { from: from, to: to, how: how }
+}
+
+fn Ir.Reach.place(+kind: String, +owner: String, +name: String) -> String {
+    if kind == "fn" && owner != name { f".${name}" }
+    else if kind == "fn" || kind == "const" || kind == "host_test" { name }
+    else if kind == "type" { f"${name}::" }
+    else if kind == "layer" || kind == "extern" { owner }
+    else { "" }
+}
+
+fn Ir.Reach.prune(+edges: Ir.Reach.Edges) -> Ir.Reach.Edges {
+    for left = edges; _round in 0..edges.from.len() {
+        let +starts = for out = Core.Util.empty_u64_map(); name in left.from { out.insert(name, 1) };
+        let +ends = for out = Core.Util.empty_u64_map(); name in left.to { out.insert(name, 1) };
+        let +keep = for out = Core.Util.empty_u64s(); i in 0..left.from.len() { if starts.contains(left.to.get_str(i)) && ends.contains(left.from.get_str(i)) { out.push(i) } else { out } };
+        if keep.len() == left.from.len() { break left } else { Ir.Reach.pick(left, keep) }
+    }
+}
+
+fn Ir.Reach.record(ds: IrDecls, +ar: IrArena, first: u64, +owner: String, +fields: Map<String, String>) -> IrDecls {
+    if fields.contains("$around:".concat(owner)) == false { ds }
+    else {
+        let +used = for out = ","; i in first..ar.op.len() { if ar.op.get_u64(i) == 33 { f"${out}${ar.s1.get_str(i)}," } else { out } };
+        Ir.Arena.decls_push(ds, "methods", "", "", "", "", "", used, owner, 0, 0)
+    }
+}
+
+fn Ir.Reach.settle(+ts: TokStream, +wide: Ir.Reach.Edges, +im: IrMod, +fields: Map<String, String>) -> IrMod {
+    // WHY: A body that was not lowered has no record and keeps every method it might mean.
+    let +unsure = for hit = false; how in wide.how { hit || how != "" };
+    if im.err != "" || unsure == false { im }
+    else {
+        let +used = for out = Core.Str.empty_str_map(); i in 0..im.decls.kinds.len() { if im.decls.kinds.get_str(i) == "methods" { out.insert(im.decls.extra2.get_str(i), im.decls.extra.get_str(i)) } else { out } };
+        let +rows = for out = Core.Util.empty_u64s(); i in 0..wide.how.len() {
+            let +from = wide.from.get_str(i);
+            if wide.how.get_str(i) == "" || used.contains(from) == false || used.get_str(from).contains(f",${wide.to.get_str(i)},") { out.push(i) } else { out }
+        };
+        let +left = Ir.Reach.pick(wide, rows);
+        let +cycles = Ir.Reach.mark(left, "", Core.Str.empty_str_map());
+        let +found = for out = ""; i in 0..left.how.len() { if out == "" && left.how.get_str(i) != "" && f",${cycles.get_str(left.from.get_str(i))},".contains(f",${left.to.get_str(i)},") { left.to.get_str(i) } else { out } };
+        if found == "" { im } else {
+            let +owners = Ir.Reach.owners(ts, fields);
+            let +at = for out = 0; i in 0..ts.kinds.len() { if owners.get_str(i) == found { break i } else { out } };
+            IrMod { arena: im.arena, decls: im.decls, used_rt: im.used_rt, err: Core.Fmt.fmt_diag("NonTerminatingRecursion", ts, at +| 1, f"method '${found}' reaches itself through ${cycles.get_str(found)}", "break the cycle, a method has no measure that shrinks") }
+        }
+    }
+}
+
+fn Ir.Reach.skips(+owner: String, at: u64, +found: String, +syms: SymTables) -> bool {
+    // WHY: Diverge spreads to every caller and to code that provides such a layer, so no law reaches a cycle here.
+    let +needs = if owner.starts_with("layer ") { syms.struct_fields.get_str(f"$layer_needs:${owner.slice(6, owner.len())}") } else { syms.fn_needs.get_str(owner) };
+    let +declares = at != 0 && syms.struct_fields.get_str(f"$at:${at -| 1}") != "";
+    declares || (syms.fn_ret.contains(owner) && f",${owner}" == found) || f",${needs},".contains(",Diverge,")
+}
+
+fn Ir.Reach.spread(+links: Map<String, String>, +start: String, +done: Map<String, String>) -> Map<String, u64> {
+    let (all, _q) = for (seen, queue) = (Core.Util.empty_u64_map().insert(start, 1), Core.Str.empty_strs().push(start)); i in 0..links.len() +| 1 {
+        if i >= queue.len() { break (seen, queue) }
+        else {
+            for (s, q) = (seen, queue); next in links.get_str(queue.get_str(i)).split(",") {
+                if next == "" || s.contains(next) || done.contains(next) { (s, q) } else { (s.insert(next, 1), q.push(next)) }
+            }
+        }
+    };
+    all
+}
+
+fn Ir.Reach.tie(+rem: u64, +edges: Ir.Reach.Edges, +owner: String, +targets: Vec<String>, +mark: String) -> Ir.Reach.Edges {
+    if rem == 0 { edges }
+    else { Ir.Reach.tie(rem -| 1, Ir.Reach.add(edges, owner, targets.get_str(targets.len() -| rem), mark), owner, targets, mark) }
+}
+
+law Ir.Reach.add_spec(owner: String, target: String, mark: String, old: String) -> {
+    let +before = Ir.Reach.Edges { from: Vec::new().push(old), to: Vec::new().push(old), how: Vec::new().push(old) };
+    let +got = Ir.Reach.add(before, owner, target, mark);
+    if target == "" { got.from.len() == 1 && got.to.len() == 1 && got.how.len() == 1 } else { got.from.len() == 2 && got.from.get_str(0) == old && got.from.get_str(1) == owner && got.to.get_str(1) == target && got.how.get_str(1) == mark }
+}
+
+law Ir.Reach.also_spec(key: String, owner: String, old: String) -> {
+    let +places = Core.Str.empty_str_map().insert(key, old);
+    Ir.Reach.also(places, key, owner).get_str(key) == (if key == "" { old } else { f"${old},${owner}" })
+}
+
+law Ir.Reach.found_layer(name: String, some: String) -> {
+    Ir.Reach.found(Core.Str.empty_str_map().insert("layer ".concat(name), some), "", name, true) == some
+}
+
+law Ir.Reach.found_spec(key: String, name: String, some: String) -> {
+    Ir.Reach.found(Core.Str.empty_str_map().insert(key, some), key, name, false) == (if key == "" { "" } else { some })
+}
+
+law Ir.Reach.key_plain(name: String, next: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(next), texts: Vec::new().push(name).push("("), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    if (name == "dispatch" || name == "collect") && next == 1 { Ir.Reach.key(ts, 0) == "#(" } else { Ir.Reach.key(ts, 0) == (if next == 12 { f"${name}::" } else { name }) }
+}
+
+law Ir.Reach.key_spec(name: String, next: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(14).push(1).push(next), texts: Vec::new().push(".").push(name).push("("), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.Reach.key(ts, 1) == (if next == 4 { f".${name}" } else { "" }) && Ir.Reach.key(ts, 0) == ""
+}
+
+law Ir.Reach.listed_spec(kind: u64, opens: bool, level: u64) -> {
+    let +now = Ir.Reach.listed(kind, opens, level);
+    if level == 0 { now == (if opens && kind == 6 { 1 } else { 0 }) }
+    else { now == (if kind == 6 { level +| 1 } else if kind == 7 { level -| 1 } else { level }) }
+}
+
+law Ir.Reach.lost_spec(kind: String, name: String, noted: String) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1), texts: Vec::new().push(kind).push(name), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.Reach.lost(ts, 0, noted) == (if noted == "" { Core.Fmt.fmt_diag("UnseenDeclaration", ts, 0, f"'${kind} ${name}' was not checked for endless recursion", "this is a compiler defect, the declaration is refused to stay safe") } else { "" })
+}
+
+law Ir.Reach.needed_spec(owner: String) -> {
+    let +none = Ir.Reach.Edges { from: Core.Str.empty_strs(), to: Core.Str.empty_strs(), how: Core.Str.empty_strs() };
+    let +got = Ir.Reach.needed(1, none, owner, Vec::new().push("E"), Core.Str.empty_str_map().insert("E.", ",layer A"));
+    got.from.len() == 1 && got.from.get_str(0) == owner && got.to.get_str(0) == "layer A"
+}
+
+law Ir.Reach.owner_spec(kind: String, name: String, block: String) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(1), texts: Vec::new().push(kind).push(name).push(block), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let +owner = Ir.Reach.owner(ts, 0, block);
+    if kind == "const" || kind == "host_test" || (kind == "fn" && block == "") { owner == name }
+    else if kind == "fn" { owner == f"${block}__${name}" }
+    else if kind == "extern" { owner == f"layer ${block}" }
+    else { owner == f"${kind} ${name}" }
+}
+
+law Ir.Reach.place_spec(kind: String, owner: String, name: String) -> {
+    let +key = Ir.Reach.place(kind, owner, name);
+    if kind == "layer" || kind == "extern" { key == owner }
+    else if kind == "fn" { key == (if owner == name { name } else { f".${name}" }) }
+    else if kind == "const" || kind == "host_test" { key == name }
+    else if kind == "type" { key == f"${name}::" }
+    else { key == "" }
+}
+
+law Ir.Reach.tie_spec(owner: String, one: String, two: String, mark: String) -> {
+    let +none = Ir.Reach.Edges { from: Core.Str.empty_strs(), to: Core.Str.empty_strs(), how: Core.Str.empty_strs() };
+    let +got = Ir.Reach.tie(2, none, owner, Vec::new().push(one).push(two), mark);
+    if one == "" || two == "" { true } else { got.from.len() == 2 && got.from.get_str(0) == owner && got.from.get_str(1) == owner && got.to.get_str(0) == one && got.to.get_str(1) == two && got.how.get_str(1) == mark }
+}
+

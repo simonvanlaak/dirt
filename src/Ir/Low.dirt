@@ -89,11 +89,10 @@ fn Ir.Low.expr(
                 let +rr2 = Ir.Low.expr(fuel.sat_sub(1), 10, ts, rr.pos, syms, vtypes, rr.arena, rr.decls, rr.counter, rr.node, rr.ty, prec.wrap_add(1));
                 if rr2.err != "" {
                     rr2
-                } else if vtypes.get_str("$in_law") == "1" && (k == 18 || k == 19) && (lhs_ty == "f64" || rr2.ty == "f64") {
-                    Ir.Arena.low_err(rr2.arena, rr2.decls, pos, rr2.counter, Core.Fmt.fmt_diag("FloatEqInLaw", ts, pos, "f64 excluded from propositional == in laws", "use f64.eq_bits"))
+                } else if vtypes.get_str("$in_law") == "1" && Ir.LowFloat.compares(k) && (lhs_ty == "f64" || rr2.ty == "f64") {
+                    Ir.Arena.low_err(rr2.arena, rr2.decls, pos, rr2.counter, Ir.LowFloat.law_err(ts, pos, k))
                 } else if Check.Types.check_binop_ok(k, lhs_ty, rr2.ty) == false {
-                    let +hint = if k == 24 { "bare '+' is only for Nat; use +% / +| or .wrap_add(), .sat_add(), .checked_add()" } else { "use explicit conversion (.to_u8/.to_u32/.to_u64/.to_i64)" };
-                    Ir.Arena.low_err(rr2.arena, rr2.decls, pos, rr2.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"incompatible binary operand types '${lhs_ty}' and '${rr2.ty}'", hint))
+                    Ir.Arena.low_err(rr2.arena, rr2.decls, pos, rr2.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"incompatible binary operand types '${lhs_ty}' and '${rr2.ty}'", Ir.LowFloat.hint(k, lhs_ty, rr2.ty)))
                 } else if k >= 37 && k <= 41 {
                     let +opm = if k == 37 { "wrap_add" } else if k == 38 { "wrap_sub" } else if k == 39 { "wrap_mul" } else if k == 40 { "sat_add" } else { "sat_sub" };
                     let +rty = Check.Types.resolve_concrete_ty(Check.Types.unify_types(lhs_ty, rr2.ty));
@@ -502,19 +501,7 @@ fn Ir.Low.primary(fuel: u64,
                 Ir.Arena.low_err(ar, ds, pos, counter, Smt.Hole.value(ts, pos, vtypes))
             }
         } else if k == 25 {
-            if ts.kinds.get_u64(pos.wrap_add(1)) == 34 {
-                let +ft = ts.texts.get_str(pos.wrap_add(1));
-                let (ar1, nid) = Ir.Arena.push(ar, 2, "f64", ft, "", "", 0, 0, 0, 1);
-                Ir.Arena.low_ok(ar1, ds, nid, pos.wrap_add(2), "f64", counter)
-            } else {
-                let +num = Core.Str.str_to_u64(ts.texts.get_str(pos.wrap_add(1))).to_string();
-                if Check.Signed.literal(num) != "IntLit" && num != "9223372036854775808" {
-                    Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"-${num} does not fit in i64", "the smallest i64 is -9223372036854775808"))
-                } else {
-                    let (ar1, nid) = Ir.Arena.push(ar, 1, "i64", num, "", "", 0, 0, 0, 1);
-                    Ir.Arena.low_ok(ar1, ds, nid, pos.wrap_add(2), "i64", counter)
-                }
-            }
+            Ir.LowSign.minus(fuel, ts, pos, syms, vtypes, ar, ds, counter)
         } else if k == 3 {
             let (ar1, nid) = Ir.Arena.push(ar, 4, "String", txt, "", "", 0, 0, 0, 0);
             Ir.Arena.low_ok(ar1, ds, nid, pos.wrap_add(1), "String", counter)

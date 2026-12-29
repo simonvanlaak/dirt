@@ -1,0 +1,128 @@
+host_test Test.Modules.selftest_bag_needs_approval_and_is_reported() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealArena, CapIo, RealIoCap } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-bagmod-XXXXXX", "", "", ""));
+        let +pub = dir.concat("/pub.db");
+        let +db = dir.concat("/fixture.db");
+        let _i1 = Db.Store.db_init(pub);
+        let _i2 = Db.Store.db_init(db);
+        let _s1 = Db.Store.db_batch_core(pub, "v1", "@@tee\nfn Lib.a(n: u64) -> u64 { n +% 1 }\nfn Lib.b(n: u64) -> u64 { Lib.a(n) }\n", "v1", false, false);
+        let _s2 = Db.Store.db_batch_core(pub, "v2", "@@tee\nfn Lib.a(n: u64) -> u64 { n +% 2 }\nfn Lib.b(n: u64) -> u64 { Lib.a(n) }\n@export fn Lib.look() -> bool { provide { RealFs } { Fs.exists(\"/tmp\") } }\nfn Lib.read(+p: String) -> bool needs { Fs } { Fs.exists(p) }\n", "v2", false, false);
+        let +p1 = Db.Pkg.db_pkg_publish(pub, "v1", "@acme/lib", "Lib.", dir.concat("/v1.bag"));
+        let +p2 = Db.Pkg.db_pkg_publish(pub, "v2", "@acme/lib", "Lib.", dir.concat("/v2.bag"));
+        let _b1 = Db.Vcs.db_branch_create(db, "add");
+        let _m1 = Db.Store.db_batch_core(db, "add", "@@tee\nfn main() -> u64 { 0 }\nlaw Lib.a_spec(n: u64) -> { Lib.a(n) == n +% 1 }\n", "main", false, false);
+        let +a1 = Db.Pkg.db_pkg_import(db, "add", dir.concat("/v1.bag"), "Lib");
+        let +kind = Core.Sql.run_ro(db, Core.Sql.from("defs").select("kind").where_eq("branch", "add").where_eq("name", "Lib.bundle"));
+        let +rc_add = Db.Merge.merge_once(db, "add", false, false);
+        let _y1 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_level").set("value", "2"));
+        let _c1 = IoCap.clear();
+        let +rc_yolo = Db.Merge.merge_once(db, "add", false, false);
+        let +first = (for hit = ""; line in IoCap.drain().split("\n") { if line.starts_with("bag_unchecked: Lib.bundle") { line } else { hit } });
+        let _b2 = Db.Vcs.db_branch_create(db, "up");
+        let +a2 = Db.Pkg.db_pkg_import(db, "up", dir.concat("/v2.bag"), "Lib");
+        let +up = Db.Mirror.branch_has_contract_shift(db, "up") && Db.Modules.refused(db, "up") == "";
+        let _c2 = IoCap.clear();
+        let _d2 = Db.Mirror.db_diff_contracts(db, "up", "main");
+        let +second = (for hit = ""; line in IoCap.drain().split("\n") { if line.starts_with("bag_unchecked: Lib.bundle") { line } else { hit } });
+        let +body = Db.Schema.get_def_src(db, "up", "Lib.bundle");
+        let _k1 = Core.Sql.run(db, Core.Sql.update("defs").set("kind", "fn").where_eq("branch", "up").where_eq("name", "Lib.bundle"));
+        let +as_fn = Db.Modules.refused(db, "up");
+        let _k2 = Core.Sql.run(db, Core.Sql.update("defs").set("kind", "module").where_eq("branch", "up").where_eq("name", "Lib.bundle"));
+        let +as_module = Db.Modules.refused(db, "up");
+        let _e = Db.Store.db_tee_src_core(db, "up", "Lib.bundle", body.replace("n +% 2", "n +% 3"), "edited by hand");
+        let +edited = Db.Modules.refused(db, "up");
+        let _o = Db.Store.tee_row(db, "up", "Own.bundle", body, "under another name", true);
+        let +moved = Db.Modules.refused(db, "up");
+        let _b3 = Db.Vcs.db_branch_create(db, "gone");
+        let +unchanged = Db.Modules.refused(db, "gone") == "" && Db.Mirror.branch_has_contract_shift(db, "gone") == false;
+        let _r = Db.Vcs.db_rm(db, "gone", "Lib.bundle");
+        let +gone = Db.Mirror.branch_has_contract_shift(db, "gone");
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(p1 +| p2 +| a1 +| a2 == 0 && kind == "module", f"the bag is one module: ${p1} ${p2} ${a1} ${a2} ${kind}")
+            .wrap_add(assert(rc_add == 7 && rc_yolo == 0, f"adding a bag needs approval, yolo merges it: ${rc_add} ${rc_yolo}"))
+            .wrap_add(assert(first.contains("2 definitions | without a law 1: Lib.b |"), f"the merge names the function without a law: ${first}"))
+            .wrap_add(assert(up, "an upgrade is allowed and a contract change"))
+            .wrap_add(assert(second.contains("new needs 1: Fs") && second.contains("new provided layers 1: RealFs") && second.contains("new public or exported 1: Lib.look"), f"the contract diff names what is new: ${second}"))
+            .wrap_add(assert(as_fn == "Lib.bundle" && as_module == "", f"the package text counts only for a row of kind module: ${as_fn} ${as_module}"))
+            .wrap_add(assert(edited == "Lib.bundle" && moved == "Lib.bundle, Own.bundle", f"only the published text under its own name counts: ${edited} ${moved}"))
+            .wrap_add(assert(unchanged && gone, "an unchanged bag is no change, its removal is one"))
+    }
+}
+
+host_test Test.Modules.selftest_hidden_definitions_are_refused() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealArena, CapIo, RealIoCap } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-modules-XXXXXX", "", "", ""));
+        let +db = dir.concat("/fixture.db");
+        let _init = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "base");
+        let _s0 = Db.Store.db_batch_core(db, "base", "@@tee\nfn App.odd(n: u64) -> u64 { n +% 1 }\nlaw App.odd_spec(n: u64) -> { App.odd(n) == n +% 1 }\nfn main() -> u64 { App.odd(2) }\n", "base", false, false);
+        let _y0 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_level").set("value", "2"));
+        let +rc_base = Db.Merge.merge_once(db, "base", false, false);
+        let _y1 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_level").set("value", "1"));
+        let _b1 = Db.Vcs.db_branch_create(db, "pack");
+        let _t1 = Db.Store.tee_row(db, "pack", "App.pack", "fn App.hidden(n: u64) -> u64 { n +% 7 }\n@export fn App.shown() -> bool { provide { RealFs } { Fs.exists(\"/tmp\") } }", "two at once", true);
+        let _t2 = Db.Store.tee_row(db, "pack", "App.wrong", "fn App.one(n: u64) -> u64 { n }\nfn App.two(n: u64) -> u64 { n }", "two at once", true);
+        let _t3 = Core.Sql.run(db, Core.Sql.update("defs").set("kind", "fn").where_eq("branch", "pack").where_eq("name", "App.wrong"));
+        let +refused = Db.Modules.refused(db, "pack");
+        let +shift = Db.Mirror.branch_has_contract_shift(db, "pack");
+        let _c0 = IoCap.clear();
+        let +rc_gate = Db.Modules.gate(db, "pack");
+        let +both = IoCap.drain();
+        let _r1 = Db.Vcs.db_rm(db, "pack", "App.wrong");
+        let _c1 = IoCap.clear();
+        let +rc_pack = Db.Merge.merge_once(db, "pack", false, false);
+        let +said = (for hit = ""; line in IoCap.drain().split("\n") { if line.starts_with("error: HiddenDefinitions") { line } else { hit } });
+        let _b2 = Db.Vcs.db_branch_create(db, "turn");
+        let _t4 = Db.Store.tee_row(db, "turn", "App.odd", "fn App.odd(n: u64) -> u64 { n +% 1 }\nfn App.more(n: u64) -> u64 { n }", "fn to module", true);
+        let +turned = Db.Mirror.branch_has_contract_shift(db, "turn") && Db.Modules.refused(db, "turn") == "App.odd";
+        let _c2 = IoCap.clear();
+        let _g2 = Db.Modules.gate(db, "turn");
+        let +kept = IoCap.drain();
+        let _b3 = Db.Vcs.db_branch_create(db, "plain");
+        let _t5 = Db.Store.db_batch_core(db, "plain", "@@tee\n@export fn App.shown() -> bool { provide { RealFs } { Fs.exists(\"/tmp\") } }\nhost_test Rt.TestApp.shown() { provide { RealArgs } { if App.shown() == (Args.arg_count() < 100) { 0 } else { 1 } } }\n", "control", false, false);
+        let +rc_plain = Db.Merge.merge_once(db, "plain", false, false);
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(rc_base == 0, f"the base merges: ${rc_base}")
+            .wrap_add(assert(refused == "App.pack, App.wrong", f"the stored content decides, not the kind column: ${refused}"))
+            .wrap_add(assert(shift, "a new module is a contract change"))
+            .wrap_add(assert(rc_pack == 6 && said.contains("(App.pack)") && said.contains("dirt -b pack tee FILE.dirt") && said.contains("then dirt -b pack rm App.pack"), f"the merge refuses it and names the command: ${rc_pack} ${said}"))
+            .wrap_add(assert(rc_gate == 6 && both.contains("(App.pack, App.wrong)"), f"the gate names both: ${rc_gate} ${both}"))
+            .wrap_add(assert(turned, "a function that becomes a module is refused and a contract change"))
+            .wrap_add(assert(kept.contains("(App.odd)") && kept.contains(" rm") == false, f"a name that is among the parts is never suggested for removal: ${kept}"))
+            .wrap_add(assert(rc_plain == 7, f"control: the same export stored normally opens a PR: ${rc_plain}"))
+    }
+}
+
+host_test Test.Modules.selftest_storing_leaves_nothing_over() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-rows-XXXXXX", "", "", ""));
+        let +db = dir.concat("/fixture.db");
+        let _init = Db.Store.db_init(db);
+        let _b4 = Db.Vcs.db_branch_create(db, "rest");
+        let +whole = Core.Str.empty_strs().push("struct App.r0 { n: u64 }").push("law App.r1(n: u64) -> { n == n } proof { {==} }").push("law App.r2(n: u64) -> { n == n }\nproof App.r2(n: u64) { {==} }");
+        let +odd = Core.Str.empty_strs().push("struct App.r3 { n: u64 }\n@export").push("fn App.r4() -> u64 { if true { 1 } else { 2 }").push("law App.r5() -> { true }\nproof App.r6() { {==} }").push("struct App.r6 { n: u64 }\n@export @test_only");
+        let +kept_out = (for bad = ""; i in 0..odd.len() {
+            let +name = f"App.r${(i +| 3).to_string()}";
+            let +res = Db.Store.db_tee_src_core(db, "rest", name, odd.get_str(i), "leftover");
+            let _p = Db.Store.tee_row(db, "rest", name, odd.get_str(i), "leftover", true);
+            if res.starts_with("error: HiddenDefinitions") { bad } else { f"${bad} ${name}: ${res}" }
+        });
+        let +let_in = (for bad = ""; i in 0..whole.len() {
+            let +name = f"App.r${i.to_string()}";
+            let +res = Db.Store.db_tee_src_core(db, "rest", name, whole.get_str(i), "whole");
+            if res.starts_with("stored:") { bad } else { f"${bad} ${name}: ${res}" }
+        });
+        let +rest = Db.Modules.refused(db, "rest");
+        let _b5 = Db.Vcs.db_branch_create(db, "ways");
+        let +pair = "fn App.p(n: u64) -> u64 { n }\nfn App.q(n: u64) -> u64 { n }";
+        let +rc_prop = Db.Refactor.tee_propagate_src(db, "ways", "App.p", pair, "pair", false);
+        let _w1 = Core.Fs.write_ok(dir.concat("/pair.dirt"), pair);
+        let +rc_file = Db.Store.db_tee(db, "ways", "App.p", dir.concat("/pair.dirt"), "pair", false);
+        let +ways = Core.Sql.run_ro(db, Core.Sql.from("defs").select("name").where_eq("branch", "ways").where_contains("name", "App.p"));
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(kept_out == "" && rest == "App.r3, App.r4, App.r5, App.r6", f"storing and the gate refuse the same leftovers:${kept_out} | ${rest}")
+            .wrap_add(assert(let_in == "", f"one definition, or a law with its own proof, is stored:${let_in}"))
+            .wrap_add(assert(rc_prop == 5 && rc_file == 5 && ways == "", f"no way of storing takes two functions: ${rc_prop} ${rc_file} ${ways}"))
+    }
+}
+

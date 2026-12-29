@@ -1,0 +1,37 @@
+host_test Test.RecursionDecl.selftest_long_chain_and_cycle() {
+    provide { RealFs, RealProcess, RealSqlite, CapIo, RealIoCap } {
+        let +links = for acc = ""; i in 0..150 { f"${acc}fn C${i.wrap_div(30)}.f${i}(n: u64) -> u64 { C${(i +% 1).wrap_div(30)}.f${i +% 1}(n) }\n" };
+        let +tail = "fn main() -> u64 { C0.f0(1) }";
+        let +open = Test.Language.entry_case(f"${links}fn C5.f150(n: u64) -> u64 { n }\n${tail}");
+        let +closed = Test.Language.entry_case(f"${links}fn C5.f150(n: u64) -> u64 { C0.f0(n) }\n${tail}");
+        assert(open.contains("compiled_by_dirtc: ok"), f"a chain of 151 functions must compile: ${open}") +% assert(closed.contains("error[MutualRecursionUnproven]") || closed.contains("error[NonTerminatingRecursion]"), f"a cycle of 151 functions must be refused: ${closed}")
+    }
+}
+
+host_test Test.RecursionDecl.selftest_refused_declarations() {
+    provide { RealFs, RealProcess, RealSqlite, CapIo, RealIoCap } {
+        let +rows = [
+            ("DivergeLayer", "layer Fake : Diverge {}\nfn bad(n: u64) -> bool needs { Diverge } { !entry(n) }\nfn entry(n: u64) -> bool { provide { Fake } { bad(n) } }\nlaw Liar.diverge_false(n: u64) -> { entry(n) == !entry(n) }\nfn main() -> u64 { if entry(0) { 1 } else { 0 } }"),
+            ("DivergeLayer", "effect Diverge { fn tick() -> u64; }\nlayer HostDiverge : Diverge { fn tick() -> u64 { 1 } }\nfn run_loop() -> u64 needs { Diverge } {\n    let _u = while false { 0 };\n    42\n}\nfn main() -> u64 { provide { HostDiverge } { run_loop() } }"),
+            ("UnknownAttribute", "effect E { @infallible fn flip(n: u64) -> bool; }\n@proof\nlayer L : E { fn flip(n: u64) -> bool { !start(n) } }\nfn start(n: u64) -> bool { provide { L } { E.flip(n) } }\nlaw falsum(n: u64) -> { start(n) == !start(n) }\nfn main() -> u64 { if start(1) { 1 } else { 0 } }"),
+            ("UnknownAttribute", "@proof\nfn a(n: u64) -> u64 { b(n) +% 1 }\nfn b(n: u64) -> u64 { a(n) +% 1 }\nlaw falsum(n: u64) -> { a(n) == a(n) +% 2 }\nfn main() -> u64 { a(1) }"),
+            ("SyntaxError", "const LOOP: u64 = { let trait = 0; trait; LOOP +% 1 }\nfn h(n: u64) -> u64 { if n == 0 { LOOP } else { LOOP } }\nlaw falsum(n: u64) -> { h(n) == h(n) +% 1 }\nfn main() -> u64 { h(0) }"),
+            ("MisplacedAttribute", "@register(Grp, \"a\")\nstruct Dummy { x: u64 }\nfn h(n: u64) -> u64 { g(n) +% 1 }\nfn g(n: u64) -> u64 { dispatch Grp(\"a\", n) else { 0 } }\nlaw falsum(n: u64) -> { g(n) == g(n) +% 1 }\nfn main() -> u64 { g(0) }"),
+            ("MisplacedAttribute", "@register(Grp, \"a\")\nfn id<T>(x: T) -> T { x }\nfn h(n: u64) -> u64 { g(n) +% 1 }\nfn g(n: u64) -> u64 { dispatch Grp(\"a\", n) else { 0 } }\nlaw falsum(n: u64) -> { g(n) == g(n) +% 1 }\nfn main() -> u64 { g(0) }"),
+            ("MisplacedAttribute", "@register(Grp, \"a\")\nstruct Dummy { x: u64 }\nfn Han.a(n: u64) -> u64 { g(n) +% 1 }\nfn g(n: u64) -> u64 { collect Grp(n).get_u64(0) }\nlaw falsum(n: u64) -> { g(n) == g(n) +% 1 }\nfn main() -> u64 { g(0) }"),
+            ("DuplicateDeclaration", "fn a(+n: u64) -> bool { !b(n -| 1) }\nfn a(+n: u64) -> bool { if n == 0 { true } else { b(n -| 1) } }\nfn b(+n: u64) -> bool { a(n -| 1) }\nfn b(+n: u64) -> bool { if n == 0 { false } else { a(n -| 1) } }\nlaw falsum(n: u64) -> { if n == 0 { a(0) == !a(0) } else { true } }\nfn main() -> u64 { if a(0) { 1 } else { 0 } }"),
+            ("DuplicateDeclaration", "struct S { n: u64 }\ntrait T { fn m(self) -> u64; }\nimpl T for S { fn m(self) -> u64 { g<S>(self) +% 1 } }\nfn g<A>(x: A) -> u64 { x.m() }\nfn g(x: u64) -> u64 { 0 }\nfn main() -> u64 { g<S>(S { n: 1 }) }"),
+            ("DuplicateDeclaration", "struct S { n: u64 }\ntrait T { fn m(self) -> bool; }\nimpl T for S { fn m(self) -> bool { !self.m() } }\nimpl T for S { fn m(self) -> bool { false } }\nfn main() -> u64 { if (S { n: 1 }).m() { 1 } else { 0 } }"),
+            ("DuplicateDeclaration", "effect Ef { @infallible fn op(n: u64) -> bool; }\nstruct S { n: u64 }\ntrait T { fn m(self) -> bool; }\nimpl T for S { fn m(self) -> bool { provide { L } { !Ef.op(self.n) } } }\nlayer L : Ef { fn op(n: u64) -> bool { (S { n: n }).m() } }\nlayer L : Ef { fn op(n: u64) -> bool { false } }\nfn main() -> u64 { provide { L } { if Ef.op(1) { 1 } else { 0 } } }"),
+            ("DuplicateDeclaration", "struct S { n: u64 }\ntrait T { fn m(self) -> bool; }\nimpl T for S { fn m(self) -> bool { !f(self.n) } }\nfn f(n: u64) -> bool { (S { n: n }).m() }\nfn f(n: u64) -> bool { false }\nlaw falsum(n: u64) -> { f(n) == !f(n) }\nfn main() -> u64 { if f(0) { 1 } else { 0 } }"),
+            ("SyntaxError", "fn f(n: u64) -> bool { X }\nconst X: bool = { let trait = false; trait || !f(0) }\nlaw falsum(n: u64) -> { n == n +% 1 }\nfn main() -> u64 { if X { 1 } else { 0 } }"),
+        ];
+        for bad = 0; row in rows {
+            let (want, src0) = row;
+            let +src = src0;
+            let +got = Test.Language.entry_case(src);
+            bad +% assert(got.contains(f"error[${want}]"), f"must be refused with ${want}: ${src} got ${got}")
+        }
+    }
+}
+

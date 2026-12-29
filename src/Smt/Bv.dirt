@@ -7,18 +7,17 @@ fn Smt.Bv.allowed(+op:String,+rhs:String,n:u64,m:u64,wrapped:bool) -> bool{
 }
 
 fn Smt.Bv.atom(s:Smt.Bdd.State,+t:String,+vars:Map<String,u64>) -> (Smt.Bdd.State,Vec<u64>) {
-    let empty = Core.Util.empty_u64s();
-    if t == "true" || t == "false" { (s,empty.push(if t == "true" { 1 } else { 0 })) }
+    if t == "true" || t == "false" { (s,Vec::new().push(if t == "true" { 1 } else { 0 })) }
     else if vars.contains(t) {
         let v = vars.get_u64(t);
-        for (st,out) = (s,empty); i in 0..64 {
+        for (st,out) = (s,Vec::new()); i in 0..64 {
             let (next,id) = Smt.Bdd.node(st,i *% 16 +% v,0,1);
             (next,out.push(id))
         }
     } else {
         let n = if t.len() <= 20 { Core.Str.str_to_u64(t) } else { 0 };
-        if f"${n}" != t { (s,empty) } else {
-            let (left,bits) = for (k,a) = (n,empty); i in 0..64 { (k.wrap_div(2),a.push(k.wrap_rem(2))) };
+        if f"${n}" != t { (s,Vec::new()) } else {
+            let (left,bits) = for (k,a) = (n,Vec::new()); i in 0..64 { (k.wrap_div(2),a.push(k.wrap_rem(2))) };
             (s,bits)
         }
     }
@@ -46,29 +45,28 @@ fn Smt.Bv.decode(+t:String,+defs:Map<String,String>) -> (Vec<String>,bool,String
 }
 
 fn Smt.Bv.eval(fuel:u64,s:Smt.Bdd.State,+t:String,+vars:Map<String,u64>,+defs:Map<String,String>) -> (Smt.Bdd.State,Vec<u64>) {
-    let empty = Core.Util.empty_u64s();
-    if fuel == 0 || t == "" || t.len() > 32768 || s.good == false { (s,empty) }
+    if fuel == 0 || t == "" || t.len() > 32768 || s.good == false { (s,Vec::new()) }
     else if t.starts_with("(") == false { Smt.Bv.atom(s,t,vars) }
     else {
         let (p,wrap,expand) = Smt.Bv.decode(t,defs);
         let op = p.get_str(0);
-        if expand != "" { Smt.Bv.eval(fuel -| 1,s,expand,vars,defs) } else if p.len() < 2 { (s,empty) } else {
+        if expand != "" { Smt.Bv.eval(fuel -| 1,s,expand,vars,defs) } else if p.len() < 2 { (s,Vec::new()) } else {
             let (st,a) = Smt.Bv.eval(fuel -| 1,s,p.get_str(1),vars,defs);
-            if a.len() == 0 { (st,empty) }
+            if a.len() == 0 { (st,Vec::new()) }
             else if !wrap && op == "not" && p.len() == 2 && a.len() == 1 {
                 let (ns,id) = Smt.Bdd.ite(st,a.get_u64(0),0,1);
-                (ns,empty.push(id))
+                (ns,Vec::new().push(id))
             } else {
                 let rhs = p.get_str(2);
                 let (u,b) = Smt.Bv.eval(fuel -| 1,st,rhs,vars,defs);
                 if !wrap && op == "ite" && p.len() == 4 && a.len() == 1 && b.len() > 0 {
                     let (v,c) = Smt.Bv.eval(fuel -| 1,u,p.get_str(3),vars,defs);
-                    if b.len() == c.len() { for (st,out) = (v,empty); i in 0..b.len() {
+                    if b.len() == c.len() { for (st,out) = (v,Vec::new()); i in 0..b.len() {
                         let (next,id) = Smt.Bdd.ite(st,a.get_u64(0),b.get_u64(i),c.get_u64(i));
                         (next,out.push(id))
-                    } } else { (v,empty) }
+                    } } else { (v,Vec::new()) }
                 } else if p.len() == 3 && Smt.Bv.allowed(op,rhs,a.len(),b.len(),wrap) { Smt.Word.binary(u,op,a,b) }
-                else { (u,empty) }
+                else { (u,Vec::new()) }
             }
         }
     }
@@ -84,7 +82,7 @@ fn Smt.Bv.prove(+script:String) -> bool {
     let goal = Core.Util.sexp_args(Core.Util.sexp_args(ls.get_str(end)).get_str(1)).get_str(1);
     if goal == "" || ls.get_str(0) != "(set-logic ALL)" || script.ends_with(f"(assert (not ${goal}))\n(check-sat)\n") == false { false }
     else {
-        let vars = for m = Core.Util.empty_u64_map(); i in 1..end {
+        let vars = for m = Map::new(); i in 1..end {
             let line = ls.get_str(i);
             let name = Core.Util.sexp_args(line).get_str(1);
             let bound = f"(assert (and (>= ${name} 0) (< ${name} 18446744073709551616)))";
@@ -92,7 +90,7 @@ fn Smt.Bv.prove(+script:String) -> bool {
         };
         let defs = Smt.fast_extract_defs_loop(end,ls,0,Map::new());
         if vars.len() > 16 { false } else {
-            let (s,r) = Smt.Bv.eval(64,Smt.Bdd.init(),Smt.Term.instantiate(64,goal,Core.Str.empty_str_map()),vars,defs);
+            let (s,r) = Smt.Bv.eval(64,Smt.Bdd.init(),Smt.Term.instantiate(64,goal,Map::new()),vars,defs);
             s.good && r.len() == 1 && r.get_u64(0) == 1
         }
     }

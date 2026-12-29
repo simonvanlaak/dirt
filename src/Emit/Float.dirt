@@ -1,0 +1,62 @@
+const Emit.Float.INTO: String = r#"
+fn dirt__f64_from_u64(n: u64) -> f64 {
+    f64::from_bits(n.shr(32).bit_or(4985484787499139072)).sub(f64::from_bits(4985484787500187648)).add(f64::from_bits(n.bit_and(4294967295).bit_or(4841369599423283200)))
+}
+fn dirt__f64_from_i64(n: i64) -> f64 { if n < 0 { 0.0.sub(dirt__f64_from_u64(0.wrap_sub(n).to_u64())) } else { dirt__f64_from_u64(n.to_u64()) } }"#;
+
+const Emit.Float.WHOLE: String = r#"
+fn dirt__f64_whole(b: u64) -> u64 {
+    let +e = b.shr(52);
+    let +m = b.bit_and(4503599627370495).bit_or(4503599627370496);
+    if e < 1023 { 0 } else if e < 1075 { m.shr(1075.wrap_sub(e)) } else { m.shl(e.wrap_sub(1075)) }
+}
+fn dirt__f64_to_u64(x: f64) -> Option<u64> {
+    if x >= 0.0 && x < f64::from_bits(4895412794951729152) && x.floor() == x { Some(dirt__f64_whole(x.abs().to_bits())) } else { None }
+}
+fn dirt__f64_to_i64(x: f64) -> Option<i64> {
+    let +neg = x < 0.0;
+    match dirt__f64_to_u64(x.abs()) {
+        Some(m) => if neg && m <= 9223372036854775808 { Some(0.wrap_sub(m).to_i64()) } else if !neg && m < 9223372036854775808 { Some(m.to_i64()) } else { None },
+        None => None
+    }
+}"#;
+
+const Emit.Float.EXACT: String = r#"
+fn dirt__f64_exact_u64(n: u64) -> Option<f64> {
+    let +x = dirt__f64_from_u64(n);
+    match dirt__f64_to_u64(x) { Some(m) => if m == n { Some(x) } else { None }, None => None }
+}
+fn dirt__f64_exact_i64(n: i64) -> Option<f64> {
+    let +x = dirt__f64_from_i64(n);
+    match dirt__f64_to_i64(x) { Some(m) => if m == n { Some(x) } else { None }, None => None }
+}"#;
+
+const Emit.Float.ORDER: String = r#"
+fn dirt__f64_rank(x: f64) -> u64 {
+    let +b = x.to_bits();
+    if b.shr(63) == 1 { b.bit_xor(18446744073709551615) } else { b.bit_or(9223372036854775808) }
+}
+fn dirt__f64_total_cmp(a: f64, b: f64) -> Ordering {
+    let +x = dirt__f64_rank(a);
+    let +y = dirt__f64_rank(b);
+    if x < y { Ordering::Less } else if x == y { Ordering::Equal } else { Ordering::Greater }
+}"#;
+
+fn Emit.Float.own_ordering(+src: String) -> bool {
+    for found = false; kind in "enum struct error type effect layer".split(" ") {
+        let +name = f"${kind} Ordering";
+        found || Emit.Space.declares(src, name.concat(" ")) || Emit.Space.declares(src, name.concat("{")) || Emit.Space.declares(src, name.concat("<"))
+    }
+}
+
+fn Emit.Float.prelude(+src: String, +heads: String, +acc: String) -> String {
+    let +exact = src.contains("checked_to_f64");
+    let +into = src.contains("to_f64");
+    let +whole = exact || src.contains("checked_to_u64") || src.contains("checked_to_i64");
+    let +order = src.contains("total_cmp");
+    let +own = (order || src.contains("Ordering")) && Emit.Float.own_ordering(src);
+    acc.concat(Emit.Space.only_if(own == false && (order || src.contains("Ordering")), "\nenum Ordering { Less, Equal, Greater }"))
+        .concat(Emit.Space.only_if(into, Emit.Float.INTO)).concat(Emit.Space.only_if(whole, Emit.Float.WHOLE))
+        .concat(Emit.Space.only_if(exact, Emit.Float.EXACT)).concat(Emit.Space.only_if(order && own == false, Emit.Float.ORDER))
+}
+

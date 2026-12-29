@@ -104,7 +104,11 @@ host_test Test.StrengthGate.selftest_vacuous_blocks() {
             let _forged = Core.Sql.run(db, Core.Sql.update("action_cache").set("result", "loose\nv__$x0 0\nv__$r 0\nv__$s 1\n").where_eq("kind", "uniqueness"));
             let merge = Test.Upgrade.invoke(job, "next", "merge", "");
             let _pack = Db.Vcs.db_branch_create(db, "bundle");
-            let _two = Db.Store.db_tee_src_core(db, "bundle", "pack", "fn inner(x: u64) -> u64 { x }\nlaw inner_ok(x: u64) -> { inner(x) >= 0 }", "two declarations in one row");
+            // WHY: Only an installed package may hold two declarations in one row, so register this one.
+            let +text = "fn inner(x: u64) -> u64 { x }\nlaw inner_ok(x: u64) -> { inner(x) >= 0 }";
+            let _table = Db.Pkg.pkg_ensure_table(db);
+            let _known = Core.Sql.run(db, Core.Sql.insert_or_replace("packages").set("pkg_name", "@t/pack").set("root_hash", Core.Hash.content_hash(text)).set("namespace", "pack").set("version", "1").set("needs_csv", "").set("ffi_libs", ""));
+            let _two = Db.Store.tee_row(db, "bundle", "pack.bundle", text, "two declarations in one row", true);
             let pack = Test.Upgrade.invoke(job, "bundle", "merge", "");
             let _side = Db.Vcs.db_branch_create(db, "helper");
             let _hollow = Db.Store.db_tee_src_core(db, "helper", "ok", "fn ok(x: u64, r: u64) -> bool { r == r && x == x }", "hollow helper");

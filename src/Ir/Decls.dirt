@@ -1,3 +1,13 @@
+fn Ir.Decls.after_attrs(+rem: u64, +ts: TokStream, at: u64) -> u64 {
+    if rem == 0 || ts.kinds.get_u64(at) != 26 { at } else { Ir.Decls.after_attrs(rem -| 1, ts, Syntax.Token.skip_attr(ts, at)) }
+}
+
+fn Ir.Decls.after_impl(rem: u64, +ts: TokStream, pos: u64, +res: SymTables) -> SymTables {
+    if res.err == "" { Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, pos, res, 0) }
+    else if res.struct_fields.contains("$multi_err") { Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, pos, Ir.Decls.append_err(res, res.err), 0) }
+    else { res }
+}
+
 fn Ir.Decls.append_err(+syms: SymTables, +new_err: String) -> SymTables {
     let +prev = syms.struct_fields.get_str("$multi_errs");
     let +next = if prev == "" { new_err } else { f"${prev}\n@@ERR@@\n${new_err}" };
@@ -23,12 +33,25 @@ fn Ir.Decls.append_err(+syms: SymTables, +new_err: String) -> SymTables {
     }
 }
 
-fn Ir.Decls.collect_decls_loop(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pending_exp: u64) -> SymTables {
+fn Ir.Decls.attr_error(+ts: TokStream, +pos: u64, +name: String) -> String {
+    let +names = "export public register budget ffi runtime remote secret coro why".split(" ");
+    let +known = for hit = false; i in 0..names.len() { hit || names.get_str(i) == name };
+    if !known { Core.Fmt.fmt_diag("UnknownAttribute", ts, pos, f"there is no attribute '@${name}'", "known: @export @public @register @budget @ffi @runtime @remote @secret @coro @why".concat(Core.Suggest.suggest(name, names))) }
+    else if name == "register" && !Ir.Decls.keyed(ts, pos +| 2) { Core.Fmt.fmt_diag("SyntaxError", ts, pos, "@register requires (GroupName, \"key\")", "example: @register(Commands, \"help\")") }
+    else { Ir.Decls.misfit(ts, pos, name) }
+}
+
+fn Ir.Decls.collect_decls_loop(rem: u64, +ts: TokStream, pos: u64, +given: SymTables, pending_exp: u64) -> SymTables {
     if rem == 0 || ts.kinds.get_u64(pos) == 0 {
-        Check.Cli.finish(ts, syms)
+        Check.Cli.finish(ts, given)
     } else {
         let +kw = ts.texts.get_str(pos);
-        if kw == "fn" || kw == "host_test" {
+        let +syms = Ir.Reach.note(ts, pos, "", given);
+        if syms.err != "" && given.err == "" {
+            if syms.struct_fields.contains("$multi_err") && Core.Str.str_to_u64(syms.struct_fields.get_str("$multi_cnt")) < 15 {
+                Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, Core.Ast.skip_to_next_decl(rem, ts, pos.wrap_add(1), 0), Ir.Decls.append_err(syms, syms.err), 0)
+            } else { syms }
+        } else if kw == "fn" || kw == "host_test" {
             let +res = Ir.Functions.decl_fn(rem, ts, pos, syms, pending_exp);
             if res.err != "" {
                 let +is_m = res.struct_fields.contains("$multi_err") && Core.Str.str_to_u64(res.struct_fields.get_str("$multi_cnt")) < 15;
@@ -98,6 +121,18 @@ fn Ir.Decls.collect_enum_variants(
     }
 }
 
+fn Ir.Decls.const_end(+ts: TokStream, start: u64) -> u64 {
+    // WHY: A block in the value has its own semicolons. Both passes must stop at the same token.
+    let (end, _d) = for (at, depth) = (0, 0); i in start..ts.kinds.len() {
+        let +kind = ts.kinds.get_u64(i);
+        if depth == 0 && kind == 13 { break (i, depth) }
+        else if kind == 4 || kind == 6 { (at, depth +| 1) }
+        else if kind == 5 || kind == 7 { (at, depth -| 1) }
+        else { (at, depth) }
+    };
+    end
+}
+
 fn Ir.Decls.data_declaration(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pending_exp: u64) -> SymTables {
     let +kw = ts.texts.get_str(pos);
     if kw == "enum" {
@@ -118,8 +153,8 @@ fn Ir.Decls.decl_attr(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pend
         let +aname = ts.texts.get_str(pos.wrap_add(1));
         let +p1 = pos.wrap_add(2);
         let +p2 = Syntax.Token.skip_attr(ts, pos);
-        let +reg_bad = aname == "register" && (ts.kinds.get_u64(p1) != 4 || ts.kinds.get_u64(p1.wrap_add(1)) != 1 || ts.kinds.get_u64(p1.wrap_add(2)) != 10 || ts.kinds.get_u64(p1.wrap_add(3)) != 3 || ts.kinds.get_u64(p1.wrap_add(4)) != 5);
-        if reg_bad {
+        let +wrong = Ir.Decls.attr_error(ts, pos, aname);
+        if wrong != "" {
             SymTables {
                 eff_ret: syms.eff_ret,
                 eff_methods: syms.eff_methods,
@@ -137,7 +172,7 @@ fn Ir.Decls.decl_attr(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pend
                 smt_sorts: syms.smt_sorts,
                 smt_ctors: syms.smt_ctors,
                 main_ret: syms.main_ret,
-                err: Core.Fmt.fmt_diag("SyntaxError", ts, pos, "@register requires (GroupName, \"key\")", "example: @register(Commands, \"help\")"),
+                err: wrong,
             }
         } else {
             let +nexp = if aname == "export" { 1 } else { pending_exp };
@@ -205,7 +240,7 @@ fn Ir.Decls.decl_const(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pen
         }
     } else {
         let +tr = Check.TypeRef.parse_type_ref(ts, pos.wrap_add(3));
-        let +p_semi = Syntax.Token.find_tok_kind(ts.kinds.len().wrap_add(1), ts, tr.pos, ts.kinds.len(), 13);
+        let +p_semi = Ir.Decls.const_end(ts, tr.pos);
         let +next_pos = if p_semi == 0 { tr.pos.wrap_add(2) } else { p_semi.wrap_add(1) };
         let +nsyms = SymTables {
             eff_ret: syms.eff_ret,
@@ -448,9 +483,9 @@ fn Ir.Decls.decl_extern_layer(rem: u64, +ts: TokStream, pos: u64, +syms: SymTabl
         smt_sorts: syms.smt_sorts,
         smt_ctors: syms.smt_ctors,
         main_ret: syms.main_ret,
-        err: "",
+        err: if eff == "Diverge" { Core.Fmt.fmt_diag("DivergeLayer", ts, p0, f"layer '${lname}' would hide that code may never end", "remove the layer and declare it: fn main() -> u64 needs { Diverge } { ... }, the same for every caller") } else { "" },
     };
-    Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
+    if nsyms.err != "" { nsyms } else { Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0) }
 }
 
 fn Ir.Decls.decl_header(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pending_exp: u64) -> SymTables {
@@ -691,6 +726,26 @@ fn Ir.Decls.effect_or_layer(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables
     }
 }
 
+fn Ir.Decls.fits(+name: String, +kind: String, plain: bool) -> bool {
+    // WHY: An attribute on the wrong declaration used to wait for the next one that takes it.
+    if name == "register" || name == "export" || name == "coro" { kind == "fn" && plain }
+    else if name == "ffi" { kind == "extern" }
+    else if name == "remote" { kind == "effect" }
+    else { true }
+}
+
+fn Ir.Decls.keyed(+ts: TokStream, +at: u64) -> bool {
+    ts.kinds.get_u64(at) == 4 && ts.kinds.get_u64(at +| 1) == 1 && ts.kinds.get_u64(at +| 2) == 10 && ts.kinds.get_u64(at +| 3) == 3 && ts.kinds.get_u64(at +| 4) == 5
+}
+
+fn Ir.Decls.misfit(+ts: TokStream, pos: u64, +name: String) -> String {
+    let +at = Ir.Decls.after_attrs(ts.kinds.len(), ts, pos);
+    let +kind = ts.texts.get_str(at);
+    let +plain = ts.kinds.get_u64(at +| 2) != 8;
+    if Ir.Decls.fits(name, kind, plain) { "" }
+    else { Core.Fmt.fmt_diag("MisplacedAttribute", ts, pos, f"@${name} does not fit '${kind} ${ts.texts.get_str(at +| 1)}'", if name == "ffi" { "put it before an extern layer" } else if name == "remote" { "put it before an effect" } else { "put it before a fn without type parameters" }) }
+}
+
 fn Ir.Decls.optional_layer(+lname: String) -> bool {
     lname == "ScopedFs" || lname == "RealOps" || lname == "MemOps"
 }
@@ -716,7 +771,7 @@ fn Ir.Decls.struct_or_impl(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables,
         let +tyname = ts.texts.get_str(pos.wrap_add(3));
         let +res = Ir.Methods.collect_impl_methods(rem, ts, pos.wrap_add(5), tname, tyname, syms);
         let +next_pos = Core.Str.str_to_u64(res.struct_fields.get_str("$impl_next"));
-        Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, res, 0)
+        Ir.Decls.after_impl(rem, ts, next_pos, res)
     } else {
         Ir.Decls.effect_or_layer(rem, ts, pos, syms, pending_exp)
     }
@@ -750,5 +805,12 @@ fn Ir.Decls.unexpected_decl(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables
             err: diag,
         }
     }
+}
+
+law Ir.Decls.fits_spec(name: String, kind: String, plain: bool) -> {
+    let +fits = Ir.Decls.fits(name, kind, plain);
+    if name == "register" || name == "export" || name == "coro" { fits == (kind == "fn" && plain) }
+    else if name == "ffi" { fits == (kind == "extern") }
+    else { fits == (name != "remote" || kind == "effect") }
 }
 

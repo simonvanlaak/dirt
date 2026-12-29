@@ -1,0 +1,39 @@
+fn Ir.LowSign.hint(+ty: String) -> String {
+    if ty == "i64" { "use 0.wrap_sub(x), or 0.checked_sub(x) for an Option" }
+    else if Syntax.Types.is_int_type(ty) { "only i64 has negative numbers; use 0.wrap_sub(x.to_i64())" } else { "" }
+}
+
+fn Ir.LowSign.minus(fuel: u64, +ts: TokStream, pos: u64, +syms: SymTables, +vtypes: Map<String, String>, ar: IrArena, ds: IrDecls, counter: u64) -> IrLowRes {
+    let +next = pos.wrap_add(1);
+    let +k = ts.kinds.get_u64(next);
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
+    } else if k == 34 {
+        let (ar1, nid) = Ir.Arena.push(ar, 2, "f64", ts.texts.get_str(next), "", "", 0, 0, 0, 1);
+        Ir.Arena.low_ok(ar1, ds, nid, next.wrap_add(1), "f64", counter)
+    } else if k == 2 {
+        let +num = Core.Str.str_to_u64(ts.texts.get_str(next)).to_string();
+        if Check.Signed.literal(num) != "IntLit" && num != "9223372036854775808" {
+            Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"-${num} does not fit in i64", "the smallest i64 is -9223372036854775808"))
+        } else {
+            let (ar1, nid) = Ir.Arena.push(ar, 1, "i64", num, "", "", 0, 0, 0, 1);
+            Ir.Arena.low_ok(ar1, ds, nid, next.wrap_add(1), "i64", counter)
+        }
+    } else {
+        let +ur = Ir.Low.expr(fuel.sat_sub(1), 2, ts, next, syms, Ir.Low.no_tail(vtypes), ar, ds, counter, 0, "", 1);
+        if ur.err != "" { ur } else if ur.ty != "f64" {
+            Ir.Arena.low_err(ur.arena, ur.decls, pos, ur.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"unary '-' needs a number literal or f64, got '${ur.ty}'", Ir.LowSign.hint(ur.ty)))
+        } else {
+            // WHY: -0.0 - x flips the sign of every number x, zero included. NaN stays NaN.
+            let (ar1, zero) = Ir.Arena.push(ur.arena, 2, "f64", "0.0", "", "", 0, 0, 0, 1);
+            let (ar2, nid) = Ir.Arena.push(ar1, 25, "f64", "sub", "", "", zero, ur.node, 0, 0);
+            Ir.Arena.low_ok(ar2, ur.decls, nid, ur.pos, "f64", ur.counter)
+        }
+    }
+}
+
+law Ir.LowSign.hint_by_type(ty: String) -> {
+    Ir.LowSign.hint(ty) == (if ty == "i64" { "use 0.wrap_sub(x), or 0.checked_sub(x) for an Option" }
+        else if Syntax.Types.is_int_type(ty) { "only i64 has negative numbers; use 0.wrap_sub(x.to_i64())" } else { "" })
+}
+

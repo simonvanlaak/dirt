@@ -1,0 +1,115 @@
+fn Ir.FloatText.any(rem: u64, +ds: Vec<u64>) -> bool {
+    if rem == 0 { false } else if ds.get_u64(rem -| 1) != 0 { true } else { Ir.FloatText.any(rem -| 1, ds) }
+}
+
+fn Ir.FloatText.digits(rem: u64, +s: String, i: u64, +ds: Vec<u64>, places: u64, frac: bool) -> (Vec<u64>, u64) {
+    // WHY: Digits are stored lowest first and without leading zeros. places counts those behind the point.
+    let +c = s.byte_at(i);
+    if rem == 0 { (ds, places) }
+    else if c == 46 { Ir.FloatText.digits(rem -| 1, s, i +% 1, ds, places, true) }
+    else if c < 48 || c > 57 { (ds, places) }
+    else {
+        Ir.FloatText.digits(rem -| 1, s, i +% 1, Ir.FloatText.times(ds.len().wrap_add(20), ds, 0, 10, c -| 48, Vec::new()), if frac { places +% 1 } else { places }, frac)
+    }
+}
+
+fn Ir.FloatText.double52(+ds: Vec<u64>) -> Vec<u64> {
+    let +half = Ir.FloatText.times(ds.len().wrap_add(20), ds, 0, 67108864, 0, Vec::new());
+    Ir.FloatText.times(half.len().wrap_add(20), half, 0, 67108864, 0, Vec::new())
+}
+
+fn Ir.FloatText.norm(rem: u64, +ds: Vec<u64>, point: u64, exp: u64) -> (Vec<u64>, u64, u64) {
+    // WHY: Scale by two until 1 <= value < 2. Halving is times 5 with the point one place further left.
+    if rem == 0 || exp >= 2046 { (ds, point, exp) }
+    else if ds.len() > point +% 1 || ds.get_u64(point) >= 2 {
+        Ir.FloatText.norm(rem -| 1, Ir.FloatText.times(ds.len().wrap_add(20), ds, 0, 5, 0, Vec::new()), point +% 1, exp +% 1)
+    } else if exp > 0 && ds.get_u64(point) == 0 {
+        Ir.FloatText.norm(rem -| 1, Ir.FloatText.times(ds.len().wrap_add(20), ds, 0, 2, 0, Vec::new()), point, exp -| 1)
+    } else { (ds, point, exp) }
+}
+
+fn Ir.FloatText.pack(+ds: Vec<u64>, point: u64, exp: u64) -> u64 {
+    // WHY: A leading 1 in sig raises the stored exponent by one.
+    let +sig = Ir.FloatText.whole(ds.len().sat_sub(point), ds, ds.len().sat_sub(1), 0);
+    let +up = Ir.FloatText.raises(if point == 0 { 0 } else { ds.get_u64(point -| 1) }, sig.wrap_rem(2) == 1, point > 0 && Ir.FloatText.any(point -| 1, ds));
+    exp.wrap_mul(4503599627370496).wrap_add(sig).wrap_add(if up { 1 } else { 0 })
+}
+
+fn Ir.FloatText.raises(next: u64, odd: bool, rest: bool) -> bool {
+    next > 5 || (next == 5 && (odd || rest))
+}
+
+fn Ir.FloatText.read(+s: String) -> u64 {
+    let (digits, places) = Ir.FloatText.digits(s.len().wrap_add(1), s, 0, Vec::new(), 0, false);
+    if digits.is_empty() { 0 } else {
+        let (scaled, point, exp) = Ir.FloatText.norm(1100, digits, places, 1022);
+        if exp >= 2046 { 9218868437227405312 } else { Ir.FloatText.pack(Ir.FloatText.double52(scaled), point, exp) }
+    }
+}
+
+fn Ir.FloatText.times(rem: u64, +ds: Vec<u64>, i: u64, by: u64, carry: u64, +out: Vec<u64>) -> Vec<u64> {
+    if rem == 0 || (i >= ds.len() && carry == 0) { out } else {
+        let +x = ds.get_u64(i).wrap_mul(by).wrap_add(carry);
+        Ir.FloatText.times(rem -| 1, ds, i +% 1, by, x.wrap_div(10), out.push(x.wrap_rem(10)))
+    }
+}
+
+fn Ir.FloatText.whole(rem: u64, +ds: Vec<u64>, at: u64, acc: u64) -> u64 {
+    if rem == 0 { acc } else { Ir.FloatText.whole(rem -| 1, ds, at -| 1, acc.wrap_mul(10).wrap_add(ds.get_u64(at))) }
+}
+
+law Ir.FloatText.any_step(rem: u64, ds: Vec<u64>) -> {
+    Ir.FloatText.any(rem, ds) == (if rem == 0 { false } else if ds.get_u64(rem -| 1) != 0 { true } else { Ir.FloatText.any(rem -| 1, ds) })
+}
+
+law Ir.FloatText.digits_step(rem: u64, s: String, i: u64, ds: Vec<u64>, places: u64, frac: bool) -> {
+    let c = s.byte_at(i);
+    Ir.FloatText.digits(rem, s, i, ds, places, frac) == (if rem == 0 { (ds, places) }
+        else if c == 46 { Ir.FloatText.digits(rem -| 1, s, i +% 1, ds, places, true) }
+        else if c < 48 || c > 57 { (ds, places) }
+        else { Ir.FloatText.digits(rem -| 1, s, i +% 1, Ir.FloatText.times(ds.len().wrap_add(20), ds, 0, 10, c -| 48, Vec::new()), if frac { places +% 1 } else { places }, frac) })
+}
+
+law Ir.FloatText.double52_twice(ds: Vec<u64>) -> {
+    let half = Ir.FloatText.times(ds.len().wrap_add(20), ds, 0, 67108864, 0, Vec::new());
+    Ir.FloatText.double52(ds) == Ir.FloatText.times(half.len().wrap_add(20), half, 0, 67108864, 0, Vec::new())
+} proof { opaque Ir.FloatText.times; {==} }
+
+law Ir.FloatText.norm_step(rem: u64, ds: Vec<u64>, point: u64, exp: u64) -> {
+    Ir.FloatText.norm(rem, ds, point, exp) == (if rem == 0 || exp >= 2046 { (ds, point, exp) }
+        else if ds.len() > point +% 1 || ds.get_u64(point) >= 2 { Ir.FloatText.norm(rem -| 1, Ir.FloatText.times(ds.len().wrap_add(20), ds, 0, 5, 0, Vec::new()), point +% 1, exp +% 1) }
+        else if exp > 0 && ds.get_u64(point) == 0 { Ir.FloatText.norm(rem -| 1, Ir.FloatText.times(ds.len().wrap_add(20), ds, 0, 2, 0, Vec::new()), point, exp -| 1) }
+        else { (ds, point, exp) })
+}
+
+law Ir.FloatText.pack_rounds(ds: Vec<u64>, point: u64, exp: u64) -> {
+    let sig = Ir.FloatText.whole(ds.len().sat_sub(point), ds, ds.len().sat_sub(1), 0);
+    let up = Ir.FloatText.raises(if point == 0 { 0 } else { ds.get_u64(point -| 1) }, sig.wrap_rem(2) == 1, point > 0 && Ir.FloatText.any(point -| 1, ds));
+    Ir.FloatText.pack(ds, point, exp) == exp.wrap_mul(4503599627370496).wrap_add(sig).wrap_add(if up { 1 } else { 0 })
+} proof { opaque Ir.FloatText.whole, Ir.FloatText.any, Ir.FloatText.raises; {==} }
+
+law Ir.FloatText.raises_past_half(next: u64, odd: bool, rest: bool) -> {
+    if next > 5 { Ir.FloatText.raises(next, odd, rest) }
+    else if next < 5 { !Ir.FloatText.raises(next, odd, rest) }
+    else { Ir.FloatText.raises(next, odd, rest) == (if odd { true } else { rest }) }
+}
+
+law Ir.FloatText.read_steps(s: String) -> {
+    let (digits, places) = Ir.FloatText.digits(s.len().wrap_add(1), s, 0, Vec::new(), 0, false);
+    let (scaled, point, exp) = Ir.FloatText.norm(1100, digits, places, 1022);
+    Ir.FloatText.read(s) == (if digits.is_empty() { 0 } else if exp >= 2046 { 9218868437227405312 } else { Ir.FloatText.pack(Ir.FloatText.double52(scaled), point, exp) })
+} proof { opaque Ir.FloatText.digits, Ir.FloatText.norm, Ir.FloatText.double52, Ir.FloatText.pack; {==} }
+
+law Ir.FloatText.times_step(rem: u64, ds: Vec<u64>, i: u64, by: u64, carry: u64, out: Vec<u64>) -> {
+    let x = ds.get_u64(i).wrap_mul(by).wrap_add(carry);
+    Ir.FloatText.times(rem, ds, i, by, carry, out) == (if rem == 0 || (i >= ds.len() && carry == 0) { out } else { Ir.FloatText.times(rem -| 1, ds, i +% 1, by, x.wrap_div(10), out.push(x.wrap_rem(10))) })
+}
+
+law Ir.FloatText.times_stops(ds: Vec<u64>, i: u64, by: u64, carry: u64, out: Vec<u64>) -> {
+    Ir.FloatText.times(0, ds, i, by, carry, out) == out
+}
+
+law Ir.FloatText.whole_step(rem: u64, ds: Vec<u64>, at: u64, acc: u64) -> {
+    Ir.FloatText.whole(rem, ds, at, acc) == (if rem == 0 { acc } else { Ir.FloatText.whole(rem -| 1, ds, at -| 1, acc.wrap_mul(10).wrap_add(ds.get_u64(at))) })
+}
+

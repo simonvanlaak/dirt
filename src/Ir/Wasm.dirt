@@ -352,6 +352,7 @@ fn Ir.Wasm.expr_ctrl_p1(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx
 
 fn Ir.Wasm.float_op(fuel:u64,+ar:IrArena,nid:u64,+syms:SymTables,ctx:DirectCtx,depth:u64)->DirectCtx { if fuel==0 {Ir.Bin.set_err(ctx,"FuelExhausted")}else{let +a=ar.a.get_u64(nid);let +b=ar.b.get_u64(nid);let +s1=ar.s1.get_str(nid);
             let +left=Ir.Wasm.expr(fuel.sat_sub(1),ar,a,syms,ctx,depth);
+            if s1=="to_bits" {left} else if s1=="from_bits" {Ir.Wasm.one_nan(left)} else {
             let +bits=s1=="eq_bits";
             let +start=if bits {left}else{Ir.Bin.with_buf(left,left.buf.push(191))};
             let +unary="|abs|sqrt|floor|ceil|".contains(f"|${s1}|");
@@ -359,7 +360,8 @@ fn Ir.Wasm.float_op(fuel:u64,+ar:IrArena,nid:u64,+syms:SymTables,ctx:DirectCtx,d
             let +code=Map::new().insert("add",160).insert("sub",161).insert("mul",162).insert("div",163).insert("sqrt",159).insert("abs",153).insert("ceil",155).insert("floor",156).get_u64(s1);
             if bits {Ir.Bin.with_buf(end,end.buf.push(81).push(173))}else if code==0 {Ir.Bin.set_err(end,"DirectWasmUnsupported: f64 ".concat(s1))}else{
             let +buf=if unary {end.buf}else{end.buf.push(191)};
-            Ir.Bin.with_buf(end,buf.push(code).push(189))}
+            let +made=Ir.Bin.with_buf(end,buf.push(code).push(189));
+            if unary && s1!="sqrt" {made}else{Ir.Wasm.one_nan(made)}}}
         }}
 
 fn Ir.Wasm.int_op(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ctx: DirectCtx, depth: u64) -> DirectCtx {
@@ -414,6 +416,13 @@ fn Ir.Wasm.mask_ty(buf: Vec<u64>, +ty: String) -> Vec<u64> {
     } else {
         Ir.Bin.p1(Ir.Bin.sleb64(10, Ir.Bin.p1(buf, 66), m), 131)
     }
+}
+
+fn Ir.Wasm.one_nan(ctx: DirectCtx) -> DirectCtx {
+    let (c1, slot) = Ir.Bin.alloc_slot(ctx);
+    let +b1 = Ir.Bin.p1(Ir.Bin.sleb64(10, Ir.Bin.p1(Ir.Bin.uleb(10, Ir.Bin.p1(c1.buf, 34), slot), 66), 9221120237041090560), 32);
+    let +b2 = Ir.Bin.p2(Ir.Bin.uleb(10, b1, slot), 191, 32);
+    Ir.Bin.with_buf(c1, Ir.Bin.p3(Ir.Bin.uleb(10, b2, slot), 191, 97, 27))
 }
 
 fn Ir.Wasm.or_cond(rem: u64, +parts: Vec<String>, idx: u64, scr_slot: u64, is_enum: bool, +syms: SymTables, buf: Vec<u64>) -> Vec<u64> {

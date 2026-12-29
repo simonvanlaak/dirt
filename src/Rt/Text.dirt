@@ -1,51 +1,13 @@
 @runtime(core2) fn Rt.Text.rt__f64_to_str(bits: u64) -> u64 {
-    let +sign = bits.shr(63);
-    let +exp = bits.shr(52).bit_and(2047);
-    let +mant = bits.bit_and(4503599627370495);
-    if exp == 0 && mant == 0 {
-        __dirt_str_ptr("0")
-    } else if exp == 2047 {
-        if mant != 0 { __dirt_str_ptr("NaN") } else if sign == 1 { __dirt_str_ptr("-inf") } else { __dirt_str_ptr("inf") }
+    if bits.shl(1) == 0 { if bits == 0 { __dirt_str_ptr("0") } else { __dirt_str_ptr("-0") } }
+    else if bits.shr(52).bit_and(2047) == 2047 {
+        if bits.bit_and(4503599627370495) != 0 { __dirt_str_ptr("NaN") } else if bits.shr(63) == 1 { __dirt_str_ptr("-inf") } else { __dirt_str_ptr("inf") }
     } else {
-        let +sig = 4503599627370496.wrap_add(mant);
-        let +pfx = if sign == 1 { __dirt_str_ptr("-") } else { __dirt_str_ptr("") };
-        if exp >= 1075 {
-            let +shl = exp.sat_sub(1075);
-            let +ip = if shl < 12 { sig.shl(shl) } else { sig };
-            let +us = __dirt_u64_to_str(ip);
-            let +out = Rt.Core.rt__str_concat(pfx, us);
-            let _ru = if us != 0 { __dirt_rc_release(us) } else { 0 };
-            out
-        } else {
-            let +sh = 1075.sat_sub(exp);
-            let +ip0 = if sh >= 53 { 0 } else { sig.shr(sh) };
-            let +rem0 = if sh >= 53 { sig } else { sig.bit_and(1.shl(sh).sat_sub(1)) };
-            let +esh = if sh > 58 { 58 } else { sh };
-            let +fv0 = if sh > 58 {
-                let +dsh = sh.sat_sub(58);
-                if dsh >= 64 { 0 } else { rem0.shr(dsh) }
-            } else { rem0 };
-            let +dbuf = Rt.Core.rt_str_alloc(12);
-            let +frem = Rt.Text.rt_f64_frac_digs(10, dbuf, 0, 9, fv0, esh);
-            let +carry = if frem.shl(1) >= 1.shl(esh) { Rt.Text.rt_f64_round_carry(10, dbuf, 8) } else { 0 };
-            let +ip = ip0.wrap_add(carry);
-            let +flen = Rt.Text.rt_f64_trim_z(10, dbuf, 9);
-            let +us = __dirt_u64_to_str(ip);
-            let +is = Rt.Core.rt__str_concat(pfx, us);
-            let _ru = if us != 0 { __dirt_rc_release(us) } else { 0 };
-            if flen == 0 {
-                let _rd = if dbuf != 0 { __dirt_rc_release(dbuf) } else { 0 };
-                is
-            } else {
-                let +fs = Rt.Text.rt_f64_to_ascii(10, dbuf, 0, flen);
-                let +dot = Rt.Core.rt__str_concat(is, __dirt_str_ptr("."));
-                let +out = Rt.Core.rt__str_concat(dot, fs);
-                let _r1 = if dot != 0 { __dirt_rc_release(dot) } else { 0 };
-                let _r2 = if is != 0 { __dirt_rc_release(is) } else { 0 };
-                let _r3 = if dbuf != 0 { __dirt_rc_release(dbuf) } else { 0 };
-                out
-            }
-        }
+        let +scratch = Rt.Core.rt_str_alloc(2900);
+        let _n = Rt.Shared.Digits.shortest(bits, scratch);
+        let +text = Rt.Core.rt__str_concat(scratch, __dirt_str_ptr(""));
+        let _free = __dirt_rc_release(scratch);
+        text
     }
 }
 
@@ -140,39 +102,21 @@
 @runtime(core2) fn Rt.Text.rt__str_parse_f64(s: u64) -> u64 {
     let +o = __dirt_alloc(16);
     let +n = Rt.Core.rt__str_len(s);
-    if n == 0 {
+    let +from = if n > 0 && __dirt_ld8(s, 0) == 45 { 1 } else { 0 };
+    if n == 0 || Rt.Text.rt_f64_valid(n.wrap_add(1), s, from, n, 0, 0) == 0 { o } else {
+        let +len = n.sat_sub(from);
+        let _sig = __dirt_st64(o, 0, 0);
+        let _unit = __dirt_st64(o, 8, 1);
+        let _short = if len < 20 { Rt.Text.rt_f64_short(len, s, from, o, 0) } else { 0 };
+        let +sig = __dirt_ld64(o, 0);
+        let +unit = __dirt_ld64(o, 8);
+        let +whole = sig.wrap_div(unit);
+        let +v = if len < 20 && sig == 0 { 0 }
+            else if len < 20 && whole < 9007199254740992 { Rt.Text.rt_f64_ratio(120, whole, sig.wrap_rem(unit), unit, 1074) }
+            else { Rt.Text.rt_f64_long(s, from, n.wrap_add(1)) };
+        let _some = __dirt_st64(o, 0, if v >= 9218868437227405312 { 0 } else { 1 });
+        let _bits = __dirt_st64(o, 8, if from == 1 { v.bit_or(9223372036854775808) } else { v });
         o
-    } else {
-        let +neg = if __dirt_ld8(s, 0) == 45 { 1 } else { 0 };
-        let +st_i = neg;
-        if Rt.Text.rt_f64_valid(n.wrap_add(1), s, st_i, n, 0, 0) == 0 {
-            o
-        } else {
-            let +st = __dirt_alloc(16);
-            let _sc = Rt.Text.rt_f64_scan(n.wrap_add(1), s, st_i, n, st, 0, 0);
-            let +sig0 = __dirt_ld64(st, 0);
-            let +e10 = __dirt_ld64(st, 8);
-            let +sign = if neg == 1 { 9223372036854775808 } else { 0 };
-            let +bits = if sig0 == 0 {
-                sign
-            } else {
-                let _z = __dirt_st64(st, 8, 0);
-                let _sc2 = if e10 >= 9223372036854775808 {
-                    Rt.Text.rt_f64_down(256, st, 0.wrap_sub(e10))
-                } else {
-                    Rt.Text.rt_f64_up(256, st, e10)
-                };
-                let _nm = Rt.Text.rt_f64_norm(128, st);
-                let +sig2 = __dirt_ld64(st, 0);
-                let +e2 = __dirt_ld64(st, 8);
-                let +biased = e2.wrap_add(1075).bit_and(2047);
-                let +mant = sig2.bit_and(4503599627370495);
-                sign.bit_or(biased.shl(52)).bit_or(mant)
-            };
-            let _1 = __dirt_st64(o, 0, 1);
-            let _2 = __dirt_st64(o, 8, bits);
-            o
-        }
     }
 }
 
@@ -266,129 +210,30 @@
     }
 }
 
-@runtime(core2) fn Rt.Text.rt_f64_down(rem: u64, st: u64, ne10: u64) -> u64 {
-    if rem == 0 || ne10 == 0 {
-        0
-    } else {
-        let +sig = __dirt_ld64(st, 0);
-        let +e2 = __dirt_ld64(st, 8);
-        if sig < 576460752303423488 {
-            let _0 = __dirt_st64(st, 0, sig.shl(1));
-            let _1 = __dirt_st64(st, 8, e2.wrap_sub(1));
-            Rt.Text.rt_f64_down(rem.sat_sub(1), st, ne10)
-        } else {
-            let _0 = __dirt_st64(st, 0, sig.wrap_add(5).wrap_div(10));
-            Rt.Text.rt_f64_down(rem.sat_sub(1), st, ne10.sat_sub(1))
-        }
-    }
+@runtime(core2) fn Rt.Text.rt_f64_long(s: u64, from: u64, end: u64) -> u64 {
+    // WHY: The scan needs the byte after the number, so end includes the 0 that ends the text.
+    let +scratch = __dirt_alloc(2016);
+    let +v = Rt.Shared.Decimal.scan(end, s, from, end, scratch, 0, end.wrap_add(400), 0, 0);
+    let _free = __dirt_rc_release(scratch);
+    v
 }
 
-@runtime(core2) fn Rt.Text.rt_f64_frac_digs(rem: u64, dbuf: u64, i: u64, n: u64, fv: u64, sh: u64) -> u64 {
-    if rem == 0 || i >= n {
-        fv
-    } else {
-        let +prod = fv.wrap_mul(10);
-        let +dig = prod.shr(sh);
-        let +mask = 1.shl(sh).sat_sub(1);
-        let _w = __dirt_st8(dbuf, i, dig);
-        Rt.Text.rt_f64_frac_digs(rem.sat_sub(1), dbuf, i.wrap_add(1), n, prod.bit_and(mask), sh)
-    }
+@runtime(core2) fn Rt.Text.rt_f64_ratio(rem: u64, sig: u64, left: u64, unit: u64, exp: u64) -> u64 {
+    // WHY: Long division in binary. unit is at most 10^18, so doubling the remainder cannot overflow.
+    let +twice = left.wrap_mul(2);
+    if rem == 0 || sig >= 4503599627370496 {
+        exp.wrap_mul(4503599627370496).wrap_add(sig).wrap_add(if twice > unit || (twice == unit && sig.bit_and(1) == 1) { 1 } else { 0 })
+    } else if twice >= unit { Rt.Text.rt_f64_ratio(rem.sat_sub(1), sig.wrap_mul(2).wrap_add(1), twice.wrap_sub(unit), unit, exp.wrap_sub(1)) }
+    else { Rt.Text.rt_f64_ratio(rem.sat_sub(1), sig.wrap_mul(2), twice, unit, exp.wrap_sub(1)) }
 }
 
-@runtime(core2) fn Rt.Text.rt_f64_norm(rem: u64, st: u64) -> u64 {
-    if rem == 0 {
-        0
-    } else {
-        let +sig = __dirt_ld64(st, 0);
-        let +e2 = __dirt_ld64(st, 8);
-        if sig >= 9007199254740992 {
-            let _0 = __dirt_st64(st, 0, sig.wrap_add(sig.bit_and(1)).shr(1));
-            let _1 = __dirt_st64(st, 8, e2.wrap_add(1));
-            Rt.Text.rt_f64_norm(rem.sat_sub(1), st)
-        } else if sig < 4503599627370496 {
-            let _0 = __dirt_st64(st, 0, sig.shl(1));
-            let _1 = __dirt_st64(st, 8, e2.wrap_sub(1));
-            Rt.Text.rt_f64_norm(rem.sat_sub(1), st)
-        } else {
-            0
-        }
-    }
-}
-
-@runtime(core2) fn Rt.Text.rt_f64_round_carry(rem: u64, dbuf: u64, idx: u64) -> u64 {
-    if rem == 0 {
-        1
-    } else {
-        let +d = __dirt_ld8(dbuf, idx).wrap_add(1);
-        if d < 10 {
-            let _w = __dirt_st8(dbuf, idx, d);
-            0
-        } else {
-            let _w = __dirt_st8(dbuf, idx, 0);
-            if idx == 0 { 1 } else { Rt.Text.rt_f64_round_carry(rem.sat_sub(1), dbuf, idx.sat_sub(1)) }
-        }
-    }
-}
-
-@runtime(core2) fn Rt.Text.rt_f64_scan(rem: u64, s: u64, i: u64, n: u64, st: u64, digs: u64, in_f: u64) -> u64 {
-    if rem == 0 || i >= n {
-        0
-    } else {
-        let +b = __dirt_ld8(s, i);
-        if b == 46 {
-            Rt.Text.rt_f64_scan(rem.sat_sub(1), s, i.wrap_add(1), n, st, digs, 1)
-        } else {
-            let +d = b.sat_sub(48);
-            let +sig = __dirt_ld64(st, 0);
-            let +e10 = __dirt_ld64(st, 8);
-            if sig == 0 && d == 0 {
-                let _e = if in_f == 1 { __dirt_st64(st, 8, e10.wrap_sub(1)) } else { 0 };
-                Rt.Text.rt_f64_scan(rem.sat_sub(1), s, i.wrap_add(1), n, st, digs, in_f)
-            } else if digs < 18 {
-                let _s = __dirt_st64(st, 0, sig.wrap_mul(10).wrap_add(d));
-                let _e = if in_f == 1 { __dirt_st64(st, 8, e10.wrap_sub(1)) } else { 0 };
-                Rt.Text.rt_f64_scan(rem.sat_sub(1), s, i.wrap_add(1), n, st, digs.wrap_add(1), in_f)
-            } else {
-                let _e = if in_f == 0 { __dirt_st64(st, 8, e10.wrap_add(1)) } else { 0 };
-                Rt.Text.rt_f64_scan(rem.sat_sub(1), s, i.wrap_add(1), n, st, digs, in_f)
-            }
-        }
-    }
-}
-
-@runtime(core2) fn Rt.Text.rt_f64_to_ascii(rem: u64, dbuf: u64, i: u64, ln: u64) -> u64 {
-    if rem == 0 || i >= ln {
-        let _z = __dirt_st8(dbuf, ln, 0);
-        dbuf
-    } else {
-        let _w = __dirt_st8(dbuf, i, __dirt_ld8(dbuf, i).wrap_add(48));
-        Rt.Text.rt_f64_to_ascii(rem.sat_sub(1), dbuf, i.wrap_add(1), ln)
-    }
-}
-
-@runtime(core2) fn Rt.Text.rt_f64_trim_z(rem: u64, dbuf: u64, ln: u64) -> u64 {
-    if rem == 0 || ln == 0 {
-        0
-    } else if __dirt_ld8(dbuf, ln.sat_sub(1)) == 0 {
-        Rt.Text.rt_f64_trim_z(rem.sat_sub(1), dbuf, ln.sat_sub(1))
-    } else {
-        ln
-    }
-}
-
-@runtime(core2) fn Rt.Text.rt_f64_up(rem: u64, st: u64, e10: u64) -> u64 {
-    if rem == 0 || e10 == 0 {
-        0
-    } else {
-        let +sig = __dirt_ld64(st, 0);
-        let +e2 = __dirt_ld64(st, 8);
-        if sig >= 1152921504606846976 {
-            let _0 = __dirt_st64(st, 0, sig.wrap_add(1).shr(1));
-            let _1 = __dirt_st64(st, 8, e2.wrap_add(1));
-            Rt.Text.rt_f64_up(rem.sat_sub(1), st, e10)
-        } else {
-            let _0 = __dirt_st64(st, 0, sig.wrap_mul(10));
-            Rt.Text.rt_f64_up(rem.sat_sub(1), st, e10.sat_sub(1))
+@runtime(core2) fn Rt.Text.rt_f64_short(rem: u64, s: u64, i: u64, o: u64, frac: u64) -> u64 {
+    if rem == 0 { 0 } else {
+        let +c = __dirt_ld8(s, i);
+        if c == 46 { Rt.Text.rt_f64_short(rem.sat_sub(1), s, i.wrap_add(1), o, 1) } else {
+            let _sig = __dirt_st64(o, 0, __dirt_ld64(o, 0).wrap_mul(10).wrap_add(c.sat_sub(48)));
+            let _unit = if frac == 1 { __dirt_st64(o, 8, __dirt_ld64(o, 8).wrap_mul(10)) } else { 0 };
+            Rt.Text.rt_f64_short(rem.sat_sub(1), s, i.wrap_add(1), o, frac)
         }
     }
 }

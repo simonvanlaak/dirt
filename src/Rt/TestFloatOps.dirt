@@ -1,0 +1,89 @@
+const Rt.TestFloatOps.ROWS: String = "9221120237041090560 4607182418800017408 9007199254740993,18442240474082181121 9221120237041090560 9007199254740995,4607182418800017408 9221120237041090560 18446744073709551615,0 9223372036854775808 0,9223372036854775808 0 1,9218868437227405312 9218868437227405311 18446744073709550592,18442240474082181120 18438243695727462560 18446744073709550591,4609434218613702656 4609434218613702656 9223372036854775808,4895412794951729152 4895412794951729151 9223372036854775807,4895412794951729151 4890909195324358656 9223372036854776832,4890909195324358656 4890909195324358655 9223372036854778880,14114281232179134464 14114281232179134465 9007199254740992,14114281232179134465 9221120237041090560 4294967296,4602678819172646912 13826050856027422720 18446744073709551613,13837309855095848960 13835058055282163712 18446744073709549568,1 0 4294967295,4841369599423283201 4841369599423283200 9007199254740991";
+
+const Rt.TestFloatOps.WANT: String = "288 9221120237041090560 7 7 4845873199050653696 4845873199050653696 7 7 160 9221120237041090560 7 7 4845873199050653698 4845873199050653698 7 7 96 4607182418800017408 1 1 4895412794951729152 13830554455654793216 7 13830554455654793216 282 0 0 0 0 0 0 0 90 9223372036854775808 0 0 4607182418800017408 4607182418800017408 4607182418800017408 4607182418800017408 300 9218868437227405312 7 7 4895412794951729152 13875590451928498176 7 13875590451928498176 99 18442240474082181120 7 7 4895412794951729151 13875594849975009280 7 13875594849975009280 154 4609434218613702656 7 7 4890909195324358656 14114281232179134464 4890909195324358656 14114281232179134464 300 4895412794951729152 7 7 4890909195324358656 4890909195324358656 7 7 300 4895412794951729151 18446744073709549568 7 4890909195324358656 14114281232179134463 7 14114281232179134463 300 4890909195324358656 9223372036854775808 7 4890909195324358658 14114281232179134461 7 14114281232179134461 300 14114281232179134464 7 9223372036854775808 4845873199050653696 4845873199050653696 4845873199050653696 4845873199050653696 96 14114281232179134465 7 7 4751297606875873280 4751297606875873280 4751297606875873280 4751297606875873280 300 4602678819172646912 7 7 4895412794951729152 13837309855095848960 7 13837309855095848960 99 13837309855095848960 7 18446744073709551613 4895412794951729151 13880094051555868672 4895412794951729151 13880094051555868672 300 1 7 7 4751297606873776128 4751297606873776128 4751297606873776128 4751297606873776128 300 4841369599423283201 4503599627370497 4503599627370497 4845873199050653695 4845873199050653695 4845873199050653695 4845873199050653695";
+
+const Rt.TestFloatOps.CODE: String = r#"fn Fo.bit(b: bool, v: u64) -> u64 { if b { v } else { 0 } }
+fn Fo.bits(o: Option<f64>) -> u64 { match o { Some(x) => x.to_bits(), None => 7 } }
+@export fn Fo.code(x: u64, y: u64, n: u64, part: u64) -> u64 {
+    let a = f64::from_bits(x);
+    let b = f64::from_bits(y);
+    let i = n.to_i64();
+    match part {
+        0 => {
+            let order = match a.total_cmp(b) { Ordering::Less => 64, Ordering::Equal => 128, Ordering::Greater => 256 };
+            order +% Fo.bit(a < b, 1) +% Fo.bit(a <= b, 2) +% Fo.bit(a > b, 4) +% Fo.bit(a >= b, 8) +% Fo.bit(a == b, 16) +% Fo.bit(a != b, 32)
+        },
+        1 => a.to_bits(),
+        2 => match a.checked_to_u64() { Some(v) => v, None => 7 },
+        3 => match a.checked_to_i64() { Some(v) => v.to_u64(), None => 7 },
+        4 => n.to_f64().to_bits(),
+        5 => i.to_f64().to_bits(),
+        6 => Fo.bits(n.checked_to_f64()),
+        _ => Fo.bits(i.checked_to_f64())
+    }
+}
+"#;
+
+const Rt.TestFloatOps.MAIN: String = r#"fn Fo.num(s: String) -> u64 { match s.parse_u64() { Some(v) => v, None => 9 } }
+fn main() -> String {
+    let out = for sb = StrBuf::new(); row in "ROWS".split(",") {
+        let p = row.split(" ");
+        for sc = sb; part in 0..8 { sc.push(Fo.code(Fo.num(p.get_str(0)), Fo.num(p.get_str(1)), Fo.num(p.get_str(2)), part).to_string()).push(" ") }
+    };
+    out.finish()
+}
+"#;
+
+host_test Rt.TestFloatOps.selftest_native_and_web_agree() {
+    provide { RealFs, RealProcess, RealIo, RealSqlite } {
+        let dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-floatops-XXXXXX", "", "", ""));
+        let bin = dir.concat("/native");
+        let built = Emit.Build.compile_direct_bin(Rt.TestFloatOps.CODE.concat(Rt.TestFloatOps.MAIN.replace("ROWS", Rt.TestFloatOps.ROWS)), bin) == 0;
+        let native = if built { Core.Proc.run_out(bin, "", "", "", "", "") } else { "not built" };
+        let web = Db.Build.build_direct_wasm(Ir.RtBundle.tier_src(16).concat("\n").concat(Rt.TestFloatOps.CODE), dir.concat("/web.wasm")) == 0;
+        let js = r#"const e = new WebAssembly.Instance(new WebAssembly.Module(require('fs').readFileSync(process.argv[1]))).exports; const f = Object.entries(e).find(([k]) => k.includes('code'))[1]; process.stdout.write(process.argv[2].split(',').flatMap(r => [0, 1, 2, 3, 4, 5, 6, 7].map(p => BigInt.asUintN(64, f(...r.split(' ').map(BigInt), BigInt(p))))).join(' '))"#;
+        let wasm = if web { Core.Proc.run_out("node", "-e", js, dir.concat("/web.wasm"), Rt.TestFloatOps.ROWS, "") } else { "not built" };
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(native.contains(Rt.TestFloatOps.WANT), f"native f64 operations: ${native}")
+            .wrap_add(assert(wasm.contains(Rt.TestFloatOps.WANT), f"web f64 operations: ${wasm}"))
+    }
+}
+
+host_test Rt.TestFloatOps.selftest_refusals() {
+    provide { RealFs, RealProcess, RealIo } {
+        let bin = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-u", "/tmp/apparent-dev-dirt-floatno-XXXXXX", "", "", ""));
+        let taken = for n = 0; bad in "1.5 < 2|1.5 == 2|n < 2.5|1.5.add(n)|1.5.add()|1.5.to_u64()|f64::NAN|f64::from_bits(1.5)|f64::from_bits(1, 2)|1.5 +% 2.5|n.to_f64(4)|1.5.total_cmp(2)|1.5 < true".split("|") {
+            if Emit.Build.compile_direct_bin(f"fn f(n: u64) -> u64 { let v = ${bad}; 0 }\nfn main() -> u64 { f(1) }\n", bin) == 0 { n.wrap_add(1) } else { n }
+        };
+        let good = Emit.Build.compile_direct_bin("fn f(n: u64) -> u64 { let v = 1.5 < n.to_f64(); 0 }\nfn main() -> u64 { f(1) }\n", bin) == 0;
+        let mentions = Emit.Build.compile_direct_bin("enum Ordering { A, B }\nfn F64.from_u64(x: u64) -> f64 { 42.0 }\nfn main() -> String { let o = Ordering::B; let v = match o { Ordering::A => \"a\", Ordering::B => \"b\" }; f\"${F64.from_u64(2)} ${v} total_cmp to_f64\" }\n", bin) == 0;
+        let shown = if mentions { Core.Proc.run_out(bin, "", "", "", "", "") } else { "not built" };
+        let clash = Emit.Build.compile_direct_bin("enum Ordering { A, B }\nfn main() -> u64 { let v = 1.0.total_cmp(2.0); 0 }\n", bin) == 0;
+        let _rm = Core.Fs.rm_quiet(bin);
+        assert(shown.contains("42 b total_cmp to_f64"), f"text that names a method leaves the program alone: ${shown}")
+            .wrap_add(assert(!clash, "total_cmp needs the built-in Ordering"))
+            .wrap_add(assert(good, "an f64 comparison compiles")).wrap_add(assert_eq(taken, 0, "mixed or lossy f64 code is refused"))
+    }
+}
+
+host_test Rt.TestFloatOps.selftest_scripts_agree() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-floatscript-XXXXXX", "", "", ""));
+        let db = dir.concat("/test.db");
+        let _init = Db.Repo.db_init_quiet(db);
+        let calc = "fn Fo.calc(a: f64, b: f64) -> String { f\"${a.add(b)} ${a.sub(b)} ${a.mul(b)} ${a.div(b)} ${a.sqrt()} ${a.floor()} ${a.ceil()} ${a.abs()} ${a.eq_bits(b)}\" }\n";
+        let _seed = Db.Store.batch_tee(db, "main", Rt.TestFloatOps.CODE.concat(calc).concat(Rt.TestFloatOps.MAIN.split("fn main").get_str(0)), "seed");
+        let rows = f"let out = for sb = StrBuf::new(); row in \"${Rt.TestFloatOps.ROWS}\".split(\",\") { let p = row.split(\" \"); for sc = sb; part in 0..8 { sc.push(Fo.code(Fo.num(p.get_str(0)), Fo.num(p.get_str(1)), Fo.num(p.get_str(2)), part).to_string()).push(\" \") } };\nout.finish()";
+        let (code, got) = Cli.Script.run_src(db, "main", rows, "", false, false, 3000000);
+        let (_c2, sums) = Cli.Script.run_src(db, "main", "f\"${Fo.calc(-2.5, 0.1)}|${Fo.calc(1.0, 0.0)}|${Fo.calc(-0.0, 5.0)}|${-3 < 0}\"", "", false, false, 3000000);
+        let nans = "f\"${0.0.div(0.0).eq_bits(f64::from_bits(9221120237041090560))}${f64::from_bits(9221120237041090561).add(0.0).eq_bits(f64::from_bits(18444492273895866369))}${0.0.div(0.0).to_bits() == f64::from_bits(18446744073709551615).to_bits()}\"";
+        let (_c3, script_nans) = Cli.Script.run_src(db, "main", nans, "", false, false, 100000);
+        let bin = dir.concat("/nans");
+        let native_nans = if Emit.Build.compile_direct_bin(f"fn main() -> String { ${nans} }\n", bin) == 0 { Core.Proc.run_out(bin, "", "", "", "", "") } else { "not built" };
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(code == 0 && got.contains(Rt.TestFloatOps.WANT), f"scripts compute the same f64 results: ${got}")
+            .wrap_add(assert(sums.contains("-2.4 -2.6 -0.25 -25 NaN -3 -2 2.5 0|1 1 0 inf 1 1 1 1 0|5 -5 -0 -0 -0 -0 -0 0 0|1"), f"scripts print the same f64 text: ${sums}"))
+            .wrap_add(assert(script_nans.contains("111") && native_nans.contains("111"), f"there is only one NaN: ${script_nans} ${native_nans}"))
+    }
+}
+

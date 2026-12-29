@@ -1,7 +1,17 @@
-fn Ir.Term.check_rec_measures(+ts: TokStream, +cg: Map<String, String>, +fnset: Map<String, String>) -> String {
-    let +info = Ir.Term.rec_collect(ts.kinds.len(), ts, 0, fnset, RecInfo { edges: Core.Str.empty_str_map(), guards: Core.Util.empty_u64_map(), p0s: Core.Str.empty_str_map() });
+fn Ir.Term.at_zero(+ts: TokStream, body: u64, +param: String, +types: Map<String, String>, +fields: Map<String, String>) -> bool {
+    // WHY: At 0 the condition must hold, alone or before ||, and its branch must call nothing on a cycle.
+    let +open = if ts.kinds.get_u64(body +| 5) == 23 { Core.Ast.skip_to_top_brace(ts.kinds.len(), ts, body +| 6, ts.kinds.len(), 0) } else { body +| 5 };
+    let +end = Core.Ast.skip_braced(ts.kinds.len(), ts, open +| 1, 1);
+    let +shape = ts.texts.get_str(body +| 1) == "if" && ts.texts.get_str(body +| 2) == param && ts.kinds.get_u64(body +| 3) == 18 && ts.texts.get_str(body +| 4) == "0" && ts.kinds.get_u64(open) == 6;
+    if param == "" || shape == false || Syntax.Types.is_unsigned_int_type(types.get_str(param)) == false { false }
+    else { for ok = true; i in open..end { ok && fields.contains("$peers:".concat(ts.texts.get_str(i))) == false } }
+}
+
+fn Ir.Term.check_rec_measures(+ts: TokStream, +cg: Map<String, String>, +fields: Map<String, String>) -> String {
+    let +info = Ir.Term.rec_collect(ts.kinds.len(), ts, 0, fields, RecInfo { edges: Core.Str.empty_str_map(), guards: Core.Util.empty_u64_map(), p0s: Core.Str.empty_str_map() });
     let +eqcg = Ir.Term.rec_build_eq_cg(ts.kinds.len(), ts, 0, cg, info, Core.Str.empty_str_map());
-    Ir.LowMulti.join_err(Check.TypeEnd.diag(ts), Ir.Term.rec_check_loop(ts.kinds.len(), ts, 0, cg, eqcg, info))
+    let +direct = Ir.LowMulti.join_err(Ir.Term.indirect(ts, fields), Ir.Term.rec_check_loop(ts.kinds.len(), ts, 0, cg, eqcg, info));
+    Ir.LowMulti.join_err(Check.TypeEnd.diag(ts), direct)
 }
 
 fn Ir.Term.check_sat_sub_descent(+ts: TokStream, arg_pos: u64, +p0: String, +vtypes: Map<String, String>) -> bool {
@@ -155,8 +165,19 @@ fn Ir.Term.dfs_reaches_target(
     hit
 }
 
+fn Ir.Term.indirect(+ts: TokStream, +fields: Map<String, String>) -> String {
+    // WHY: A cycle through a constant, a layer, a refinement or a generic function has no parameter that shrinks.
+    for out = ""; i in 0..ts.kinds.len() {
+        let +kind = ts.texts.get_str(i);
+        let +name = ts.texts.get_str(i +| 1);
+        let +owner = if kind == "const" || (kind == "fn" && fields.contains("$gfn_pos:".concat(name))) { name } else if kind == "layer" || kind == "type" { f"${kind} ${name}" } else { "" };
+        if out != "" || owner == "" || fields.contains("$peers:".concat(owner)) == false { out }
+        else { Core.Fmt.fmt_diag("NonTerminatingRecursion", ts, i +| 1, f"'${name}' reaches itself through ${fields.get_str("$peers:".concat(owner))}", "break the cycle, a cycle through a const, layer, type or generic fn has no measure") }
+    }
+}
+
 fn Ir.Term.rec_build_eq_cg(rem: u64, +ts: TokStream, pos: u64, +cg: Map<String, String>, +info: RecInfo, +acc: Map<String, String>) -> Map<String, String> {
-    if rem == 0 || ts.kinds.get_u64(pos) == 0 { acc } else if ts.texts.get_str(pos) == "fn" {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 { acc } else if (ts.texts.get_str(pos) == "fn" || ts.texts.get_str(pos) == "host_test") {
         let +f = ts.texts.get_str(pos.wrap_add(1));
         let +csv = cg.get_str(f);
         Ir.Term.rec_build_eq_cg(rem.sat_sub(1), ts, pos.wrap_add(1), cg, info, acc.insert(f, Ir.Term.rec_eq_graph_loop(csv.len().wrap_add(1), csv, 0, f, info, "")))
@@ -184,7 +205,7 @@ fn Ir.Term.rec_check_edges(rem: u64, +csv: String, i: u64, +f: String, +cg: Map<
 }
 
 fn Ir.Term.rec_check_loop(rem: u64, +ts: TokStream, pos: u64, +cg: Map<String, String>, +eqcg: Map<String, String>, +info: RecInfo) -> String {
-    if rem == 0 || ts.kinds.get_u64(pos) == 0 { "" } else if ts.texts.get_str(pos) == "fn" {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 { "" } else if (ts.texts.get_str(pos) == "fn" || ts.texts.get_str(pos) == "host_test") {
         let +f = ts.texts.get_str(pos.wrap_add(1));
         let +callees = cg.get_str(f);
         if callees == "" || Ir.Term.dfs_reaches_target(4096, f, callees, 0, cg, Core.Util.empty_u64_map()) == false {
@@ -214,7 +235,7 @@ fn Ir.Term.rec_collect(rem: u64, +ts: TokStream, pos: u64, +fnset: Map<String, S
     } else if ts.texts.get_str(pos) == "impl" {
         let +end = Core.Ast.skip_braced(ts.kinds.len(), ts, pos.wrap_add(5), 1);
         Ir.Term.rec_collect(rem.sat_sub(1), ts, end, fnset, info)
-    } else if ts.texts.get_str(pos) == "fn" && ts.kinds.get_u64(pos.wrap_add(2)) == 4 {
+    } else if ts.kinds.get_u64(pos.wrap_add(2)) == 4 && Ir.Term.starts_fn(ts, pos, fnset) {
         let +fname = ts.texts.get_str(pos.wrap_add(1));
         let +pr = Ir.Parameters.parse_params(ts, pos.wrap_add(2), Core.Util.empty_u64_map());
         let +tr = if ts.kinds.get_u64(pr.pos) == 15 { Check.TypeRef.parse_type_ref(ts, pr.pos.wrap_add(1)) } else { TypeRes { pos: pr.pos, bty: "u64", cty: "uint64_t" } };
@@ -222,7 +243,7 @@ fn Ir.Term.rec_collect(rem: u64, +ts: TokStream, pos: u64, +fnset: Map<String, S
         let +b = nr.pos;
         let +end = Core.Ast.skip_braced(ts.kinds.len(), ts, b.wrap_add(1), 1);
         let +p0 = pr.first_param;
-        let +g = p0 != "" && ts.texts.get_str(b.wrap_add(1)) == "if" && ts.texts.get_str(b.wrap_add(2)) == p0 && ts.kinds.get_u64(b.wrap_add(3)) == 18 && ts.texts.get_str(b.wrap_add(4)) == "0";
+        let +g = p0 != "" && Ir.Term.at_zero(ts, b, p0, pr.vtypes, fnset);
         let +edges = Ir.Term.rec_scan_body(end.sat_sub(b).wrap_add(1), ts, b, end, fname, p0, fnset, info.edges);
         Ir.Term.rec_collect(rem.sat_sub(1), ts, end, fnset, RecInfo { edges: edges, guards: info.guards.insert(fname, if g { 1 } else { 0 }), p0s: info.p0s.insert(fname, p0) })
     } else {
@@ -245,7 +266,8 @@ fn Ir.Term.rec_first_arg_class(+ts: TokStream, i: u64, +p0: String) -> String {
     let +ka = ts.kinds.get_u64(a);
     let +ta = ts.texts.get_str(a);
     let +ends_eq = ts.kinds.get_u64(a.wrap_add(1)) == 10 || ts.kinds.get_u64(a.wrap_add(1)) == 5;
-    let +is_dec = ka == 1 && ta == p0 && ts.kinds.get_u64(a.wrap_add(1)) == 14 && ts.texts.get_str(a.wrap_add(2)) == "sat_sub" && ts.kinds.get_u64(a.wrap_add(3)) == 4 && ts.kinds.get_u64(a.wrap_add(4)) == 2 && Core.Str.str_to_u64(ts.texts.get_str(a.wrap_add(4))) >= 1 && ts.kinds.get_u64(a.wrap_add(5)) == 5 && (ts.kinds.get_u64(a.wrap_add(6)) == 10 || ts.kinds.get_u64(a.wrap_add(6)) == 5);
+    let +is_sub = ka == 1 && ta == p0 && ts.kinds.get_u64(a.wrap_add(1)) == 41 && ts.kinds.get_u64(a.wrap_add(2)) == 2 && Core.Str.str_to_u64(ts.texts.get_str(a.wrap_add(2))) >= 1 && (ts.kinds.get_u64(a.wrap_add(3)) == 10 || ts.kinds.get_u64(a.wrap_add(3)) == 5);
+    let +is_dec = is_sub || ka == 1 && ta == p0 && ts.kinds.get_u64(a.wrap_add(1)) == 14 && ts.texts.get_str(a.wrap_add(2)) == "sat_sub" && ts.kinds.get_u64(a.wrap_add(3)) == 4 && ts.kinds.get_u64(a.wrap_add(4)) == 2 && Core.Str.str_to_u64(ts.texts.get_str(a.wrap_add(4))) >= 1 && ts.kinds.get_u64(a.wrap_add(5)) == 5 && (ts.kinds.get_u64(a.wrap_add(6)) == 10 || ts.kinds.get_u64(a.wrap_add(6)) == 5);
     if p0 != "" && ka == 1 && ta == p0 && ends_eq { "eq" } else if p0 != "" && is_dec { "dec" } else { "bad" }
 }
 
@@ -254,7 +276,7 @@ fn Ir.Term.rec_scan_body(rem: u64, +ts: TokStream, pos: u64, end: u64, +f: Strin
         acc
     } else {
         let +t = ts.texts.get_str(pos);
-        let +is_call = ts.kinds.get_u64(pos) == 1 && t != f && fnset.contains(t) && ts.kinds.get_u64(pos.wrap_add(1)) == 4 && (pos == 0 || ts.kinds.get_u64(pos.sat_sub(1)) != 14);
+        let +is_call = ts.kinds.get_u64(pos) == 1 && t != f && ts.kinds.get_u64(pos.wrap_add(1)) == 4 && fnset.contains("$peers:".concat(t)) && (pos == 0 || ts.kinds.get_u64(pos.sat_sub(1)) != 14);
         if is_call {
             let +key = f"${f}>${t}";
             let +cls = Ir.Term.rec_first_arg_class(ts, pos.wrap_add(1), p0);
@@ -268,5 +290,20 @@ fn Ir.Term.rec_scan_body(rem: u64, +ts: TokStream, pos: u64, end: u64, +f: Strin
 
 fn Ir.Term.rec_worse(+a: String, +b: String) -> String {
     if a == "bad" || b == "bad" { "bad" } else if a == "eq" || b == "eq" { "eq" } else { "dec" }
+}
+
+fn Ir.Term.starts_fn(+ts: TokStream, at: u64, +fields: Map<String, String>) -> bool {
+    // WHY: A layer method can carry the name of a function. Only recorded functions take part in the measure check.
+    (ts.texts.get_str(at) == "fn" || ts.texts.get_str(at) == "host_test") && fields.contains(f"$at:${at}")
+}
+
+law Ir.Term.first_arg_sub(name: String) -> {
+    let +ts = TokStream { kinds: Vec::new().push(4).push(1).push(41).push(2).push(5), texts: Vec::new().push("(").push(name).push("-|").push("0").push(")"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.Term.rec_first_arg_class(ts, 0, name) == "bad"
+}
+
+law Ir.Term.zero_guard_spec(name: String, other: String) -> {
+    let +ts = TokStream { kinds: Vec::new().push(6).push(1).push(1).push(18).push(2).push(22), texts: Vec::new().push("{").push("if").push(name).push("==").push("0").push(other), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    Ir.Term.at_zero(ts, 0, name, Core.Str.empty_str_map(), Core.Str.empty_str_map()) == false
 }
 

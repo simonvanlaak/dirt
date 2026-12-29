@@ -28,6 +28,12 @@ fn Ir.Functions.apply_reg_attr(+sf: Map<String, String>, +reg_g: String, +reg_k:
     }
 }
 
+fn Ir.Functions.cname(+syms: SymTables, +name: String) -> String {
+    if syms.struct_fields.contains("$fn_rt:".concat(name)) { Ir.RtBundle.rt_cname(name) }
+    else if syms.fn_export.get_u64(name) == 1 { Core.Fmt.c_ident(name) }
+    else { "fn_u__".concat(Core.Fmt.c_ident(name)) }
+}
+
 fn Ir.Functions.collect_call_graph_loop(
     rem: u64,
     +ts: TokStream,
@@ -42,7 +48,7 @@ fn Ir.Functions.collect_call_graph_loop(
         if kw == "@" {
             let +p2 = Syntax.Token.skip_attr(ts, pos);
             Ir.Functions.collect_call_graph_loop(rem.sat_sub(1), ts, p2, fn_ret, cg)
-        } else if kw == "fn" {
+        } else if Ir.Term.starts_fn(ts, pos, fn_ret) {
             let +fname = ts.texts.get_str(pos.wrap_add(1));
             let +p_par = if ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
                 Syntax.Token.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<").pos
@@ -50,7 +56,7 @@ fn Ir.Functions.collect_call_graph_loop(
                 pos.wrap_add(2)
             };
             let +pr = Ir.Parameters.parse_params(ts, p_par, Core.Util.empty_u64_map());
-            let +tr = Check.TypeRef.parse_type_ref(ts, pr.pos.wrap_add(1));
+            let +tr = if ts.kinds.get_u64(pr.pos) == 15 { Check.TypeRef.parse_type_ref(ts, pr.pos.wrap_add(1)) } else { TypeRes { pos: pr.pos, bty: "u64", cty: "uint64_t" } };
             let +nr = Ir.Functions.parse_needs(rem, ts, tr.pos);
             let +b_start = nr.pos.wrap_add(1);
             let +b_end = Core.Ast.skip_braced(rem, ts, b_start, 1);
@@ -80,7 +86,7 @@ fn Ir.Functions.collect_fn_callees(
         let +txt = ts.texts.get_str(pos);
         let +k1 = ts.kinds.get_u64(pos.wrap_add(1));
         let +prev_dot = pos > 0 && ts.kinds.get_u64(pos.sat_sub(1)) == 14;
-        if k == 1 && k1 == 4 && prev_dot == false && txt != fname && fn_ret.contains(txt) && seen.contains(txt) == false {
+        if k == 1 && k1 == 4 && prev_dot == false && txt != fname && seen.contains(txt) == false && fn_ret.contains("$peers:".concat(txt)) {
             let +sep = if acc == "" { "" } else { "," };
             Ir.Functions.collect_fn_callees(rem.sat_sub(1), ts, pos.wrap_add(1), end_pos, fname, fn_ret, seen.insert(txt, 1), f"${acc}${sep}${txt}")
         } else {

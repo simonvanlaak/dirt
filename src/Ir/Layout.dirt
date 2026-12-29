@@ -97,64 +97,6 @@ fn Ir.Layout.enum_has_payload(+syms: SymTables, +ename: String) -> bool {
     }
 }
 
-fn Ir.Layout.f64_norm(rem: u64, sig: u64, exp2: u64) -> (u64, u64) {
-    if rem == 0 {
-        (sig, exp2)
-    } else if sig >= 9007199254740992 {
-        let +ns = sig.wrap_add(sig.bit_and(1)).shr(1);
-        Ir.Layout.f64_norm(rem.sat_sub(1), ns, exp2.wrap_add(1))
-    } else if sig < 4503599627370496 {
-        Ir.Layout.f64_norm(rem.sat_sub(1), sig.shl(1), exp2.wrap_sub(1))
-    } else {
-        (sig, exp2)
-    }
-}
-
-fn Ir.Layout.f64_scale_down(rem: u64, sig: u64, neg_e10: u64, exp2: u64) -> (u64, u64) {
-    if rem == 0 || neg_e10 == 0 {
-        (sig, exp2)
-    } else if sig < 576460752303423488 {
-        Ir.Layout.f64_scale_down(rem.sat_sub(1), sig.shl(1), neg_e10, exp2.wrap_sub(1))
-    } else {
-        Ir.Layout.f64_scale_down(rem.sat_sub(1), sig.wrap_add(5).wrap_div(10), neg_e10.sat_sub(1), exp2)
-    }
-}
-
-fn Ir.Layout.f64_scale_up(rem: u64, sig: u64, exp10: u64, exp2: u64) -> (u64, u64) {
-    if rem == 0 || exp10 == 0 {
-        (sig, exp2)
-    } else if sig >= 1152921504606846976 {
-        Ir.Layout.f64_scale_up(rem.sat_sub(1), sig.wrap_add(1).shr(1), exp10, exp2.wrap_add(1))
-    } else {
-        Ir.Layout.f64_scale_up(rem.sat_sub(1), sig.wrap_mul(10), exp10.sat_sub(1), exp2)
-    }
-}
-
-fn Ir.Layout.f64_scan_digits(rem: u64, +s: String, idx: u64, sig: u64, digits: u64, in_frac: bool, exp10: u64) -> (u64, u64) {
-    if rem == 0 || idx >= s.len() {
-        (sig, exp10)
-    } else {
-        let +b = s.byte_at(idx);
-        if b == 46 {
-            Ir.Layout.f64_scan_digits(rem.sat_sub(1), s, idx.wrap_add(1), sig, digits, true, exp10)
-        } else if b >= 48 && b <= 57 {
-            let +d = b.sat_sub(48);
-            if sig == 0 && d == 0 {
-                let +ne = if in_frac { exp10.wrap_sub(1) } else { exp10 };
-                Ir.Layout.f64_scan_digits(rem.sat_sub(1), s, idx.wrap_add(1), 0, digits, in_frac, ne)
-            } else if digits < 18 {
-                let +ne = if in_frac { exp10.wrap_sub(1) } else { exp10 };
-                Ir.Layout.f64_scan_digits(rem.sat_sub(1), s, idx.wrap_add(1), sig.wrap_mul(10).wrap_add(d), digits.wrap_add(1), in_frac, ne)
-            } else {
-                let +ne = if in_frac { exp10 } else { exp10.wrap_add(1) };
-                Ir.Layout.f64_scan_digits(rem.sat_sub(1), s, idx.wrap_add(1), sig, digits, in_frac, ne)
-            }
-        } else {
-            (sig, exp10)
-        }
-    }
-}
-
 fn Ir.Layout.field_count(+syms: SymTables, +sname: String) -> u64 {
     let +fl0 = syms.struct_fields.get_str("$fields:".concat(sname));
     let +fl = if fl0 != "" { fl0 } else { syms.struct_fields.get_str("$fields:".concat(Ir.Layout.base_type(sname))) };
@@ -293,21 +235,10 @@ fn Ir.Layout.index_refs(rem: u64, +ds: IrDecls, idx: u64, ctx: DirectCtx) -> Dir
 }
 
 fn Ir.Layout.parse_f64_bits(+s: String, is_neg: bool) -> u64 {
-    let +sign = if is_neg { 9223372036854775808 } else { 0 };
-    let (sig0, e10) = Ir.Layout.f64_scan_digits(s.len().wrap_add(1), s, 0, 0, 0, false, 0);
-    if sig0 == 0 {
-        sign
-    } else {
-        let +is_e_neg = e10 >= 9223372036854775808;
-        let (sig1, exp2_1) = if is_e_neg {
-            Ir.Layout.f64_scale_down(256, sig0, 0.wrap_sub(e10), 0)
-        } else {
-            Ir.Layout.f64_scale_up(256, sig0, e10, 0)
-        };
-        let (sig2, exp2_2) = Ir.Layout.f64_norm(128, sig1, exp2_1);
-        let +biased = exp2_2.wrap_add(1075).bit_and(2047);
-        let +mant = sig2.bit_and(4503599627370495);
-        sign.bit_or(biased.shl(52)).bit_or(mant)
-    }
+    if is_neg { 9223372036854775808 +% Ir.FloatText.read(s) } else { Ir.FloatText.read(s) }
 }
+
+law Ir.Layout.parse_f64_bits_sign(s: String, neg: bool) -> {
+    Ir.Layout.parse_f64_bits(s, neg) == (if neg { 9223372036854775808 +% Ir.FloatText.read(s) } else { Ir.FloatText.read(s) })
+} proof { opaque Ir.FloatText.read; {==} }
 

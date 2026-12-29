@@ -138,7 +138,7 @@ fn Db.Pkg.db_pkg_import(+db: String, +branch: String, +bag_path: String, +ns_ali
             3
         } else {
             let +ns = if ns_alias != "" { ns_alias } else { f"Bag_${rh.slice(0, 8)}" };
-            let +res = Db.Store.db_tee_src_core(db, branch, f"${ns}.bundle", body, f"import ${pkg_name}@${rh.slice(0, 12)}");
+            let +res = Db.Store.tee_row(db, branch, f"${ns}.bundle", body, f"import ${pkg_name}@${rh.slice(0, 12)}", true);
             if res.starts_with("stored:") == false {
                 let _e = Io.println(res);
                 5
@@ -158,30 +158,7 @@ fn Db.Pkg.db_pkg_import(+db: String, +branch: String, +bag_path: String, +ns_ali
 }
 
 fn Db.Pkg.db_pkg_publish(+db: String, +branch: String, +pkg_name: String, +ns_pfx: String, +out_path: String) -> u64 needs { Fs, Sqlite, Io } {
-    let _t = Db.Pkg.pkg_ensure_table(db);
-    let +b0 = Core.Sql.from("defs").select("name").where_eq("branch", branch);
-    let +base = if ns_pfx != "" { b0.where_starts_with("name", ns_pfx) } else { b0 };
-    let +rec = Core.Sql.from_as("def_deps", "d").select("d.dep_name").join("need", "n", "d.def_name = n.name").where_eq("d.branch", branch);
-    let +body = Core.Sql.run(db, Core.Sql.from("defs").with_recursive("need", "name", base, rec).select("src || char(10)").where_eq("branch", branch).where_in_sub("name", Core.Sql.from("need").select("name")).order_by("ord", "").order_by("name", ""));
-    if body == "" || body == "OK" || body.starts_with("ERROR") {
-        let _e = Io.println(f"error: EmptyPackage (${ns_pfx})");
-        3
-    } else {
-        let +rh = Core.Hash.content_hash(body);
-        let +ncsv = Db.Pkg.pkg_extract_needs_csv(body);
-        let +fcsv = Db.Pkg.pkg_extract_ffi_csv(body);
-        let +prev_v = Core.Sql.run(db, Core.Sql.from("packages").select("version").where_eq("pkg_name", pkg_name).order_by("rowid", "DESC").limit(1));
-        let +ver = if prev_v == "" || prev_v == "OK" || prev_v.starts_with("ERROR") { "0.1.0" } else { Db.Pkg.semver_bump(prev_v, "patch") };
-        let +bag = f"DIRT_BAG_V1\nPKG:${pkg_name}\nVER:${ver}\nROOT:${rh}\nNEEDS:${ncsv}\nFFI:${fcsv}\n---BODY---\n${body}";
-        if Core.Fs.write_ok(out_path, bag) == false {
-            let _e = Io.println("error: IoFailed");
-            3
-        } else {
-            let _i1 = Core.Sql.run(db, Core.Sql.insert_or_replace("packages").set("pkg_name", pkg_name).set("root_hash", rh).set("namespace", ns_pfx).set("needs_csv", ncsv).set("version", ver));
-            let _p = Io.println(f"published_bag: ${pkg_name} -> ${out_path} (root=${rh.slice(0, 12)}, needs=[${ncsv}])");
-            0
-        }
-    }
+    Db.Bags.publish_own(db, branch, pkg_name, ns_pfx, out_path, "", "")
 }
 
 fn Db.Pkg.db_pkg_upgrade(+db: String, +branch: String, +bag_path: String, approve_caps: bool) -> u64 needs { Fs, Process, Sqlite, Io } {

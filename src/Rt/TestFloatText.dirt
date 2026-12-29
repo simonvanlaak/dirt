@@ -1,0 +1,27 @@
+host_test Rt.TestFloatText.selftest_round_trip() {
+    provide { RealFs, RealProcess } {
+        let +dir = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-floattext-XXXXXX", "", "", "").trim().split("\n").get_str(1);
+        let +src = r#"struct Back { v: f64 }
+fn show(s: String) -> String { match s.parse_f64() { Some(v) => v.to_string(), None => "none" } }
+fn exact(s: String) -> String { match Back::from_json(f"{\"v\":${s}}") { Ok(b) => b.v.to_string(), Err(_e) => "bad" } }
+fn both(s: String) -> String { if show(s) == exact(s) { show(s) } else { f"${show(s)}!=${exact(s)}" } }
+fn main() -> String {
+    let +literals = f"${(0.3).to_string()} ${(0.0000000001).to_string()} ${(100000000000000000000.0).to_string()} ${(-2.5).to_string()} ${(1.0).to_string()} ${(0.0).to_string()} ${(-0.0).to_string()} ${(2.0).to_string()} ${(9007199254740993.0).to_string()} ${(9007199254740992.5).to_string()} ${(4503599627370497.5).to_string()} ${(4503599627370496.5).to_string()}";
+    let +sum = (0.1).add(0.2).to_string();
+    let +edges = f"${both("9007199254740993")} ${both("9007199254740992.5")} ${both("4503599627370497.5")} ${both("123456789.123456789")} ${both("0.00000000000000000001")} ${both("-0.1")} ${both("-0")}";
+    let +zeros = "0000000000".replace("0", "00000000000000000000000000000000");
+    let +tiny = f"0.${zeros}0005";
+    let +huge = f"17976931348623157${zeros.slice(0, 292)}";
+    let +limits = f"${if both(tiny) == tiny { "tiny" } else { both(tiny) }} ${if both(huge) == huge { "huge" } else { both(huge) }} ${show(huge.concat("0"))}";
+    f"${literals}|${sum}|${edges}|${limits}|${show("1e5")} ${show(".5")} ${show("-")}"
+}
+"#;
+        let +bin = dir.concat("/float");
+        let +ok = Emit.Build.compile_direct_bin(src, bin) == 0;
+        let +out = if ok { Core.Proc.run_out(bin, "", "", "", "", "") } else { "not compiled" };
+        let _rm = Core.Fs.rm_quiet(bin);
+        let _clean = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+        assert(out.contains("0.3 0.0000000001 100000000000000000000 -2.5 1 0 -0 2 9007199254740992 9007199254740992 4503599627370498 4503599627370496|0.30000000000000004|9007199254740992 9007199254740992 4503599627370498 123456789.12345679 0.00000000000000000001 -0.1 -0|tiny huge none|none 0.5 none"), f"decimals keep their value: ${out}")
+    }
+}
+

@@ -1,0 +1,250 @@
+fn Db.Modules.added(+label: String, +old: String, +new: String, max: u64) -> String {
+    let +xs = new.split("\n");
+    Db.Modules.item(label, Db.Modules.gained(xs.len(), old, xs, 0, ""), max)
+}
+
+fn Db.Modules.advice(+branch: String, +stale: String) -> String {
+    let +rm = if stale == "" { "" } else { f", then dirt -b ${branch} rm${stale}" };
+    f"a row must hold one definition of its own kind and nothing left over, or code escapes the gates. Store each one on its own: dirt -b ${branch} tee FILE.dirt (without a name)${rm}"
+}
+
+fn Db.Modules.bare(rem: u64, +names: Vec<String>, +kinds: Vec<String>, +named: String, i: u64, +acc: String) -> String {
+    // WHY: Only a law that names the function counts, so the list may be too long but never too short.
+    if rem == 0 || i >= names.len() { acc } else {
+        let +name = names.get_str(i);
+        Db.Modules.bare(rem -| 1, names, kinds, named, i +| 1, if kinds.get_str(i) != "fn" || named.contains(f"\n${name}\n") { acc } else { f"${acc}${name}\n" })
+    }
+}
+
+fn Db.Modules.barred(+branch: String, +name: String, +src: String, bag: bool) -> String {
+    if Db.SqlPolicy.src_violates_raw_sql(name, src) { Db.SqlPolicy.fmt_raw_sql_err(name) } else if Db.Modules.may_store(name, src, bag) == false {
+        f"error: HiddenDefinitions (${name}) | hint: ${Db.Modules.advice(branch, "")}"
+    } else { "" }
+}
+
+fn Db.Modules.closed(rem: u64, +kinds: Vec<u64>, i: u64, d: u64) -> bool {
+    // WHY: The count starts at one, so zero means a bracket was closed that this text never opened.
+    if rem == 0 || d == 0 || i >= kinds.len() { d == 1 } else {
+        Db.Modules.closed(rem -| 1, kinds, i +| 1, Db.Modules.depth(kinds.get_u64(i), d))
+    }
+}
+
+fn Db.Modules.depth(kind: u64, d: u64) -> u64 {
+    if kind == 4 || kind == 6 || kind == 42 { d +| 1 } else if kind == 5 || kind == 7 || kind == 43 { d -| 1 } else { d }
+}
+
+fn Db.Modules.doors(rem: u64, +sr: SplitRes, i: u64, +acc: String) -> String {
+    if rem == 0 || i >= sr.names.len() { acc } else {
+        let +next = if Db.Mirror.is_boundary_cap_src(sr.kinds.get_str(i), sr.srcs.get_str(i)) { f"${acc}${sr.names.get_str(i)}\n" } else { acc };
+        Db.Modules.doors(rem -| 1, sr, i +| 1, next)
+    }
+}
+
+fn Db.Modules.fits(+ts: TokStream, +sr: SplitRes) -> bool {
+    Db.Modules.one(sr.kinds.len(), Db.Modules.own_proof(sr)) && Db.Modules.whole(ts, sr)
+}
+
+fn Db.Modules.gained(rem: u64, +old: String, +new: Vec<String>, i: u64, +acc: String) -> String {
+    if rem == 0 || i >= new.len() { acc } else {
+        let +x = new.get_str(i);
+        let +known = x == "" || "\n".concat(old).concat("\n").contains(f"\n${x}\n") || "\n".concat(acc).contains(f"\n${x}\n");
+        Db.Modules.gained(rem -| 1, old, new, i +| 1, if known { acc } else { f"${acc}${x}\n" })
+    }
+}
+
+fn Db.Modules.gate(+db: String, +branch: String) -> u64 needs { Sqlite, Io } {
+    let +bad = Db.Modules.refused(db, branch);
+    if bad == "" {
+        let _r = Db.Modules.report(db, branch, "main", 5);
+        0
+    } else if bad == "ERROR" {
+        let _e = Io.println("error: DbReadFailed (definitions)");
+        3
+    } else {
+        let +own = if branch.starts_with("_m_") { branch.slice(3, branch.len()) } else { branch };
+        let _e = Io.println(f"error: HiddenDefinitions (${bad}) | hint: ${Db.Modules.advice(own, Db.Modules.stale(db, branch, bad.split(", ")))}");
+        6
+    }
+}
+
+fn Db.Modules.imported(+db: String, +name: String, +src: String) -> bool needs { Sqlite } {
+    // WHY: The name alone proves nothing. Only the exact text of an installed package counts as that package.
+    let +roots = Core.Str.empty_strs().push(Core.Hash.content_hash(src)).push(Core.Hash.content_hash(src.concat("\n")));
+    Core.Sql.run_ro(db, Core.Sql.from("packages").select("1").where_eq("namespace || '.bundle'", name).where_in("root_hash", roots).limit(1)) == "1"
+}
+
+fn Db.Modules.item(+label: String, +lines: String, max: u64) -> String {
+    if lines == "" { "" } else {
+        let +xs = lines.slice(0, lines.len() -| 1).split("\n");
+        f" | ${label} ${xs.len()}: ${Core.Text.summarize_csv(xs, max)}"
+    }
+}
+
+fn Db.Modules.loose(+src: String) -> bool {
+    let +ts = Syntax.Lex.lex_source_unexpanded(src);
+    let +sr = Db.Version.parts(src);
+    sr.err == "" && ts.kinds.len() > 1 && Db.Modules.fits(ts, sr) == false
+}
+
+fn Db.Modules.may_store(+name: String, +src: String, bag: bool) -> bool {
+    // WHY: A row named like a package may be stored, because only the gate can compare it with the installed one.
+    bag || name.ends_with(".bundle") || Db.Modules.loose(src) == false
+}
+
+fn Db.Modules.needs(rem: u64, +ts: TokStream, i: u64, inside: bool, +acc: String) -> String {
+    if rem == 0 || i >= ts.texts.len() { acc } else {
+        let +t = ts.texts.get_str(i);
+        let +open = if inside { t != "}" } else { t == "{" && i > 0 && ts.texts.get_str(i -| 1) == "needs" };
+        Db.Modules.needs(rem -| 1, ts, i +| 1, open, if inside && t != "}" && t != "," { f"${acc}${t}\n" } else { acc })
+    }
+}
+
+fn Db.Modules.one(n: u64, own: bool) -> bool {
+    n == 1 || n == 2 && own
+}
+
+fn Db.Modules.own_proof(+sr: SplitRes) -> bool {
+    sr.kinds.get_str(0) == "law" && sr.kinds.get_str(1) == "proof" && sr.names.get_str(1) == f"${sr.names.get_str(0)}.$proof"
+}
+
+fn Db.Modules.refused(+db: String, +branch: String) -> String needs { Sqlite } {
+    let +same = "m.branch = 'main' AND m.name = d.name AND m.kind = d.kind AND m.src = d.src";
+    let +rows = Core.Sql.run_ro(db, Core.Sql.from_as("defs", "d").select("d.kind || char(9) || d.name").left_join("defs", "m", same).where_eq("d.branch", branch).where_null("m.name").order_by("d.name", ""));
+    if rows == "" || rows == "OK" || branch == "main" { "" } else if rows.starts_with("ERROR") { "ERROR" } else { Db.Modules.unfit(db, branch, rows.split("\n")) }
+}
+
+fn Db.Modules.report(+db: String, +branch: String, +base: String, max: u64) -> bool needs { Sqlite, Io } {
+    let +same = f"m.branch = ${Core.Query.sql_quote(base)} AND m.name = d.name AND m.kind = d.kind AND m.src = d.src";
+    let +rows = Core.Sql.run_ro(db, Core.Sql.from_as("defs", "d").select("d.name").left_join("defs", "m", same).where_eq("d.branch", branch).where_eq("d.kind", "module").where_null("m.name").order_by("d.name", ""));
+    if rows == "" || rows == "OK" || branch == base { true } else if rows.starts_with("ERROR") { Io.println("error: DbReadFailed (modules)") } else {
+        for _done = true; name in rows.split("\n") {
+            let +src = Db.Schema.get_def_src(db, branch, name);
+            let +prev = Db.Schema.get_def_src(db, base, name);
+            let +old = if prev == "OK" || prev.starts_with("ERROR") { "" } else { prev };
+            let +sr = Db.Version.parts(src);
+            let +about = for q = Core.Sql.pred(); n in sr.names { q.where_contains("src", n) };
+            let +laws = Core.Sql.run_ro(db, Core.Sql.from("defs").select("src").where_eq("branch", branch).where_eq("kind", "law").where_or(about));
+            let +lr = Db.Version.parts(f"${src}\n${laws}");
+            let +named = for t = "\n"; i in 0..lr.kinds.len() {
+                if lr.kinds.get_str(i) != "law" { t } else {
+                    let +lt = Syntax.Lex.lex_source_unexpanded(lr.srcs.get_str(i));
+                    t.concat(Core.Text.join_lines_loop(lt.texts.len() +| 1, lt.texts, 0, StrBuf::new(), "\n")).concat("\n")
+                }
+            };
+            let +ts = Syntax.Lex.lex_source_unexpanded(src);
+            let +os = Syntax.Lex.lex_source_unexpanded(old);
+            let +op = Db.Version.parts(old);
+            let +bare = Db.Modules.item("without a law", Db.Modules.bare(sr.names.len(), sr.names, sr.kinds, named, 0, ""), max);
+            let +caps = Db.Modules.added("new needs", Db.Modules.needs(os.texts.len(), os, 0, false, ""), Db.Modules.needs(ts.texts.len(), ts, 0, false, ""), max);
+            let +layers = Db.Modules.added("new provided layers", Db.Layers.granted(old).replace(", ", "\n"), Db.Layers.granted(src).replace(", ", "\n"), max);
+            let +doors = Db.Modules.added("new public or exported", Db.Modules.doors(op.names.len(), op, 0, ""), Db.Modules.doors(sr.names.len(), sr, 0, ""), max);
+            let +own = if branch.starts_with("_m_") { branch.slice(3, branch.len()) } else { branch };
+            let +more = if max > 5 { "" } else { f" | full list: dirt -b ${own} diff main --contracts" };
+            Io.println(f"bag_unchecked: ${name} | ${sr.names.len()} definitions${bare}${caps}${layers}${doors} | your own code in a bag is checked only by approval, and not at all at control level yolo${more}")
+        }
+    }
+}
+
+fn Db.Modules.row_kind(+sr: SplitRes) -> String {
+    let +n = sr.kinds.len();
+    if sr.err == "" && (n == 1 || n == 2 && Db.Modules.own_proof(sr)) { sr.kinds.get_str(0) } else { "module" }
+}
+
+fn Db.Modules.sound(+kind: String, +src: String) -> bool {
+    let +sr = Db.Version.parts(src);
+    sr.err == "" && sr.kinds.get_str(0) == kind && Db.Modules.fits(Syntax.Lex.lex_source_unexpanded(src), sr)
+}
+
+fn Db.Modules.stale(+db: String, +branch: String, +names: Vec<String>) -> String needs { Sqlite } {
+    // WHY: Storing the parts replaces a row whose own name is among them, so removing that name would lose code.
+    for old = ""; name in names {
+        let +sr = Db.Version.parts(Db.Schema.get_def_src(db, branch, name));
+        if sr.err != "" || sr.name_set.contains(name) { old } else { f"${old} ${name}" }
+    }
+}
+
+fn Db.Modules.unfit(+db: String, +branch: String, +rows: Vec<String>) -> String needs { Sqlite } {
+    for bad = ""; row in rows {
+        let +cells = row.split("\t");
+        let +name = cells.get_str(1);
+        let +src = Db.Schema.get_def_src(db, branch, name);
+        let +fine = Db.Modules.sound(cells.get_str(0), src) || cells.get_str(0) == "module" && Db.Modules.imported(db, name, src);
+        let +sep = if bad == "" { "" } else { ", " };
+        if fine { bad } else { f"${bad}${sep}${name}" }
+    }
+}
+
+fn Db.Modules.whole(+ts: TokStream, +sr: SplitRes) -> bool {
+    // WHY: Rows are joined before compiling, so a loose attribute or open bracket would act on the next row.
+    let +n = sr.tends.len();
+    n > 0 && sr.tends.get_u64(n -| 1) +| 1 == ts.kinds.len() && Db.Modules.closed(ts.kinds.len(), ts.kinds, 0, 1)
+}
+
+law Db.Modules.advice_spec(+branch: String) -> {
+    Db.Modules.advice(branch, "+") == Db.Modules.advice(branch, "").concat(f", then dirt -b ${branch} rm+") && Db.Modules.advice("b", "").contains(" rm") == false
+}
+
+law Db.Modules.bare_lists_unnamed(+acc: String) -> {
+    let +names = Vec::new().push("A.a").push("A.b").push("A.c");
+    let +kinds = Vec::new().push("fn").push("fn").push("law");
+    Db.Modules.bare(3, names, kinds, "\nA.b\n", 0, "") == "A.a\n" && Db.Modules.bare(0, names, kinds, "", 0, acc) == acc
+}
+
+law Db.Modules.barred_spec(+branch: String, +name: String, +src: String) -> {
+    Db.SqlPolicy.src_violates_raw_sql(name, src) || Db.Modules.loose(src) || Db.Modules.barred(branch, name, src, false) == ""
+} proof { opaque Db.SqlPolicy.src_violates_raw_sql, Db.Modules.loose; {==} }
+
+law Db.Modules.brackets_stay_inside(k: u64) -> {
+    Db.Modules.closed(4, Vec::new().push(6).push(4).push(5).push(7), 0, 1)
+        && Db.Modules.closed(2, Vec::new().push(6).push(1), 0, 1) == false
+        && Db.Modules.closed(3, Vec::new().push(7).push(6).push(k), 0, 1) == false
+}
+
+law Db.Modules.doors_lists_effects(+src: String) -> {
+    let +sr = SplitRes { names: Vec::new().push("A"), kinds: Vec::new().push("effect"), srcs: Vec::new().push(src), tstarts: Core.Util.empty_u64s(), tends: Core.Util.empty_u64s(), name_set: Core.Util.empty_u64_map(), err: "" };
+    Db.Modules.doors(1, sr, 0, "") == "A\n"
+}
+
+law Db.Modules.gained_is_new(+old: String) -> {
+    Db.Modules.gained(4, "Fs\nEnv", Vec::new().push("Fs").push("Io").push("Io").push(""), 0, "") == "Io\n"
+        && Db.Modules.gained(0, old, Vec::new(), 0, "") == "" && Db.Modules.added(old, "", "", 5) == ""
+}
+
+law Db.Modules.leftover_never_fits(+name: String) -> {
+    let +full = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(7).push(0), texts: Core.Str.empty_strs(), lines: Core.Util.empty_u64s(), cols: Core.Util.empty_u64s(), offsets: Core.Util.empty_u64s(), err: "" };
+    let +attr = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(7).push(26).push(1).push(0), texts: Core.Str.empty_strs(), lines: Core.Util.empty_u64s(), cols: Core.Util.empty_u64s(), offsets: Core.Util.empty_u64s(), err: "" };
+    let +open = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(6).push(7).push(0), texts: Core.Str.empty_strs(), lines: Core.Util.empty_u64s(), cols: Core.Util.empty_u64s(), offsets: Core.Util.empty_u64s(), err: "" };
+    let +four = SplitRes { names: Vec::new().push(name), kinds: Vec::new().push("fn"), srcs: Core.Str.empty_strs(), tstarts: Core.Util.empty_u64s(), tends: Vec::new().push(4), name_set: Core.Util.empty_u64_map(), err: "" };
+    let +five = SplitRes { names: Vec::new().push(name), kinds: Vec::new().push("fn"), srcs: Core.Str.empty_strs(), tstarts: Core.Util.empty_u64s(), tends: Vec::new().push(5), name_set: Core.Util.empty_u64_map(), err: "" };
+    Db.Modules.fits(full, four) && Db.Modules.fits(attr, four) == false && Db.Modules.fits(open, five) == false
+}
+
+law Db.Modules.may_store_spec(+name: String, +src: String) -> {
+    Db.Modules.may_store(name, src, true) && (name.ends_with(".bundle") || Db.Modules.may_store(name, src, false) == (Db.Modules.loose(src) == false))
+} proof { opaque Db.Modules.loose; {==} }
+
+law Db.Modules.needs_reads_all(+acc: String) -> {
+    let +ks = Core.Util.empty_u64s();
+    let +ts = TokStream { texts: Vec::new().push("needs").push("{").push("Fs").push(",").push("Io").push("}").push("{").push("Env").push("}"), kinds: ks, lines: ks, cols: ks, offsets: ks, err: "" };
+    Db.Modules.needs(9, ts, 0, false, "") == "Fs\nIo\n" && Db.Modules.needs(0, ts, 0, false, acc) == acc
+}
+
+law Db.Modules.only_a_pair_shares(n: u64, own: bool) -> {
+    Db.Modules.one(n, own) == (if own { n == 1 || n == 2 } else { n == 1 })
+}
+
+law Db.Modules.proof_is_its_own(+a: String, +b: String) -> {
+    Db.Modules.own_proof(SplitRes { names: Vec::new().push(a).push(b), kinds: Vec::new().push("law").push("proof"), srcs: Core.Str.empty_strs(), tstarts: Core.Util.empty_u64s(), tends: Core.Util.empty_u64s(), name_set: Core.Util.empty_u64_map(), err: "" }) == (b == f"${a}.$proof")
+        && Db.Modules.own_proof(SplitRes { names: Vec::new().push(a).push(b), kinds: Vec::new().push("fn").push("proof"), srcs: Core.Str.empty_strs(), tstarts: Core.Util.empty_u64s(), tends: Core.Util.empty_u64s(), name_set: Core.Util.empty_u64_map(), err: "" }) == false
+}
+
+law Db.Modules.row_kind_spec(+k: String, +a: String, +b: String) -> {
+    Db.Modules.row_kind(SplitRes { names: Vec::new().push(a), kinds: Vec::new().push(k), srcs: Core.Str.empty_strs(), tstarts: Core.Util.empty_u64s(), tends: Core.Util.empty_u64s(), name_set: Core.Util.empty_u64_map(), err: "" }) == k
+        && Db.Modules.row_kind(SplitRes { names: Vec::new().push(a).push(b), kinds: Vec::new().push("law").push("proof"), srcs: Core.Str.empty_strs(), tstarts: Core.Util.empty_u64s(), tends: Core.Util.empty_u64s(), name_set: Core.Util.empty_u64_map(), err: "" }) == (if b == f"${a}.$proof" { "law" } else { "module" })
+}
+
+law Db.Modules.unreadable_is_neither(+src: String) -> {
+    let +sr = Db.Version.parts(src);
+    sr.err == "" || (Db.Modules.sound("fn", src) == false && Db.Modules.loose(src) == false)
+} proof { opaque Db.Version.parts, Db.Modules.fits, Syntax.Lex.lex_source_unexpanded; {==} }
+

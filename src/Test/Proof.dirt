@@ -202,8 +202,8 @@ host_test Test.Proof.selftest_smt_forward_callee_law() {
 }
 
 host_test Test.Proof.selftest_stream_induction() {
- provide { RealFs, RealProcess, RealEnv, RealIo } {
-  let src=r#"fn gate(q:u64,c:u64) -> u64 { if c==0 {0} else if q==2 && c==65 {3} else {2} }
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let src = r#"fn gate(q:u64,c:u64) -> u64 { if c==0 {0} else if q==2 && c==65 {3} else {2} }
 fn scan(n:u64,s:String,i:u64,q:u64) -> bool {
  if q==0 {false} else if n==0 {q==2} else {
   let +c=s.byte_at(i);
@@ -230,8 +230,8 @@ fn pack(s:String) -> Option<String> {
 }
 fn ctx(z:u64) -> u64 {z}
 fn step(q:u64,c:u64,z:u64) -> u64 {
- if z!=1 {0} else if q==1 {if c==33 {2} else {0}}
- else if c==33 {4} else if c==120 {2} else {gate(q,c)}
+ if z!=1 || q==4 {0} else if q==1 {if c==33 {2} else {0}}
+ else if c==33 {if q==2 {4} else {0}} else if c==120 {2} else {gate(q,c)}
 }
 fn reject(z:u64,a:u64) -> bool {z!=1 || a==0 || a>4}
 fn dest(a:u64) -> u64 {a}
@@ -247,35 +247,141 @@ fn accept(s:String) -> bool {if s=="" {false} else {doc(s.len(),s,0,1,1)==1}}
 law sound(t:String) -> {match pack(t) {Some(x)=>accept(x),None=>!domain(t)}}
 fn main() -> u64 {0}
 "#;
-  let c=Emit.Build.compile_dirt_source(src);
-  let original=c.law_smts.get_str(0);
-  let root=Env.get("TMPDIR");
-  let dir=if root=="" {"/tmp"} else {root};
-  let tmp=Core.Proc.run_out("mktemp",dir.concat("/stream-XXXXXXXX"),"","","","");
-  let path=tmp.split("\n").get_str(1);
-  if !tmp.starts_with("0\n")||path=="" {1} else {
-  let saved=Core.Fs.write_ok(path,Smt.Cert.pack("sound",original,"STREAM64"));
-  let file=match Fs.read_file(path) {Ok(f)=>f,Err(_)=>""};
-  let _rm=Core.Fs.rm_quiet(path);
-  let t=file.slice(file.len() -| original.len(),file.len());
-  let code="STREAM64";
-  let cases=Core.Str.empty_strs().push(t.replace("\"xy\"","\"x!\""))
-   .push(t.replace("v__j v__i)","v__j v__j)"))
-   .push(t.replace("(- v__n 1)","(- v__n 0)"))
-   .push(t.replace("(= v__q 4)","(= v__q 3)"))
-   .push(t.replace("(> v__a 4)","(> v__a 2)"))
-   .push(t.replace("(not (fn__domain v__t))","(fn__domain v__t)"))
-   .push(t.replace("fn__escapes ((v__c Int)) Bool (= v__c 33)","fn__escapes ((v__c Int)) Bool (= v__c 34)"))
-   .push(t.replace("\"!\"","\"?\""))
-   .push(t.replace("(= v__c 120) 2","(= v__c 120) 3"))
-   .push(t.replace(" 3 2)"," 64 2)"));
-  let fold_ok=Smt.Exact.fold("+","(- 007)","(- 001)")=="(- 008)"&&Smt.Exact.fold("*","(- 0111111111111)","111111111111")=="(- 012345679012320987654321)";
-  let failures=assert(fold_ok&&saved&&c.err==""&&Smt.Cert.portable(Smt.Cert.subject("sound",original),file)&&t==original,f"stream induction ${c.err} ${t}");
-  for bad=failures; u in cases {
-   bad +% assert(u!=t&&!Smt.Replay.check(u,code),"changed stream premise")
-  }
-  }
+        let cap_base = src.replace("if c==0 {0} else if q==2 && c==65 {3} else {2}", "if c==0 || c==33 {0} else if q<73 {q +% 1} else {10}")
+            .replace("q==2", "q==10").replace("s,0,2)", "s,0,10)").replace("if c==33 {2}", "if c==33 {10}")
+            .replace("else if c==120 {2} ", "").replace("a>4", "a>80");
+        let cap65 = cap_base.replace("q<73", "q<74");
+        let c = Emit.Build.compile_dirt_source(src);
+        let c64 = Emit.Build.compile_dirt_source(cap_base);
+        let c65 = Emit.Build.compile_dirt_source(cap65);
+        let original = c.law_smts.get_str(0);
+        let s64 = c64.law_smts.get_str(0);
+        let s65 = c65.law_smts.get_str(0);
+        let root = Env.get("TMPDIR");
+        let dir = if root == "" { "/tmp" } else { root };
+        let tmp = Core.Proc.run_out("mktemp", dir.concat("/stream-XXXXXXXX"), "", "", "", "");
+        let path = tmp.split("\n").get_str(1);
+        if !tmp.starts_with("0\n") || path == "" { 1 } else {
+            let saved = Core.Fs.write_ok(path, Smt.Cert.pack("sound", original, "STREAM64"));
+            let file = match Fs.read_file(path) { Ok(f) => f, Err(_) => "" };
+            let _rm = Core.Fs.rm_quiet(path);
+            let t = file.slice(file.len() -| original.len(), file.len());
+            let code = "STREAM64";
+            let cases = Core.Str.empty_strs()
+                .push(t.replace("\"xy\"", "\"x!\""))
+                .push(t.replace("v__j v__i)", "v__j v__j)"))
+                .push(t.replace("(- v__n 1)", "(- v__n 0)"))
+                .push(t.replace("(= v__q 4)", "(= v__q 3)"))
+                .push(t.replace("(> v__a 4)", "(> v__a 2)"))
+                .push(t.replace("(not (fn__domain v__t))", "(fn__domain v__t)"))
+                .push(t.replace("fn__escapes ((v__c Int)) Bool (= v__c 33)", "fn__escapes ((v__c Int)) Bool (= v__c 34)"))
+                .push(t.replace("\"!\"", "\"?\""))
+                .push(t.replace("(= v__c 120) 2", "(= v__c 120) 3"))
+                .push(t.replace("(ite (= v__z 1) (fn__done v__q) 0)", "(ite (= v__z 2) (fn__done v__q) 0)"));
+            let fold_ok = Smt.Exact.fold("+", "(- 007)", "(- 001)") == "(- 008)"
+                && Smt.Exact.fold("*", "(- 0111111111111)", "111111111111") == "(- 012345679012320987654321)";
+            let cap_ok = c64.err == "" && c65.err == "" && Smt.Replay.check(s64, code) && !Smt.Replay.check(s65, code);
+            let f0 = assert(fold_ok && saved && c.err == "" && cap_ok && Smt.Derive.issue_one(original) == code && Smt.Cert.portable(Smt.Cert.subject("sound", original), file) && t == original, f"stream induction ${c.err} ${c64.err} ${c65.err} cap=${cap_ok}");
+            for bad = f0; u in cases {
+                bad +% assert(u != t && !Smt.Replay.check(u, code), "changed stream premise")
+            }
+        }
+    }
+}
+
+host_test Test.Proof.selftest_stream_verdict() {
+    provide { RealFs, RealProcess, RealEnv, RealIo, RealSqlite, RealArena } {
+        let gen_src = r#"fn gate(q:u64,c:u64) -> u64 { if c==0 || c==93 {0} else if c==64 {q} else if q==100 && c==65 {101} else {100} }
+fn scan(n:u64,s:String,i:u64,q:u64) -> bool {
+ if q==0 {false} else if n==0 {q==100} else {
+  let +c=s.byte_at(i);
+  let +a=gate(q,c);
+  scan(n -| 1,s,i +% 1,a)
  }
+}
+fn domain(s:String) -> bool {scan(s.len(),s,0,100)}
+fn escapes(c:u64) -> bool {c==33 || c==64}
+fn emit(c:u64) -> String {if c==33 {"xy"} else {""}}
+fn encode(n:u64,s:String,i:u64,j:u64,b:StrBuf) -> String {
+ if n==0 {b.push(s.slice(j,i)).push("]").finish()} else {
+  let +c=s.byte_at(i);
+  let +k=i +% 1;
+  if escapes(c) {encode(n -| 1,s,k,k,b.push(s.slice(j,i)).push(emit(c)))}
+  else {encode(n -| 1,s,k,j,b)}
+ }
+}
+fn finish(v:bool,t:String) -> Option<String> {if v {Some(t)} else {None}}
+fn pack(s:String) -> Option<String> {
+ let +v=domain(s);
+ let +p=if v {s} else {""};
+ finish(v,encode(p.len(),p,0,0,StrBuf::new().push("[")))
+}
+fn ctx(z:u64) -> u64 {z}
+fn step(q:u64,c:u64,z:u64) -> u64 {
+ if z!=7 {0}
+ else if q==5 {if c==91 {200} else {0}}
+ else if q==200 && c==93 {202}
+ else if c==0 || c==93 {0}
+ else if c==120 {200}
+ else if q==200 && c==65 {201}
+ else {200}
+}
+fn reject(z:u64,a:u64) -> bool {z!=7 || a==0 || a>202}
+fn dest(a:u64) -> u64 {a}
+fn move(z:u64,a:u64) -> u64 {if a>202 {0} else {z}}
+fn done(q:u64) -> u64 {if q==202 {1} else {0}}
+fn doc(n:u64,s:String,i:u64,q:u64,z:u64) -> u64 {
+ if n==0 {if z==7 {done(q)} else {0}} else {
+  let +a=step(q,s.byte_at(i),ctx(z));
+  if reject(z,a) {0} else {doc(n -| 1,s,i +% 1,dest(a),move(z,a))}
+ }
+}
+fn accept(s:String) -> bool {if s=="" {false} else {doc(s.len(),s,0,5,7)==1}}
+law sound(t:String) -> {match pack(t) {Some(x)=>accept(x),None=>!domain(t)}}
+fn main() -> u64 {0}
+"#;
+        let desync_src = gen_src.replace("else if c==64 {q} ", "");
+        let onesided_src = gen_src.replace("StrBuf::new().push(\"[\")", "StrBuf::new().push(\"\")").replace("doc(s.len(),s,0,5,7)", "doc(s.len(),s,0,200,7)");
+        let cg = Emit.Build.compile_dirt_source(gen_src);
+        let cd = Emit.Build.compile_dirt_source(desync_src);
+        let co = Emit.Build.compile_dirt_source(onesided_src);
+        let gen_smt = cg.law_smts.get_str(0);
+        let desync_smt = cd.law_smts.get_str(0);
+        let one_smt = co.law_smts.get_str(0);
+        let root = Env.get("TMPDIR");
+        let dir = if root == "" { "/tmp" } else { root };
+        let tmp = Core.Proc.run_out("mktemp", "-d", dir.concat("/streamv-XXXXXXXX"), "", "", "");
+        let tdir = Core.Text.first_out_line(tmp);
+        if !tmp.starts_with("0\n") || tdir == "" { 1 } else {
+            let db = tdir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _prep = Smt.Cert.prepare(db);
+            let pad = for b = StrBuf::new(); _i in 0..80 {
+                b.push("; padding-line-for-stream-plan2-threshold-01234567890123456789012\n")
+            };
+            let pstr = pad.finish();
+            let padded = gen_smt.replace("(declare-const", pstr.concat("(declare-const"));
+            let padded_bad = desync_smt.replace("(declare-const", pstr.concat("(declare-const"));
+            let (probe_code, probe_plan) = Db.Verdict.probe(padded);
+            let (pbad_code, pbad_plan) = Db.Verdict.probe(padded_bad);
+            let (rc1, _) = Db.Verdict.verify(db, "main", "Stream.small", gen_smt, Core.Hash.z3_verdict_key(gen_smt, "native", "500000", "test"), Core.Hash.z3_verdict_key(Smt.Cert.hint_key(gen_smt), "native", "500000", "test"), "", false, Core.Util.empty_u64_map(), false);
+            let v1 = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("branch", "main").where_eq("law_name", "Stream.small").limit(1));
+            let c1 = Smt.Cert.lookup(db, "main", "Stream.small", gen_smt);
+            let (rc2, _) = Db.Verdict.verify(db, "main", "Stream.large", padded, Core.Hash.z3_verdict_key(padded, "native", "500000", "test"), Core.Hash.z3_verdict_key(Smt.Cert.hint_key(padded), "native", "500000", "test"), "", false, Core.Util.empty_u64_map(), false);
+            let v2 = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("branch", "main").where_eq("law_name", "Stream.large").limit(1));
+            let c2 = Smt.Cert.lookup(db, "main", "Stream.large", padded);
+            let (rcb, _) = Db.Verdict.verify(db, "main", "Stream.bad", padded_bad, Core.Hash.z3_verdict_key(padded_bad, "native", "500000", "test"), Core.Hash.z3_verdict_key(Smt.Cert.hint_key(padded_bad), "native", "500000", "test"), "", false, Core.Util.empty_u64_map(), false);
+            let vb = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("branch", "main").where_eq("law_name", "Stream.bad").limit(1));
+            let cb = Smt.Cert.lookup(db, "main", "Stream.bad", padded_bad);
+            let explain_ok = Cli.Explain.holds(db, "main", "Stream.uncached", gen_smt) && !Cli.Explain.holds(db, "main", "Stream.uncached_bad", desync_smt);
+            let one_ok = co.err == "" && Smt.Derive.issue_one(one_smt) == "STREAM64" && Smt.Cert.portable(Smt.Cert.subject("sound", one_smt), Smt.Cert.pack("sound", one_smt, "STREAM64"));
+            let reload_ok = Smt.Cert.portable(Smt.Cert.subject("Stream.small", gen_smt), Smt.Cert.pack("Stream.small", gen_smt, c1))
+                && Smt.Cert.portable(Smt.Cert.subject("Stream.large", padded), Smt.Cert.pack("Stream.large", padded, c2));
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", tdir, "", "");
+            let gen_ok = cg.err == "" && cd.err == "" && Smt.Derive.issue_one(gen_smt) == "STREAM64" && !Smt.Replay.check(desync_smt, "STREAM64") && gen_smt.len() < 4096 && padded.len() >= 4096 && padded_bad.len() >= 4096;
+            assert(gen_ok && one_ok && explain_ok && probe_code == "STREAM64" && probe_plan == 2 && pbad_code == "" && pbad_plan == 2 && rc1 == 2 && v1 == "pass" && c1 == "STREAM64" && rc2 == 2 && v2 == "pass" && c2 == "STREAM64" && rcb == 0 && (vb == "" || vb == "OK") && cb == "" && reload_ok, f"verdict stream: gen=${gen_ok} one=${one_ok} exp=${explain_ok} probe=${probe_code}/${probe_plan}/${pbad_code}/${pbad_plan} rc=${rc1}/${rc2}/${rcb} v=${v1}/${v2}/${vb} c=${c1}/${c2}/${cb} rel=${reload_ok}")
+        }
+    }
 }
 
 host_test Test.Proof.selftest_translation_rules() {

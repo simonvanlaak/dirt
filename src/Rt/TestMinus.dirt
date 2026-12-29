@@ -1,0 +1,26 @@
+host_test Rt.TestMinus.selftest_minus_before_an_expression() {
+    provide { RealFs, RealProcess, RealIo } {
+        let +dir = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-minus-XXXXXX", "", "", "").trim().split("\n").get_str(1);
+        let +bin = dir.concat("/minus");
+        let +src = r#"struct P { x: f64 }
+fn id(a: f64) -> f64 { a }
+fn below(n: i64) -> i64 { 0.wrap_sub(n) }
+fn under(n: u8) -> i64 { 0.wrap_sub(n.to_i64()) }
+fn main() -> String {
+    let +a = 1.5;
+    let +p = P { x: 0.25 };
+    f"${(-a).to_string()} ${(-p.x).to_string()} ${(-id(2.5)).to_string()} ${a.sub(-a).to_string()} ${(-(-a)).to_string()} ${(-(a.add(1.0))).to_string()} ${-3} ${below(3)} ${below(-3)} ${under(3)}"
+}
+"#;
+        let +ok = Emit.Build.compile_direct_bin(src, bin) == 0;
+        let +out = if ok { Core.Proc.run_out(bin, "", "", "", "", "") } else { "not compiled" };
+        let +taken = for n = 0; bad in "let a = 3; -a|let a = -3; -a|-true|-\"x\"|-(3)|let a = 3; 5.wrap_add(-a)".split("|") {
+            if Emit.Build.compile_direct_bin(f"fn main() -> String { let +v = { ${bad} }; f\"${"$"}{v}\" }", bin) == 0 { n.wrap_add(1) } else { n }
+        };
+        let _rm = Core.Fs.rm_quiet(bin);
+        let _clean = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+        assert(out.contains("-1.5 -0.25 -2.5 3 1.5 -2.5 -3 -3 3 -3"), f"minus before an f64 expression: ${out}")
+            .wrap_add(assert_eq(taken, 0, "minus before anything else is refused"))
+    }
+}
+

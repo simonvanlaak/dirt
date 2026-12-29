@@ -185,7 +185,7 @@ fn Db.Mirror.branch_has_contract_shift(+db: String, +br: String) -> bool needs {
     let +b_sub = Core.Sql.from_as("base_defs", "b").select("1").where_eq("b.branch", br).where_col("b.name", "=", "m.name");
     let +base_or = Core.Sql.pred().where_not_exists(b0_sub).where_exists(b_sub);
     let +pub_and = Core.Sql.pred().where_not_in("m.kind", Core.Str.empty_strs().push("host_test")).where_ne("substr(m.name, 1, 1)", "_");
-    let +pub_or = Core.Query.where_group(Core.Sql.pred().where_eq("m.kind", "law"), "AND", pub_and, "AND");
+    let +pub_or = Core.Query.where_group(Core.Sql.pred().where_in("m.kind", Core.Str.empty_strs().push("law").push("module")), "AND", pub_and, "AND");
     let +del_pub = Core.Sql.run(db, Core.Sql.from_as("defs", "m").select("m.name").left_join("defs", "s", f"s.branch = ${bq} AND s.name = m.name").where_eq("m.branch", "main").where_null("s.name").where_or(base_or).where_or(pub_or).limit(1));
     let +del_shift = if del_pub != "" && del_pub != "OK" {
         true
@@ -246,7 +246,9 @@ fn Db.Mirror.db_diff_contracts(+db: String, +br1: String, +br2: String) -> u64 n
         0
     } else {
         let +ns = raw.split("\n");
-        Db.Mirror.db_diff_contracts_loop(ns.len().wrap_add(1), db, br1, br2, ns, 0, 0, 0)
+        let +rc = Db.Mirror.db_diff_contracts_loop(ns.len().wrap_add(1), db, br1, br2, ns, 0, 0, 0);
+        let _r = Db.Modules.report(db, br1, br2, 100000);
+        rc
     }
 }
 
@@ -274,7 +276,7 @@ fn Db.Mirror.db_diff_contracts_collect(
         if in1 == false && in2 {
             let +k2 = Core.Sql.run(db, Core.Sql.from("defs").select("kind").where_eq("branch", br2).where_eq("name", nm));
             let +tcb2 = Db.Policy.is_tcb_def(nm, s2r, self_hosting);
-            if tcb2 || k2 == "law" || (k2 != "host_test" && nm.starts_with("_") == false) {
+            if tcb2 || k2 == "law" || k2 == "module" || (k2 != "host_test" && nm.starts_with("_") == false) {
                 let +tag = if tcb2 { "tcb_modified" } else { "deleted" };
                 let +next_s = shift_lines.push(f"contract_shifted\t${nm}\t${tag}\t${Db.Layers.contract(s2r).replace("\n", " ")}");
                 Db.Mirror.db_diff_contracts_collect(rem.sat_sub(1), db, br1, br2, names, idx.wrap_add(1), cutoffs, shifts.wrap_add(1), next_s, cutoff_lines, self_hosting)

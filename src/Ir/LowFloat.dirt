@@ -1,0 +1,88 @@
+fn Ir.LowFloat.callee(+ty: String, +mname: String) -> String {
+    let +from = if ty == "i64" { "i64" } else { "u64" };
+    if mname == "to_f64" { f"dirt__f64_from_${from}" }
+    else if mname == "checked_to_f64" { f"dirt__f64_exact_${from}" }
+    else if mname == "checked_to_u64" { "dirt__f64_to_u64" }
+    else if mname == "checked_to_i64" { "dirt__f64_to_i64" }
+    else if mname == "total_cmp" { "dirt__f64_total_cmp" } else { "" }
+}
+
+fn Ir.LowFloat.compares(k: u64) -> bool { k == 8 || k == 9 || (k >= 18 && k <= 21) }
+
+fn Ir.LowFloat.either(+a: String, +b: String) -> bool { a == "f64" || b == "f64" }
+
+fn Ir.LowFloat.from_bits(fuel: u64, +ts: TokStream, pos: u64, +syms: SymTables, +vtypes: Map<String, String>, ar: IrArena, ds: IrDecls, counter: u64) -> IrLowRes {
+    let +name = ts.texts.get_str(pos.wrap_add(2));
+    if name != "from_bits" || ts.kinds.get_u64(pos.wrap_add(3)) != 4 {
+        Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("UnknownMethod", ts, pos, f"f64::${name} is not defined", "f64::from_bits(u64) builds an f64 from its bits, such as infinity from 9218868437227405312; an integer converts with .to_f64()"))
+    } else {
+        let +r = Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, vtypes.insert("$tail", "0"), ar, ds, counter, 0, "", 1);
+        if r.err != "" { r } else if (r.ty != "u64" && r.ty != "IntLit") || ts.kinds.get_u64(r.pos) != 5 {
+            Ir.Arena.low_err(r.arena, r.decls, pos, r.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"f64::from_bits takes one u64, got '${r.ty}'", ""))
+        } else {
+            let (ar1, nid) = Ir.Arena.push(r.arena, 25, "f64", "from_bits", "", "", r.node, 0, 0, 0);
+            Ir.Arena.low_ok(ar1, r.decls, nid, r.pos.wrap_add(1), "f64", r.counter)
+        }
+    }
+}
+
+fn Ir.LowFloat.hint(k: u64, +lty: String, +rty: String) -> String {
+    let +calc = k == 24 || (k >= 37 && k <= 41);
+    if lty == "f64" && rty == "f64" && calc { "f64 has methods: a.add(b), a.sub(b), a.mul(b), a.div(b)" }
+    else if (lty == "f64" && Syntax.Types.is_int_type(rty)) || (rty == "f64" && Syntax.Types.is_int_type(lty)) { "convert the integer with .to_f64(), or the f64 with .checked_to_u64() or .checked_to_i64()" }
+    else if lty == "f64" || rty == "f64" { "f64 only combines with f64" }
+    else if k == 24 { "bare '+' is only for Nat; use +% / +| or .wrap_add(), .sat_add(), .checked_add()" }
+    else { "use explicit conversion (.to_u8/.to_u32/.to_u64/.to_i64)" }
+}
+
+fn Ir.LowFloat.law_err(+ts: TokStream, pos: u64, k: u64) -> String {
+    let +eq = k == 18 || k == 19;
+    Core.Fmt.fmt_diag(if eq { "FloatEqInLaw" } else { "FloatOrderInLaw" }, ts, pos, if eq { "f64 excluded from propositional == in laws" } else { "f64 excluded from <, <=, > and >= in laws" }, "the prover has no model of f64; state the law on integers and check f64 results in a host_test")
+}
+
+fn Ir.LowFloat.method(+ts: TokStream, pos: u64, +mname: String, +syms: SymTables, +args: IrLowRes, lhs: u64, +lhs_ty: String, a0: u64, a1: u64, +a0_ty: String) -> IrLowRes {
+    let +two = "|add|sub|mul|div|eq_bits|total_cmp|".contains(f"|${mname}|");
+    let +rty = Ir.LowFloat.result(lhs_ty, mname);
+    let +fname = Ir.LowFloat.callee(lhs_ty, mname);
+    if (a0 != 0) != two || a1 != 0 || (two && Ir.LowFloat.either(a0_ty, "") == false) {
+        let +want = if two { "one f64 argument" } else { "no argument" };
+        let +hint = if two && Syntax.Types.is_int_type(a0_ty) { "convert the integer with .to_f64()" } else { "" };
+        Ir.Arena.low_err(args.arena, args.decls, pos, args.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"${lhs_ty}.${mname} takes ${want}", hint))
+    } else if rty == "Ordering" && syms.fn_ret.contains(fname) == false {
+        Ir.Arena.low_err(args.arena, args.decls, pos, args.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, "total_cmp returns the built-in enum Ordering, but this program declares its own Ordering", "rename or remove that declaration; the built-in one is enum Ordering { Less, Equal, Greater }"))
+    } else if fname == "" {
+        let (ar1, nid) = Ir.Arena.push(args.arena, 25, rty, mname, "", "", lhs, a0, 0, 0);
+        Ir.Arena.low_ok(ar1, args.decls, nid, args.pos, rty, args.counter)
+    } else {
+        let (ar1, x) = if "|f64|i64|u64|".contains(f"|${lhs_ty}|") { (args.arena, lhs) } else { Ir.Arena.push(args.arena, 24, "u64", "to_u64", lhs_ty, "", lhs, 0, 0, 0) };
+        let (ar2, rest) = if two { Ir.Arena.cons(ar1, a0, 0) } else { (ar1, 0) };
+        let (ar3, list) = Ir.Arena.cons(ar2, x, rest);
+        let (ar4, nid) = Ir.Arena.push(ar3, 30, rty, fname, "fn_u__".concat(Core.Fmt.c_ident(fname)), "", list, 0, 0, 0);
+        Ir.Arena.low_ok(ar4, args.decls, nid, args.pos, rty, args.counter)
+    }
+}
+
+fn Ir.LowFloat.result(+ty: String, +mname: String) -> String {
+    let +m = f"|${mname}|";
+    if Syntax.Types.is_int_type(ty) {
+        if mname == "to_f64" { "f64" } else if mname == "checked_to_f64" { "Option<f64>" } else { "" }
+    } else if ty != "f64" { "" }
+    else if "|add|sub|mul|div|abs|floor|ceil|sqrt|".contains(m) { "f64" }
+    else if mname == "eq_bits" { "bool" }
+    else if mname == "to_bits" { "u64" }
+    else if mname == "total_cmp" { "Ordering" }
+    else if mname == "checked_to_u64" { "Option<u64>" }
+    else if mname == "checked_to_i64" { "Option<i64>" }
+    else { "" }
+}
+
+law Ir.LowFloat.compares_spec(k: u64) -> { Ir.LowFloat.compares(k) == (k == 8 || k == 9 || k == 18 || k == 19 || k == 20 || k == 21) }
+
+law Ir.LowFloat.hint_names_conversion(k: u64, ty: String) -> { Syntax.Types.is_int_type(ty) == false || Ir.LowFloat.hint(k, "f64", ty).starts_with("convert the integer with .to_f64()") }
+
+law Ir.LowFloat.only_numbers(ty: String, m: String) -> { ty == "f64" || Syntax.Types.is_int_type(ty) || Ir.LowFloat.result(ty, m) == "" }
+
+law Ir.LowFloat.orders_only_f64_pairs(k: u64, ty: String) -> {
+    if k == 8 || k == 9 || k == 20 || k == 21 { Check.Types.check_binop_ok(k, "f64", ty) == (ty == "f64") } else { true }
+}
+

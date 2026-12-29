@@ -54,3 +54,48 @@ host_test Test.Bags.selftest_bag_upgrade_and_list() {
     } } } } }
 }
 
+host_test Test.Bags.selftest_similar_namespaces() {
+    provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealHttp } { provide { RealIo, RealArena } {
+        let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-bag-test-XXXXXX", "", "", "")).trim();
+        let +pub_db = f"${base}/pub.db";
+        let +con_db = f"${base}/con.db";
+        let +ui_bag = f"${base}/ui.bag";
+        let +dev_bag = f"${base}/dev.bag";
+        let +fake_bag = f"${base}/fake.bag";
+        let +cut_bag = f"${base}/cut.bag";
+        let +out = f"${base}/out.bag";
+        let _i1 = Db.Store.db_init(pub_db);
+        let _i2 = Db.Store.db_init(con_db);
+        let +attr = "fn Ui.attr(n: u64) -> UiAttr { UiAttr { n: n } }";
+        let _d = for acc = ""; def in ["UiAttr/struct UiAttr { n: u64 }", "UiSpare/struct UiSpare { n: u64 }", "UiDevRow/struct UiDevRow { n: u64 }", "UiAccessory/fn UiAccessory() -> u64 { 10 }", "Ui.attr/".concat(attr), "UiDev.row/fn UiDev.row(n: u64) -> UiDevRow { UiDevRow { n: Ui.attr(n).n } }", "UiLaws.attr/law UiLaws.attr(n: u64) -> { Ui.attr(n).n == n }", "UiDev.row_law/law UiDev.row_law(n: u64) -> { UiDev.row(n).n == n }", f"Fake.text/fn Fake.text() -> String { r#\"\n${attr}\nstruct UiAttr { n: u64 }\n\"# }"] {
+            acc.concat(Db.Store.db_tee_src_core(pub_db, "v1", def.split("/").get_str(0), def.split("/").get_str(1), "add"))
+        };
+        let +p1 = Db.Bags.publish_with_deps(pub_db, "v1", "@acme/ui", "Ui", ui_bag, "");
+        let +p2 = Db.Bags.publish_with_deps(pub_db, "v1", "@acme/ui-dev", "UiDev", dev_bag, ui_bag);
+        let +p3 = Db.Bags.publish_with_deps(pub_db, "v1", "@acme/fake", "Fake", fake_bag, "");
+        let +ui = Core.Fs.read_or(ui_bag, "");
+        let +dev = Core.Fs.read_or(dev_bag, "");
+        let +added = Db.Pkg.db_pkg_add(con_db, "dev", dev_bag, "UiDev");
+        let _u = Db.Store.db_tee_src_core(con_db, "dev", "App.use", "fn App.use(n: u64) -> u64 { UiDev.row(n).n }", "use");
+        let _l = Db.Store.db_tee_src_core(con_db, "dev", "App.use_law", "law App.use_law(n: u64) -> { App.use(n) == n }", "use");
+        let +checked = Db.Query.db_check(con_db, "dev");
+        let _w = Core.Fs.write_ok(cut_bag, ui.replace("ROOT:", "ROOT:0"));
+        let +fake = Db.Bags.publish_with_deps(pub_db, "v1", "@acme/ui-dev", "UiDev", out, fake_bag);
+        let +cut = Db.Bags.publish_with_deps(pub_db, "v1", "@acme/ui-dev", "UiDev", out, cut_bag);
+        let +lost = Db.Bags.publish_with_deps(pub_db, "v1", "@acme/ui-dev", "UiDev", out, f"${base}/none.bag");
+        let +dot = Db.Bags.publish_with_deps(pub_db, "v1", "@acme/all", ".", out, "");
+        let _c = Db.Store.db_tee_src_core(pub_db, "v1", "Ui.attr", "fn Ui.attr(n: u64) -> UiAttr { UiAttr { n: n +% 1 } }", "change");
+        let +stale = Db.Bags.publish_with_deps(pub_db, "v1", "@acme/ui-dev", "UiDev", out, ui_bag);
+        let _g = Core.Sql.run(pub_db, Core.Sql.delete_from("defs").where_eq("branch", "v1").where_eq("name", "Ui.attr"));
+        let +gone = Db.Bags.publish_with_deps(pub_db, "v1", "@acme/ui-dev", "UiDev", out, fake_bag);
+        let +unwritten = Fs.exists(out) == false;
+        let _r = Core.Proc.run_out("rm", "-rf", "--", base, "", "");
+        assert(p1 == 0 && p2 == 0 && p3 == 0 && added == 0, "the bags are published and added")
+            .wrap_add(assert_eq(checked, 0, "a clean project with both bags passes its check"))
+            .wrap_add(assert(ui.contains("fn Ui.attr") && ui.contains("struct UiSpare") && ui.contains("UiDev") == false && ui.contains("UiAccessory") == false, f"the ui bag holds its own code only: ${ui}"))
+            .wrap_add(assert(dev.contains("fn UiDev.row") && dev.contains("struct UiDevRow") && dev.contains("fn Ui.attr") == false && dev.contains("struct UiAttr") == false, f"the ui-dev bag leaves its dependency out: ${dev}"))
+            .wrap_add(assert(fake == 5 && stale == 5 && gone == 5, f"a definition that is absent or differs stops publishing: ${fake} ${stale} ${gone}"))
+            .wrap_add(assert(cut == 3 && lost == 3 && dot == 3 && unwritten, f"a damaged or missing bag and a lone dot stop publishing: ${cut} ${lost} ${dot}"))
+    } } } } }
+}
+

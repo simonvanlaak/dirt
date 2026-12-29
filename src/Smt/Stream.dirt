@@ -1,35 +1,103 @@
+fn Smt.Stream.add(st:Map<String,u64>,ns:u64,nd:u64,cap:u64) -> Map<String,u64> {
+ let pk=f"${ns}:${nd}";let n=st.get_u64("n");
+ if nd==0||(!st.contains(pk)&&n>=cap) {Map::new()} else if st.contains(pk) {st}
+ else {st.insert("n",n+%1).insert(f"a${n}",ns).insert(f"b${n}",nd).insert(pk,1)}
+}
+
 fn Smt.Stream.bind(r:u64,ij:(u64,u64),ab:(Vec<String>,Vec<String>),m:Map<String,String>) -> Map<String,String> {
-if ij.1>=ab.0.len() {m} else if r==0 {Map::new()} else {let x=ab.0.get_str(ij.1);let y=ab.1.get_str(ij.1);let p=x.starts_with("?");let k=if p {f"${ij.0}${x}"} else {x};let ok=if m.contains(k) {m.get_str(k)==y} else if p {y.starts_with("v__")&&!m.contains(f"${ij.0}:${y}")} else if x.starts_with("@") {y.starts_with("fn__")} else if x=="#q" {Smt.Exact.word(y)} else if x=="#sep" {Smt.Str.is_lit(y)&&Core.Fmt.dirt_quote(Smt.Str.unquote(y))==y} else {x==y};if !ok {Map::new()} else {let n=if m.contains(k) {m} else if p {m.insert(k,y).insert(f"${ij.0}:${y}",x)} else if x.starts_with("@")||x.starts_with("#") {m.insert(k,y)} else {m};Smt.Stream.bind(r-|1,(ij.0,ij.1+%1),ab,n)}}
+ if ij.1>=ab.0.len() {m} else if r==0 {Map::new()} else {
+  let x=ab.0.get_str(ij.1);let y=ab.1.get_str(ij.1);
+  let p=x.starts_with("?");let k=if p {f"${ij.0}${x}"} else {x};
+  let ok=if m.contains(k) {m.get_str(k)==y}
+   else if p {y.starts_with("v__")&&!m.contains(f"${ij.0}:${y}")}
+   else if x.starts_with("@") {y.starts_with("fn__")}
+   else if x.starts_with("#s") {Smt.Str.is_lit(y)&&Core.Fmt.dirt_quote(Smt.Str.unquote(y))==y}
+   else if x.starts_with("#") {Smt.Exact.word(y)}
+   else {x==y};
+  if !ok {Map::new()} else {
+   let n=if m.contains(k) {m} else if p {m.insert(k,y).insert(f"${ij.0}:${y}",x)} else if x.starts_with("@")||x.starts_with("#") {m.insert(k,y)} else {m};
+   Smt.Stream.bind(r-|1,(ij.0,ij.1+%1),ab,n)
+  }
+ }
 }
 
 fn Smt.Stream.bit(r:u64,a:u64,b:u64) -> u64 {if a==0||r==0||b==0 {a.wrap_rem(2)} else {Smt.Stream.bit(r-|1,a.wrap_div(2),b-|1)}}
 
 fn Smt.Stream.check(sc:String) -> bool {
-let fs="(assert (not Topt__is_some (@pack ?s)) W?q (opt__val (@pack ?s)))) (@ok ?q)) (not (@in ?s)))))\n(D @pack ((?s S)) Option W?v (@in ?s))) W?p (ite ?v ?s \"\"))) (@end ?v (@run (L ?p) ?p 0 0 (str.++ \"\" #sep))))))\n(D @ok ((?s S)) B T= ?s \"\") false (= (@doc (L ?s) ?s 0 1 1) 1)))\n(D @in ((?s S)) B (@scan (L ?s) ?s 0 #q))\n(D @end ((?v B) (?e S)) Option (ite ?v (opt__some ?e) opt__none))\n(D-rec @run A(?j I) (?b S)) S ZF#sep) CW?k P)) T@esc ?c) (@run M ?s ?k ?k F(@emit ?c))) (@run M ?s ?k ?j ?b))))))\n(D-rec @scan A(?q I)) B T= ?q 0) false Z(= ?q #q) CW?k (@next ?q ?c))) (@scan M ?s P ?k))))))\n(D-rec @doc ((?n I) (?j S) (?i I) (?q I) (?z I)) I ZT= ?z 1) (@final ?q) 0) W?a (@step ?q (str.at_byte ?j ?i) (@ctx ?z)))) T@bad ?z ?a) 0 (@doc M ?j P (@dest ?a) (@move ?z ?a))))))".replace("C","W?c (str.at_byte ?s ?i))) ").replace("A","((?n I) (?s S) (?i I) ").replace("M","T> N Q5) Q5 T< N 0) 0 N))").replace("P","(mod (+ ?i 1) Q6)").replace("Z","T= ?n 0) ").replace("T","(ite (").replace("N","(- ?n 1)").replace("Q","1844674407370955161").replace("L","str.len").replace("B","Bool").replace("I","Int").replace("S","String").replace("D","define-fun").replace("W","(let ((").replace("F","(str.++ (str.++ ?b (str.slice ?s ?j ?i)) ").split("\n");let ls=sc.split("\n");let d=Smt.fast_extract_defs_loop(ls.len(),ls,0,Map::new());let m=Smt.Stream.parse(sc,ls,d,(fs,"goal @pack @ok @in @end @run @scan @doc".split(" ")));let a=f"(${m.get_str("@step")} $q $c (${m.get_str("@ctx")} 1))";let t=f"(ite (or (${m.get_str("@bad")} 1 ${a}) (distinct (${m.get_str("@move")} 1 ${a}) 1)) 0 (${m.get_str("@dest")} ${a}))";let v=Map::new().insert("$q",0).insert("$c",1);let (u,p)=Smt.Bv.eval(96,Smt.Bdd.init(),t,v,d);let (w,b)=Smt.Bv.eval(96,u,f"(${m.get_str("@next")} $q $c)",v,d);let (s,e)=Smt.Bv.eval(96,w,f"(${m.get_str("@esc")} $c)",v,d);let q=Core.Str.str_to_u64(m.get_str("#q"));let f=Smt.Str.unquote(m.get_str("#sep"));let z=Smt.Stream.walk(s,p,q,f);Smt.Stream.verify((s,p,b,e),(m.get_str("@emit"),d,32),(q,f,z,Smt.fast_inline_one(32,f"(${m.get_str("@final")} ${z})",d)),(64,256))
+ // WHY: Invariant: doc tracks #s1+output; <=64 (scan,doc) pairs over 256 bytes prove pack=>ok for in/out len<2^64.
+ if !sc.starts_with("(set-logic ALL)\n")||!sc.contains("opt__is_some ") {false} else {
+  let fs="(assert (not Topt__is_some (@p ?s)) W?q (opt__val (@p ?s)))) (@o ?q)) (not (@i ?s)))))\n(D @p ((?s S)) Option W?v (@i ?s))) W?p (ite ?v ?s \"\"))) (@e ?v (@r (L ?p) ?p 0 0 (str.++ \"\" #s1))))))\n(D @o ((?s S)) B T= ?s \"\") false (= (@d (L ?s) ?s 0 #d #z) 1)))\n(D @i ((?s S)) B (@s (L ?s) ?s 0 #q))\n(D @e ((?v B) (?e S)) Option (ite ?v (opt__some ?e) opt__none))\n(D-rec @r A(?j I) (?b S)) S ZF#s2) CW?k P)) T@c ?c) (@r M ?s ?k ?k F(@u ?c))) (@r M ?s ?k ?j ?b))))))\n(D-rec @s A(?q I)) B T= ?q 0) false Z(= ?q #a) CW?k (@n ?q ?c))) (@s M ?s P ?k))))))\n(D-rec @d ((?n I) (?j S) (?i I) (?q I) (?z I)) I ZT= ?z #z) (@f ?q) 0) W?a (@t ?q (str.at_byte ?j ?i) (@x ?z)))) T@b ?z ?a) 0 (@d M ?j P (@g ?a) (@m ?z ?a))))))".replace("C","W?c (str.at_byte ?s ?i))) ").replace("A","((?n I) (?s S) (?i I) ").replace("M","T> N Q5) Q5 T< N 0) 0 N))").replace("P","(mod (+ ?i 1) Q6)").replace("Z","T= ?n 0) ").replace("T","(ite (").replace("N","(- ?n 1)").replace("Q","1844674407370955161").replace("L","str.len").replace("B","Bool").replace("I","Int").replace("S","String").replace("D","define-fun").replace("W","(let ((").replace("F","(str.++ (str.++ ?b (str.slice ?s ?j ?i)) ").split("\n");
+  let ls=sc.split("\n");let d=Smt.fast_extract_defs_loop(ls.len(),ls,0,Map::new());
+  let m=Smt.Stream.parse(9,0,sc,ls,(fs,"g @p @o @i @e @r @s @d".split(" "),d),Map::new().insert("!","1"));
+  if m.len()==0 {false} else {
+   let dz=m.get_str("#z");
+   let a=f"(${m.get_str("@t")} $q $c (${m.get_str("@x")} ${dz}))";
+   let t=f"(ite (or (${m.get_str("@b")} ${dz} ${a}) (distinct (${m.get_str("@m")} ${dz} ${a}) ${dz})) 0 (${m.get_str("@g")} ${a}))";
+   let v=Map::new().insert("$q",0.to_u64()).insert("$c",1.to_u64());
+   let (u,p)=Smt.Bv.eval(96,Smt.Bdd.init(),t,v,d);
+   let (w,b)=Smt.Bv.eval(96,u,f"(${m.get_str("@n")} $q $c)",v,d);
+   let (s,e)=Smt.Bv.eval(96,w,f"(${m.get_str("@c")} $c)",v,d);
+   Smt.Stream.verify(65,0,(s,p,b,e),(m.get_str("@u"),m.get_str("@f"),d,32),(Core.Str.str_to_u64(m.get_str("#q")),Core.Str.str_to_u64(m.get_str("#a")),Core.Str.str_to_u64(m.get_str("#d"))),(Smt.Str.unquote(m.get_str("#s1")),Smt.Str.unquote(m.get_str("#s2"))),(64,64,256),Map::new())
+  }
+ }
 }
 
-fn Smt.Stream.closed(r:u64,bd:(Smt.Bdd.State,Vec<u64>,Vec<u64>,Vec<u64>),ed:(String,Map<String,String>,u64),il:(u64,u64),st:Map<String,u64>) -> bool {
-let ln=st.get_u64("n");if st.len()==0||ln==0||ln>63 {false} else if il.0>=ln {true} else if r==0 {false} else {let ns=Smt.Stream.row(il.1+|1,bd,ed,(st.get_u64(f"${il.0}"),0,il.1),st);ns.len()>0&&Smt.Stream.closed(r-|1,bd,ed,(il.0+%1,il.1),ns)}
-}
-
-fn Smt.Stream.parse(sc:String,ls:Vec<String>,d:Map<String,String>,fk:(Vec<String>,Vec<String>)) -> Map<String,String> {
-let g=ls.get_str(ls.len()-|3);let m=Smt.Stream.shape(fk.0.len()+|1,0,(fk.0,fk.1,g,d),Map::new().insert("!","1"));if m.get_str("0?s")==""||ls.get_str(0)!="(set-logic ALL)"||!sc.ends_with(f"(declare-const ${m.get_str("0?s")} String)\n${g}\n(check-sat)\n") {Map::new()} else {m}
+fn Smt.Stream.parse(r:u64,i:u64,sc:String,ls:Vec<String>,sp:(Vec<String>,Vec<String>,Map<String,String>),m:Map<String,String>) -> Map<String,String> {
+ let g=ls.get_str(ls.len()-|3);
+ if i>=sp.0.len() {
+  let s=m.get_str("0?s");
+  if s==""||ls.get_str(0)!="(set-logic ALL)"||!sc.ends_with(f"(declare-const ${s} String)\n${g}\n(check-sat)\n") {Map::new()} else {m}
+ } else if r==0||!m.contains("!") {Map::new()} else {
+  let a=sp.0.get_str(i).replace("(","( ").replace(")"," )").split(" ");
+  let b=(if i==0 {g} else {sp.2.get_str(m.get_str(sp.1.get_str(i)))}).replace("(","( ").replace(")"," )").split(" ");
+  if a.len()!=b.len() {Map::new()} else {
+   let n=Smt.Stream.bind(a.len()+|1,(i,0),(a,b),m);
+   if n.contains("!") {Smt.Stream.parse(r-|1,i+%1,sc,ls,sp,n)} else {Map::new()}
+  }
+ }
 }
 
 fn Smt.Stream.read(r:u64,s:Smt.Bdd.State,bs:Vec<u64>,i:u64,k:u64,q:u64,c:u64,a:u64) -> u64 {
-if r==0 {a} else if k<2 {let n=a*%2+%k;if i==0 {n} else {Smt.Stream.read(r-|1,s,bs,i-|1,bs.get_u64(i-|1),q,c,n)}} else {let w=s.nodes.get_u64(k);let m=1048576;let v=w.wrap_div(m*%m);let x=if v.wrap_rem(16)==0 {q} else {c};Smt.Stream.read(r-|1,s,bs,i,if Smt.Stream.bit(64,x,v.wrap_div(16))==0 {w.wrap_div(m).wrap_rem(m)} else {w.wrap_rem(m)},q,c,a)}
+ if r==0 {a} else if k<2 {
+  let n=a*%2+%k;
+  if i==0 {n} else {Smt.Stream.read(r-|1,s,bs,i-|1,bs.get_u64(i-|1),q,c,n)}
+ } else {
+  let w=s.nodes.get_u64(k);let m=1048576;let v=w.wrap_div(m*%m);
+  let x=if v.wrap_rem(16)==0 {q} else {c};
+  let nxt=if Smt.Stream.bit(64,x,v.wrap_div(16))==0 {w.wrap_div(m).wrap_rem(m)} else {w.wrap_rem(m)};
+  Smt.Stream.read(r-|1,s,bs,i,nxt,q,c,a)
+ }
 }
 
-fn Smt.Stream.row(r:u64,bd:(Smt.Bdd.State,Vec<u64>,Vec<u64>,Vec<u64>),ed:(String,Map<String,String>,u64),ql:(u64,u64,u64),st:Map<String,u64>) -> Map<String,u64> {
-if ql.1>=ql.2 {st} else if r==0 {Map::new()} else {let n=Smt.Stream.read(8321,bd.0,bd.2,bd.2.len(),0,ql.0,ql.1,0);if n>=64 {Map::new()} else if n==0 {Smt.Stream.row(r-|1,bd,ed,(ql.0,ql.1+%1,ql.2),st)} else {let z=if Smt.Stream.read(8321,bd.0,bd.3,bd.3.len(),0,0,ql.1,0)==0 {Smt.Stream.read(8321,bd.0,bd.1,bd.1.len(),0,ql.0,ql.1,0)} else {let l=Smt.fast_inline_one(ed.2,f"(${ed.0} ${ql.1})",ed.1);let t=Smt.Str.unquote(l);if Core.Fmt.dirt_quote(t)==l {Smt.Stream.walk(bd.0,bd.1,ql.0,t)} else {0}};if z!=n {Map::new()} else {let sk=f"s${n}";Smt.Stream.row(r-|1,bd,ed,(ql.0,ql.1+%1,ql.2),if st.contains(sk) {st} else {let k=st.get_u64("n");st.insert("n",k+%1).insert(f"${k}",n).insert(sk,1)})}}}
+fn Smt.Stream.step(r:u64,bd:(Smt.Bdd.State,Vec<u64>,Vec<u64>,Vec<u64>),ed:(String,Map<String,String>,u64,u64),qcl:(u64,u64,u64,u64),st:Map<String,u64>) -> Map<String,u64> {
+ if !st.contains("n")||qcl.2>=qcl.3 {st} else if r==0 {Map::new()} else {
+  let ns=Smt.Stream.read(8321,bd.0,bd.2,bd.2.len(),0,qcl.0,qcl.2,0);
+  if ns==0 {Smt.Stream.step(r-|1,bd,ed,(qcl.0,qcl.1,qcl.2+%1,qcl.3),st)} else {
+   let nd=if Smt.Stream.read(8321,bd.0,bd.3,bd.3.len(),0,0,qcl.2,0)==0 {
+    Smt.Stream.read(8321,bd.0,bd.1,bd.1.len(),0,qcl.1,qcl.2,0)
+   } else {
+    let l=Smt.fast_inline_one(ed.3,f"(${ed.0} ${qcl.2})",ed.1);
+    if Smt.Str.is_lit(l)&&Core.Fmt.dirt_quote(Smt.Str.unquote(l))==l {Smt.Stream.walk(bd.0,bd.1,qcl.1,Smt.Str.unquote(l))} else {0}
+   };
+   Smt.Stream.step(r-|1,bd,ed,(qcl.0,qcl.1,qcl.2+%1,qcl.3),Smt.Stream.add(st,ns,nd,ed.2))
+  }
+ }
 }
 
-fn Smt.Stream.shape(r:u64,i:u64,sp:(Vec<String>,Vec<String>,String,Map<String,String>),m:Map<String,String>) -> Map<String,String> {
-if i>=sp.0.len() {m} else if r==0 {Map::new()} else {let a=sp.0.get_str(i).replace("(","( ").replace(")"," )").split(" ");let b=(if i==0 {sp.2} else {sp.3.get_str(m.get_str(sp.1.get_str(i)))}).replace("(","( ").replace(")"," )").split(" ");if a.len()!=b.len() {Map::new()} else {let n=Smt.Stream.bind(a.len()+|1,(i,0),(a,b),m);if n.contains("!") {Smt.Stream.shape(r-|1,i+%1,sp,n)} else {Map::new()}}}
-}
-
-fn Smt.Stream.verify(bd:(Smt.Bdd.State,Vec<u64>,Vec<u64>,Vec<u64>),ed:(String,Map<String,String>,u64),qf:(u64,String,u64,String),wl:(u64,u64)) -> bool {
-let q=qf.0;bd.0.good&&bd.1.len()==wl.0&&bd.2.len()==wl.0&&bd.3.len()==1&&q>0&&q<64&&qf.1!=""&&Smt.Stream.walk(bd.0,bd.1,1,qf.1)==q&&qf.2!=0&&qf.3=="1"&&Smt.Stream.closed(64,bd,ed,(0,wl.1),Map::new().insert("n",1).insert("0",q).insert(f"s${q}",1))
+fn Smt.Stream.verify(r:u64,k:u64,bd:(Smt.Bdd.State,Vec<u64>,Vec<u64>,Vec<u64>),fns:(String,String,Map<String,String>,u64),qs:(u64,u64,u64),seps:(String,String),lim:(u64,u64,u64),st:Map<String,u64>) -> bool {
+ let ln=st.get_u64("n");
+ if ln==0 {
+  let d0=Smt.Stream.walk(bd.0,bd.1,qs.2,seps.0);
+  if r==0||!bd.0.good||lim.0==0||lim.1==0||bd.1.len()!=lim.0||bd.2.len()!=lim.0||bd.3.len()!=1||qs.0==0||d0==0||(seps.0==""&&seps.1=="") {false}
+  else {Smt.Stream.verify(r-|1,0,bd,fns,qs,seps,lim,Map::new().insert("n",1).insert("a0",qs.0).insert("b0",d0).insert(f"${qs.0}:${d0}",1))}
+ } else if k>=ln {true} else if r==0 {false} else {
+  let sq=st.get_u64(f"a${k}");let dq=st.get_u64(f"b${k}");
+  let ok=if sq!=qs.1 {true} else {let eq=Smt.Stream.walk(bd.0,bd.1,dq,seps.1);eq!=0&&Smt.fast_inline_one(fns.3,f"(${fns.1} ${eq})",fns.2)=="1"};
+  if !ok {false} else {
+   let nst=Smt.Stream.step(lim.2+|1,bd,(fns.0,fns.2,lim.1,fns.3),(sq,dq,0,lim.2),st);
+   nst.contains("n")&&Smt.Stream.verify(r-|1,k+%1,bd,fns,qs,seps,lim,nst)
+  }
+ }
 }
 
 fn Smt.Stream.walk(s:Smt.Bdd.State,p:Vec<u64>,q:u64,t:String) -> u64 {

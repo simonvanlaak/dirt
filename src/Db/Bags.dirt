@@ -36,6 +36,12 @@ fn Db.Bags.default_ns(+spec: String) -> String {
     }
 }
 
+fn Db.Bags.dep_body(+spec: String) -> String needs { Fs, Process, Http } {
+    let +bag = Core.Fs.read_or(Db.Bags.resolve_spec(spec.trim()), "");
+    let +body = Db.Pkg.bag_body(bag);
+    if bag.starts_with("DIRT_BAG_V1\n") && Core.Hash.content_hash(body) == Db.Pkg.bag_header_val(bag, "ROOT") { body } else { "" }
+}
+
 fn Db.Bags.fetch_url_mode(+url: String, +cache_path: String, refresh: bool) -> String needs { Fs, Process, Http } {
     if refresh == false && Fs.exists(cache_path) {
         cache_path
@@ -51,6 +57,21 @@ fn Db.Bags.fetch_url_mode(+url: String, +cache_path: String, refresh: bool) -> S
         } else {
             let _rm = Core.Fs.rm_quiet(tmp);
             if Fs.exists(cache_path) { cache_path } else { "" }
+        }
+    }
+}
+
+fn Db.Bags.first_absent(+db: String, +branch: String, +own: Vec<String>, +used: Vec<String>, +provided: String) -> String needs { Sqlite } {
+    // WHY: Compare whole parsed definitions. The text of one can also stand inside a string of another.
+    let +ts = Syntax.Lex.lex_source(provided);
+    let +has = Ir.Split.split_decls_loop(ts.kinds.len().wrap_add(2), provided, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+    let +own_lines = for acc = "\n"; name in own { f"${acc}${name}\n" };
+    for absent = ""; name in used {
+        if absent.is_empty() == false || name.is_empty() || own_lines.contains(f"\n${name}\n") { absent }
+        else {
+            let +src = Core.Sql.run(db, Core.Sql.from("defs").select("src").where_eq("branch", branch).where_eq("name", name)).trim();
+            let +same = for found = false; i in 0..has.names.len() { found || (has.names.get_str(i) == name && src.len() > 2 && has.srcs.get_str(i).trim() == src) };
+            if same { absent } else { name }
         }
     }
 }
@@ -89,31 +110,49 @@ fn Db.Bags.list_installed(+db: String) -> u64 needs { Sqlite, Io } {
     }
 }
 
-fn Db.Bags.publish_with_deps(+db: String, +branch: String, +pkg_name: String, +ns_pfx: String, +out_path: String, +deps_csv: String) -> u64 needs { Fs, Sqlite, Io } {
+fn Db.Bags.own_names(+db: String, +branch: String, +ns: String) -> Vec<String> needs { Sqlite } {
+    // WHY: Only types may lack the dot. A function UiAccessory does not belong to Ui unless it is named exactly.
+    let +roots = Core.Sql.run(db, Core.Sql.from("defs").select("DISTINCT substr(name, 1, instr(name, '.') - 1)").where_eq("branch", branch)).split("\n");
+    let +rows = Core.Sql.run(db, Core.Sql.from("defs").select("name || ' ' || (kind IN ('fn', 'const', 'law', 'proof', 'host_test'))").where_eq("branch", branch).order_by("name", "")).split("\n");
+    for acc = Core.Str.empty_strs(); row in rows {
+        let +name = row.split(" ").get_str(0);
+        let +bare = name.split("__").get_str(0);
+        let +is_value = row.ends_with(" 1") && name.contains(".") == false;
+        let +has_closer = for found = false; root in roots { found || Db.BagScope.is_closer(ns, root, bare) };
+        if name.is_empty() == false && (ns.is_empty() || name == ns || (is_value == false && Db.BagScope.is_own(ns, bare, has_closer))) { acc.push(name) } else { acc }
+    }
+}
+
+fn Db.Bags.publish_own(+db: String, +branch: String, +pkg_name: String, +ns_pfx: String, +out_path: String, +deps_csv: String, +provided: String) -> u64 needs { Fs, Sqlite, Io } {
     let _t = Db.Pkg.pkg_ensure_table(db);
-    let +b0 = Core.Sql.from("defs").select("name").where_eq("branch", branch);
-    let +base = if ns_pfx != "" { b0.where_starts_with("name", ns_pfx) } else { b0 };
+    let +own = Db.Bags.own_names(db, branch, if ns_pfx.len() > 1 && ns_pfx.ends_with(".") { ns_pfx.slice(0, ns_pfx.len().sat_sub(1)) } else { ns_pfx });
+    let +base = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_in("name", own);
     let +rec = Core.Sql.from_as("def_deps", "d").select("d.dep_name").join("need", "n", "d.def_name = n.name").where_eq("d.branch", branch);
-    let +body = Core.Sql.run(db, Core.Sql.from("defs").with_recursive("need", "name", base, rec).select("src || char(10)").where_eq("branch", branch).where_in_sub("name", Core.Sql.from("need").select("name")).order_by("ord", "").order_by("name", ""));
-    if body == "" || body == "OK" || body.starts_with("ERROR") {
+    let +used = if deps_csv.is_empty() || own.len() == 0 { Core.Str.empty_strs() } else { Core.Sql.run(db, Core.Sql.from("need").with_recursive("need", "name", base, rec).select("name").order_by("name", "")).split("\n") };
+    let +absent = Db.Bags.first_absent(db, branch, own, used, provided);
+    let +kept = if deps_csv.is_empty() { Core.Sql.from("defs").with_recursive("need", "name", base, rec).where_eq("branch", branch).where_in_sub("name", Core.Sql.from("need").select("name")) } else { Core.Sql.from("defs").where_eq("branch", branch).where_in("name", own) };
+    let +body = if own.len() == 0 { "" } else { Core.Sql.run(db, kept.select("src || char(10)").order_by("ord", "").order_by("name", "")) };
+    if absent.is_empty() == false {
+        let _e = Io.println(f"error: DepMismatch (${absent}) | hint: ${pkg_name} needs it, but ${deps_csv} has no identical definition; publish that bag again first");
+        5
+    } else if body.len() < 3 || body.starts_with("ERROR") {
         let _e = Io.println(f"error: EmptyPackage (${ns_pfx})");
         3
     } else {
-        let +rh = Core.Hash.content_hash(body);
-        let +ncsv = Db.Pkg.pkg_extract_needs_csv(body);
-        let +fcsv = Db.Pkg.pkg_extract_ffi_csv(body);
-        let +prev_v = Core.Sql.run(db, Core.Sql.from("packages").select("version").where_eq("pkg_name", pkg_name).order_by("rowid", "DESC").limit(1));
-        let +ver = if prev_v == "" || prev_v == "OK" || prev_v.starts_with("ERROR") { "0.1.0" } else { Db.Pkg.semver_bump(prev_v, "patch") };
-        let +dline = if deps_csv != "" { f"DEPS:${deps_csv}\n" } else { "" };
-        let +bag = f"DIRT_BAG_V1\nPKG:${pkg_name}\nVER:${ver}\nROOT:${rh}\nNEEDS:${ncsv}\nFFI:${fcsv}\n${dline}---BODY---\n${body}";
-        if Core.Fs.write_ok(out_path, bag) == false {
-            let _e = Io.println("error: IoFailed");
-            3
-        } else {
-            let _i1 = Core.Sql.run(db, Core.Sql.insert_or_replace("packages").set("pkg_name", pkg_name).set("root_hash", rh).set("namespace", ns_pfx).set("needs_csv", ncsv).set("version", ver));
-            let _p = Io.println(f"published_bag: ${pkg_name} -> ${out_path} (root=${rh.slice(0, 12)}, needs=[${ncsv}])");
-            0
-        }
+        Db.Bags.write_bag(db, pkg_name, ns_pfx, out_path, deps_csv, body)
+    }
+}
+
+fn Db.Bags.publish_with_deps(+db: String, +branch: String, +pkg_name: String, +ns_pfx: String, +out_path: String, +deps_csv: String) -> u64 needs { Fs, Process, Sqlite, Http, Io } {
+    let +specs = if deps_csv.is_empty() { Core.Str.empty_strs() } else { deps_csv.split(",") };
+    let +bodies = for acc = Core.Str.empty_strs(); spec in specs { acc.push(Db.Bags.dep_body(spec)) };
+    let +lost = for acc = ""; i in 0..specs.len() { if acc.is_empty() && bodies.get_str(i).is_empty() { specs.get_str(i) } else { acc } };
+    let +provided = for acc = ""; body in bodies { f"${acc}${body}\n" };
+    if lost.is_empty() == false {
+        let _e = Io.println(f"error: PkgFetchFailed (${lost}) | hint: the bag is missing, empty or does not match its ROOT hash");
+        3
+    } else {
+        Db.Bags.publish_own(db, branch, pkg_name, ns_pfx, out_path, deps_csv, provided)
     }
 }
 
@@ -359,6 +398,24 @@ fn Db.Bags.upgrade_spec(+db: String, +branch: String, +spec: String, approve_cap
                 }
             }
         }
+    }
+}
+
+fn Db.Bags.write_bag(+db: String, +pkg_name: String, +ns_pfx: String, +out_path: String, +deps_csv: String, +body: String) -> u64 needs { Fs, Sqlite, Io } {
+    let +rh = Core.Hash.content_hash(body);
+    let +ncsv = Db.Pkg.pkg_extract_needs_csv(body);
+    let +fcsv = Db.Pkg.pkg_extract_ffi_csv(body);
+    let +prev_v = Core.Sql.run(db, Core.Sql.from("packages").select("version").where_eq("pkg_name", pkg_name).order_by("rowid", "DESC").limit(1));
+    let +ver = if prev_v.contains(".") && prev_v.starts_with("ERROR") == false { Db.Pkg.semver_bump(prev_v, "patch") } else { "0.1.0" };
+    let +dline = if deps_csv.is_empty() { "" } else { f"DEPS:${deps_csv}\n" };
+    let +bag = f"DIRT_BAG_V1\nPKG:${pkg_name}\nVER:${ver}\nROOT:${rh}\nNEEDS:${ncsv}\nFFI:${fcsv}\n${dline}---BODY---\n${body}";
+    if Core.Fs.write_ok(out_path, bag) == false {
+        let _e = Io.println("error: IoFailed");
+        3
+    } else {
+        let _i1 = Core.Sql.run(db, Core.Sql.insert_or_replace("packages").set("pkg_name", pkg_name).set("root_hash", rh).set("namespace", ns_pfx).set("needs_csv", ncsv).set("version", ver));
+        let _p = Io.println(f"published_bag: ${pkg_name} -> ${out_path} (root=${rh.slice(0, 12)}, needs=[${ncsv}])");
+        0
     }
 }
 

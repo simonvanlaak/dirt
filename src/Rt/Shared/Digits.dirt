@@ -1,0 +1,62 @@
+@runtime(core2) fn Rt.Shared.Digits.clear(rem:u64,p:u64) -> u64 {
+    if rem == 0 { 0 } else {
+        let _d = __dirt_st8(p,rem -| 1,0);
+        Rt.Shared.Digits.clear(rem -| 1,p)
+    }
+}
+
+@runtime(core2) fn Rt.Shared.Digits.half(p:u64,i:u64) -> u64 {
+    if i == 0 { 0 } else {
+        let +next = __dirt_ld8(p,i -| 1);
+        if next == 5 && Rt.Shared.dec_trim(i -| 1,p,0) == i -| 1 { __dirt_ld8(p,i).bit_and(1) }
+        else if next >= 5 { 1 } else { 0 }
+    }
+}
+
+@runtime(core2) fn Rt.Shared.Digits.load(p:u64,sig:u64,exp:u64) -> u64 {
+    let +scale = 1077 -| exp;
+    Rt.Shared.dec_scale(102,p,Rt.Shared.dec_mul(20,p,0,0,1,sig),if scale == 0 { exp -| 1077 } else { scale },if scale == 0 { 2 } else { 5 })
+}
+
+@runtime(core2) fn Rt.Shared.Digits.pick(rem:u64,p:u64,odd:u64,gap:u64) -> u64 {
+    // WHY: Stop at the first digit where cutting or raising the value stays inside both bounds. Bit 0 says raise.
+    if rem == 0 { 0 } else {
+        let +i = rem -| 1;
+        let +d = __dirt_ld8(p,i);
+        let +top = __dirt_ld8(p +% 1600,i);
+        let +g = if gap == 0 { if d +% 1 < top { 2 } else if d != top { 1 } else { 0 } } else if gap == 1 && d == 9 && top == 0 { 1 } else { 2 };
+        let +down = __dirt_ld8(p +% 800,i) != d || (odd == 0 && Rt.Shared.dec_trim(i,p +% 800,0) == i);
+        let +up = g == 2 || (g == 1 && (odd == 0 || Rt.Shared.dec_trim(i,p +% 1600,0) < i));
+        if down && up { i.shl(1).bit_or(Rt.Shared.Digits.half(p,i)) }
+        else if down { i.shl(1) }
+        else if up { i.shl(1).bit_or(1) }
+        else { Rt.Shared.Digits.pick(rem -| 1,p,odd,g) }
+    }
+}
+
+@runtime(core2) fn Rt.Shared.Digits.raise(rem:u64,p:u64,i:u64) -> u64 {
+    let +d = __dirt_ld8(p,i);
+    if rem == 0 { 0 } else if d < 9 { __dirt_st8(p,i,d +% 1) } else {
+        let _nine = __dirt_st8(p,i,0);
+        Rt.Shared.Digits.raise(rem -| 1,p,i +% 1)
+    }
+}
+
+@runtime(core2) fn Rt.Shared.Digits.shortest(bits:u64,out:u64) -> u64 {
+    // WHY: Numbers up to halfway to a neighbour read back as this one. Times four keeps the bounds whole.
+    let +mant = bits.bit_and(4503599627370495);
+    let +field = bits.shr(52).bit_and(2047);
+    let +exp = if field == 0 { 1 } else { field };
+    let +sig = (if field == 0 { mant } else { mant +% 4503599627370496 }) *% 4;
+    let +start = if bits.shr(63) == 1 { let _sign = __dirt_st8(out,0,45); 1 } else { 0 };
+    let +p = out +% 400;
+    let +own = Rt.Shared.Digits.load(p,sig,exp);
+    let +low = Rt.Shared.Digits.load(p +% 800,sig -| (if mant == 0 && field > 1 { 1 } else { 2 }),exp);
+    let +n = Rt.Shared.Digits.load(p +% 1600,sig +% 2,exp);
+    let _pad = __dirt_st8(p,own,0) +% __dirt_st8(p +% 800,low,0);
+    let +pick = Rt.Shared.Digits.pick(n,p,mant.bit_and(1),0);
+    let _up = if pick.bit_and(1) == 1 { Rt.Shared.Digits.raise(n,p,pick.shr(1)) } else { 0 };
+    let _cut = Rt.Shared.Digits.clear(pick.shr(1),p);
+    Rt.Shared.dec_text(out,start,p,if __dirt_ld8(p,n -| 1) == 0 { n -| 1 } else { n },1077 -| exp)
+}
+

@@ -1,9 +1,11 @@
 fn Ir.LowMulti.checked_decl(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, ar: IrArena, ds: IrDecls) -> IrLowRes {
     let +kw = ts.texts.get_str(pos);
     let +name = ts.texts.get_str(pos +| 1);
-    let +record = if kw == "fn" || kw == "law" { syms.struct_fields.get_str("$lower:".concat(name)) } else { "" };
+    let +record = if (kw == "fn" && syms.struct_fields.contains("$around:".concat(name)) == false) || kw == "law" { syms.struct_fields.get_str("$lower:".concat(name)) } else { "" };
     if record == "" {
         Ir.LowMod.mod_loop_p1(rem, ts, pos, syms, ar, ds)
+    } else if Ir.Reach.lost(ts, pos, syms.struct_fields.get_str(f"$at:${pos}")) != "" {
+        Ir.Arena.low_err(ar, ds, pos, 0, Ir.Reach.lost(ts, pos, ""))
     } else {
         let +fields = record.split("\t");
         // WHY: Declaring a function recorded where its body starts. Its first brace can belong to `needs`.
@@ -36,20 +38,24 @@ fn Ir.LowMulti.lower_type(+ts: TokStream, pos: u64, +btr: TypeRes, p_semi: u64, 
     let +next_pos = if p_semi == 0 { btr.pos.wrap_add(2) } else { p_semi.wrap_add(1) };
     let +pstart = Core.Str.str_to_u64(syms.struct_fields.get_str("$ref_pstart:".concat(tname)));
     let +fuel = ts.kinds.len().wrap_mul(8).wrap_add(64);
+    let (from, first) = Ir.Arena.start(ar);
+    let +lost = Ir.Reach.lost(ts, pos, syms.struct_fields.get_str(f"$at:${pos}"));
     let +pr = if pstart > 0 {
-        Ir.Low.expr(fuel, 1, ts, pstart, syms, Core.Str.empty_str_map().insert("self", btr.bty).insert("$reuse:self", "1"), ar, ds, 1, 0, "", 1)
+        Ir.Low.expr(fuel, 1, ts, pstart, syms, Core.Str.empty_str_map().insert("self", btr.bty).insert("$reuse:self", "1"), from, ds, 1, 0, "", 1)
     } else {
-        Ir.LowMulti.default_predicate(ar, ds)
+        Ir.LowMulti.default_predicate(from, ds)
     };
     let +err = if pr.err != "" {
         pr.err
+    } else if lost != "" {
+        lost
     } else if pr.ty != "bool" {
         Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"refinement '${tname}' predicate must be bool, got '${pr.ty}'", "return a bool expression from 'where'")
     } else {
         Check.TypeEnd.exact(ts, pos.wrap_add(1), if pstart > 0 { pr.pos } else { btr.pos }, p_semi)
     };
     let +decls = if err == "" {
-        Ir.Arena.decls_push(pr.decls, "ref", tname, btr.cty, "", "", "", btr.bty, "", pr.node, 0)
+        Ir.Reach.record(Ir.Arena.decls_push(pr.decls, "ref", tname, btr.cty, "", "", "", btr.bty, "", pr.node, 0), pr.arena, first, "type ".concat(tname), syms.struct_fields)
     } else { pr.decls };
     IrLowRes { arena: pr.arena, decls: decls, node: 0, pos: next_pos, ty: if err == "" { "" } else { "u64" }, counter: 0, err: err }
 }

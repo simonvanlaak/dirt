@@ -1,0 +1,115 @@
+fn Cli.InterpFloat.apply(mem: Cli.InterpMem.Mem, +name: String, lv: u64, rv: u64, fuel: u64) -> Cli.InterpMem.Res {
+    let x = Cli.InterpMem.val_int(mem, lv);
+    let y = Cli.InterpMem.val_int(mem, rv);
+    let (m1, vid) = if name == "eq_bits" { Cli.InterpMem.mk_bool(mem, x == y) }
+        else if name == "to_bits" { Cli.InterpMem.mk_int(mem, x) }
+        else { Cli.InterpFloat.cell(mem, Cli.InterpFloat.result(name, x, y)) };
+    Cli.InterpMem.ok(m1, vid, fuel)
+}
+
+fn Cli.InterpFloat.bits(v: f64) -> u64 {
+    let size = v.abs();
+    let sign = if v.to_string().starts_with("-") { 9223372036854775808 } else { 0 };
+    if v != v { 9221120237041090560 } else if size != 0.0 && size.add(size) == size { sign.bit_or(9218868437227405312) }
+    else { Ir.Layout.parse_f64_bits(size.to_string(), sign != 0) }
+}
+
+fn Cli.InterpFloat.calc(+name: String, x: u64, y: u64) -> u64 {
+    let a = Cli.InterpFloat.value(x);
+    let b = Cli.InterpFloat.value(y);
+    Cli.InterpFloat.bits(if name == "add" { a.add(b) } else if name == "sub" { a.sub(b) } else if name == "mul" { a.mul(b) } else if name == "div" { a.div(b) }
+        else if name == "sqrt" { a.sqrt() } else if name == "floor" { a.floor() } else { a.ceil() })
+}
+
+fn Cli.InterpFloat.canon(bits: u64) -> u64 { if Cli.InterpFloat.size(bits) > 9218868437227405312 { 9221120237041090560 } else { bits } }
+
+fn Cli.InterpFloat.cell(mem: Cli.InterpMem.Mem, bits: u64) -> (Cli.InterpMem.Mem, u64) {
+    Cli.InterpMem.alloc(mem, 4, bits, 0, Cli.InterpFloat.text(bits))
+}
+
+fn Cli.InterpFloat.compare(k: u64, x: u64, y: u64) -> bool {
+    if k == 18 { Cli.InterpFloat.same(x, y) } else if k == 19 { !Cli.InterpFloat.same(x, y) }
+    else if k == 8 { Cli.InterpFloat.less(x, y) } else if k == 9 { Cli.InterpFloat.less(y, x) }
+    else if k == 20 { Cli.InterpFloat.less(x, y) || Cli.InterpFloat.same(x, y) } else { Cli.InterpFloat.less(y, x) || Cli.InterpFloat.same(x, y) }
+}
+
+fn Cli.InterpFloat.less(x: u64, y: u64) -> bool {
+    let a = Cli.InterpFloat.size(x);
+    let b = Cli.InterpFloat.size(y);
+    if a > 9218868437227405312 || b > 9218868437227405312 || (a == 0 && b == 0) { false }
+    else if x >= 9223372036854775808 { y < 9223372036854775808 || a > b }
+    else { y < 9223372036854775808 && a < b }
+}
+
+fn Cli.InterpFloat.power(base: f64, count: u64) -> f64 {
+    let (out, _square) = for (acc, square) = (1.0, base); i in 0..11 {
+        (if count.shr(i).bit_and(1) == 1 { acc.mul(square) } else { acc }, square.mul(square))
+    };
+    out
+}
+
+fn Cli.InterpFloat.result(+name: String, x: u64, y: u64) -> u64 {
+    if name == "from_bits" { Cli.InterpFloat.canon(x) } else if name == "abs" { Cli.InterpFloat.size(x) } else { Cli.InterpFloat.calc(name, x, y) }
+}
+
+fn Cli.InterpFloat.same(x: u64, y: u64) -> bool {
+    let a = Cli.InterpFloat.size(x);
+    a <= 9218868437227405312 && (x == y || (a == 0 && Cli.InterpFloat.size(y) == 0))
+}
+
+fn Cli.InterpFloat.size(bits: u64) -> u64 { if bits >= 9223372036854775808 { bits -| 9223372036854775808 } else { bits } }
+
+fn Cli.InterpFloat.text(bits: u64) -> String { Cli.InterpFloat.value(bits).to_string() }
+
+fn Cli.InterpFloat.value(bits: u64) -> f64 {
+    // WHY: The release that builds this source has no f64::from_bits yet, so exact steps rebuild the number.
+    let exp = bits.shr(52).bit_and(2047);
+    let low = bits.bit_and(4503599627370495);
+    let whole = match (if exp == 0 { low } else { low.bit_or(4503599627370496) }).to_string().parse_f64() { Some(v) => v, None => 0.0 };
+    let down = 1075.sat_sub(if exp == 0 { 1 } else { exp });
+    let first = if down > 1000 { 1000 } else { down };
+    let size = if exp == 2047 {
+        let inf = Cli.InterpFloat.power(2.0, 1024);
+        if low == 0 { inf } else { inf.sub(inf) }
+    } else if exp > 1075 { whole.mul(Cli.InterpFloat.power(2.0, exp.sat_sub(1075))) }
+    else { whole.mul(Cli.InterpFloat.power(0.5, first)).mul(Cli.InterpFloat.power(0.5, down.sat_sub(first))) };
+    if bits.shr(63) == 1 { size.mul(-1.0) } else { size }
+}
+
+law Cli.InterpFloat.abs_drops_the_sign(x: u64, y: u64) -> {
+    if x >= 9223372036854775808 { Cli.InterpFloat.result("abs", x, y) == x -| 9223372036854775808 } else { Cli.InterpFloat.result("abs", x, y) == x }
+}
+
+law Cli.InterpFloat.apply_spec(mem: Cli.InterpMem.Mem, +name: String, lv: u64, rv: u64, fuel: u64) -> {
+    let x = Cli.InterpMem.val_int(mem, lv);
+    let y = Cli.InterpMem.val_int(mem, rv);
+    let res = Cli.InterpFloat.apply(mem, name, lv, rv, fuel);
+    let (_m, want) = if name == "eq_bits" { Cli.InterpMem.mk_bool(mem, x == y) } else if name == "to_bits" { Cli.InterpMem.mk_int(mem, x) }
+        else { Cli.InterpFloat.cell(mem, Cli.InterpFloat.result(name, x, y)) };
+    res.sig == 0 && res.fuel == fuel && res.vid == want
+}
+
+law Cli.InterpFloat.canon_joins_only_nan(x: u64, y: u64) -> {
+    (Cli.InterpFloat.canon(x) == Cli.InterpFloat.canon(y)) == (x == y || (Cli.InterpFloat.size(x) > 9218868437227405312 && Cli.InterpFloat.size(y) > 9218868437227405312))
+}
+
+law Cli.InterpFloat.nan_is_unordered(k: u64, x: u64, y: u64) -> {
+    if Cli.InterpFloat.size(x) <= 9218868437227405312 && Cli.InterpFloat.size(y) <= 9218868437227405312 { true } else { Cli.InterpFloat.compare(k, x, y) == (k == 19) }
+}
+
+law Cli.InterpFloat.numbers_have_one_order(x: u64, y: u64) -> {
+    let less = Cli.InterpFloat.less(x, y);
+    let more = Cli.InterpFloat.less(y, x);
+    if Cli.InterpFloat.size(x) > 9218868437227405312 || Cli.InterpFloat.size(y) > 9218868437227405312 { true }
+    else if Cli.InterpFloat.same(x, y) { !less && !more } else { less == !more }
+}
+
+law Cli.InterpFloat.numbers_keep_their_bits(x: u64, y: u64) -> {
+    if Cli.InterpFloat.size(x) > 9218868437227405312 { Cli.InterpFloat.result("from_bits", x, y) == 9221120237041090560 } else { Cli.InterpFloat.result("from_bits", x, y) == x }
+}
+
+law Cli.InterpFloat.sign_decides(x: u64, y: u64) -> {
+    if x >= 9223372036854775808 && y < 9223372036854775808 && Cli.InterpFloat.size(x) <= 9218868437227405312 && y <= 9218868437227405312 { Cli.InterpFloat.less(x, y) || (y == 0 && Cli.InterpFloat.size(x) == 0) }
+    else { x >= 9223372036854775808 || y >= 9223372036854775808 || y > 9218868437227405312 || Cli.InterpFloat.less(x, y) == (x < y) }
+}
+
