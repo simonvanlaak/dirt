@@ -223,7 +223,7 @@ fn Cli.Interp.eval_call_or_meth(
                 let +r0 = if b > 0 { Cli.Interp.eval(fuel.sat_sub(1), m, lr.mem, env, b) } else { Cli.InterpMem.ok(lr.mem, 0, lr.fuel) };
                 if r0.sig != 0 { r0 } else {
                     let +r1 = if c > 0 { Cli.Interp.eval(fuel.sat_sub(1), m, r0.mem, env, c) } else { Cli.InterpMem.ok(r0.mem, 0, r0.fuel) };
-                    if r1.sig != 0 { r1 } else { Cli.InterpOps.eval_method(r1.mem, s1, lr.vid, r0.vid, r1.vid, r1.fuel) }
+                    if r1.sig != 0 { r1 } else if s1 == "to_string" { Cli.InterpOps.eval_text(r1.mem, s2, lr.vid, r1.fuel) } else { Cli.InterpOps.eval_method(r1.mem, s1, lr.vid, r0.vid, r1.vid, r1.fuel) }
                 }
             }
         } else if op == 56 {
@@ -473,13 +473,14 @@ fn Cli.Interp.eval_lit_or_var(
             Cli.InterpMem.ok(m1, vid, fuel)
         } else if op == 2 {
             let +ft = if d == 1 { "-".concat(s1) } else { s1 };
-            let (m1, vid) = Cli.InterpMem.alloc(mem, 4, 0, 0, ft);
+            // WHY: Rounded text shows the number; the bits compare it.
+            let (m1, vid) = Cli.InterpMem.alloc(mem, 4, Cli.InterpInt.float_bits(Ir.Layout.parse_f64_bits(s1, d == 1)), 0, match ft.parse_f64() { Some(v) => v.to_string(), None => ft });
             Cli.InterpMem.ok(m1, vid, fuel)
         } else if op == 3 {
             let (m1, vid) = Cli.InterpMem.mk_bool(mem, a != 0);
             Cli.InterpMem.ok(m1, vid, fuel)
         } else if op == 4 {
-            let (m1, vid) = Cli.InterpMem.mk_str(mem, Cli.Interp.unquote_str(s1));
+            let (m1, vid) = Cli.InterpMem.mk_str(mem, Cli.InterpOps.unquote_str(s1));
             Cli.InterpMem.ok(m1, vid, fuel)
         } else if op == 5 {
             Cli.InterpMem.ok(mem, 0, fuel)
@@ -606,15 +607,11 @@ fn Cli.Interp.eval_ops(
             let +lr = Cli.Interp.eval(fuel.sat_sub(1), m, mem, env, a);
             if lr.sig != 0 {
                 lr
-            } else if c == 22 && Cli.InterpMem.val_int(lr.mem, lr.vid) == 0 {
-                let (m1, bv) = Cli.InterpMem.mk_bool(lr.mem, false);
-                Cli.InterpMem.ok(m1, bv, lr.fuel)
-            } else if c == 23 && Cli.InterpMem.val_int(lr.mem, lr.vid) != 0 {
-                let (m1, bv) = Cli.InterpMem.mk_bool(lr.mem, true);
-                Cli.InterpMem.ok(m1, bv, lr.fuel)
+            } else if (c == 22 || c == 23) && Cli.InterpMem.val_bool(lr.mem, lr.vid) == (c == 23) {
+                lr
             } else {
                 let +rr = Cli.Interp.eval(fuel.sat_sub(1), m, lr.mem, env, b);
-                if rr.sig != 0 { rr } else { Cli.InterpOps.eval_binop(rr.mem, c, lr.vid, rr.vid, rr.fuel) }
+                if rr.sig != 0 { rr } else { Cli.InterpOps.eval_binop(rr.mem, c, if s1 == "i64" { s1 } else { ar.s2.get_str(nid) }, lr.vid, rr.vid, rr.fuel) }
             }
         } else if op == 22 {
             let +r = Cli.Interp.eval(fuel.sat_sub(1), m, mem, env, a);
@@ -626,7 +623,13 @@ fn Cli.Interp.eval_ops(
             let +lr = Cli.Interp.eval(fuel.sat_sub(1), m, mem, env, a);
             if lr.sig != 0 { lr } else {
                 let +rr = Cli.Interp.eval(fuel.sat_sub(1), m, lr.mem, env, b);
-                if rr.sig != 0 { rr } else { Cli.InterpOps.eval_intop(rr.mem, s1, ar.s2.get_str(nid), lr.vid, rr.vid, rr.fuel) }
+                if rr.sig != 0 { rr } else if s1.starts_with("bit_") {
+                    // WHY: Bit operations are opaque to the prover.
+                    let li = Cli.InterpMem.val_int(rr.mem, lr.vid);
+                    let ri = Cli.InterpMem.val_int(rr.mem, rr.vid);
+                    let (m1, bits) = Cli.InterpMem.mk_int(rr.mem, if s1 == "bit_and" { li.bit_and(ri) } else if s1 == "bit_or" { li.bit_or(ri) } else { li.bit_xor(ri) });
+                    Cli.InterpMem.ok(m1, bits, rr.fuel)
+                } else { Cli.InterpOps.eval_intop(rr.mem, s1, ar.s2.get_str(nid), lr.vid, rr.vid, rr.fuel) }
             }
         } else {
             let +r = Cli.Interp.eval(fuel.sat_sub(1), m, mem, env, a);
@@ -734,16 +737,6 @@ fn Cli.Interp.param_names(+ds: IrDecls, idx: u64) -> Vec<String> {
         Core.Str.empty_strs()
     } else {
         ds.extra2.get_str(idx).split(",")
-    }
-}
-
-fn Cli.Interp.unquote_str(+s: String) -> String {
-    if s.len() >= 3 && s.starts_with("r\"") && s.ends_with("\"") {
-        s.slice(2, s.len().sat_sub(1))
-    } else if s.len() >= 2 && s.starts_with("\"") && s.ends_with("\"") {
-        Core.Fmt.dirt_unescape(s.slice(1, s.len().sat_sub(1)))
-    } else {
-        s
     }
 }
 

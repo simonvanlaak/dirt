@@ -10,7 +10,7 @@ fn Cli.InterpOps.eval_arr_get(mem: Cli.InterpMem.Mem, tag: u64, lv: u64, a0: u64
             Cli.InterpMem.ok(m1, ov, fuel)
         }
     } else if idx < es.len() {
-        Cli.InterpMem.ok(mem, es.get_u64(idx), fuel)
+        Cli.InterpOps.eval_read(mem, tag, es.get_u64(idx), fuel)
     } else if tag == 18 {
         let (m1, vid) = Cli.InterpMem.mk_str(mem, "");
         Cli.InterpMem.ok(m1, vid, fuel)
@@ -46,7 +46,7 @@ fn Cli.InterpOps.eval_arr_method(mem: Cli.InterpMem.Mem, tag: u64, +mname: Strin
     }
 }
 
-fn Cli.InterpOps.eval_binop(mem: Cli.InterpMem.Mem, k: u64, lv: u64, rv: u64, fuel: u64) -> Cli.InterpMem.Res {
+fn Cli.InterpOps.eval_binop(mem: Cli.InterpMem.Mem, k: u64, +ty: String, lv: u64, rv: u64, fuel: u64) -> Cli.InterpMem.Res {
     if k == 18 || k == 19 {
         let +eq = Cli.InterpMem.val_eq(mem, lv, rv);
         let (m1, vid) = Cli.InterpMem.mk_bool(mem, if k == 18 { eq } else { eq == false });
@@ -60,7 +60,7 @@ fn Cli.InterpOps.eval_binop(mem: Cli.InterpMem.Mem, k: u64, lv: u64, rv: u64, fu
     } else if k == 8 || k == 9 || k == 20 || k == 21 {
         let +li = Cli.InterpMem.val_int(mem, lv);
         let +ri = Cli.InterpMem.val_int(mem, rv);
-        let +b = if k == 8 { li < ri } else if k == 9 { li > ri } else if k == 20 { li <= ri } else { li >= ri };
+        let +b = if k == 8 { Cli.InterpInt.less(ty, li, ri) } else if k == 9 { Cli.InterpInt.less(ty, ri, li) } else if k == 20 { !Cli.InterpInt.less(ty, ri, li) } else { !Cli.InterpInt.less(ty, li, ri) };
         let (m1, vid) = Cli.InterpMem.mk_bool(mem, b);
         Cli.InterpMem.ok(m1, vid, fuel)
     } else {
@@ -85,55 +85,26 @@ fn Cli.InterpOps.eval_cast(mem: Cli.InterpMem.Mem, +cname: String, lv: u64, fuel
     Cli.InterpMem.ok(m1, vid, fuel)
 }
 
-fn Cli.InterpOps.eval_checked_int(mem: Cli.InterpMem.Mem, tag: u64, li: u64, ri: u64, fuel: u64) -> Cli.InterpMem.Res {
-    let +opt = if tag == 21 {
-        li.checked_add(ri)
-    } else if tag == 22 {
-        li.checked_sub(ri)
-    } else if tag == 23 {
-        li.checked_mul(ri)
-    } else if tag == 24 {
-        li.checked_div(ri)
-    } else if ri == 0 {
-        None
-    } else {
-        Some(Cli.InterpOps.u64_rem(li, ri))
-    };
-    match opt {
-        Some(v) => {
-            let (m1, iv) = Cli.InterpMem.mk_int(mem, v);
-            let (m2, ov) = Cli.InterpMem.alloc(m1, 11, iv, 0, "");
-            Cli.InterpMem.ok(m2, ov, fuel)
-        }
-        None => {
-            let (m1, ov) = Cli.InterpMem.alloc(mem, 12, 0, 0, "");
-            Cli.InterpMem.ok(m1, ov, fuel)
-        }
-    }
-}
-
 fn Cli.InterpOps.eval_intop(mem: Cli.InterpMem.Mem, +opm: String, +ty: String, lv: u64, rv: u64, fuel: u64) -> Cli.InterpMem.Res {
     let +tag = Cli.InterpOps.intop_tag(opm);
     let +li = Cli.InterpMem.val_int(mem, lv);
     let +ri = Cli.InterpMem.val_int(mem, rv);
-    if tag >= 21 {
-        Cli.InterpOps.eval_checked_int(mem, tag, li, ri, fuel)
-    } else if tag == 0 {
+    if Cli.InterpInt.stops(opm, ty, li, ri) {
+        Cli.InterpMem.err(mem, "error: IntegerOverflow (the smallest i64 divided by -1 does not fit in i64)", fuel)
+    } else if tag >= 21 {
+        Cli.InterpOps.eval_option(mem, Cli.InterpInt.checked(opm, ty, li, ri), fuel)
+    } else if tag == 0 || (tag >= 9 && tag <= 11) {
         Cli.InterpMem.err(mem, f"error: UnsupportedIntOp (${opm})", fuel)
     } else {
         let +res = if tag == 1 { li.wrap_add(ri) }
             else if tag == 2 { li.wrap_sub(ri) }
             else if tag == 3 { li.wrap_mul(ri) }
-            else if tag == 4 { if ri == 0 { 0 } else { li.wrap_div(ri) } }
-            else if tag == 5 { Cli.InterpOps.u64_rem(li, ri) }
+            else if tag == 4 { Cli.InterpInt.divide(ty, li, ri, false) }
+            else if tag == 5 { Cli.InterpInt.divide(ty, li, ri, true) }
             else if tag == 6 || tag == 7 { Ir.Sat.value(Ir.Sat.rule(opm, ty), li, ri) }
             else if tag == 8 { Cli.InterpOps.u64_sat_mul(li, ri) }
-            else if tag == 9 { li.bit_and(ri) }
-            else if tag == 10 { li.bit_or(ri) }
-            else if tag == 11 { li.bit_xor(ri) }
-            else if tag == 12 { li.shl(ri) }
-            else { li.shr(ri) };
-        let (m1, vid) = Cli.InterpMem.mk_int(mem, res);
+            else { Cli.InterpInt.shift(ty, li, ri, tag == 12) };
+        let (m1, vid) = Cli.InterpMem.mk_int(mem, Cli.InterpInt.fit(ty, res));
         Cli.InterpMem.ok(m1, vid, fuel)
     }
 }
@@ -141,6 +112,9 @@ fn Cli.InterpOps.eval_intop(mem: Cli.InterpMem.Mem, +opm: String, +ty: String, l
 fn Cli.InterpOps.eval_map_method(mem: Cli.InterpMem.Mem, tag: u64, +mname: String, lv: u64, a0: u64, a1: u64, fuel: u64) -> Cli.InterpMem.Res {
     if tag == 2 {
         let (m1, vid) = Cli.InterpMem.mk_int(mem, mem.lens.get_u64(lv));
+        Cli.InterpMem.ok(m1, vid, fuel)
+    } else if tag == 3 {
+        let (m1, vid) = Cli.InterpMem.mk_bool(mem, mem.lens.get_u64(lv) == 0);
         Cli.InterpMem.ok(m1, vid, fuel)
     } else if tag == 21 {
         let (m1, vid) = Cli.InterpMem.map_insert(mem, lv, mem.strs.get_str(a0), a1);
@@ -155,7 +129,7 @@ fn Cli.InterpOps.eval_map_method(mem: Cli.InterpMem.Mem, tag: u64, +mname: Strin
             let (m1, ov) = if ok { Cli.InterpMem.alloc(mem, 11, val, 0, "") } else { Cli.InterpMem.alloc(mem, 12, 0, 0, "") };
             Cli.InterpMem.ok(m1, ov, fuel)
         } else if ok {
-            Cli.InterpMem.ok(mem, val, fuel)
+            Cli.InterpOps.eval_read(mem, tag, val, fuel)
         } else if tag == 18 {
             let (m1, vid) = Cli.InterpMem.mk_str(mem, "");
             Cli.InterpMem.ok(m1, vid, fuel)
@@ -211,10 +185,34 @@ fn Cli.InterpOps.eval_opt_res_method(mem: Cli.InterpMem.Mem, tag: u64, +mname: S
     }
 }
 
+fn Cli.InterpOps.eval_option(mem: Cli.InterpMem.Mem, +found: Option<u64>, fuel: u64) -> Cli.InterpMem.Res {
+    match found {
+        Some(v) => {
+            let (m1, iv) = Cli.InterpMem.mk_int(mem, v);
+            let (m2, ov) = Cli.InterpMem.alloc(m1, 11, iv, 0, "");
+            Cli.InterpMem.ok(m2, ov, fuel)
+        }
+        None => {
+            let (m1, ov) = Cli.InterpMem.alloc(mem, 12, 0, 0, "");
+            Cli.InterpMem.ok(m1, ov, fuel)
+        }
+    }
+}
+
+fn Cli.InterpOps.eval_read(mem: Cli.InterpMem.Mem, tag: u64, vid: u64, fuel: u64) -> Cli.InterpMem.Res {
+    // WHY: get_u64 and get_str promise a number or a text, whatever the collection really holds.
+    let held = Cli.InterpMem.val_tag(mem, vid);
+    if tag == 19 && (held == 1 || held == 2) {
+        let (m1, num) = Cli.InterpMem.mk_int(mem, Cli.InterpMem.val_int(mem, vid));
+        Cli.InterpMem.ok(m1, num, fuel)
+    } else if tag == 18 && held == 3 { Cli.InterpMem.ok(mem, vid, fuel) }
+    else { Cli.InterpMem.err(mem, "error: UnsupportedRead (get_u64 needs numbers and get_str needs text; use get)", fuel) }
+}
+
 fn Cli.InterpOps.eval_str_method(mem: Cli.InterpMem.Mem, tag: u64, +mname: String, lv: u64, a0: u64, a1: u64, fuel: u64) -> Cli.InterpMem.Res {
     let +s = mem.strs.get_str(lv);
     if tag == 2 {
-        let (m1, vid) = Cli.InterpMem.mk_int(mem, s.len());
+        let (m1, vid) = Cli.InterpMem.mk_int(mem, if mname.starts_with("chars") { s.chars_len() } else { s.len() });
         Cli.InterpMem.ok(m1, vid, fuel)
     } else if tag == 3 {
         let (m1, vid) = Cli.InterpMem.mk_bool(mem, s.is_empty());
@@ -248,8 +246,27 @@ fn Cli.InterpOps.eval_str_method(mem: Cli.InterpMem.Mem, tag: u64, +mname: Strin
     } else if tag == 14 {
         let (m1, vid) = Cli.InterpMem.mk_str(mem, s.strip_suffix(mem.strs.get_str(a0)));
         Cli.InterpMem.ok(m1, vid, fuel)
+    } else if mname == "json_escape" {
+        let (m1, vid) = Cli.InterpMem.mk_str(mem, s.json_escape());
+        Cli.InterpMem.ok(m1, vid, fuel)
+    } else if mname == "is_valid_utf8" {
+        let (m1, vid) = Cli.InterpMem.mk_bool(mem, s.is_valid_utf8());
+        Cli.InterpMem.ok(m1, vid, fuel)
+    } else if mname == "parse_u64" {
+        Cli.InterpOps.eval_option(mem, s.parse_u64(), fuel)
     } else {
         Cli.InterpMem.err(mem, f"error: UnsupportedStrMethod (${mname})", fuel)
+    }
+}
+
+fn Cli.InterpOps.eval_text(mem: Cli.InterpMem.Mem, +ty: String, vid: u64, fuel: u64) -> Cli.InterpMem.Res {
+    let held = Cli.InterpMem.val_tag(mem, vid);
+    let raw = Cli.InterpMem.val_str(mem, vid);
+    let shown = if held == 1 || held == 2 { Cli.InterpInt.text(ty, Cli.InterpMem.val_int(mem, vid)) }
+        else { raw };
+    if held < 1 || held > 4 { Cli.InterpMem.err(mem, f"error: UnsupportedText (${ty})", fuel) } else {
+        let (m1, out) = Cli.InterpMem.mk_str(mem, shown);
+        Cli.InterpMem.ok(m1, out, fuel)
     }
 }
 
@@ -312,5 +329,45 @@ fn Cli.InterpOps.u64_sat_mul(li: u64, ri: u64) -> u64 {
         Some(v) => v,
         None => 18446744073709551615,
     }
+}
+
+fn Cli.InterpOps.unquote_str(+s: String) -> String {
+    if s.len() >= 3 && s.starts_with("r\"") && s.ends_with("\"") {
+        s.slice(2, s.len().sat_sub(1))
+    } else if s.len() >= 2 && s.starts_with("\"") && s.ends_with("\"") {
+        Core.Fmt.dirt_unescape(s.slice(1, s.len().sat_sub(1)))
+    } else {
+        s
+    }
+}
+
+law Cli.InterpOps.eval_binop_spec(+db: String, fuel: u64) -> {
+    let (mem, minus) = Cli.InterpMem.mk_int(Cli.InterpMem.new(db, "", "", fuel), 0 -% 1);
+    let one = 4611686018427387905;
+    Cli.InterpOps.eval_binop(mem, 8, "i64", minus, one, fuel).vid == 2 && Cli.InterpOps.eval_binop(mem, 8, "u64", minus, one, fuel).vid == 1
+        && Cli.InterpOps.eval_binop(mem, 21, "i64", minus, one, fuel).vid == 1 && Cli.InterpOps.eval_binop(mem, 20, "i64", one, one, fuel).vid == 2
+        && Cli.InterpOps.eval_binop(mem, 24, "Nat", one, one, fuel).sig == 3
+}
+
+law Cli.InterpOps.eval_intop_spec(+db: String, fuel: u64) -> {
+    let mem = Cli.InterpMem.new(db, "", "", fuel);
+    let base = 4611686018427387904;
+    let (wide, low) = Cli.InterpMem.mk_int(mem, 9223372036854775808);
+    let (both, minus) = Cli.InterpMem.mk_int(wide, 0 -% 1);
+    Cli.InterpOps.eval_intop(mem, "wrap_add", "u8", base +% 200, base +% 100, fuel).vid == base +% 44
+        && Cli.InterpOps.eval_intop(mem, "wrap_add", "u64", base +% 200, base +% 100, fuel).vid == base +% 300
+        && Cli.InterpOps.eval_intop(mem, "unknown", "u64", base, base, fuel).sig == 3
+        && Cli.InterpOps.eval_intop(both, "wrap_div", "i64", low, minus, fuel).sig == 3
+}
+
+law Cli.InterpOps.eval_text_spec(+db: String, fuel: u64) -> {
+    let (mem, minus) = Cli.InterpMem.mk_int(Cli.InterpMem.new(db, "", "", fuel), 0 -% 1);
+    let yes = Cli.InterpOps.eval_text(mem, "bool", 2, fuel);
+    let signed = Cli.InterpOps.eval_text(mem, "i64", minus, fuel);
+    Cli.InterpMem.val_str(yes.mem, yes.vid) == "1" && Cli.InterpMem.val_str(signed.mem, signed.vid) == "-1" && Cli.InterpOps.eval_text(mem, "Unit", 0, fuel).sig == 3
+}
+
+law Cli.InterpOps.unquote_spec(+s: String) -> {
+    Cli.InterpOps.unquote_str("r\"a\"") == "a" && (s.starts_with("\"") || s.starts_with("r\"") || Cli.InterpOps.unquote_str(s) == s)
 }
 

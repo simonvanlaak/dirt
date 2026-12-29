@@ -1,0 +1,192 @@
+fn Cli.InterpInt.checked(+op: String, +ty: String, a: u64, b: u64) -> Option<u64> {
+    if op == "checked_div" || op == "checked_rem" { if b == 0 { None } else { Some(Cli.InterpInt.divide(ty, a, b, op == "checked_rem")) } }
+    else if !Cli.InterpInt.fits(op, ty, a, b) { None }
+    else { Some(if op == "checked_add" { a +% b } else if op == "checked_sub" { a -% b } else { a *% b }) }
+}
+
+fn Cli.InterpInt.divide(+ty: String, a: u64, b: u64, rem: bool) -> u64 {
+    // WHY: Division truncates toward zero, so a remainder has the sign of the dividend.
+    let x = Cli.InterpInt.size(ty, a);
+    let y = Cli.InterpInt.size(ty, b);
+    let flip = if !rem && Cli.InterpInt.negative(ty, b) { !Cli.InterpInt.negative(ty, a) } else { Cli.InterpInt.negative(ty, a) };
+    let got = if rem { x.wrap_rem(y) } else { x.wrap_div(y) };
+    if flip { 0 -% got } else { got }
+}
+
+fn Cli.InterpInt.fit(+ty: String, v: u64) -> u64 {
+    if ty == "u8" { v.wrap_rem(256) } else if ty == "u32" { v.wrap_rem(4294967296) } else { v }
+}
+
+fn Cli.InterpInt.fits(+op: String, +ty: String, a: u64, b: u64) -> bool {
+    let signed = ty == "i64";
+    let add = op == "checked_add";
+    let below = Cli.InterpInt.negative(ty, a);
+    let mixed = below != Cli.InterpInt.negative(ty, b);
+    if op == "checked_mul" {
+        match Cli.InterpInt.size(ty, a).checked_mul(Cli.InterpInt.size(ty, b)) {
+            Some(v) => if signed { v < 9223372036854775808 || (mixed && v == 9223372036854775808) } else { Cli.InterpInt.fit(ty, v) == v },
+            None => false,
+        }
+    } else if !signed { if add { match a.checked_add(b) { Some(v) => Cli.InterpInt.fit(ty, v) == v, None => false } } else { a >= b } }
+    // WHY: A signed sum overflows only for equal signs, and a signed difference only for unequal ones.
+    else if add { mixed || Cli.InterpInt.negative(ty, a +% b) == below }
+    else { !mixed || Cli.InterpInt.negative(ty, a -% b) == below }
+}
+
+fn Cli.InterpInt.float_bits(bits: u64) -> u64 { if bits == 9223372036854775808 { 0 } else { bits } }
+
+fn Cli.InterpInt.less(+ty: String, a: u64, b: u64) -> bool {
+    // WHY: With unequal signs the negative number is smaller, although its bits read as a larger one.
+    if Cli.InterpInt.negative(ty, a) { !Cli.InterpInt.negative(ty, b) || a < b } else { !Cli.InterpInt.negative(ty, b) && a < b }
+}
+
+fn Cli.InterpInt.negative(+ty: String, v: u64) -> bool {
+    ty == "i64" && v >= 9223372036854775808
+}
+
+fn Cli.InterpInt.power(n: u64) -> u64 {
+    let low = (if n.wrap_rem(2) >= 1 { 2 } else { 1 }) *% (if n.wrap_rem(4) >= 2 { 4 } else { 1 }) *% (if n.wrap_rem(8) >= 4 { 16 } else { 1 });
+    low *% (if n.wrap_rem(16) >= 8 { 256 } else { 1 }) *% (if n.wrap_rem(32) >= 16 { 65536 } else { 1 }) *% (if n.wrap_rem(64) >= 32 { 4294967296 } else { 1 })
+}
+
+fn Cli.InterpInt.shift(+ty: String, a: u64, n: u64, left: bool) -> u64 {
+    // WHY: A signed right shift rounds down. Flipping every bit turns that into rounding toward zero.
+    let by = Cli.InterpInt.power(Cli.InterpInt.shift_count(ty, n));
+    let top = 18446744073709551615;
+    if left { a *% by } else if Cli.InterpInt.negative(ty, a) { top -% (top -% a).wrap_div(by) } else { a.wrap_div(by) }
+}
+
+fn Cli.InterpInt.shift_count(+ty: String, n: u64) -> u64 {
+    // WHY: Compiled code uses only as many bits of the count as the width has.
+    n.wrap_rem(if ty == "u8" { 8 } else if ty == "u32" { 32 } else { 64 })
+}
+
+fn Cli.InterpInt.size(+ty: String, v: u64) -> u64 {
+    if Cli.InterpInt.negative(ty, v) { 0 -% v } else { v }
+}
+
+fn Cli.InterpInt.stops(+op: String, +ty: String, a: u64, b: u64) -> bool {
+    // WHY: This one quotient does not fit, and compiled code crashes on it.
+    ty == "i64" && a == 9223372036854775808 && b == 18446744073709551615 && (op.ends_with("_div") || op.ends_with("_rem"))
+}
+
+fn Cli.InterpInt.text(+ty: String, v: u64) -> String {
+    if !Cli.InterpInt.negative(ty, v) { v.to_string() } else { "-".concat(Cli.InterpInt.size(ty, v).to_string()) }
+}
+
+law Cli.InterpInt.checked_spec(+ty: String, a: u64, b: u64) -> {
+    (match Cli.InterpInt.checked("checked_add", ty, a, b) { Some(v) => Cli.InterpInt.fits("checked_add", ty, a, b) && v == a +% b, None => !Cli.InterpInt.fits("checked_add", ty, a, b) })
+        && (match Cli.InterpInt.checked("checked_sub", ty, a, b) { Some(v) => Cli.InterpInt.fits("checked_sub", ty, a, b) && v == a -% b, None => !Cli.InterpInt.fits("checked_sub", ty, a, b) })
+        && (match Cli.InterpInt.checked("checked_mul", ty, a, b) { Some(v) => Cli.InterpInt.fits("checked_mul", ty, a, b) && v == a *% b, None => !Cli.InterpInt.fits("checked_mul", ty, a, b) })
+        && (match Cli.InterpInt.checked("checked_div", ty, a, b) { Some(v) => b != 0 && v == Cli.InterpInt.divide(ty, a, b, false), None => b == 0 })
+        && (match Cli.InterpInt.checked("checked_rem", ty, a, b) { Some(v) => b != 0 && v == Cli.InterpInt.divide(ty, a, b, true), None => b == 0 })
+}
+
+law Cli.InterpInt.divide_cases(a: u64, b: u64) -> {
+    let m = 0 -% 7;
+    Cli.InterpInt.divide("i64", m, 2, false) == 0 -% 3 && Cli.InterpInt.divide("i64", m, 2, true) == 0 -% 1
+        && Cli.InterpInt.divide("i64", 7, 0 -% 2, false) == 0 -% 3 && Cli.InterpInt.divide("i64", 7, 0 -% 2, true) == 1
+        && Cli.InterpInt.divide("i64", 9223372036854775808, 2, false) == 13835058055282163712 && Cli.InterpInt.divide("i64", a, 0, false) == 0
+        && Cli.InterpInt.divide("u64", a, b, false) == a.wrap_div(b) && Cli.InterpInt.divide("u64", a, b, true) == a.wrap_rem(b)
+}
+
+law Cli.InterpInt.divide_quotient(+ty: String, a: u64, b: u64) -> {
+    let got = Cli.InterpInt.size(ty, a).wrap_div(Cli.InterpInt.size(ty, b));
+    let quotient = Cli.InterpInt.divide(ty, a, b, false);
+    if Cli.InterpInt.negative(ty, a) { if Cli.InterpInt.negative(ty, b) { quotient == got } else { quotient == 0 -% got } }
+    else { if Cli.InterpInt.negative(ty, b) { quotient == 0 -% got } else { quotient == got } }
+} proof { opaque Cli.InterpInt.size, Cli.InterpInt.negative; {==} }
+
+law Cli.InterpInt.divide_rest(+ty: String, a: u64, b: u64) -> {
+    let got = Cli.InterpInt.size(ty, a).wrap_rem(Cli.InterpInt.size(ty, b));
+    Cli.InterpInt.divide(ty, a, b, true) == (if Cli.InterpInt.negative(ty, a) { 0 -% got } else { got })
+} proof { opaque Cli.InterpInt.size; {==} }
+
+law Cli.InterpInt.fit_spec(v: u64) -> {
+    Cli.InterpInt.fit("u8", v) == v.to_u8().to_u64() && Cli.InterpInt.fit("u32", v) == v.to_u32().to_u64()
+        && Cli.InterpInt.fit("u64", v) == v && Cli.InterpInt.fit("i64", v) == v
+}
+
+law Cli.InterpInt.fits_edges(a: u64) -> {
+    let top = 9223372036854775807;
+    let low = 9223372036854775808;
+    !Cli.InterpInt.fits("checked_add", "i64", top, 1) && Cli.InterpInt.fits("checked_add", "i64", low, top)
+        && !Cli.InterpInt.fits("checked_add", "i64", low, 0 -% 1) && !Cli.InterpInt.fits("checked_sub", "i64", 0, low)
+        && Cli.InterpInt.fits("checked_sub", "i64", 0 -% 1, low) && Cli.InterpInt.fits("checked_add", "i64", a, 0)
+        && !Cli.InterpInt.fits("checked_add", "u8", 255, 1) && Cli.InterpInt.fits("checked_add", "u8", 254, 1)
+        && !Cli.InterpInt.fits("checked_add", "u32", 4294967295, 1)
+}
+
+law Cli.InterpInt.fits_products(a: u64) -> {
+    let low = 9223372036854775808;
+    !Cli.InterpInt.fits("checked_mul", "i64", low, 0 -% 1) && Cli.InterpInt.fits("checked_mul", "i64", low, 1)
+        && Cli.InterpInt.fits("checked_mul", "i64", 4611686018427387904, 0 -% 2) && !Cli.InterpInt.fits("checked_mul", "i64", 4611686018427387904, 2)
+        && Cli.InterpInt.fits("checked_mul", "u8", 51, 5) && !Cli.InterpInt.fits("checked_mul", "u8", 64, 4) && Cli.InterpInt.fits("checked_mul", "u64", a, 1)
+}
+
+law Cli.InterpInt.fits_signs(a: u64, b: u64) -> {
+    if Cli.InterpInt.negative("i64", a) == Cli.InterpInt.negative("i64", b) {
+        Cli.InterpInt.fits("checked_sub", "i64", a, b) && Cli.InterpInt.fits("checked_add", "i64", a, b) == (Cli.InterpInt.negative("i64", a +% b) == Cli.InterpInt.negative("i64", a))
+    } else {
+        Cli.InterpInt.fits("checked_add", "i64", a, b) && Cli.InterpInt.fits("checked_sub", "i64", a, b) == (Cli.InterpInt.negative("i64", a -% b) == Cli.InterpInt.negative("i64", a))
+    }
+} proof { opaque Cli.InterpInt.negative; {==} }
+
+law Cli.InterpInt.fits_unsigned(a: u8, b: u8, c: u64, d: u64) -> {
+    Cli.InterpInt.fits("checked_sub", "u8", a.to_u64(), b.to_u64()) == (match a.checked_sub(b) { Some(_) => true, None => false })
+        && Cli.InterpInt.fits("checked_add", "u64", c, d) == (match c.checked_add(d) { Some(_) => true, None => false })
+        && Cli.InterpInt.fits("checked_sub", "u64", c, d) == (match c.checked_sub(d) { Some(_) => true, None => false })
+}
+
+law Cli.InterpInt.float_bits_spec(a: u64, b: u64) -> {
+    if Cli.InterpInt.float_bits(a) == Cli.InterpInt.float_bits(b) { a == b || (a == 0 && b == 9223372036854775808) || (a == 9223372036854775808 && b == 0) }
+        else { a != b }
+}
+
+law Cli.InterpInt.less_signs(+ty: String, a: u64, b: u64) -> {
+    if Cli.InterpInt.negative(ty, a) { if Cli.InterpInt.negative(ty, b) { Cli.InterpInt.less(ty, a, b) == (a < b) } else { Cli.InterpInt.less(ty, a, b) } }
+    else { if Cli.InterpInt.negative(ty, b) { !Cli.InterpInt.less(ty, a, b) } else { Cli.InterpInt.less(ty, a, b) == (a < b) } }
+} proof { opaque Cli.InterpInt.negative; {==} }
+
+law Cli.InterpInt.less_zero(a: u64, b: u64) -> {
+    Cli.InterpInt.less("u64", a, b) == (a < b)
+        && (if a < 9223372036854775808 { !Cli.InterpInt.less("i64", a, 9223372036854775808) && !Cli.InterpInt.less("i64", 9223372036854775807, a) } else { Cli.InterpInt.less("i64", a, 0) })
+}
+
+law Cli.InterpInt.negative_spec(w: u64) -> {
+    if w < 9223372036854775808 { !Cli.InterpInt.negative("i64", w) } else { Cli.InterpInt.negative("i64", w) && !Cli.InterpInt.negative("u64", w) }
+}
+
+law Cli.InterpInt.power_spec(n: u64) -> {
+    Cli.InterpInt.power(n *% 0) == 1 && Cli.InterpInt.power(1) == 2 && Cli.InterpInt.power(2) == 4 && Cli.InterpInt.power(4) == 16
+        && Cli.InterpInt.power(7) == 128 && Cli.InterpInt.power(8) == 256 && Cli.InterpInt.power(16) == 65536 && Cli.InterpInt.power(31) == 2147483648
+        && Cli.InterpInt.power(32) == 4294967296 && Cli.InterpInt.power(63) == 9223372036854775808
+}
+
+law Cli.InterpInt.shift_count_spec(+ty: String, n: u64) -> {
+    Cli.InterpInt.shift_count(ty, n) < 64 && Cli.InterpInt.shift_count("u8", n) == n.wrap_rem(8)
+        && Cli.InterpInt.shift_count("u32", n) == n.wrap_rem(32) && Cli.InterpInt.shift_count("i64", n) == n.wrap_rem(64)
+}
+
+law Cli.InterpInt.shift_spec(+ty: String, a: u64) -> {
+    Cli.InterpInt.shift("u64", a, 3, true) == a *% 8 && Cli.InterpInt.shift("u64", a, 3, false) == a.wrap_div(8)
+        && Cli.InterpInt.shift(ty, 5, 64, true) == 5 && Cli.InterpInt.shift("u8", a, 9, false) == a.wrap_div(2)
+        && Cli.InterpInt.shift("i64", 0 -% 7, 1, false) == 0 -% 4 && Cli.InterpInt.shift("i64", 0 -% 1, 63, false) == 0 -% 1
+}
+
+law Cli.InterpInt.size_spec(+ty: String, w: u64) -> {
+    Cli.InterpInt.size(ty, w) == (if Cli.InterpInt.negative(ty, w) { 0 -% w } else { w })
+        && Cli.InterpInt.size("i64", 18446744073709551611) == 5 && Cli.InterpInt.size("u64", 18446744073709551611) == 18446744073709551611
+}
+
+law Cli.InterpInt.stops_spec(+ty: String, a: u64, b: u64) -> {
+    Cli.InterpInt.stops("wrap_div", ty, a, b) == (ty == "i64" && a == 9223372036854775808 && b == 18446744073709551615)
+        && Cli.InterpInt.stops("checked_rem", ty, a, b) == Cli.InterpInt.stops("wrap_div", ty, a, b)
+        && !Cli.InterpInt.stops("wrap_add", ty, a, b)
+}
+
+law Cli.InterpInt.text_spec(+ty: String, w: u64) -> {
+    Cli.InterpInt.text(ty, w) == (if Cli.InterpInt.negative(ty, w) { "-".concat((0 -% w).to_string()) } else { w.to_string() })
+        && Cli.InterpInt.text("i64", 9223372036854775808) == "-9223372036854775808" && Cli.InterpInt.text("bool", 1) == "1"
+}
+

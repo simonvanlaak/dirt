@@ -7,6 +7,14 @@ T T;(a -| b).to_string()
 T T;match a.checked_add(b) { Some(v) => v.to_string(), None => "none" }
 T T;match a.checked_sub(b) { Some(v) => v.to_string(), None => "none" }
 T T;match a.checked_mul(b) { Some(v) => v.to_string(), None => "none" }
+!i64 i64;if a.to_u64() == 9223372036854775808 && b == -1 { "crash" } else { f"${a.wrap_div(b)} ${a.wrap_rem(b)}" }
+!i64 i64;if a.to_u64() == 9223372036854775808 && b == -1 { "crash" } else { match a.checked_div(b) { Some(v) => v.to_string(), None => "none" } }
+!i64 i64;if a.to_u64() == 9223372036854775808 && b == -1 { "crash" } else { match a.checked_rem(b) { Some(v) => v.to_string(), None => "none" } }
+!T T;f"${a.shl(b)} ${a.shr(b)}"
+!T T;f"${a.bit_and(b)} ${a.bit_or(b)} ${a.bit_xor(b)}"
+T T;f"${if a < b { a } else { b }} ${if a < b { b } else { a }}"
+!u64;(if a == 0 { 0.0 } else if a == 1 { 1.500 } else if a == 2 { -2.50 } else if a == 255 { 100.10 } else if a == 256 { 0.1234567890123456 } else { 1234567890.125 }).to_string()
+!u64;(if a == 0 { 0.0 } else if a == 1 { 1.500 } else if a == 2 { -2.50 } else if a == 255 { 100.10 } else if a == 256 { 0.1234567890123456 } else { 1234567890.125 }).to_dbg()
 U U;a.wrap_div(b).to_string()
 U U;a.wrap_rem(b).to_string()
 U U;match a.checked_div(b) { Some(v) => v.to_string(), None => "none" }
@@ -14,10 +22,12 @@ U U;match a.checked_rem(b) { Some(v) => v.to_string(), None => "none" }
 T T;f"${a < b} ${a <= b} ${a == b}"
 T T;f"${a > b} ${a >= b} ${a != b}"
 T;f"${a.to_u8()} ${a.to_u32()} ${a.to_u64()} ${a.to_i64()}"
+!bool;f"${0.00000000001 == 0.0} ${Some(0.00000000001) == Some(0.0)} ${1.0000000000000002 == 1.0} ${0.0 == -0.0} ${1.5 == 1.50} ${1.5 != -1.5}"
 bool bool;f"${a} ${!a} ${a && b} ${a || b} ${a == b} ${a != b}"
 String;a.to_string()
 String;a.len().to_string()
 String;a.is_empty().to_string()
+!String;a.chars_len().to_string()
 String;a.trim()
 ?String;a.json_escape()
 ?String;a.is_valid_utf8().to_string()
@@ -46,8 +56,12 @@ String String;Map::new().insert(a, 3).contains(b).to_string()
 ?String String;match Map::new().insert(a, 3).get(b) { Some(v) => v.to_string(), None => "none" }
 String;Map::new().insert(a, 3).is_empty().to_string()
 u64 u64;match (if a > 1 { Some(a) } else { None }) { Some(v) => v.to_string(), None => b.to_string() }
+bool u64;Vec::new().push(a).push(true).get_u64(b).to_string()
+?bool;(Vec::new().push(a).get_u64(0) == 1).to_string()
+T T;(match a.checked_sub(b) { Some(v) => v == a, None => a < b }).to_string()
 ?u64;(for s = 0; i in 0..4 { s +% a }).to_string()
 T;(for s = 0; i in a..a +% 1 { s +% 1 }).to_string()
+!i64;f"${(for s = 0; i in a..a +% 1 { if i < 0 { 1 } else { 2 } })} ${(for s = 0; i in a..a +% 1 { match i.checked_add(1) { Some(v) => 1, None => 2 } })}"
 U;a.to_nat().to_string()
 bool bool;((if a { Hue::Red } else { Hue::Blue }) == (if b { Hue::Red } else { Hue::Blue })).to_string()"#;
 
@@ -103,8 +117,8 @@ Ab.bad;type Flag = bool where self.to_string() != "false"; law Ab.bad(x: Flag) -
 LawFalsified (Ab.up);fn Ab.big(x: u64) -> bool { x > 9 } type Big = u64 where Ab.big(self); law Ab.up(b: Big) -> { b.value() > 20 } fn main() -> u64 { 0 }
 0;type Big = u64 where self > 1 && self < 10; law Ab.in(b: Big) -> { b.value() < 10 } fn Ab.f(p: Port, m: Map<String, Port>) -> (Port, u64) { for (a, b) = (m.insert("a", p).get("a").unwrap_or(p), 0); i in 0..2 { (p, b +% 1) } } fn main() -> u64 { 0 }"#;
 
-fn Test.Conformance.run(+rows: Vec<String>, +path: String) -> (CompileRes, String) needs { Fs, Process } {
-    // WHY: Operation n gets a law over a free result r. Compiled code prints each result, which then stands in for r.
+fn Test.Conformance.run(+rows: Vec<String>, +path: String) -> (CompileRes, String, String) needs { Fs, Process, Sqlite } {
+    // WHY: Law n has a free result r, which printed results replace. A row marked ! has no proof form, only programs.
     let picks = for out = StrBuf::new().push("enum Hue { Red, Blue }\n"); ty in "bool,u8,u32,u64,i64,String".split(",") {
         let vals = Test.Conformance.values(ty);
         let arms = for s = ""; i in 0..(vals.len() -| 1) { f"${s}if i == ${i} { ${vals.get_str(i)} } else " };
@@ -113,20 +127,26 @@ fn Test.Conformance.run(+rows: Vec<String>, +path: String) -> (CompileRes, Strin
     }.finish();
     let ops = for out = StrBuf::new().push(picks); n in 0..rows.len() {
         let at = rows.get_str(n).split(";").get_str(0);
-        let tys = at.split(" ");
+        let tys = at.strip_prefix("!").split(" ");
         let args = "a, b, c".slice(0, tys.len() *% 3 -| 2);
         let (params, binds, count) = for (ps, s, size) = ("", "", 1.to_u64()); i in 0..tys.len() {
             let len = Test.Conformance.values(tys.get_str(i)).len();
             let name = "abc".slice(i, i +% 1);
             (f"${ps}${name}: ${tys.get_str(i)}, ", f"${s}let ${name} = Ab.pick_${tys.get_str(i)}(k.wrap_div(${size}).wrap_rem(${len})); ", size *% len)
         };
-        out.push(f"fn Ab.op${n}(${params}) -> String { ${rows.get_str(n).slice(at.len() +% 1, rows.get_str(n).len())} }\nlaw Ab.agree${n}(${params}r: String) -> { Ab.op${n}(${args}) == r }\nfn Ab.show${n}(k: u64) -> String { ${binds}Ab.op${n}(${args}).json_escape() }\nfn Ab.run${n}() -> u64 needs { Io } { for n = 0; k in 0..${count} { let _p = Io.println(\"${n} \".concat(k.to_string()).concat(\" \").concat(Ab.show${n}(k))); n } }\n")
+        let claim = if at.starts_with("!") { "r: String) -> { \"\"" } else { f"${params}r: String) -> { Ab.op${n}(${args})" };
+        out.push(f"fn Ab.op${n}(${params}) -> String { ${rows.get_str(n).slice(at.len() +% 1, rows.get_str(n).len())} }\nlaw Ab.agree${n}(${claim} == r }\nfn Ab.show${n}(k: u64) -> String { ${binds}Ab.op${n}(${args}).json_escape() }\nfn Ab.run${n}() -> u64 needs { Io } { for n = 0; k in 0..${count} { let _p = Io.println(\"${n} \".concat(k.to_string()).concat(\" \").concat(Ab.show${n}(k))); n } }\n")
     };
     let calls = for s = ""; n in 0..rows.len() { f"${s}let _${n} = Ab.run${n}();\n" };
-    let source = ops.push(f"fn main() -> u64 { provide { RealIo } { ${calls}0 } }\n").finish();
+    let shared = ops.finish();
+    let source = shared.concat(f"fn main() -> u64 { provide { RealIo } { ${calls}0 } }\n");
     let native = if Emit.Build.compile_direct_bin(source, path) == 0 { Core.Proc.run_out(path, "", "", "", "", "") } else { "not built" };
     let _rm = Core.Fs.rm_quiet(path);
-    (Emit.Build.compile_dirt_source(source), native)
+    let db = path.concat(".db");
+    let _init = Db.Repo.db_init_quiet(db);
+    let (code, shown) = Cli.Script.run_src(db, "main", shared.concat(f"fn main() -> Unit needs { Dirt, Io } { ${calls}() }\n"), "", false, true, 100000000);
+    let _db = Core.Fs.rm_quiet(db);
+    (Emit.Build.compile_dirt_source(source), native, f"${code}\n${shown}")
 }
 
 fn Test.Conformance.values(+ty: String) -> Vec<String> {
@@ -228,12 +248,13 @@ host_test Test.Conformance.selftest_compiled_refusals() {
 }
 
 host_test Test.Conformance.selftest_prover_matches_native() {
-    provide { RealFs, RealProcess } {
+    provide { RealFs, RealProcess, RealSqlite } {
         let rows = for out = Core.Str.empty_strs(); row in Test.Conformance.OPERATIONS.split("\n") {
-            let at = row.strip_prefix("?").split(";").get_str(0);
+            let mark = if row.starts_with("!") { "!" } else { "" };
+            let at = row.strip_prefix("?").strip_prefix("!").split(";").get_str(0);
             let widths = if at.starts_with("T") { "u8,u32,u64,i64" } else if at.starts_with("U") { "u8,u32,u64" } else { "-" };
-            let body = row.strip_prefix("?").strip_prefix(at);
-            for all = out; ty in widths.split(",") { all.push(at.replace("T", ty).replace("U", ty).concat(body)) }
+            let body = row.strip_prefix("?").strip_prefix("!").strip_prefix(at);
+            for all = out; ty in widths.split(",") { all.push(mark.concat(at).replace("T", ty).replace("U", ty).concat(body)) }
         };
         let path = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "/tmp/apparent-dev-dirt-conform-XXXXXX", "", "", "", ""));
         let ran = Test.Conformance.run(rows, path);
@@ -244,7 +265,7 @@ host_test Test.Conformance.selftest_prover_matches_native() {
             let id = Core.Str.str_to_u64(words.get_str(0));
             let text = line.strip_prefix(f"${words.get_str(0)} ${words.get_str(1)} ");
             // WHY: Escaping replaces half of a split character, so that output no longer shows the result.
-            if words.len() < 3 || text.contains("�") { (tally, out) } else {
+            if words.len() < 3 || rows.get_str(id).starts_with("!") || text.contains("�") { (tally, out) } else {
                 let tys = rows.get_str(id).split(";").get_str(0).split(" ");
                 let (env, _rest) = for (m, left) = (Core.Str.empty_str_map().insert("v__r", f"\"${text}\""), Core.Str.str_to_u64(words.get_str(1))); i in 0..tys.len() {
                     let vals = Test.Conformance.values(tys.get_str(i));
@@ -260,10 +281,16 @@ host_test Test.Conformance.selftest_prover_matches_native() {
             }
         };
         let idle = for out = ""; n in 0..rows.len() {
-            if found.0.contains(n.to_string()) == Test.Conformance.OPERATIONS.contains(f"?${rows.get_str(n)}") { f"${out}\n${rows.get_str(n)}" } else { out }
+            if !rows.get_str(n).starts_with("!") && found.0.contains(n.to_string()) == Test.Conformance.OPERATIONS.contains(f"?${rows.get_str(n)}") { f"${out}\n${rows.get_str(n)}" } else { out }
         };
+        let lines = ran.2.strip_suffix("\n").split("\n");
+        let wanted = native.strip_suffix("\n").split("\n");
+        let other = for (out, i) = (if lines.len() == wanted.len() { "" } else { f"${wanted.len()} lines from compiled code, ${lines.len()} from the script" }, 0); line in wanted {
+            (if line == lines.get_str(i) || out.len() > 3000 { out } else { f"${out}\n${rows.get_str(Core.Str.str_to_u64(line.split(" ").get_str(0)))}: compiled ${line}, script ${lines.get_str(i)}" }, i +% 1)
+        }.0;
         assert(native.starts_with("0\n") && found.1 == "", f"the prover disagrees with compiled code: ${found.1.slice(0, 4000)}")
             .wrap_add(assert(native.starts_with("0\n") && idle == "", f"rows must be compared, or marked ? while opaque: ${idle}"))
+            .wrap_add(assert(native.starts_with("0\n") && other == "", f"dirt script disagrees with compiled code: ${other}"))
     }
 }
 
@@ -280,6 +307,20 @@ host_test Test.Conformance.selftest_refinement_evidence() {
             assert(named.contains("ProofRequired (Ab.odd)") && named.contains("the predicate of refinement type 'Odd'"), f"an omitted assumption is named and never falsifies: ${named}")
                 .wrap_add(assert(!closed.starts_with("0\n") && closed.contains("type 'Big' must end with ';'"), f"an unterminated type cannot hide a law: ${closed}"))
         }
+    }
+}
+
+host_test Test.Conformance.selftest_signed_edges() {
+    provide { RealFs, RealProcess, RealSqlite } {
+        let path = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "/tmp/apparent-dev-dirt-signed-XXXXXX", "", "", "", ""));
+        let db = path.concat(".db");
+        let built = Emit.Build.compile_direct_bin("type Low = i64 where self >= -9;\nfn main() -> u64 { provide { RealIo } { let _p = Io.println(match Low::new(-5) { Some(v) => f\"${v} ${v.value()}\", None => \"none\" }); 0 } }\n", path);
+        let native = if built == 0 { Core.Proc.run_out(path, "", "", "", "", "") } else { "not built" };
+        let _init = Db.Repo.db_init_quiet(db);
+        let (code, stopped) = Cli.Script.run_src(db, "main", "fn Ab.low() -> i64 { 9223372036854775808.to_i64() }\nfn main() -> String needs { Dirt, Io } { Ab.low().wrap_div(-1).to_string() }", "", false, true, 100000);
+        let _bin = Core.Fs.rm_quiet(path);
+        let _db = Core.Fs.rm_quiet(db);
+        assert(native.contains("\n-5 -5") && code != 0 && stopped.contains("IntegerOverflow"), f"a refined i64 keeps its sign, and a script stops where compiled code stops: ${native} ${stopped}")
     }
 }
 
