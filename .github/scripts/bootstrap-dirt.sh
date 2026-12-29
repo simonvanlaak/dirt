@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build bin/dirt for this checkout from the latest verified GitHub Release.
+# Build bin/dirt for this checkout from the release pinned in .github/seed.
 # Run from the repository root of a full-history clone.
 #
 # The release only has to compile this source. It does not check laws, budgets or
@@ -14,15 +14,7 @@ unset DIRT_DB DIRT_BRANCH
 work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dirt-bridge-XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
-resolved="$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/simonvanlaak/dirt/releases/latest)"
-tag="${resolved##*/}"
-echo "Bootstrapping from GitHub Release: $tag"
-base="https://github.com/simonvanlaak/dirt/releases/download/$tag"
-curl -fsSL "$base/dirt-linux-x86_64" -o "$work/dirt-linux-x86_64"
-curl -fsSL "$base/SHA256SUMS" -o "$work/SHA256SUMS"
-(cd "$work" && grep ' dirt-linux-x86_64$' SHA256SUMS | sha256sum -c -)
-seed="$work/dirt-linux-x86_64"
-chmod +x "$seed"
+seed="$(bash .github/scripts/seed.sh .github/seed)"
 
 while read -r file || [ -n "$file" ]; do
   [ -z "$file" ] || { cat "src/$file"; echo; }

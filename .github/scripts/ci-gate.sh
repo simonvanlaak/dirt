@@ -12,7 +12,7 @@ root=$PWD
 step() { printf '\n== %s\n' "$*"; }
 
 if [ ! -x bin/dirt ]; then
-  step "Bootstrap from the latest release and verify the 3-stage fixpoint"
+  step "Bootstrap from the pinned release and verify the 3-stage fixpoint"
   bash .github/scripts/bootstrap-dirt.sh
 fi
 export PATH="$root/bin:$PATH" DIRT_BRANCH_BIN="$root/bin/dirt"
