@@ -128,7 +128,7 @@ fn Db.Stats.fmt_phase(+name: String, +s0: Vec<u64>, +s1: Vec<u64>) -> String {
     let +df = s1.get_u64(5).sat_sub(s0.get_u64(5)).to_string();
     let +dr = s1.get_u64(6).sat_sub(s0.get_u64(6)).to_string();
     let +ds = s1.get_u64(7).sat_sub(s0.get_u64(7)).to_string();
-    f"stats[${name}]: wall_ms=${dms} peak_rss_kb=${s1.get_u64(1).to_string()} rss_kb=${s1.get_u64(2).to_string()} allocs=${da} frees=${df} reuses=${dr} strs=${ds} vmas=${s1.get_u64(8).to_string()}"
+    f"stats[${name}]: wall_ms=${dms} peak_rss_kb=${s1.get_u64(1).to_string()} rss_kb=${s1.get_u64(2).to_string()} data_kib=${s1.get_u64(9).to_string()} allocs=${da} frees=${df} reuses=${dr} strs=${ds} vmas=${s1.get_u64(8).to_string()}"
 }
 
 fn Db.Stats.fmt_phase_json(+name: String, +s0: Vec<u64>, +s1: Vec<u64>) -> String {
@@ -137,7 +137,7 @@ fn Db.Stats.fmt_phase_json(+name: String, +s0: Vec<u64>, +s1: Vec<u64>) -> Strin
     let +df = s1.get_u64(5).sat_sub(s0.get_u64(5)).to_string();
     let +dr = s1.get_u64(6).sat_sub(s0.get_u64(6)).to_string();
     let +ds = s1.get_u64(7).sat_sub(s0.get_u64(7)).to_string();
-    f"\"${name}\":{\"wall_ms\":${dms},\"peak_rss_kb\":${s1.get_u64(1).to_string()},\"rss_kb\":${s1.get_u64(2).to_string()},\"vm_peak_kb\":${s1.get_u64(3).to_string()},\"allocs\":${da},\"frees\":${df},\"reuses\":${dr},\"strs\":${ds},\"vmas\":${s1.get_u64(8).to_string()}}"
+    f"\"${name}\":{\"wall_ms\":${dms},\"peak_rss_kb\":${s1.get_u64(1).to_string()},\"rss_kb\":${s1.get_u64(2).to_string()},\"vm_peak_kb\":${s1.get_u64(3).to_string()},\"data_kib\":${s1.get_u64(9).to_string()},\"allocs\":${da},\"frees\":${df},\"reuses\":${dr},\"strs\":${ds},\"vmas\":${s1.get_u64(8).to_string()}}"
 }
 
 fn Db.Stats.now_ms() -> u64 needs { Process } {
@@ -178,9 +178,10 @@ fn Db.Stats.print_compile_summary(as_json: bool, +p_low: String, +p_bud: String,
 fn Db.Stats.proof_sample(+name: String, +phase: String, size: u64, verdict: u64) -> bool needs { Fs, Io, Process } {
     let +st = Core.Fs.read_or("/proc/self/status", "");
     let +rss = Db.Stats.parse_proc_kb(st, "VmRSS:");
+    let +data = Db.Stats.parse_proc_kb(st, "VmData:");
     let +peak = Db.Stats.parse_proc_kb(st, "VmHWM:");
     let +pid = st.split("\nPid:").get_str(1).trim().split("\n").get_str(0);
-    Io.println(f"proof_mem: pid=${pid} ms=${Db.QueueRun.elapsed_ms()} goal=${name} phase=${phase} script_bytes=${size} verdict=${verdict} rss_kib=${rss} process_hwm_kib=${peak} alloc_count=${MemStats::alloc_count()} free_count=${MemStats::free_count()} reuse_count=${MemStats::reuse_count()}")
+    Io.println(f"proof_mem: pid=${pid} ms=${Db.QueueRun.elapsed_ms()} goal=${name} phase=${phase} script_bytes=${size} verdict=${verdict} rss_kib=${rss} data_kib=${data} process_hwm_kib=${peak} alloc_count=${MemStats::alloc_count()} free_count=${MemStats::free_count()} reuse_count=${MemStats::reuse_count()}")
 }
 
 fn Db.Stats.rc_filter_arg(rem: u64, +av: Vec<String>, idx: u64) -> String {
@@ -231,6 +232,7 @@ fn Db.Stats.snap() -> Vec<u64> needs { Fs, Process } {
         .push(MemStats::reuse_count())
         .push(MemStats::str_count())
         .push(Db.Stats.count_nonempty_lines(maps))
+        .push(Db.Stats.parse_proc_kb(st, "VmData:"))
 }
 
 fn Db.Stats.strip_verbose_flags(rem: u64, +av: Vec<String>, idx: u64, acc: Vec<String>) -> Vec<String> {

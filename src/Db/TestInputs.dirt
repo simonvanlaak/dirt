@@ -35,16 +35,19 @@ fn Db.TestInputs.freeze(+db: String, +branch: String, +run: String) -> bool need
 
 fn Db.TestInputs.record(+db: String, +branch: String, +tx: DbQuery, +who: String, +test: String, +hfp: String, +run: String) -> bool needs { Sqlite } {
     // WHY: A definition can change while its test runs. The pass says nothing about the new version, so undo it here.
+    let +cdb = Db.Cache.path(db);
+    let +ti = Db.Cache.canon_tbl(db, "test_inputs");
+    let +cdefs = Db.Cache.canon_tbl(db, Db.CovCompact.defs_table(Db.Compact.has_defs_blobs(db)));
     let +owner = Core.Sql.from("cov_syms").select("id").where_eq("val", who);
     let +tid = Core.Sql.from("cov_syms").select("id").where_eq("val", test);
     let +was = f"COALESCE(i.hash, '') || CASE WHEN d.val = ${Core.Query.sql_quote(test)} THEN ${Core.Query.sql_quote(":".concat(hfp))} ELSE '' END";
-    let +moved = Core.Sql.from_as("cov_edges", "e").select("1").join("cov_syms", "d", "d.id = e.def_id").join("cov_syms", "h", "h.id = e.hash_id").left_join("test_inputs", "i", f"i.run = ${Core.Query.sql_quote(run)} AND i.name = d.val").where_in_sub("e.branch_id", owner).where_in_sub("e.test_id", tid).where_col("h.val", "!=", was);
+    let +moved = Core.Sql.from_as("cov_edges", "e").select("1").join("cov_syms", "d", "d.id = e.def_id").join("cov_syms", "h", "h.id = e.hash_id").left_join(ti, "i", f"i.run = ${Core.Query.sql_quote(run)} AND i.name = d.val").where_in_sub("e.branch_id", owner).where_in_sub("e.test_id", tid).where_col("h.val", "!=", was);
     // WHY: A removed definition leaves no edge to compare, so nothing shows which tests needed it. Then no pass counts.
-    let +gone = Core.Sql.from_as("test_inputs", "i").select("1").left_join(Db.CovCompact.defs_table(Db.Compact.has_defs_blobs(db)), "n", f"n.branch = ${Core.Query.sql_quote(branch)} AND n.name = i.name").where_eq("i.run", run).where_null("n.name");
+    let +gone = Core.Sql.from_as(ti, "i").select("1").left_join(cdefs, "n", f"n.branch = ${Core.Query.sql_quote(branch)} AND n.name = i.name").where_eq("i.run", run).where_null("n.name");
     let +undo = Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", owner).where_in_sub("test_id", tid);
     let +outdated = undo.where_exists(moved);
     let +orphaned = undo.where_exists(gone);
-    Core.Sql.run_tx(db, if run.is_empty() { tx } else { tx.push(outdated).push(orphaned) }).starts_with("ERROR") == false
+    Core.Sql.Internal.run_cache_canon(cdb, db, if run.is_empty() { tx } else { tx.push(outdated).push(orphaned) }).starts_with("ERROR") == false
 }
 
 fn Db.TestInputs.same(+db: String, +branch: String, +run: String) -> bool needs { Sqlite } {

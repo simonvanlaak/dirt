@@ -1,3 +1,36 @@
+@runtime(sys) fn Rt.SysSql.attach_ro(syms: u64, db: u64, as_canon: u64, path: u64) -> u64 {
+    let +f_prep = __dirt_ld64(syms, 48);
+    let +f_btxt = __dirt_ld64(syms, 64);
+    let +f_step = __dirt_ld64(syms, 72);
+    let +f_fin = __dirt_ld64(syms, 96);
+    let +pn = Rt.Core.rt__str_len(path);
+    // WHY: Collapse leading // so SQLite does not parse the first path segment as a URI authority.
+    let +start = Rt.SysSql.uri_ro_start(pn.wrap_add(1), path, 0, pn);
+    let +sb0 = Rt.Coll.rt_strbuf_push_n(Rt.Coll.rt__strbuf_new(), __dirt_str_ptr("file:"), 5);
+    let +sb1 = Rt.SysSql.uri_ro_loop(pn.wrap_add(1), path, start, pn, sb0);
+    let +sb2 = Rt.Coll.rt_strbuf_push_n(sb1, __dirt_str_ptr("?mode=ro"), 8);
+    let +uri = Rt.Coll.rt__strbuf_finish_consume(sb2);
+    let +sql = if as_canon != 0 {
+        __dirt_str_ptr("ATTACH DATABASE ? AS canon")
+    } else {
+        __dirt_str_ptr("ATTACH DATABASE ? AS cache")
+    };
+    let +stmt_p = __dirt_alloc(8);
+    let +prc = __dirt_ccall(f_prep, db, sql, 18446744073709551615, stmt_p, 0, 0).bit_and(4294967295);
+    let +stmt = __dirt_ld64(stmt_p, 0);
+    let _rsp = __dirt_rc_release(stmt_p);
+    let +err = if prc != 0 || stmt == 0 {
+        1
+    } else {
+        let _b = __dirt_ccall(f_btxt, stmt, 1, uri, Rt.Core.rt__str_len(uri), 0, 0);
+        let +src = __dirt_ccall(f_step, stmt, 0, 0, 0, 0, 0).bit_and(4294967295);
+        let _fn = __dirt_ccall(f_fin, stmt, 0, 0, 0, 0, 0);
+        if src == 101 { 0 } else { 1 }
+    };
+    let _ru = Rt.Coll.rt__rc_release_str(uri);
+    err
+}
+
 @runtime(sys) fn Rt.SysSql.bind_slice(rem: u64, f_bind: u64, stmt: u64, parr: u64, poff: u64, plen: u64, i: u64, bc: u64) -> u64 {
     if rem == 0 || i >= bc {
         0
@@ -14,6 +47,16 @@
     __dirt_ccall(f, stmt, col, 0, 0, 0, 0).bit_and(4294967295)
 }
 
+@runtime(sys) fn Rt.SysSql.find_byte(rem: u64, s: u64, i: u64, n: u64, b: u64) -> u64 {
+    if rem == 0 || i >= n {
+        n
+    } else if __dirt_ld8(s, i) == b {
+        i
+    } else {
+        Rt.SysSql.find_byte(rem.sat_sub(1), s, i.wrap_add(1), n, b)
+    }
+}
+
 @runtime(sys) fn Rt.SysSql.find_colon(rem: u64, s: u64, i: u64, n: u64) -> u64 {
     if rem == 0 || i >= n {
         n
@@ -21,6 +64,85 @@
         i
     } else {
         Rt.SysSql.find_colon(rem.sat_sub(1), s, i.wrap_add(1), n)
+    }
+}
+
+@runtime(sys) fn Rt.SysSql.open_attached(syms: u64, spec: u64, is_rj: u64) -> u64 {
+    let +n = Rt.Core.rt__str_len(spec);
+    let +sep = Rt.SysSql.find_byte(n.wrap_add(1), spec, 0, n, 10);
+    if sep == 0 || sep.wrap_add(1) >= n {
+        0
+    } else {
+        let +f_open2 = __dirt_ld64(syms, 8);
+        let +f_close = __dirt_ld64(syms, 16);
+        let +f_busy = __dirt_ld64(syms, 24);
+        let +f_exec = __dirt_ld64(syms, 32);
+        let +p_main = Rt.Core.rt__str_slice(spec, 0, sep);
+        let +p_att = Rt.Core.rt__str_slice(spec, sep.wrap_add(1), n);
+        let +db = if is_rj != 0 {
+            let +db_p = __dirt_alloc(8);
+            let +orc = __dirt_ccall(f_open2, p_main, db_p, 65, 0, 0, 0).bit_and(4294967295);
+            let +d0 = __dirt_ld64(db_p, 0);
+            let _rdp = __dirt_rc_release(db_p);
+            if orc != 0 || d0 == 0 {
+                let _cl = if d0 != 0 { __dirt_ccall(f_close, d0, 0, 0, 0, 0, 0) } else { 0 };
+                0
+            } else {
+                let _bs = __dirt_ccall(f_busy, d0, 30000, 0, 0, 0, 0);
+                let _pr = __dirt_ccall(f_exec, d0, __dirt_str_ptr("PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16384; PRAGMA query_only = ON;"), 0, 0, 0, 0);
+                d0
+            }
+        } else {
+            Rt.SysSql.open_cache_rw(1, syms, p_main, 70)
+        };
+        let _rpm = Rt.Coll.rt__rc_release_str(p_main);
+        if db == 0 {
+            let _rpa = Rt.Coll.rt__rc_release_str(p_att);
+            0
+        } else {
+            let +aerr = Rt.SysSql.attach_ro(syms, db, if is_rj != 0 { 0 } else { 1 }, p_att);
+            let _rpa = Rt.Coll.rt__rc_release_str(p_att);
+            if aerr != 0 {
+                let _cl = __dirt_ccall(f_close, db, 0, 0, 0, 0, 0);
+                0
+            } else {
+                db
+            }
+        }
+    }
+}
+
+@runtime(sys) fn Rt.SysSql.open_cache_rw(retry: u64, syms: u64, path: u64, flags: u64) -> u64 {
+    let +f_open2 = __dirt_ld64(syms, 8);
+    let +f_close = __dirt_ld64(syms, 16);
+    let +f_busy = __dirt_ld64(syms, 24);
+    let +f_exec = __dirt_ld64(syms, 32);
+    let +f_fc = __dirt_ld64(syms, 40);
+    let +db_p = __dirt_alloc(8);
+    let +orc = __dirt_ccall(f_open2, path, db_p, flags, 0, 0, 0).bit_and(4294967295);
+    let +db = __dirt_ld64(db_p, 0);
+    let _rdp = __dirt_rc_release(db_p);
+    if orc != 0 || db == 0 {
+        let _cl = if db != 0 { __dirt_ccall(f_close, db, 0, 0, 0, 0, 0) } else { 0 };
+        0
+    } else {
+        let _bs = __dirt_ccall(f_busy, db, 30000, 0, 0, 0, 0);
+        // WHY: auto_vacuum must precede WAL so page 1 is initialized with INCREMENTAL auto-vacuum.
+        let +prc = __dirt_ccall(f_exec, db, __dirt_str_ptr("PRAGMA mmap_size = 2147483648; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16384; PRAGMA journal_size_limit = 67108864; PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF;"), 0, 0, 0, 0).bit_and(4294967295);
+        if (prc == 11 || prc == 26) && retry > 0 {
+            let _cl = __dirt_ccall(f_close, db, 0, 0, 0, 0, 0);
+            let _ul = Rt.SysSql.unlink_cache(path);
+            Rt.SysSql.open_cache_rw(retry.sat_sub(1), syms, path, flags)
+        } else if prc == 11 || prc == 26 {
+            let _cl = __dirt_ccall(f_close, db, 0, 0, 0, 0, 0);
+            0
+        } else {
+            let +one_p = __dirt_alloc(8);
+            let _s1 = __dirt_st64(one_p, 0, 1);
+            let _fc = if f_fc != 0 { __dirt_ccall(f_fc, db, __dirt_str_ptr("main"), 10, one_p, 0, 0) } else { 0 };
+            let _rop = __dirt_rc_release(one_p);
+            db
+        }
     }
 }
 
@@ -144,6 +266,20 @@
     }
 }
 
+@runtime(sys) fn Rt.SysSql.unlink_cache(path: u64) -> u64 {
+    let +pn = Rt.Core.rt__str_len(path);
+    let _u0 = __dirt_sys6(87, path, 0, 0, 0, 0, 0);
+    let +sw = Rt.Coll.rt_strbuf_push_n(Rt.Coll.rt_strbuf_push_n(Rt.Coll.rt__strbuf_new(), path, pn), __dirt_str_ptr("-wal"), 4);
+    let +pw = Rt.Coll.rt__strbuf_finish_consume(sw);
+    let _u1 = __dirt_sys6(87, pw, 0, 0, 0, 0, 0);
+    let _rw = Rt.Coll.rt__rc_release_str(pw);
+    let +ss = Rt.Coll.rt_strbuf_push_n(Rt.Coll.rt_strbuf_push_n(Rt.Coll.rt__strbuf_new(), path, pn), __dirt_str_ptr("-shm"), 4);
+    let +ps = Rt.Coll.rt__strbuf_finish_consume(ss);
+    let _u2 = __dirt_sys6(87, ps, 0, 0, 0, 0, 0);
+    let _rs = Rt.Coll.rt__rc_release_str(ps);
+    0
+}
+
 @runtime(sys) fn Rt.SysSql.unpack_loop(rem: u64, s: u64, i: u64, n: u64, arr: u64) -> u64 {
     if rem == 0 || i >= n {
         arr
@@ -164,6 +300,34 @@
                 Rt.SysSql.unpack_loop(rem.sat_sub(1), s, ni, n, arr1)
             }
         }
+    }
+}
+
+@runtime(sys) fn Rt.SysSql.uri_ro_loop(rem: u64, src: u64, i: u64, n: u64, sb: u64) -> u64 {
+    if rem == 0 || i >= n {
+        sb
+    } else {
+        let +ch = __dirt_ld8(src, i);
+        let +nsb = if ch == 37 {
+            Rt.Coll.rt_strbuf_push_n(sb, __dirt_str_ptr("%25"), 3)
+        } else if ch == 63 {
+            Rt.Coll.rt_strbuf_push_n(sb, __dirt_str_ptr("%3F"), 3)
+        } else if ch == 35 {
+            Rt.Coll.rt_strbuf_push_n(sb, __dirt_str_ptr("%23"), 3)
+        } else {
+            Rt.Coll.rt_strbuf_push_n(sb, src.wrap_add(i), 1)
+        };
+        Rt.SysSql.uri_ro_loop(rem.sat_sub(1), src, i.wrap_add(1), n, nsb)
+    }
+}
+
+@runtime(sys) fn Rt.SysSql.uri_ro_start(rem: u64, src: u64, i: u64, n: u64) -> u64 {
+    if rem == 0 || i.wrap_add(1) >= n {
+        i
+    } else if __dirt_ld8(src, i) == 47 && __dirt_ld8(src, i.wrap_add(1)) == 47 {
+        Rt.SysSql.uri_ro_start(rem.sat_sub(1), src, i.wrap_add(1), n)
+    } else {
+        i
     }
 }
 

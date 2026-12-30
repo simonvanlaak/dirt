@@ -21,9 +21,17 @@ fn Db.Restore.checkpoint(+db: String, +br: String, +label: String, restore: bool
             .push(Core.Sql.delete_from("def_attrs").where_eq("branch", dst))
             .push(Core.Sql.insert_into("def_attrs").from_select("branch, def_name, attr, arg", Core.Sql.from("def_attrs").select(f"${dq}, def_name, attr, arg").where_eq("branch", src)));
         let +action = if restore { "restore" } else { "checkpoint" };
-        let +commit = if restore { tx.push(Core.Sql.create_table("check_snap").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").primary_key("branch, name")).push(Core.Sql.delete_from("check_snap").where_eq("branch", br)) } else { tx.push(Core.Sql.insert_into("meta").set("key", key).set("value", base.concat(hash))) };
+        let +commit = if restore { tx } else { tx.push(Core.Sql.insert_into("meta").set("key", key).set("value", base.concat(hash))) };
         let +r = Core.Sql.run_tx(db, commit.push(Core.Sql.insert_into("snapshots").set("branch", br).set("action", action).set("detail", label)));
-        if r.starts_with("ERROR") { (3, f"error: DbWriteFailed (${r})") } else { (0, f"${action}: ${br}/${label}") }
+        if r.starts_with("ERROR") { (3, f"error: DbWriteFailed (${r})") } else {
+            let _cs = if restore {
+                let +cdb = Db.Cache.path(db);
+                if Db.Compact.has_table(cdb, "check_snap") {
+                    Core.Sql.run_tx(cdb, Core.Sql.tx().push(Db.Cache.meta_schema()).push(Core.Sql.delete_from("check_snap").where_eq("branch", br)).push(Core.Sql.delete_from("cache_meta").where_eq("key", f"check-snap:${br}")))
+                } else { "OK" }
+            } else { "OK" };
+            (0, f"${action}: ${br}/${label}")
+        }
     }
 }
 

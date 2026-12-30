@@ -235,15 +235,18 @@ fn Db.HostTests.run_branch(+db: String, +branch: String, reuse: bool) -> u64 nee
         let _e = Io.println("error: DbReadFailed");
         3
     } else {
+        let +cdb = Db.Cache.path(db);
         let +hfp = Db.TestKey.pack(db, branch);
         let +th = Core.Hash.content_hash(f"dirt-test-v5|fp=${hfp}\n${full}");
-        if reuse && hfp != "" && Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_test").where_eq("hash", th).where_eq("status", "pass").limit(1)) == "pass" {
+        if reuse && hfp != "" && Core.Sql.run_ro(cdb, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_test").where_eq("hash", th).where_eq("status", "pass").limit(1)) == "pass" {
             let _p = Io.println(f"test_cached: ${branch} (pass)${Core.Verdict.tag(Core.Verdict.Kind::Sampled)}");
             0
         } else {
             let _cl = Core.Sql.close_all();
             let +rc = Db.Runner.run_test_src(full);
-            let _u = if rc == 0 && hfp != "" { Core.Sql.run(db, Db.Delta.upsert_verdict(branch, "$branch_test", th, "pass")) } else { "OK" };
+            let _u = if rc == 0 && hfp != "" {
+                Core.Sql.run_tx(cdb, Core.Sql.tx().push(Core.Sql.Internal.verdicts_schema()).push(Db.Delta.upsert_verdict(branch, "$branch_test", th, "pass")))
+            } else { "OK" };
             rc
         }
     }

@@ -30,7 +30,6 @@ fn Db.QueueStage.apply_branch_delta_tx(+tx: DbQuery, +st: String, +br: String, u
 
 fn Db.QueueStage.apply_multi_delta_tx(+db: String, +st: String, +branches: Vec<String>, +snap_br: String) -> String needs { Sqlite } {
     let +ub = Db.Compact.has_defs_blobs(db);
-    let +ue = Db.Compact.has_cov_edges(db);
     let +dtbl = if ub { "defs_rows" } else { "defs" };
     let +tx0 = Core.Sql.tx()
         .push(Core.Sql.create_table("def_attrs").col("branch", "TEXT", "NOT NULL").col("def_name", "TEXT", "NOT NULL").col("attr", "TEXT", "NOT NULL").col("arg", "TEXT", "NOT NULL DEFAULT ''").primary_key("branch, def_name, attr, arg"))
@@ -38,22 +37,15 @@ fn Db.QueueStage.apply_multi_delta_tx(+db: String, +st: String, +branches: Vec<S
     let +tx1 = for acc = tx0; i in 0..branches.len() {
         Db.QueueStage.apply_branch_delta_tx(acc, st, branches.get_str(i), ub)
     };
-    let +tx2 = Db.Delta.verdicts_tx(tx1, "main", st)
+    let +tx = tx1
         .push(Core.Sql.delete_from(dtbl).where_eq("branch", st))
         .push(Core.Sql.delete_from("def_deps").where_eq("branch", st))
-        .push(Core.Sql.delete_from("verdicts").where_eq("branch", st))
         .push(Core.Sql.delete_from("base_defs").where_eq("branch", snap_br))
         .push(Core.Sql.delete_from("def_attrs").where_eq("branch", st))
-        .push(Core.Sql.create_table("check_snap").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
-        .push(Core.Sql.delete_from("check_snap").where_eq("branch", st))
         .push(Core.Sql.delete_from("def_iface").where_eq("branch", st));
-    let +tx = if ue {
-        tx2.push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", Core.Sql.from("cov_syms").select("id").where_eq("val", st)))
-    } else {
-        tx2.push(Core.Sql.create_table("test_cov_b").col("branch", "TEXT", "NOT NULL").col("test", "TEXT", "NOT NULL").col("def", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("branch, test, def"))
-            .push(Core.Sql.delete_from("test_cov_b").where_eq("branch", st))
-    };
-    Core.Sql.run_tx(db, tx)
+    let +res = Core.Sql.run_tx(db, tx);
+    let _pc = if res.starts_with("ERROR") { "OK" } else { Db.Cache.promote_stage(db, st) };
+    res
 }
 
 fn Db.QueueStage.batch_plan(+db: String, +bids: Vec<String>) -> (u64, u64) needs { Fs, Sqlite } {
@@ -201,8 +193,7 @@ fn Db.QueueStage.stage_batch_delta_tx(+tx: DbQuery, +st: String, +src_branch: St
     };
     let +mod_deps = Core.Sql.from_as("def_deps", "d").select(f"${stq}, d.def_name, d.dep_name").join(dtbl, "s", f"s.branch = ${sq} AND s.name = d.def_name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("d.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')");
     let +mod_if = Core.Sql.from_as("def_iface", "i").select(f"${stq}, i.name, i.iface_hash, i.impl_hash").join(dtbl, "s", f"s.branch = ${sq} AND s.name = i.name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("i.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')");
-    tx.push(Core.Sql.insert_or_replace("verdicts").from_select("branch, law_name, hash, status", Core.Sql.from("verdicts").select(f"${stq}, law_name, hash, status").where_eq("branch", src_branch)))
-        .push(Core.Sql.delete_from(dtbl).where_eq("branch", st).where_in_sub("name", del_sub))
+    tx.push(Core.Sql.delete_from(dtbl).where_eq("branch", st).where_in_sub("name", del_sub))
         .push(Core.Sql.delete_from("def_deps").where_eq("branch", st).where_in_sub("def_name", del_sub))
         .push(Core.Sql.delete_from("def_iface").where_eq("branch", st).where_in_sub("name", del_sub))
         .push(Core.Sql.insert_or_replace(dtbl).from_select(dcols, mod_defs))
@@ -227,8 +218,6 @@ fn Db.QueueStage.stage_batch_tx(+st: String, +snap_br: String, +branches: Vec<St
         .push(Core.Sql.delete_from("def_iface").where_eq("branch", st))
         .push(Core.Sql.delete_from(dtbl).where_eq("branch", st))
         .push(Core.Sql.delete_from("def_deps").where_eq("branch", st))
-        .push(Core.Sql.delete_from("verdicts").where_eq("branch", st))
-        .push(Core.Sql.insert_or_replace("verdicts").from_select("branch, law_name, hash, status", Core.Sql.from("verdicts").select(f"${stq}, law_name, hash, status").where_eq("branch", "main")))
         .push(Core.Sql.insert_into(dtbl).from_select(dcols, Core.Sql.from(dtbl).select(dsel).where_eq("branch", "main")))
         .push(Core.Sql.insert_into("def_deps").from_select("branch, def_name, dep_name", Core.Sql.from("def_deps").select(f"${stq}, def_name, dep_name").where_eq("branch", "main")))
         .push(Core.Sql.insert_or_ignore("def_iface").from_select("branch, name, iface_hash, impl_hash", Core.Sql.from("def_iface").select(f"${stq}, name, iface_hash, impl_hash").where_eq("branch", "main")));

@@ -1,0 +1,302 @@
+/// Public daemon control-plane protocol, admission math, and direct-fallback reference layers.
+@public struct Daemon.Protocol.Ask {
+    kind: String,
+    est_mb: u64,
+    cpus: u64,
+    cgroup_path: String,
+    client_pid: u64,
+}
+
+@public struct Daemon.Protocol.Ticket {
+    id: u64,
+    granted_mb: u64,
+    cpus: u64,
+}
+
+@public struct Daemon.Protocol.Request {
+    proto: u64,
+    id: u64,
+    op: String,
+    compiler_id: String,
+    db_dev_ino: String,
+    branch: String,
+    expect_snapshot: String,
+    payload: String,
+}
+
+@public struct Daemon.Protocol.Response {
+    proto: u64,
+    id: u64,
+    ok: bool,
+    code: String,
+    compiler_id: String,
+    served_snapshot: String,
+    payload: String,
+}
+
+layer Daemon.Protocol.NoUnixSock : UnixSock {
+    fn listen(path: String) -> i64 { -1 }
+    fn accept(fd: i64, timeout_ms: u64) -> i64 { -1 }
+    fn connect(path: String) -> i64 { -1 }
+    fn send_frame(fd: i64, payload: String) -> i64 { -1 }
+    fn recv_frame(fd: i64, max_bytes: u64, timeout_ms: u64) -> String { "ERR:38" }
+    fn close(fd: i64) -> bool { false }
+    fn flock_try(path: String) -> i64 { -1 }
+    fn flock_unlock(fd: i64) -> bool { false }
+    fn stat_dev_ino(path: String) -> String { "" }
+    fn peer_pid(fd: i64) -> i64 { -1 }
+    fn peer_uid(fd: i64) -> i64 { -1 }
+    fn unlink(path: String) -> bool { false }
+}
+
+layer Daemon.Protocol.NoFrozen : Frozen {
+    fn probe_immortal() -> bool { false }
+    fn map_ro(path: String, base: u64, len: u64) -> bool { false }
+    fn unmap(base: u64, len: u64) -> bool { false }
+    fn read_u64(addr: u64) -> u64 { 0 }
+    fn open_root(base: u64, len: u64) -> u64 { 0 }
+}
+
+struct Daemon.Protocol.LpField {
+    val: String,
+    next: u64,
+    ok: bool,
+}
+
+@public fn Daemon.Protocol.admit_fits(room_mb: u64, res_mb: u64, ask_mb: u64, room_cpus: u64, res_cpus: u64, ask_cpus: u64) -> bool {
+    Core.Admit.fits(room_mb, res_mb, ask_mb, room_cpus, res_cpus, ask_cpus)
+}
+
+@public fn Daemon.Protocol.decode_ask(+s: String) -> Option<Daemon.Protocol.Ask> {
+    let +f0 = Daemon.Protocol.lp_dec(s, 0);
+    let +f1 = if f0.ok { Daemon.Protocol.lp_dec(s, f0.next) } else { f0 };
+    let +f2 = if f1.ok { Daemon.Protocol.lp_dec(s, f1.next) } else { f1 };
+    let +f3 = if f2.ok { Daemon.Protocol.lp_dec(s, f2.next) } else { f2 };
+    let +f4 = if f3.ok { Daemon.Protocol.lp_dec(s, f3.next) } else { f3 };
+    if f4.ok == false || f4.next != s.len() || f0.val == "" {
+        Option::None
+    } else {
+        match Daemon.Protocol.parse_u64_strict(f1.val) {
+            Option::None => Option::None,
+            Option::Some(mb) => match Daemon.Protocol.parse_u64_strict(f2.val) {
+                Option::None => Option::None,
+                Option::Some(cpus) => match Daemon.Protocol.parse_u64_strict(f4.val) {
+                    Option::None => Option::None,
+                    Option::Some(pid) => Option::Some(Daemon.Protocol.Ask {
+                        kind: f0.val,
+                        est_mb: mb,
+                        cpus: cpus,
+                        cgroup_path: f3.val,
+                        client_pid: pid,
+                    })
+                }
+            }
+        }
+    }
+}
+
+@public fn Daemon.Protocol.decode_req(+s: String) -> Option<Daemon.Protocol.Request> {
+    let +f0 = Daemon.Protocol.lp_dec(s, 0);
+    let +f1 = if f0.ok { Daemon.Protocol.lp_dec(s, f0.next) } else { f0 };
+    let +f2 = if f1.ok { Daemon.Protocol.lp_dec(s, f1.next) } else { f1 };
+    let +f3 = if f2.ok { Daemon.Protocol.lp_dec(s, f2.next) } else { f2 };
+    let +f4 = if f3.ok { Daemon.Protocol.lp_dec(s, f3.next) } else { f3 };
+    let +f5 = if f4.ok { Daemon.Protocol.lp_dec(s, f4.next) } else { f4 };
+    let +f6 = if f5.ok { Daemon.Protocol.lp_dec(s, f5.next) } else { f5 };
+    let +f7 = if f6.ok { Daemon.Protocol.lp_dec(s, f6.next) } else { f6 };
+    if f7.ok == false || f7.next != s.len() || Daemon.Protocol.valid_op(f2.val) == false {
+        Option::None
+    } else {
+        match Daemon.Protocol.parse_u64_strict(f0.val) {
+            Option::None => Option::None,
+            Option::Some(proto) => if proto == 0 {
+                Option::None
+            } else {
+                match Daemon.Protocol.parse_u64_strict(f1.val) {
+                    Option::None => Option::None,
+                    Option::Some(id) => Option::Some(Daemon.Protocol.Request {
+                        proto: proto,
+                        id: id,
+                        op: f2.val,
+                        compiler_id: f3.val,
+                        db_dev_ino: f4.val,
+                        branch: f5.val,
+                        expect_snapshot: f6.val,
+                        payload: f7.val,
+                    })
+                }
+            }
+        }
+    }
+}
+
+@public fn Daemon.Protocol.decode_resp(+s: String) -> Option<Daemon.Protocol.Response> {
+    let +f0 = Daemon.Protocol.lp_dec(s, 0);
+    let +f1 = if f0.ok { Daemon.Protocol.lp_dec(s, f0.next) } else { f0 };
+    let +f2 = if f1.ok { Daemon.Protocol.lp_dec(s, f1.next) } else { f1 };
+    let +f3 = if f2.ok { Daemon.Protocol.lp_dec(s, f2.next) } else { f2 };
+    let +f4 = if f3.ok { Daemon.Protocol.lp_dec(s, f3.next) } else { f3 };
+    let +f5 = if f4.ok { Daemon.Protocol.lp_dec(s, f4.next) } else { f4 };
+    let +f6 = if f5.ok { Daemon.Protocol.lp_dec(s, f5.next) } else { f5 };
+    if f6.ok == false || f6.next != s.len() || (f2.val != "0" && f2.val != "1") || Daemon.Protocol.valid_code(f3.val) == false {
+        Option::None
+    } else {
+        match Daemon.Protocol.parse_u64_strict(f0.val) {
+            Option::None => Option::None,
+            Option::Some(proto) => if proto == 0 {
+                Option::None
+            } else {
+                match Daemon.Protocol.parse_u64_strict(f1.val) {
+                    Option::None => Option::None,
+                    Option::Some(id) => Option::Some(Daemon.Protocol.Response {
+                        proto: proto,
+                        id: id,
+                        ok: f2.val == "1",
+                        code: f3.val,
+                        compiler_id: f4.val,
+                        served_snapshot: f5.val,
+                        payload: f6.val,
+                    })
+                }
+            }
+        }
+    }
+}
+
+@public fn Daemon.Protocol.decode_ticket(+s: String) -> Option<Daemon.Protocol.Ticket> {
+    let +f0 = Daemon.Protocol.lp_dec(s, 0);
+    let +f1 = if f0.ok { Daemon.Protocol.lp_dec(s, f0.next) } else { f0 };
+    let +f2 = if f1.ok { Daemon.Protocol.lp_dec(s, f1.next) } else { f1 };
+    if f2.ok == false || f2.next != s.len() {
+        Option::None
+    } else {
+        match Daemon.Protocol.parse_u64_strict(f0.val) {
+            Option::None => Option::None,
+            Option::Some(id) => match Daemon.Protocol.parse_u64_strict(f1.val) {
+                Option::None => Option::None,
+                Option::Some(mb) => match Daemon.Protocol.parse_u64_strict(f2.val) {
+                    Option::None => Option::None,
+                    Option::Some(cpus) => Option::Some(Daemon.Protocol.Ticket {
+                        id: id,
+                        granted_mb: mb,
+                        cpus: cpus,
+                    })
+                }
+            }
+        }
+    }
+}
+
+@public fn Daemon.Protocol.encode_ask(+a: Daemon.Protocol.Ask) -> String {
+    StrBuf::new()
+        .push(Daemon.Protocol.lp_enc(a.kind))
+        .push(Daemon.Protocol.lp_enc(a.est_mb.to_string()))
+        .push(Daemon.Protocol.lp_enc(a.cpus.to_string()))
+        .push(Daemon.Protocol.lp_enc(a.cgroup_path))
+        .push(Daemon.Protocol.lp_enc(a.client_pid.to_string()))
+        .finish()
+}
+
+@public fn Daemon.Protocol.encode_req(+r: Daemon.Protocol.Request) -> String {
+    StrBuf::new()
+        .push(Daemon.Protocol.lp_enc(r.proto.to_string()))
+        .push(Daemon.Protocol.lp_enc(r.id.to_string()))
+        .push(Daemon.Protocol.lp_enc(r.op))
+        .push(Daemon.Protocol.lp_enc(r.compiler_id))
+        .push(Daemon.Protocol.lp_enc(r.db_dev_ino))
+        .push(Daemon.Protocol.lp_enc(r.branch))
+        .push(Daemon.Protocol.lp_enc(r.expect_snapshot))
+        .push(Daemon.Protocol.lp_enc(r.payload))
+        .finish()
+}
+
+@public fn Daemon.Protocol.encode_resp(+r: Daemon.Protocol.Response) -> String {
+    let +ok_s = if r.ok { "1" } else { "0" };
+    StrBuf::new()
+        .push(Daemon.Protocol.lp_enc(r.proto.to_string()))
+        .push(Daemon.Protocol.lp_enc(r.id.to_string()))
+        .push(Daemon.Protocol.lp_enc(ok_s))
+        .push(Daemon.Protocol.lp_enc(r.code))
+        .push(Daemon.Protocol.lp_enc(r.compiler_id))
+        .push(Daemon.Protocol.lp_enc(r.served_snapshot))
+        .push(Daemon.Protocol.lp_enc(r.payload))
+        .finish()
+}
+
+@public fn Daemon.Protocol.encode_ticket(+t: Daemon.Protocol.Ticket) -> String {
+    StrBuf::new()
+        .push(Daemon.Protocol.lp_enc(t.id.to_string()))
+        .push(Daemon.Protocol.lp_enc(t.granted_mb.to_string()))
+        .push(Daemon.Protocol.lp_enc(t.cpus.to_string()))
+        .finish()
+}
+
+@public fn Daemon.Protocol.is_excluded_env(+no_daemon: String, +ci: String, +res_child: String, +merge_child: String, +in_host_test: String) -> bool {
+    no_daemon == "1" || no_daemon == "true" || ci != "" || res_child != "" || merge_child != "" || in_host_test != ""
+}
+
+fn Daemon.Protocol.lp_dec(+s: String, pos: u64) -> Daemon.Protocol.LpField {
+    if pos >= s.len() {
+        Daemon.Protocol.LpField { val: "", next: s.len().wrap_add(1), ok: false }
+    } else {
+        let +col = for acc = s.len(); i in pos..s.len() {
+            if acc < s.len() { acc } else if s.byte_at(i) == 58 { i } else { acc }
+        };
+        if col >= s.len() || col == pos {
+            Daemon.Protocol.LpField { val: "", next: s.len().wrap_add(1), ok: false }
+        } else {
+            match Daemon.Protocol.parse_u64_strict(s.slice(pos, col)) {
+                Option::None => Daemon.Protocol.LpField { val: "", next: s.len().wrap_add(1), ok: false },
+                Option::Some(n) => {
+                    let +st = col.wrap_add(1);
+                    if n > s.len().sat_sub(st) {
+                        Daemon.Protocol.LpField { val: "", next: s.len().wrap_add(1), ok: false }
+                    } else {
+                        Daemon.Protocol.LpField { val: s.slice(st, st.wrap_add(n)), next: st.wrap_add(n), ok: true }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn Daemon.Protocol.lp_enc(+s: String) -> String {
+    f"${s.len()}:${s}"
+}
+
+@public fn Daemon.Protocol.max_frame_bytes() -> u64 {
+    16777216
+}
+
+@public fn Daemon.Protocol.parse_u64_strict(+s: String) -> Option<u64> {
+    if s.len() == 0 || s.len() > 20 {
+        Option::None
+    } else {
+        let +bad = for acc = false; i in 0..s.len() {
+            let +b = s.byte_at(i);
+            acc || b < 48 || b > 57
+        };
+        if bad { Option::None } else { Option::Some(Core.Str.str_to_u64(s)) }
+    }
+}
+
+@public fn Daemon.Protocol.proto_compatible(client_major: u64, server_major: u64) -> bool {
+    client_major == server_major && client_major > 0
+}
+
+@public fn Daemon.Protocol.proto_major() -> u64 {
+    1
+}
+
+@public fn Daemon.Protocol.socket_name(+db_dev_ino: String) -> String {
+    f"dirtd-${Core.Hash.content_hash(db_dev_ino)}.sock"
+}
+
+@public fn Daemon.Protocol.valid_code(+code: String) -> bool {
+    code == "OK" || code == "DENIED" || code == "PROTO_MISMATCH" || code == "STALE" || code == "BUSY" || code == "BAD_REQ" || code == "ERR"
+}
+
+@public fn Daemon.Protocol.valid_op(+op: String) -> bool {
+    op == "ping" || op == "root" || op == "admit" || op == "release" || op == "write_lock" || op == "write_unlock" || op == "status" || op == "stop" || op == "compact"
+}
+

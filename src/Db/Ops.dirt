@@ -3,7 +3,7 @@ fn Db.Ops.artifact_cache_key(+c_src: String, +clang_h: String, +lld_h: String) -
 }
 
 fn Db.Ops.branch_check_is_cached(+db: String, +ck_hash: String) -> bool needs { Sqlite } {
-    Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_check").where_eq("hash", ck_hash).where_eq("status", "pass").limit(1)) == "pass"
+    Core.Sql.run_ro(Db.Cache.path(db), Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_check").where_eq("hash", ck_hash).where_eq("status", "pass").limit(1)) == "pass"
 }
 
 fn Db.Ops.branch_check_or_cached(+db: String, +branch: String, +label: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
@@ -40,7 +40,8 @@ fn Db.Ops.branch_check_or_cached(+db: String, +branch: String, +label: String) -
 }
 
 fn Db.Ops.branch_check_record(+db: String, +branch: String, +ck_hash: String) -> String needs { Sqlite } {
-    Core.Sql.run_tx(db, Smt.verdict_tx(Core.Sql.tx(), branch, "$branch_check", ck_hash, "pass"))
+    let +cdb = Db.Cache.path(db);
+    Core.Sql.run_tx(cdb, Smt.verdict_tx(Core.Sql.tx().push(Core.Sql.Internal.verdicts_schema()), branch, "$branch_check", ck_hash, "pass"))
 }
 
 fn Db.Ops.branch_check_verdict_hash(+db: String, +src: String) -> String needs { Process, Sqlite } {
@@ -52,7 +53,7 @@ fn Db.Ops.branch_check_verdict_hash(+db: String, +src: String) -> String needs {
 }
 
 fn Db.Ops.cache_ensure_table(+db: String) -> String needs { Sqlite } {
-    Core.Sql.run(db, Core.Sql.create_table("action_cache").col("action_key", "TEXT", "PRIMARY KEY").col("kind", "TEXT", "NOT NULL").col("toolchain_fp", "TEXT", "NOT NULL").col("result", "TEXT", "NOT NULL").col("output_hash", "TEXT", "NOT NULL DEFAULT ''").col("ts", "TEXT", "NOT NULL DEFAULT CURRENT_TIMESTAMP"))
+    Core.Sql.run(Db.Cache.path(db), Db.Cache.action_cache_schema())
 }
 
 fn Db.Ops.cmd_promote(+db_arg: String) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
@@ -118,9 +119,11 @@ fn Db.Ops.cmd_promote(+db_arg: String) -> u64 needs { Fs, Process, Sqlite, Env, 
 
 fn Db.Ops.db_cache_cli(+db: String, +sub: String, +a1: String) -> u64 needs { Fs, Process, Sqlite, Io } {
     let _t = Db.Ops.cache_ensure_table(db);
+    let _v = Db.Cache.ensure_verdicts(db);
     if sub == "stats" || sub == "" {
-        let +cnt = Core.Sql.run(db, Core.Sql.from("action_cache").select("COUNT(*)"));
-        let +vcnt = Core.Sql.run(db, Core.Sql.from("verdicts").select("COUNT(*)").where_eq("status", "pass"));
+        let +cdb = Db.Cache.path(db);
+        let +cnt = Core.Sql.run(cdb, Core.Sql.from("action_cache").select("COUNT(*)"));
+        let +vcnt = Core.Sql.run(cdb, Core.Sql.from("verdicts").select("COUNT(*)").where_eq("status", "pass"));
         let _p = Io.println(f"cache_stats: action_cache=${cnt} verdicts_pass=${vcnt}");
         0
     } else if sub == "sync" {
@@ -141,20 +144,20 @@ fn Db.Ops.db_cache_cli(+db: String, +sub: String, +a1: String) -> u64 needs { Fs
 
 fn Db.Ops.db_cache_get(+db: String, +akey: String, +tc_fp: String) -> String needs { Sqlite } {
     let _t = Db.Ops.cache_ensure_table(db);
-    let +r = Core.Sql.run(db, Core.Sql.from("action_cache").select("result").where_eq("action_key", akey).where_eq("toolchain_fp", tc_fp).limit(1));
+    let +r = Core.Sql.run(Db.Cache.path(db), Core.Sql.from("action_cache").select("result").where_eq("action_key", akey).where_eq("toolchain_fp", tc_fp).limit(1));
     if r == "OK" || r.starts_with("ERROR") { "" } else { r }
 }
 
 fn Db.Ops.db_cache_put(+db: String, +akey: String, +kind: String, +tc_fp: String, +res: String, +out_h: String) -> u64 needs { Sqlite } {
     let _t = Db.Ops.cache_ensure_table(db);
-    let +r = Core.Sql.run(db, Core.Sql.insert_or_replace("action_cache").set("action_key", akey).set("kind", kind).set("toolchain_fp", tc_fp).set("result", res).set("output_hash", out_h));
+    let +r = Core.Sql.run(Db.Cache.path(db), Core.Sql.insert_or_replace("action_cache").set("action_key", akey).set("kind", kind).set("toolchain_fp", tc_fp).set("result", res).set("output_hash", out_h));
     if r.starts_with("ERROR") { 3 } else { 0 }
 }
 
 fn Db.Ops.db_cache_sync(+local_db: String, +remote_db: String, +tc_fp: String) -> u64 needs { Sqlite, Io } {
     let _t1 = Db.Ops.cache_ensure_table(local_db);
     let _t2 = Db.Ops.cache_ensure_table(remote_db);
-    let +raw = Core.Sql.run(remote_db, Core.Sql.from("action_cache").select("action_key || '\t' || kind || '\t' || toolchain_fp || '\t' || result || '\t' || output_hash").where_eq("toolchain_fp", tc_fp));
+    let +raw = Core.Sql.run(Db.Cache.path(remote_db), Core.Sql.from("action_cache").select("action_key || '\t' || kind || '\t' || toolchain_fp || '\t' || result || '\t' || output_hash").where_eq("toolchain_fp", tc_fp));
     if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
         let _p = Io.println("cache_sync: 0 matching entries");
         0

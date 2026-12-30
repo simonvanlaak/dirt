@@ -232,6 +232,7 @@ host_test Test.DepEdges.selftest_stage2_zero_work_guard() {
         let _t0 = Db.Store.db_tee_src_core(db, "seed", "Emit.Build.compile_dirt_source", "fn Emit.Build.compile_dirt_source(x: u64) -> u64 { x }", "sh");
         let _t1 = Db.Store.db_tee_src_core(db, "seed", "Db.Mut.check_full_uncached", "fn Db.Mut.check_full_uncached(x: u64) -> u64 { x }", "eng1");
         let _t2 = Db.Store.db_tee_src_core(db, "seed", "Db.Build.compile_file_opts", "fn Db.Build.compile_file_opts(x: u64) -> u64 { x }", "eng2");
+        let _t2w = Db.Store.db_tee_src_core(db, "seed", "Db.ProofPool.work", "fn Db.ProofPool.work(x: u64) -> u64 { x }", "eng3");
         let _t3 = Db.Store.db_tee_src_core(db, "seed", "App.f", "fn App.f(x: u64) -> u64 { x.wrap_add(1) }", "f");
         let +ub = Db.Compact.has_defs_blobs(db);
         let +ue = Db.Compact.has_cov_edges(db);
@@ -262,6 +263,10 @@ host_test Test.DepEdges.selftest_stage2_zero_work_guard() {
         let _f2 = Db.Store.db_tee_src_core(db, "fn_edit", "App.f", "fn App.f(x: u64) -> u64 { x.wrap_add(2) }", "f2");
         let +diff_exe = Db.Runner.executable_manifest(db, "fn_edit") != manifest;
         let +skip_fn = Db.Mut.stage2_reuses_seed(db, "fn_edit");
+        let _b3 = Db.Vcs.db_branch_create(db, "work_edit");
+        let _w3 = Db.Store.db_tee_src_core(db, "work_edit", "Db.ProofPool.work", "fn Db.ProofPool.work(x: u64) -> u64 { x.wrap_add(1) }", "w3");
+        let (work_eng, _ws) = Db.Identity.engines(db, "work_edit");
+        let +work_diff = work_eng != "" && work_eng != engine && Db.Identity.engine_installed(db, "work_edit") == false && Db.Mut.stage2_reuses_seed(db, "work_edit") == false;
         let +zero64 = "0000000000000000000000000000000000000000000000000000000000000000";
         let _stale_w = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "seed_hash").set("value", zero64));
         let +now_stale = Db.Vcs.seed_is_stale(db);
@@ -270,6 +275,7 @@ host_test Test.DepEdges.selftest_stage2_zero_work_guard() {
         assert(fresh && same_exe && eng_mismatch && skip_mismatch == false, "mismatched engine never skips stage2")
             .wrap_add(assert(eng_ok && skip_law && s2_rc == 0, f"matching engine law/test-only branch with fresh seed skips stage2 rebuild: rc=${s2_rc.to_string()}"))
             .wrap_add(assert(diff_exe && skip_fn == false, "executable fn edit never skips stage2"))
+            .wrap_add(assert(work_diff, "editing Db.ProofPool.work changes engine identity and never skips stage2"))
             .wrap_add(assert(now_stale && skip_stale == false, "stale seed never skips stage2"))
     }
 }

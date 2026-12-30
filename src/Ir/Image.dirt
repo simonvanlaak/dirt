@@ -1,0 +1,187 @@
+fn Ir.Image.base_addr() -> u64 {
+    68719476736
+}
+
+fn Ir.Image.decode_str_len(tag: u64) -> u64 {
+    if Ir.Image.is_str_tag(tag) { tag.sat_sub(15084615963271757824) } else { 0 }
+}
+
+fn Ir.Image.encode_str_tag(byte_len: u64) -> u64 {
+    if byte_len >= 4294967296 { 0 } else { 15084615963271757824 +| byte_len }
+}
+
+fn Ir.Image.header_bytes() -> u64 {
+    64
+}
+
+fn Ir.Image.header_root_bounds(base: u64, len: u64, hdr_base: u64, hdr_len: u64, root: u64) -> bool {
+    Ir.Image.valid_range(base, len)
+        && len >= Ir.Image.header_bytes()
+        && hdr_base == base
+        && hdr_len >= Ir.Image.header_bytes()
+        && hdr_len <= len
+        && root >= base +| Ir.Image.header_bytes()
+        && root < base +| hdr_len
+}
+
+fn Ir.Image.immortal_rc() -> u64 {
+    // WHY: Immortal means high 32 bits nonzero (RC >= 1<<32); owned by Slice A in amd64/arm64 retain/release stubs.
+    4294967296
+}
+
+fn Ir.Image.in_zone_bounds(addr: u64, len: u64) -> bool {
+    len > 0 && addr >= Ir.Image.base_addr() && addr < Ir.Image.max_addr() && addr +| len <= Ir.Image.max_addr()
+}
+
+fn Ir.Image.is_immortal_rc(rc: u64) -> bool {
+    rc >= Ir.Image.immortal_rc()
+}
+
+fn Ir.Image.is_str_tag(tag: u64) -> bool {
+    tag >= 15084615963271757824 && tag < 15084615967566725120
+}
+
+fn Ir.Image.layout_abi() -> u64 {
+    1
+}
+
+fn Ir.Image.max_addr() -> u64 {
+    137438953472
+}
+
+fn Ir.Image.page_addr(pages: u64) -> u64 {
+    if pages >= 16777216 { 0 } else { Ir.Image.base_addr() +| pages.wrap_mul(4096) }
+}
+
+fn Ir.Image.segment_magic() -> u64 {
+    // WHY: ASCII "DIRTIMG1" (0x44495254494D4731) big-endian.
+    4920554589839509297
+}
+
+fn Ir.Image.str_tag_hi() -> u64 {
+    // WHY: Matches literal tag 0xD157524C; handled in Rt.Strings.rt_measured_len for 64-128 GiB frozen strings.
+    3512160844
+}
+
+fn Ir.Image.valid_header_root(base: u64, len: u64, hdr_base: u64, hdr_len: u64, root: u64) -> bool {
+    Ir.Image.header_root_bounds(base, len, hdr_base, hdr_len, root) && root.wrap_rem(8) == 0
+}
+
+fn Ir.Image.valid_range(addr: u64, len: u64) -> bool {
+    Ir.Image.in_zone_bounds(addr, len) && addr.wrap_rem(4096) == 0
+}
+
+fn Ir.Image.valid_str_payload_addr(addr: u64) -> bool {
+    // WHY: Never place a frozen string payload at page offset 0, or Rt.Strings.rt_measured_len walks chunk lists.
+    addr >= Ir.Image.base_addr() && addr < Ir.Image.max_addr() && addr.wrap_rem(4096) >= 16 && addr.wrap_rem(16) == 0
+}
+
+fn Ir.Image.valid_u64_addr(addr: u64) -> bool {
+    addr >= Ir.Image.base_addr() && addr <= Ir.Image.max_addr().sat_sub(8) && addr.wrap_rem(8) == 0
+}
+
+law Ir.Image.ge16_nonzero(x: u64) -> {
+    x < 16 || x != 0
+}
+
+law Ir.Image.header_root_in_segment(base: u64, len: u64, hdr_base: u64, hdr_len: u64, root: u64) -> {
+    Ir.Image.valid_header_root(base, len, hdr_base, hdr_len, root) == false || (root >= base +| 64 && root < base +| len && root < Ir.Image.max_addr())
+}
+proof {
+    opaque Ir.Image.header_root_bounds, Ir.Image.valid_range;
+    use Ir.Image.header_root_lt_end(base, len, hdr_base, hdr_len, root);
+    use Ir.Image.range_no_overflow(base, len);
+    use Ir.Image.lt_le_trans(root, base +| len, Ir.Image.max_addr());
+    {==}
+}
+
+law Ir.Image.header_root_lt_end(base: u64, len: u64, hdr_base: u64, hdr_len: u64, root: u64) -> {
+    Ir.Image.header_root_bounds(base, len, hdr_base, hdr_len, root) == false || (root >= base +| Ir.Image.header_bytes() && root < base +| len && Ir.Image.valid_range(base, len))
+}
+proof {
+    opaque Ir.Image.valid_range, Ir.Image.header_bytes;
+    use Ir.Image.root_lt_mono(base, hdr_len, len, root);
+    {==}
+}
+
+law Ir.Image.immortal_rc_not_unique(rc: u64) -> {
+    Ir.Image.is_immortal_rc(rc) == false || rc != 1
+}
+
+law Ir.Image.inc_strict(addr: u64) -> {
+    addr < Ir.Image.max_addr() == false || addr < addr +| 1
+}
+
+law Ir.Image.lt_le_trans(x: u64, y: u64, z: u64) -> {
+    (x < y && y <= z) == false || x < z
+}
+
+law Ir.Image.lt_sym(a: u64, b: u64) -> {
+    a < b == false || b > a
+}
+
+law Ir.Image.pos_ge_one(n: u64) -> {
+    n > 0 == false || 1 <= n
+}
+
+law Ir.Image.range_no_overflow(addr: u64, len: u64) -> {
+    Ir.Image.valid_range(addr, len) == false || (addr +| len <= Ir.Image.max_addr() && addr +| len > addr)
+}
+proof {
+    opaque Ir.Image.in_zone_bounds;
+    use Ir.Image.zone_bounds_no_overflow(addr, len);
+    {==}
+}
+
+law Ir.Image.root_lt_mono(base: u64, hdr_len: u64, len: u64, root: u64) -> {
+    (hdr_len <= len && root < base +| hdr_len) == false || root < base +| len
+}
+
+law Ir.Image.sat_add_mono(base: u64, a: u64, b: u64) -> {
+    a <= b == false || base +| a <= base +| b
+}
+
+law Ir.Image.sat_add_strict(addr: u64, len: u64) -> {
+    (len > 0 && addr < Ir.Image.max_addr()) == false || addr +| len > addr
+}
+proof {
+    use Ir.Image.inc_strict(addr);
+    use Ir.Image.pos_ge_one(len);
+    use Ir.Image.sat_add_mono(addr, 1, len);
+    use Ir.Image.lt_le_trans(addr, addr +| 1, addr +| len);
+    use Ir.Image.lt_sym(addr, addr +| len);
+    {==}
+}
+
+law Ir.Image.str_payload_not_page_zero(addr: u64) -> {
+    Ir.Image.valid_str_payload_addr(addr) == false || (addr.wrap_rem(4096) >= 16 && addr.wrap_rem(4096) != 0 && addr >= Ir.Image.base_addr() && addr < Ir.Image.max_addr())
+}
+proof {
+    use Ir.Image.ge16_nonzero(addr.wrap_rem(4096));
+    {==}
+}
+
+law Ir.Image.str_tag_rejects_oversize(n: u64) -> {
+    n < 4294967296 || Ir.Image.encode_str_tag(n) == 0
+}
+
+law Ir.Image.str_tag_roundtrip(n: u64) -> {
+    n >= 4294967296 || (Ir.Image.is_str_tag(Ir.Image.encode_str_tag(n)) && Ir.Image.decode_str_len(Ir.Image.encode_str_tag(n)) == n)
+}
+
+law Ir.Image.u64_addr_in_zone(addr: u64) -> {
+    Ir.Image.valid_u64_addr(addr) == false || (addr >= Ir.Image.base_addr() && addr +| 8 <= Ir.Image.max_addr() && addr.wrap_rem(8) == 0)
+}
+
+law Ir.Image.valid_range_page_aligned(addr: u64, len: u64) -> {
+    Ir.Image.valid_range(addr, len) == false || (len > 0 && addr.wrap_rem(4096) == 0 && addr >= Ir.Image.base_addr() && addr +| len <= Ir.Image.max_addr())
+}
+
+law Ir.Image.zone_bounds_no_overflow(addr: u64, len: u64) -> {
+    Ir.Image.in_zone_bounds(addr, len) == false || (addr +| len <= Ir.Image.max_addr() && addr +| len > addr)
+}
+proof {
+    use Ir.Image.sat_add_strict(addr, len);
+    {==}
+}
+

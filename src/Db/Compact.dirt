@@ -10,8 +10,8 @@ fn Db.Compact.current_schema_version(+db: String) -> u64 needs { Sqlite } {
     let +v = Db.Schema.get_meta(db, "schema_version");
     if v != "" && v != "OK" && v.starts_with("ERROR") == false && Syntax.Ascii.is_uint_str(v) {
         Core.Str.str_to_u64(v)
-    } else if Db.Compact.has_defs_blobs(db) && Db.Compact.has_trunk_blobs(db) && Db.Compact.has_cov_edges(db) && Core.Sql.run(db, Core.Sql.pragma("auto_vacuum", "")) == "2" {
-        2
+    } else if Db.Compact.has_defs_blobs(db) && Db.Compact.has_trunk_blobs(db) && Core.Sql.run(db, Core.Sql.pragma("auto_vacuum", "")) == "2" {
+        if Db.Cache.has_legacy_tables(db) == false { 3 } else if Db.Compact.has_table(db, "cov_edges") { 2 } else { 1 }
     } else {
         1
     }
@@ -21,51 +21,54 @@ fn Db.Compact.db_migrate(+db: String, status_only: bool) -> u64 needs { Sqlite, 
     let _tm = Db.Schema.ensure_meta(db);
     let +cur = Db.Compact.current_schema_version(db);
     let +latest = Db.Compact.latest_schema_version();
-    let +has_leg = Db.Compact.has_table(db, "defs") || Db.Compact.has_table(db, "trunk_defs") || Db.Compact.has_table(db, "test_cov_b");
+    let +has_leg = Db.Compact.has_table(db, "defs") || Db.Compact.has_table(db, "trunk_defs") || Db.Cache.has_legacy_tables(db);
     let +inl = if Db.Compact.has_defs_blobs(db) { Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("defs_rows").select("COUNT(*)").where_eq("blob_hash", "").where_ne("src_inline", ""))) } else { 0 };
-    let +needs_core_v2 = cur < 2 || has_leg || inl > 0 || Core.Sql.run(db, Core.Sql.pragma("auto_vacuum", "")) != "2";
-    let +needs_hygiene = Db.Compact.has_cov_syms_auto(db) || Db.Compact.has_legacy_ins_triggers(db);
-    let +needs_v2 = needs_core_v2 || needs_hygiene;
+    let +needs_core = cur < latest || has_leg || inl > 0 || Core.Sql.run(db, Core.Sql.pragma("auto_vacuum", "")) != "2";
+    let +needs_hyg = Db.Compact.has_cov_syms_auto(db) || Db.Compact.has_legacy_ins_triggers(db);
+    let +needs = needs_core || needs_hyg;
     if status_only {
         let _p0 = Io.println(f"schema_version: current=v${cur.to_string()} latest=v${latest.to_string()}");
-        let _p1 = if needs_core_v2 {
-            Io.println("pending: v1 -> v2 (content-addressed blobs, trunk_defs_rows, normalized cov_edges, auto_vacuum=INCREMENTAL)")
-        } else if needs_hygiene {
-            Io.println("pending: v2 hygiene (strip cov_syms AUTOINCREMENT, upgrade view insert triggers)")
+        let _p1 = if needs_core {
+            Io.println("pending: -> v3 (content-addressed blobs, trunk_defs_rows, sibling cache DB, auto_vacuum=INCREMENTAL)")
+        } else if needs_hyg {
+            Io.println("pending: hygiene (strip cov_syms AUTOINCREMENT, upgrade view insert triggers)")
         } else {
             Io.println("status: up-to-date")
         };
         0
-    } else if needs_v2 == false {
+    } else if needs == false {
         let _p = Io.println(f"migrate: already at schema v${cur.to_string()} (up-to-date)");
         0
     } else {
         let +md = Db.Compact.migrate_defs_to_blobs(db);
         let +mt = Db.Compact.migrate_trunk_to_blobs(db);
-        let +mc = Db.CovCompact.migrate_cov_to_edges(db);
+        let (mc_ok, mc) = Db.Cache.migrate_from_canon(db);
         let +rcov = Db.Compact.rebuild_cov_syms(db);
         let +ub = Db.Compact.has_defs_blobs(db);
         let +ut = Db.Compact.has_trunk_blobs(db);
-        let +ue = Db.Compact.has_cov_edges(db);
         let +hp = Db.Compact.has_table(db, "proposals");
-        let +po = Core.Sql.run_tx(db, Db.CovCompact.prune_orphans_full_tx(ub, ue, true));
-        let +pc = Core.Sql.run_tx(db, Db.CovCompact.prune_cov_tx(ub, ue, true));
+        let +po = Core.Sql.run_tx(db, Db.Cache.prune_canon_orphans_tx(ub, true));
+        let +pc = if Db.Cache.prune_orphans(db, true, true) { "OK" } else { "ERROR" };
         let +b0 = if ub { Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("blobs").select("COUNT(*)"))) } else { 0 };
         let +gb = if ub { Core.Sql.run_tx(db, Db.Compact.gc_blobs_tx(ut, hp)) } else { "OK" };
         let _mark = Db.Compact.swept(db, Db.Compact.all_ok(po, pc, gb));
         let +b1 = if ub { Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.from("blobs").select("COUNT(*)"))) } else { 0 };
         let +swept = b0.sat_sub(b1);
         let +ok = rcov && Db.Compact.reclaim_space(db, true);
+        let +cdb = Db.Cache.path(db);
+        let +has_c = cdb != db && Db.Compact.has_table(cdb, "verdicts");
+        let +ok_c = if has_c { Db.Compact.reclaim_space(cdb, true) } else { true };
         let +ic = Core.Sql.run(db, Core.Sql.pragma("integrity_check", ""));
-        if ok == false || ic != "ok" {
-            let _e = Io.println(f"error: DbMigrateFailed (integrity=${ic})");
+        let +ic_c = if has_c { Core.Sql.run(cdb, Core.Sql.pragma("integrity_check", "")) } else { "ok" };
+        if mc_ok == false || ok == false || ok_c == false || ic != "ok" || ic_c != "ok" || Db.Cache.has_legacy_tables(db) {
+            let _e = Io.println(f"error: DbMigrateFailed (cache=${mc_ok} integrity=${ic} cache_integrity=${ic_c})");
             3
         } else {
             let _sv = Core.Sql.run(db, Db.Delta.upsert_meta("schema_version", latest.to_string()));
             let +pcnt = Core.Sql.run(db, Core.Sql.pragma("page_count", ""));
             let +fcnt = Core.Sql.run(db, Core.Sql.pragma("freelist_count", ""));
             let +av = Core.Sql.run(db, Core.Sql.pragma("auto_vacuum", ""));
-            let _p = Io.println(f"migrated: v${cur.to_string()} -> v${latest.to_string()} (blobs=${b1.to_string()} migrated_defs=${md.to_string()} migrated_trunk=${mt.to_string()} migrated_cov=${mc.to_string()} swept=${swept.to_string()} pages=${pcnt} freelist=${fcnt} auto_vacuum=${av} integrity=ok)");
+            let _p = Io.println(f"migrated: v${cur.to_string()} -> v${latest.to_string()} (blobs=${b1.to_string()} migrated_defs=${md.to_string()} migrated_trunk=${mt.to_string()} migrated_cache=${mc.to_string()} swept=${swept.to_string()} pages=${pcnt} freelist=${fcnt} auto_vacuum=${av} integrity=ok)");
             0
         }
     }
@@ -108,11 +111,13 @@ fn Db.Compact.gc_blobs_tx(has_trunk_blobs: bool, has_proposals: bool) -> DbQuery
 }
 
 fn Db.Compact.has_cov_edges(+db: String) -> bool needs { Sqlite } {
-    Db.Compact.has_table(db, "cov_edges")
+    Db.Compact.has_table(db, "test_cov_b") == false && Db.Compact.has_table(Db.Cache.path(db), "cov_edges")
 }
 
 fn Db.Compact.has_cov_syms_auto(+db: String) -> bool needs { Sqlite } {
-    Core.Sql.run_ro(db, Core.Sql.from("sqlite_master").select("sql").where_eq("type", "table").where_eq("name", "cov_syms")).contains("AUTOINCREMENT")
+    let +cdb = Db.Cache.path(db);
+    let +in_c = Core.Sql.run_ro(cdb, Core.Sql.from("sqlite_master").select("sql").where_eq("type", "table").where_eq("name", "cov_syms")).contains("AUTOINCREMENT");
+    in_c || (cdb != db && Core.Sql.run_ro(db, Core.Sql.from("sqlite_master").select("sql").where_eq("type", "table").where_eq("name", "cov_syms")).contains("AUTOINCREMENT"))
 }
 
 fn Db.Compact.has_defs_blobs(+db: String) -> bool needs { Sqlite } {
@@ -136,10 +141,10 @@ fn Db.Compact.has_trunk_blobs(+db: String) -> bool needs { Sqlite } {
 fn Db.Compact.hygiene_sweep(+db: String) -> bool needs { Sqlite } {
     let +ub = Db.Compact.has_defs_blobs(db);
     let +ut = Db.Compact.has_trunk_blobs(db);
-    let +ue = Db.Compact.has_cov_edges(db);
     let +hp = Db.Compact.has_table(db, "proposals");
-    let po = Core.Sql.run_tx(db, Db.CovCompact.prune_orphans_full_tx(ub, ue, false));
-    let pc = Core.Sql.run_tx(db, Db.CovCompact.prune_cov_tx(ub, ue, true));
+    let po = Core.Sql.run_tx(db, Db.Cache.prune_canon_orphans_tx(ub, false));
+    let pc_ok = Db.Cache.prune_orphans(db, false, true);
+    let pc = if pc_ok { "OK" } else { "ERROR" };
     let gb = if ub { Core.Sql.run_tx(db, Db.Compact.gc_blobs_tx(ut, hp)) } else { "OK" };
     let done = Db.Compact.swept(db, Db.Compact.all_ok(po, pc, gb));
     Db.Compact.reclaim_space(db, false) && done
@@ -185,7 +190,6 @@ fn Db.Compact.ingest_blobs_loop(
 fn Db.Compact.init_compact_schema(+db: String) -> bool needs { Sqlite } {
     let +has_legacy_defs = Db.Compact.has_table(db, "defs");
     let +has_legacy_trunk = Db.Compact.has_table(db, "trunk_defs");
-    let +has_legacy_cov = Db.Compact.has_table(db, "test_cov_b");
     let _av = if has_legacy_defs == false && Db.Compact.has_defs_blobs(db) == false {
         Core.Sql.run(db, Core.Sql.pragma("auto_vacuum", "INCREMENTAL"))
     } else {
@@ -208,11 +212,10 @@ fn Db.Compact.init_compact_schema(+db: String) -> bool needs { Sqlite } {
         let +r1 = Core.Sql.run_tx(db, Db.Compact.trunk_view_tx());
         if r0.starts_with("ERROR") { r0 } else { r1 }
     };
-    let +rc = if has_legacy_cov { "OK" } else { Core.Sql.run_tx(db, Db.CovCompact.cov_schema_tx()) };
-    rb.starts_with("ERROR") == false && rd.starts_with("ERROR") == false && rt.starts_with("ERROR") == false && rc.starts_with("ERROR") == false
+    rb.starts_with("ERROR") == false && rd.starts_with("ERROR") == false && rt.starts_with("ERROR") == false
 }
 
-fn Db.Compact.latest_schema_version() -> u64 { 2 }
+fn Db.Compact.latest_schema_version() -> u64 { 3 }
 
 fn Db.Compact.merge_sweep(+db: String) -> bool needs { Sqlite } {
     let _old = for ok = "OK"; table in "example_obligations def_moves".split(" ") { let _d = Core.Sql.run(db, Core.Sql.drop_table(table)); ok };
@@ -222,8 +225,9 @@ fn Db.Compact.merge_sweep(+db: String) -> bool needs { Sqlite } {
     if !compact || Db.Space.sweep_due(last == "", Core.Str.str_to_u64(last), Core.Str.str_to_u64(Db.Space.row_count(db))) {
         Db.Compact.hygiene_sweep(db)
     } else {
-        let po = Core.Sql.run_tx(db, Db.CovCompact.prune_orphans_full_tx(true, true, false));
-        let pc = Core.Sql.run_tx(db, Db.CovCompact.prune_cov_tx(true, true, false));
+        let po = Core.Sql.run_tx(db, Db.Cache.prune_canon_orphans_tx(true, false));
+        let pc_ok = Db.Cache.prune_orphans(db, false, false);
+        let pc = if pc_ok { "OK" } else { "ERROR" };
         Db.Compact.reclaim_space(db, false) && Db.Compact.all_ok(po, pc, "OK")
     }
 }
@@ -400,52 +404,56 @@ fn Db.Compact.push_trunk_view_tx(+tx: DbQuery) -> DbQuery {
 }
 
 fn Db.Compact.rebuild_cov_syms(+db: String) -> bool needs { Sqlite } {
-    let +auto_cov = Db.Compact.has_cov_syms_auto(db);
+    let +cdb = Db.Cache.path(db);
+    let +auto_cov = Core.Sql.run_ro(cdb, Core.Sql.from("sqlite_master").select("sql").where_eq("type", "table").where_eq("name", "cov_syms")).contains("AUTOINCREMENT");
     let +d_leg = Db.Compact.has_defs_blobs(db) && Core.Sql.run_ro(db, Core.Sql.from("sqlite_master").select("sql").where_eq("type", "trigger").where_eq("name", "defs_ins")).contains("INSERT OR REPLACE");
     let +t_leg = Db.Compact.has_trunk_blobs(db) && Core.Sql.run_ro(db, Core.Sql.from("sqlite_master").select("sql").where_eq("type", "trigger").where_eq("name", "trunk_defs_ins")).contains("INSERT OR REPLACE");
-    if auto_cov == false && d_leg == false && t_leg == false {
+    let +ok_c = if auto_cov {
+        let +tc = Db.CovCompact.push_cov_views_tx(
+            Core.Sql.tx()
+                .push(Core.Sql.drop_trigger("test_cov_b_ins"))
+                .push(Core.Sql.drop_trigger("test_cov_b_del"))
+                .push(Core.Sql.drop_trigger("test_cov_ins"))
+                .push(Core.Sql.drop_trigger("test_cov_del"))
+                .push(Core.QueryCompile.drop_view("test_cov_b"))
+                .push(Core.QueryCompile.drop_view("test_cov"))
+                .push(Core.Sql.drop_table("cov_syms_new"))
+                .push(Core.Sql.create_table("cov_syms_new").col("id", "INTEGER", "PRIMARY KEY").col("val", "TEXT", "NOT NULL UNIQUE"))
+                .push(Core.Sql.insert_into("cov_syms_new").from_select("id, val", Core.Sql.from("cov_syms").select("id, val")))
+                .push(Core.Sql.drop_table("cov_syms"))
+                .push(Core.Sql.Ddl.rename_table("cov_syms_new", "cov_syms"))
+        );
+        Core.Sql.run_tx(cdb, tc).starts_with("ERROR") == false
+    } else {
+        true
+    };
+    let +ok_d = if d_leg == false && t_leg == false {
         true
     } else {
-        let +tx1 = if auto_cov {
-            Db.CovCompact.push_cov_views_tx(
+        let +tx1 = if d_leg {
+            Db.Compact.push_defs_view_tx(
                 Core.Sql.tx()
-                    .push(Core.Sql.drop_trigger("test_cov_b_ins"))
-                    .push(Core.Sql.drop_trigger("test_cov_b_del"))
-                    .push(Core.Sql.drop_trigger("test_cov_ins"))
-                    .push(Core.Sql.drop_trigger("test_cov_del"))
-                    .push(Core.QueryCompile.drop_view("test_cov_b"))
-                    .push(Core.QueryCompile.drop_view("test_cov"))
-                    .push(Core.Sql.drop_table("cov_syms_new"))
-                    .push(Core.Sql.create_table("cov_syms_new").col("id", "INTEGER", "PRIMARY KEY").col("val", "TEXT", "NOT NULL UNIQUE"))
-                    .push(Core.Sql.insert_into("cov_syms_new").from_select("id, val", Core.Sql.from("cov_syms").select("id, val")))
-                    .push(Core.Sql.drop_table("cov_syms"))
-                    .push(Core.Sql.Ddl.rename_table("cov_syms_new", "cov_syms"))
+                    .push(Core.Sql.drop_trigger("defs_ins"))
+                    .push(Core.Sql.drop_trigger("defs_upd"))
+                    .push(Core.Sql.drop_trigger("defs_del"))
+                    .push(Core.QueryCompile.drop_view("defs"))
             )
         } else {
             Core.Sql.tx()
         };
-        let +tx2 = if d_leg {
-            Db.Compact.push_defs_view_tx(
-                tx1.push(Core.Sql.drop_trigger("defs_ins"))
-                   .push(Core.Sql.drop_trigger("defs_upd"))
-                   .push(Core.Sql.drop_trigger("defs_del"))
-                   .push(Core.QueryCompile.drop_view("defs"))
-            )
-        } else {
-            tx1
-        };
-        let +tx3 = if t_leg {
+        let +tx2 = if t_leg {
             Db.Compact.push_trunk_view_tx(
-                tx2.push(Core.Sql.drop_trigger("trunk_defs_ins"))
+                tx1.push(Core.Sql.drop_trigger("trunk_defs_ins"))
                    .push(Core.Sql.drop_trigger("trunk_defs_upd"))
                    .push(Core.Sql.drop_trigger("trunk_defs_del"))
                    .push(Core.QueryCompile.drop_view("trunk_defs"))
             )
         } else {
-            tx2
+            tx1
         };
-        Core.Sql.run_tx(db, tx3).starts_with("ERROR") == false
-    }
+        Core.Sql.run_tx(db, tx2).starts_with("ERROR") == false
+    };
+    ok_c && ok_d
 }
 
 fn Db.Compact.reclaim_space(+db: String, full_vacuum: bool) -> bool needs { Sqlite } {

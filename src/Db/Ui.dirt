@@ -3,28 +3,40 @@ fn Db.Ui.api_branches(db: String) -> String needs { Sqlite } {
 }
 
 fn Db.Ui.api_def(db: String, branch: String, name: String) -> String needs { Sqlite } {
-    let cols = "json_object('name', d.name, 'kind', d.kind, 'src', d.src, 'rat', COALESCE((SELECT msg FROM rationale r WHERE r.branch=d.branch AND r.def_name=d.name), ''), 'verdict', COALESCE((SELECT status FROM verdicts v WHERE v.branch=d.branch AND v.law_name=d.name), ''), 'out', COALESCE((SELECT json_group_array(dep_name) FROM (SELECT DISTINCT dep_name FROM def_deps dd WHERE dd.branch=d.branch AND dd.def_name=d.name AND dd.dep_name!=d.name ORDER BY dep_name)), json('[]')), 'in', COALESCE((SELECT json_group_array(def_name) FROM (SELECT DISTINCT def_name FROM def_deps dd WHERE dd.branch=d.branch AND dd.dep_name=d.name AND dd.def_name!=d.name ORDER BY def_name)), json('[]')))";
+    let cdb = Db.Cache.path(db);
+    let has_ver = Db.Compact.has_table(cdb, "verdicts");
+    let vsub = if has_ver { f"COALESCE((SELECT status FROM ${Db.Cache.cache_tbl(db, "verdicts")} v WHERE v.branch=d.branch AND v.law_name=d.name), '')" } else { "''" };
+    let cols = f"json_object('name', d.name, 'kind', d.kind, 'src', d.src, 'rat', COALESCE((SELECT msg FROM rationale r WHERE r.branch=d.branch AND r.def_name=d.name), ''), 'verdict', ${vsub}, 'out', COALESCE((SELECT json_group_array(dep_name) FROM (SELECT DISTINCT dep_name FROM def_deps dd WHERE dd.branch=d.branch AND dd.def_name=d.name AND dd.dep_name!=d.name ORDER BY dep_name)), json('[]')), 'in', COALESCE((SELECT json_group_array(def_name) FROM (SELECT DISTINCT def_name FROM def_deps dd WHERE dd.branch=d.branch AND dd.dep_name=d.name AND dd.def_name!=d.name ORDER BY def_name)), json('[]')))";
     let q = Core.Sql.from_as("defs", "d").select(cols).where_eq("d.branch", branch).where_eq("d.name", name);
-    let out = Core.Sql.run_ro(db, q);
+    let out = if has_ver { Core.Sql.Internal.run_ro_cache(db, cdb, q) } else { Core.Sql.run_ro(db, q) };
     if out.starts_with("{") { out } else { "{\"error\":\"NotFound\"}" }
 }
 
 fn Db.Ui.api_graph(db: String, branch: String, snapshot: bool) -> String needs { Sqlite } {
-    let has_cov = Core.Sql.run_ro(db, Core.Sql.from("sqlite_master").select("1").where_eq("name","test_cov").limit(1));
-    let cov = if has_cov == "1" { "(d.name,d.hash) IN (SELECT def,hash FROM test_cov)" } else { "0" };
+    let cdb = Db.Cache.path(db);
+    let has_ver = Db.Compact.has_table(cdb, "verdicts");
+    let has_cov = has_ver && Core.Sql.run_ro(cdb, Core.Sql.from("sqlite_master").select("1").where_eq("name", "test_cov").limit(1)) == "1";
+    let cov = if has_cov { f"(d.name,d.hash) IN (SELECT def,hash FROM ${Db.Cache.cache_tbl(db, "test_cov")})" } else { "0" };
     let src = if snapshot { "d.src, coalesce(r.msg,'')" } else { "substr(d.src,1,512), ''" };
-    let rows = f"json_array(d.name,d.kind,length(d.src)-length(replace(d.src,char(10),''))+1,${src},${cov},case v.status when 'pass' then 1 when 'fail' then 2 else 0 end,case when m.name is null then 'added' when d.hash != m.hash then 'modified' else '' end)";
-    let defs = f"(SELECT json_group_array(${rows}) FROM defs d LEFT JOIN rationale r ON r.branch=d.branch AND r.def_name=d.name LEFT JOIN verdicts v ON v.branch=d.branch AND v.law_name=d.name LEFT JOIN defs m ON m.branch='main' AND m.name=d.name WHERE d.branch=b.name)";
+    let vjoin = if has_ver { f" LEFT JOIN ${Db.Cache.cache_tbl(db, "verdicts")} v ON v.branch=d.branch AND v.law_name=d.name" } else { "" };
+    let vexpr = if has_ver { "case v.status when 'pass' then 1 when 'fail' then 2 else 0 end" } else { "0" };
+    let rows = f"json_array(d.name,d.kind,length(d.src)-length(replace(d.src,char(10),''))+1,${src},${cov},${vexpr},case when m.name is null then 'added' when d.hash != m.hash then 'modified' else '' end)";
+    let defs = f"(SELECT json_group_array(${rows}) FROM defs d LEFT JOIN rationale r ON r.branch=d.branch AND r.def_name=d.name${vjoin} LEFT JOIN defs m ON m.branch='main' AND m.name=d.name WHERE d.branch=b.name)";
     let edges = "(SELECT json_group_array(json_array(def_name,dep_name)) FROM def_deps WHERE branch=b.name AND def_name!=dep_name AND substr(dep_name,1,5)!='@reg:')";
     let gone = "(SELECT json_group_array(name) FROM defs m WHERE m.branch='main' AND NOT EXISTS (SELECT 1 FROM defs d WHERE d.branch=b.name AND d.name=m.name))";
     let cols = f"json_object('branch',b.name,'defs',${defs},'edges',${edges},'removed',${gone})";
-    let out = Core.Sql.run_ro(db, Core.Sql.from_as("branches", "b").select(cols).where_eq("b.name", branch));
+    let q = Core.Sql.from_as("branches", "b").select(cols).where_eq("b.name", branch);
+    let out = if has_ver { Core.Sql.Internal.run_ro_cache(db, cdb, q) } else { Core.Sql.run_ro(db, q) };
     if out.starts_with("{") { out } else { "{\"error\":\"GraphUnavailable\"}" }
 }
 
 fn Db.Ui.api_rev(db: String, branch: String) -> String needs { Sqlite } {
-    let cols = "json_object('branch', b.name, 'count', (SELECT count(*) FROM defs WHERE branch=b.name), 'rev', (SELECT max(id) FROM snapshots WHERE branch=b.name), 'main', (SELECT max(id) FROM snapshots WHERE branch='main'), 'proofs', (SELECT count(*) FROM verdicts WHERE branch=b.name AND status='pass'))";
-    Core.Sql.run_ro(db, Core.Sql.from_as("branches", "b").select(cols).where_eq("b.name", branch))
+    let cdb = Db.Cache.path(db);
+    let has_ver = Db.Compact.has_table(cdb, "verdicts");
+    let psub = if has_ver { f"(SELECT count(*) FROM ${Db.Cache.cache_tbl(db, "verdicts")} WHERE branch=b.name AND status='pass')" } else { "0" };
+    let cols = f"json_object('branch', b.name, 'count', (SELECT count(*) FROM defs WHERE branch=b.name), 'rev', (SELECT max(id) FROM snapshots WHERE branch=b.name), 'main', (SELECT max(id) FROM snapshots WHERE branch='main'), 'proofs', ${psub})";
+    let q = Core.Sql.from_as("branches", "b").select(cols).where_eq("b.name", branch);
+    if has_ver { Core.Sql.Internal.run_ro_cache(db, cdb, q) } else { Core.Sql.run_ro(db, q) }
 }
 
 fn Db.Ui.clamp_port(p: u64) -> u64 {

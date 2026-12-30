@@ -663,11 +663,17 @@
         let +f_exec = __dirt_ld64(syms, 32);
         let +is_packed = Rt.Core.rt__str_starts_with(sql, __dirt_str_ptr("P:")) == 1;
         let +sql1 = if is_packed { sql.wrap_add(2) } else { sql };
-        let +is_ro = Rt.Core.rt__str_starts_with(sql1, __dirt_str_ptr("RO:")) == 1;
-        let +is_tx = is_ro == false && Rt.Core.rt__str_starts_with(sql1, __dirt_str_ptr("TX:")) == 1;
-        let +body = if is_ro || is_tx { sql1.wrap_add(3) } else { sql1 };
-        let +is_mem = Rt.Core.rt__str_eq(db_path, __dirt_str_ptr(":memory:")) == 1;
-        let +db = if is_mem {
+        let +is_rj = Rt.Core.rt__str_starts_with(sql1, __dirt_str_ptr("RJ:")) == 1;
+        let +is_cw = is_rj == false && Rt.Core.rt__str_starts_with(sql1, __dirt_str_ptr("CW:")) == 1;
+        let +sql2 = if is_rj || is_cw { sql1.wrap_add(3) } else { sql1 };
+        let +is_ro = is_rj == false && is_cw == false && Rt.Core.rt__str_starts_with(sql2, __dirt_str_ptr("RO:")) == 1;
+        let +is_tx = is_rj == false && is_ro == false && Rt.Core.rt__str_starts_with(sql2, __dirt_str_ptr("TX:")) == 1;
+        let +body = if is_ro || is_tx { sql2.wrap_add(3) } else { sql2 };
+        let +is_mem = is_rj == false && is_cw == false && Rt.Core.rt__str_eq(db_path, __dirt_str_ptr(":memory:")) == 1;
+        let +is_eph = is_mem || is_rj || is_cw;
+        let +db = if is_rj || is_cw {
+            Rt.SysSql.open_attached(syms, db_path, if is_rj { 1 } else { 0 })
+        } else if is_mem {
             let +db_p = __dirt_alloc(8);
             let +orc = __dirt_ccall(f_open, db_path, db_p, 0, 0, 0, 0).bit_and(4294967295);
             let +d0 = __dirt_ld64(db_p, 0);
@@ -686,7 +692,7 @@
         } else {
             let +bg = if is_tx { __dirt_ccall(f_exec, db, __dirt_str_ptr("BEGIN IMMEDIATE;"), 0, 0, 0, 0).bit_and(4294967295) } else { 0 };
             if bg != 0 {
-                let _cm = if is_mem { __dirt_ccall(f_close, db, 0, 0, 0, 0, 0) } else { 0 };
+                let _cm = if is_eph { __dirt_ccall(f_close, db, 0, 0, 0, 0, 0) } else { 0 };
                 __dirt_str_ptr("ERROR")
             } else {
                 let +sb = Rt.Coll.rt__strbuf_new();
@@ -705,7 +711,7 @@
                 };
                 let +kept = if is_tx && err == 0 { __dirt_ccall(f_exec, db, __dirt_str_ptr("COMMIT;"), 0, 0, 0, 0).bit_and(4294967295) } else { err };
                 let _en = if is_tx && kept != 0 { __dirt_ccall(f_exec, db, __dirt_str_ptr("ROLLBACK;"), 0, 0, 0, 0) } else { 0 };
-                let _cm = if is_mem { __dirt_ccall(f_close, db, 0, 0, 0, 0, 0) } else { 0 };
+                let _cm = if is_eph { __dirt_ccall(f_close, db, 0, 0, 0, 0, 0) } else { 0 };
                 if kept != 0 { let _rs = Rt.Coll.rt__rc_release_coll(sb); __dirt_str_ptr("ERROR") } else { Rt.Coll.rt__strbuf_finish_consume(sb) }
             }
         }

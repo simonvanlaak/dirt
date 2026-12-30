@@ -149,3 +149,57 @@ host_test Test.QueueBudget.selftest_oom_retry() {
     }
 }
 
+host_test Test.QueueBudget.selftest_parallel_selfcheck_and_hints() {
+    provide { RealFs, RealSqlite, RealProcess, RealEnv, RealIo, RealArena } {
+        let +hb_main = Db.ProofPool.hint_branches("main");
+        let +hb_stage = Db.ProofPool.hint_branches("_m_feat");
+        let +hb_shared = Db.ProofPool.hint_branches("$shared");
+        let +t8 = Db.QueueBudget.tests(0, 8192, 12);
+        let +t4 = Db.QueueBudget.tests(0, 4096, 12);
+        let +t_cap = Db.QueueBudget.tests(0, 8192, 4);
+        let +c_rep = Db.Mut.classify_selfcheck_entry("replayed\nC1");
+        let +c_der = Db.Mut.classify_selfcheck_entry("derived\nC2");
+        let +c_fail = Db.Mut.classify_selfcheck_entry("failed\nopen\nerr");
+        let +c_uns = Db.Mut.classify_selfcheck_entry("unsettled");
+        let +c_empty = Db.Mut.classify_selfcheck_entry("replayed\n");
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-scpool-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-scpool-") == false { 1 } else {
+            let +db = dir.concat("/t.db");
+            let +cdb = Db.Cache.path(db);
+            let +_i = Db.Store.db_init(db);
+            let +_p = Smt.Cert.prepare(db);
+            let +_s1 = Core.Sql.run(cdb, Core.Sql.insert_or_replace("proof_hints").set("branch", "$shared").set("law_name", "L.a").set("goal", "g_sh").set("steps", "s_sh"));
+            let +_s2 = Core.Sql.run(cdb, Core.Sql.insert_or_replace("proof_hints").set("branch", "main").set("law_name", "L.a").set("goal", "g_main").set("steps", "s_main"));
+            let +_s3 = Core.Sql.run(cdb, Core.Sql.insert_or_replace("proof_hints").set("branch", "feat").set("law_name", "L.b").set("goal", "g_feat").set("steps", "s_feat"));
+            let +_c1 = Core.Sql.run(cdb, Core.Sql.insert_or_replace("proof_certificates").set("branch", "main").set("law_name", "L.a").set("subject", "sub_a").set("steps", "cert_main"));
+            let +_c2 = Core.Sql.run(cdb, Core.Sql.insert_or_replace("proof_certificates").set("branch", "feat").set("law_name", "L.b").set("subject", "sub_b").set("steps", "cert_feat"));
+            let +rows = Db.ProofPool.load_hint_rows(db, "_m_feat");
+            let +ch = Db.Receipt.cert_hints(db, "_m_feat");
+            let +_bf = Db.Vcs.db_branch_create(db, "false_br");
+            let +_t0 = Db.Store.db_tee_src_core(db, "false_br", "Sc.ok", "fn Sc.ok(x: u32) -> u64 { x.to_u64().wrap_add(1) }", "ok");
+            let +_l0 = Db.Store.db_tee_src_core(db, "false_br", "Sc.ok_law", "law Sc.ok_law(x: u32) -> { Sc.ok(x) == x.to_u64().wrap_add(1) }", "law");
+            let +_l1 = Db.Store.db_tee_src_core(db, "false_br", "Sc.bad_law", "law Sc.bad_law(x: u32) -> { x.to_u64() == x.to_u64().wrap_add(1) }", "false");
+            let +b_bin = Env.get("DIRT_BRANCH_BIN");
+            let +dirt = if b_bin != "" { b_bin } else { Db.Runner.self_exe_path() };
+            let +_cl = Core.Sql.close_all();
+            let +sc_false = Core.Proc.run_out("env", "DIRT_HOST_TESTS=", dirt, "check", f"--full:${db}", "false_br");
+            let +_rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert_eq(hb_main.len(), 2, "main hint_branches len")
+                .wrap_add(assert_eq(hb_stage.len(), 4, "_m_feat hint_branches len"))
+                .wrap_add(assert_eq(hb_stage.get_str(2), "feat", "_m_feat inherits source branch"))
+                .wrap_add(assert_eq(hb_shared.len(), 1, "$shared hint_branches len"))
+                .wrap_add(assert_eq(t8, 8, "tests scales to 8 at >=8192 MB with idle CPUs"))
+                .wrap_add(assert_eq(t4, 4, "tests stays 4 at 4096 MB"))
+                .wrap_add(assert_eq(t_cap, 4, "tests bounded by idle CPUs"))
+                .wrap_add(assert_eq(c_rep, 1, "classify replayed"))
+                .wrap_add(assert_eq(c_der, 2, "classify derived"))
+                .wrap_add(assert_eq(c_fail, 3, "classify failed"))
+                .wrap_add(assert_eq(c_uns, 0, "classify unsettled"))
+                .wrap_add(assert_eq(c_empty, 0, "classify empty steps rejected"))
+                .wrap_add(assert(rows.contains("L.a|g_main|s_main") && rows.contains("L.b|g_feat|s_feat"), "_m_feat loads main and source branch hints"))
+                .wrap_add(assert(ch.get_str("L.a") == "cert_main" && ch.get_str("L.b") == "cert_feat", "_m_feat inherits main and source certificates"))
+                .wrap_add(assert(sc_false.starts_with("6\n") && sc_false.contains("laws: 1/2 passed") && (sc_false.contains("LawFalsified") || sc_false.contains("ProofRequired")) && sc_false.contains("\"kind\"") == false, f"check --full rejects false law on pool path with exit 6 and plain summary: ${sc_false}"))
+        }
+    }
+}
+

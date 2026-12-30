@@ -31,7 +31,7 @@ fn Db.Verdict.probe(+s: String) -> (String, u64) needs { Arena } {
 fn Db.Verdict.record_failure(+db_path: String, +branch: String, +lname: String, +version: String, +compiler: String, +smt: String, +ready: Map<String, String>) -> (bool, String) needs { Sqlite, Arena } {
     let +sh = Core.Hash.z3_verdict_key(smt, version, "500000", compiler);
     let _u = if db_path != "" {
-        Core.Sql.run(db_path, Db.Delta.upsert_verdict(branch, lname, sh, "fail"))
+        Core.Sql.run_tx(Db.Cache.path(db_path), Core.Sql.tx().push(Core.Sql.Internal.verdicts_schema()).push(Db.Delta.upsert_verdict(branch, lname, sh, "fail")))
     } else {
         "OK"
     };
@@ -44,7 +44,7 @@ fn Db.Verdict.save(+db:String,+br:String,+name:String,+s:String,+key:String,+goa
     let rc = if db=="" { 2.to_u64() } else { Smt.Cert.persist(db,br,name,s,key,goal,code,hit) };
     if engine=="" || rc!=2 { (rc,0.to_u64()) } else {
         let fp = Db.Receipt.key(name,s,engine);
-        let saved = Core.Sql.run(db, Core.Sql.insert_or_replace("stage_proofs").set("law_name",name).set("fingerprint",fp).set("steps",code));
+        let saved = Core.Sql.run_tx(Db.Cache.path(db), Core.Sql.tx().push(Db.Cache.stage_proofs_schema()).push(Core.Sql.insert_or_replace("stage_proofs").set("law_name",name).set("fingerprint",fp).set("steps",code)));
         (rc,1.to_u64())
     }
 }

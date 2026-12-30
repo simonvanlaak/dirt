@@ -2,7 +2,7 @@ fn Cli.NavSlice.cached(+db: String, +branch: String, +d: Cli.Nav.Defs, +q: Cli.N
     // WHY: One bounded slot per branch. The build, complete source snapshot, branch, root and all edges are authenticated.
     let +slot = branch.blake3().concat("!");
     let +key = stamp.concat(slot).concat(q.root.blake3());
-    let +page = Core.Sql.run_ro(db, Core.Sql.from("nav_cache").select("payload").where_eq("branch", slot));
+    let +page = Core.Sql.run_ro(Db.Cache.path(db), Core.Sql.from("nav_cache").select("payload").where_eq("branch", slot));
     let +body = if page.len() > 64 { page.slice(64, page.len()) } else { "" };
     if body != "" && key.concat(body).blake3() == page.slice(0, 64) {
         let +entries = for m = Core.Str.empty_str_map(); line in body.split("~") {
@@ -148,7 +148,7 @@ fn Cli.NavSlice.save(+db: String, +slot: String, +key: String, +names: Vec<Strin
     let +body = buf.finish();
     let +table = Core.Sql.create_table("nav_cache").col("branch", "TEXT", "PRIMARY KEY").col("payload", "TEXT", "NOT NULL");
     let +row = Core.Sql.insert_or_replace("nav_cache").set("branch", slot).set("payload", key.concat(body).blake3().concat(body));
-    Core.Sql.run_tx(db, Core.Sql.tx().push(table).push(row))
+    Core.Sql.run_tx(Db.Cache.path(db), Core.Sql.tx().push(table).push(row))
 }
 
 fn Cli.NavSlice.skip(rem: u64, +src: String, i: u64) -> u64 {

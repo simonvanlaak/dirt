@@ -3,7 +3,7 @@ fn Cli.NavTest.cached(+db: String) -> u64 needs { Sqlite } {
     let +ids = Cli.NavCache.snapshot(d).ids;
     let +key = Cli.NavCache.resolver(d, ids);
     let +m = Cli.NavCache.load(db, "dev", key, ids);
-    let +bad = Core.Sql.run(db, Core.Sql.update("nav_cache").set("payload", "broken").where_starts_with("branch", "dev".blake3().concat(":")));
+    let +bad = Core.Sql.run(Db.Cache.path(db), Core.Sql.update("nav_cache").set("payload", "broken").where_starts_with("branch", "dev".blake3().concat(":")));
     let +again = Cli.NavTest.text(Cli.NavTest.query(db, "callers", "Demo.mid", 0));
     let +repaired = Cli.NavCache.load(db, "dev", key, ids);
     let +changes = Cli.NavTest.edit_cache(db);
@@ -118,13 +118,13 @@ fn Cli.NavTest.projection(+db: String) -> u64 needs { Sqlite, Io } {
     let +slot = "dev".blake3().concat("!");
     let +lookup = Core.Sql.from("nav_cache").select("payload").where_eq("branch", slot);
     let +cold = Cli.Nav.run(db, "dev", "", q);
-    let +page = Core.Sql.run_ro(db, lookup);
+    let +page = Core.Sql.run_ro(Db.Cache.path(db), lookup);
     let +warm = Cli.Nav.run(db, "dev", "", q);
     let +route = Cli.NavTest.text(Cli.Nav.query(db, "dev", "path", "Demo.root Demo.end".split(" "), "", "", 0, true, false, false, 1200));
     let +missing = Cli.Nav.query(db, "dev", "path", "Demo.root Demo.missing".split(" "), "", "", 0, true, false, false, 1200);
-    let +corrupt = Core.Sql.run(db, Core.Sql.update("nav_cache").set("payload", page.concat("~Demo.unused\t;Demo.root|calls|;")).where_eq("branch", slot));
+    let +corrupt = Core.Sql.run(Db.Cache.path(db), Core.Sql.update("nav_cache").set("payload", page.concat("~Demo.unused\t;Demo.root|calls|;")).where_eq("branch", slot));
     let +fixed = Cli.Nav.run(db, "dev", "", q);
-    let +restored = Core.Sql.run_ro(db, lookup);
+    let +restored = Core.Sql.run_ro(Db.Cache.path(db), lookup);
     let +other = Cli.NavTest.text(Cli.NavTest.query(db, "callers", "Demo.route", 0));
     let +prior = Cli.Nav.run(db, "dev", "", q);
     let +full = Cli.Nav.complete(db, "dev", "", q);
@@ -169,7 +169,7 @@ fn Cli.NavTest.seed(+db: String) -> String needs { Sqlite, Io } {
     let _f = Db.Store.db_tee_src_core(db, "dev", "Demo.route", "@register(Route, \"go\") fn Demo.route() -> u64 { 1 }", "reg");
     let _g = Db.Store.db_tee_src_core(db, "dev", "Demo.run", "fn Demo.run() -> u64 { provide { RealIo } { dispatch Route(\"go\") else 0 } }", "impl");
     let _h = Db.Store.db_tee_src_core(db, "dev", "Demo.unused", "fn Demo.unused() -> u64 { 9 }", "other");
-    let _i = Core.Sql.run(db, Core.Sql.insert_into("test_cov_b").from_select("branch, test, def, hash", Core.Sql.from("defs").select("branch, 'Demo.exercise', name, hash").where_eq("branch", "dev")));
+    let _i = Core.Sql.Internal.run_cache_canon(Db.Cache.path(db), db, Core.Sql.insert_into("test_cov_b").from_select("branch, test, def, hash", Core.Sql.from("canon.defs").select("branch, 'Demo.exercise', name, hash").where_eq("branch", "dev")));
     sid
 }
 

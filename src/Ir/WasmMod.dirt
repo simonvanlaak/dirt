@@ -93,7 +93,11 @@ fn Ir.WasmMod.compile_target(+im: IrMod, +syms: SymTables, web: bool) -> (String
         let (t_body, f_body) = Ir.WasmMod.build_tf(ds.kinds.len().wrap_add(1), ds, 0, 0, Core.Util.empty_u64s(), Core.Util.empty_u64s());
         let +exp0 = Ir.WasmMod.push_export(Core.Util.empty_u64s(), "memory", 2, 0);
         let (e_body, e_cnt) = Ir.WasmMod.build_exps(ds.kinds.len().wrap_add(1), ds, 0, offset, exp0, 1);
-        let (ctx1, c_body) = Ir.WasmMod.emit_code(ds.kinds.len().wrap_add(1), ar, ds, 0, syms, ctx0, Core.Util.empty_u64s());
+        // WHY: Plain WebAssembly has one body per helper. Only specialize when all Web bindings agree.
+        let +target = if web && offset > 0 && syms.layer_eff.get_str("BrowserWeb") == "Web" && Ir.WasmMod.only_browser_web(ar,ds,syms) {
+            Ir.Bin.with_providers(ctx0,ctx0.providers.insert("$browser_web","1"))
+        } else { ctx0 };
+        let (ctx1, c_body) = Ir.WasmMod.emit_code(ds.kinds.len().wrap_add(1), ar, ds, 0, syms, target, Core.Util.empty_u64s());
         if ctx1.err != "" {
             ("", ctx1.err)
         } else {
@@ -142,7 +146,7 @@ fn Ir.WasmMod.emit_code(
             let +locs = Ir.WasmMod.bind_params(arity.wrap_add(1), pns, 0, Core.Util.empty_u64_map());
             let +init_b = if has_tco { Ir.Bin.p2(Core.Util.empty_u64s(), 3, 126) } else { Core.Util.empty_u64s() };
             let +c0 = Ir.Bin.with_locals(Ir.Bin.with_buf(ctx, init_b), locs, arity, 0);
-            let +local = if ctx.providers.contains("$worker") { Ir.WorkerScope.enter(c0,Ir.Bin.decl_cname(ds,idx),syms) } else { c0 };
+            let +local = if ctx.providers.contains("$worker") { Ir.WorkerScope.enter(c0,Ir.Bin.decl_cname(ds,idx),syms) } else { Ir.WasmMod.enter_web(c0,ds,idx,syms) };
             let +c1 = Ir.Bin.with_providers(Ir.Wasm.expr(fuel, ar, root, syms, local, 0),ctx.providers);
             if c1.err != "" {
                 (Ir.Bin.set_err(c1, ds.names.get_str(idx).concat(": ").concat(c1.err)), code_sec)
@@ -165,10 +169,32 @@ fn Ir.WasmMod.emit_code(
     }
 }
 
+fn Ir.WasmMod.enter_web(ctx:DirectCtx,+ds:IrDecls,idx:u64,+syms:SymTables)->DirectCtx {
+    let +name = ds.names.get_str(idx);
+    if ctx.providers.contains("$browser_web") && Ir.WasmMod.web_helper(ds.kinds.get_str(idx),name,syms.fn_needs.get_str(name),ds.flags.get_u64(idx).bit_and(1) != 0) {
+        Ir.Bin.with_providers(ctx,ctx.providers.insert("Web","BrowserWeb"))
+    } else { ctx }
+}
+
 fn Ir.WasmMod.load_captures(ctx:DirectCtx,+name:String,+syms:SymTables)->DirectCtx {
     let +csv = syms.struct_fields.get_str("$lparams:".concat(name));
     let +count = if csv == "" { 0 } else { csv.split(",").len() };
     Ir.Worker.capture_args(count,ctx,name,0)
+}
+
+fn Ir.WasmMod.only_browser_web(+ar:IrArena,+ds:IrDecls,+syms:SymTables)->bool {
+    let fuel = ar.op.len().wrap_mul(8).wrap_add(64);
+    let state = for seen = 0; i in 0..ds.kinds.len() {
+        let kind = ds.kinds.get_str(i);
+        let name = ds.names.get_str(i);
+        let boundary = name == "main" || ds.flags.get_u64(i).bit_and(1) != 0;
+        if seen == 2 { break 2 }
+        else if kind == "fn" && boundary && Check.Cli.needs_has_eff(syms.fn_needs.get_str(name),"Web") { break 2 }
+        else if kind == "fn" || kind == "mono_fn" || kind == "layer_method" || kind == "impl_method" {
+            Ir.WasmMod.web_tree(fuel,ar,Vec::new().push(ds.roots.get_u64(i)),0,seen)
+        } else { seen }
+    };
+    state == 1
 }
 
 fn Ir.WasmMod.params(+ds: IrDecls, idx: u64) -> Vec<String> {
@@ -230,6 +256,10 @@ fn Ir.WasmMod.strip_host_fns_loop(rem: u64, +src: String, pos: u64, acc: StrBuf)
     }
 }
 
+fn Ir.WasmMod.web_helper(+kind:String,+name:String,+required:String,exported:bool)->bool {
+    kind == "fn" && name != "main" && !exported && Check.Cli.needs_has_eff(required,"Web")
+}
+
 fn Ir.WasmMod.web_methods(+ar:IrArena) -> Vec<String> {
     let +used = for seen = Core.Util.empty_u64_map(); i in 0..ar.op.len() {
         if ar.op.get_u64(i) == 31 && (ar.s1.get_str(i) == "Web" || ar.s1.get_str(i) == "History" || ar.s1.get_str(i) == "UiTasks") { seen.insert(ar.s2.get_str(i),1) }
@@ -255,4 +285,37 @@ fn Ir.WasmMod.web_sections(header:Vec<u64>,types:Vec<u64>,+methods:Vec<String>,d
         Ir.WasmMod.section(Ir.WasmMod.section(header,1,sigs),2,imports)
     }
 }
+
+fn Ir.WasmMod.web_step(seen:u64, op:u64, +effect_name:String, +provider:String)->u64 {
+    if seen == 2 || op != 32 || effect_name != "Web" { seen }
+    else if provider == "BrowserWeb" { 1 } else { 2 }
+}
+
+// WHY: Traverse compiled expressions only. A host test can bind MemWeb in the same module.
+fn Ir.WasmMod.web_tree(rem:u64,+ar:IrArena,todo:Vec<u64>,at:u64,seen:u64)->u64 {
+    if at >= todo.len() || seen == 2 { seen }
+    else if rem == 0 { 2 }
+    else {
+        let n = todo.get_u64(at);
+        let next = Ir.WasmMod.web_step(seen,ar.op.get_u64(n),ar.s1.get_str(n),ar.s2.get_str(n));
+        Ir.WasmMod.web_tree(rem.sat_sub(1),ar,Ir.Compiled.push_children(ar,n,todo),at +| 1,next)
+    }
+}
+
+law Ir.WasmMod.web_helper_spec(+kind:String,+name:String,+required:String,exported:bool)->{
+    let eligible = Ir.WasmMod.web_helper(kind,name,required,exported);
+    (!eligible || (kind == "fn" && name != "main" && !exported))
+    && (name == "main" || (Ir.WasmMod.web_helper("fn",name,"Web,Diverge",false)
+        && Ir.WasmMod.web_helper("fn",name,"Diverge,Web",false)
+        && Ir.WasmMod.web_helper("fn",name,"Web",false)
+        && !Ir.WasmMod.web_helper("fn",name,"MemWeb,WebView",false)))
+} proof { {==} }
+
+law Ir.WasmMod.web_step_spec(+other:String, op:u64, seen:u64)->{
+    let conflict = Ir.WasmMod.web_step(0,32,"Web",other);
+    let after = Ir.WasmMod.web_step(conflict,32,"Web","BrowserWeb");
+    (if other == "BrowserWeb" { after == 1 && conflict == 1 } else {
+        after == 2 && Ir.WasmMod.web_step(1,32,"Web",other) == 2
+    }) && (if op != 32 || other != "Web" { Ir.WasmMod.web_step(seen,op,other,"BrowserWeb") == seen } else { true })
+} proof { {==} }
 

@@ -77,6 +77,23 @@ fn Smt.Derive.manual_valid(script: String) -> bool {
     }
 }
 
+fn Smt.Derive.norm_diff(fuel: u64, +old: String, +now: String) -> String {
+    if old == now { now }
+    else if fuel == 0 || !now.starts_with("(=> ") || !old.starts_with("(=> ") {
+        Smt.Native.fast_norm_expr(32, now)
+    } else {
+        let po = Core.Util.sexp_args(old);
+        let pn = Core.Util.sexp_args(now);
+        if po.len() != 3 || pn.len() != 3 || po.get_str(0) != "=>" || pn.get_str(0) != "=>" {
+            Smt.Native.fast_norm_expr(32, now)
+        } else {
+            let a = if po.get_str(1) == pn.get_str(1) { pn.get_str(1) } else { Smt.Native.fast_norm_expr(31, pn.get_str(1)) };
+            let b = Smt.Derive.norm_diff(fuel -| 1, po.get_str(2), pn.get_str(2));
+            f"(=> ${a} ${b})"
+        }
+    }
+}
+
 fn Smt.Derive.once(+script: String) -> String {
     // WHY: Opening each recursive call once, but not its own smaller call, proves the equation that defines the function.
     if script.contains("(define-fun-rec ") == false { "" } else {
@@ -100,34 +117,93 @@ fn Smt.Derive.quick_try(+script: String, once_mode: bool) -> String {
 }
 
 fn Smt.Derive.search(fuel: u64, budget: u64, +goal: String, +h: Map<String, String>) -> (String, u64) {
-    if fuel == 0 || budget == 0 || goal == "" { ("", 0.to_u64()) } else {
-        let g = Smt.Native.fast_norm_expr(32, goal);
-        if g == "true" || h.contains("$contra") || h.contains(f"fact:${g}") { ("T", budget -| 1) }
-        else if g == "false" { ("", budget -| 1) }
+    if fuel == 0 || budget == 0 || goal == "" { ("", 0.to_u64()) }
+    else { Smt.Derive.search_norm(fuel, budget, Smt.Native.fast_norm_expr(32, goal), h, true) }
+}
+
+fn Smt.Derive.search_norm(fuel: u64, budget: u64, +g: String, +h: Map<String, String>, allow_weak: bool) -> (String, u64) {
+    if fuel == 0 || budget == 0 || g == "" { ("", 0.to_u64()) }
+    else if g == "true" || h.contains("$contra") || h.contains(f"fact:${g}") { ("T", budget -| 1) }
+    else if g == "false" { ("", budget -| 1) }
+    else {
+        let (weak, rem) = if allow_weak && g.starts_with("(=> ") { Smt.Derive.try_weak(fuel -| 1, budget, g, h, 0, "", false) } else { ("", budget) };
+        if weak != "" { (weak, rem) } else { Smt.Derive.try_rules(fuel, rem, g, h) }
+    }
+}
+
+fn Smt.Derive.step_norm(+tag: String, +g: String, +h: Map<String, String>) -> (bool, String, String, Map<String, String>) {
+    let tb = tag.byte_at(0);
+    if tb == 72 {
+        let p = Core.Util.sexp_args(g);
+        if p.len() != 3 || p.get_str(0) != "=>" { (false, "", "", h) }
+        else if p.get_str(2) == "true" { (true, "", "", h) }
         else {
-            Smt.Derive.try_rules(fuel, budget, g, h)
+            let a = p.get_str(1);
+            let b = p.get_str(2);
+            let (ok, r1, r2, nh) = Smt.Replay.imp(a, b, h);
+            if !ok || r1 == "" || r2 != "" || r1 == b || a.starts_with("(and ") { (ok, r1, r2, nh) }
+            else { (true, Smt.Derive.norm_diff(24, b, r1), "", nh) }
+        }
+    } else {
+        let (ok, r1, r2, nh) = Smt.Replay.step(tag, g, h);
+        if !ok || r1 == "" || "ALRWE".contains(tag) { (ok, r1, r2, nh) }
+        else if tb == 73 {
+            let p2 = Core.Util.sexp_args(r2);
+            let n2 = if p2.len() == 3 { f"(=> ${Smt.Native.fast_norm_expr(31, p2.get_str(1))} ${p2.get_str(2)})" } else { Smt.Native.fast_norm_expr(32, r2) };
+            (true, r1, n2, nh)
+        } else if tb == 79 {
+            let p1 = Core.Util.sexp_args(r1);
+            let n1 = if p1.len() == 3 { f"(=> ${Smt.Native.fast_norm_expr(31, p1.get_str(1))} ${p1.get_str(2)})" } else { Smt.Native.fast_norm_expr(32, r1) };
+            (true, n1, "", nh)
+        } else if tb == 83 {
+            let p1 = Core.Util.sexp_args(r1);
+            let p2 = Core.Util.sexp_args(r2);
+            let n1 = if p1.len() == 3 { f"(=> ${p1.get_str(1)} ${Smt.Derive.norm_diff(24, g, p1.get_str(2))})" } else { Smt.Native.fast_norm_expr(32, r1) };
+            let n2 = if p2.len() == 3 { f"(=> ${Smt.Native.fast_norm_expr(31, p2.get_str(1))} ${Smt.Derive.norm_diff(24, g, p2.get_str(2))})" } else { Smt.Native.fast_norm_expr(32, r2) };
+            (true, n1, n2, nh)
+        } else {
+            (true, Smt.Native.fast_norm_expr(32, r1), if r2 == "" { "" } else { Smt.Native.fast_norm_expr(32, r2) }, nh)
         }
     }
 }
 
 fn Smt.Derive.try_rules(fuel: u64, budget: u64, g: String, h: Map<String, String>) -> (String, u64) {
-            let choices = Smt.Derive.choices(g);
-            for (proof_text, left) = ("", budget -| 1); i in 0..choices.len() {
-                let tag = choices.slice(i, i +% 1);
-                let (ok, a, b, next) = Smt.Replay.step(tag, g, h);
-                if ok == false { ("", left) }
-                else if a == "" { break (tag, left) }
-                else {
-                    let (l, n) = Smt.Derive.search(fuel.sat_sub(1), left, a, next);
-                    if l.len() == 0 { ("", n) }
-                    else if b == "" { break (tag.concat(l), n) }
-                    else {
-                        let (r, k) = Smt.Derive.search(fuel.sat_sub(1), n, b, next);
-                        if r.len() == 0 { ("", k) } else { break (tag.concat(l).concat(r), k) }
-                    }
-                }
+    let choices = Smt.Derive.choices(g);
+    let same_h = g.starts_with("(=> (or ") || g.starts_with("(=> (and ");
+    for (proof_text, left) = ("", budget -| 1); i in 0..choices.len() {
+        let tag = choices.slice(i, i +% 1);
+        let (ok, a, b, next) = Smt.Derive.step_norm(tag, g, h);
+        if ok == false { ("", left) }
+        else if a == "" { break (tag, left) }
+        else {
+            let aw = !(tag == "H" && same_h);
+            let (l, n) = Smt.Derive.search_norm(fuel.sat_sub(1), left, a, next, aw);
+            if l.len() == 0 { ("", n) }
+            else if b == "" { break (tag.concat(l), n) }
+            else {
+                let (r, k) = Smt.Derive.search_norm(fuel.sat_sub(1), n, b, next, aw);
+                if r.len() == 0 { ("", k) } else { break (tag.concat(l).concat(r), k) }
             }
+        }
+    }
+}
 
+fn Smt.Derive.try_weak(fuel: u64, budget: u64, +g: String, +h: Map<String, String>, k: u64, +ws: String, or_top: bool) -> (String, u64) {
+    if fuel == 0 { ("", budget) }
+    else if g.starts_with("(=> ") {
+        let p = Core.Util.sexp_args(g);
+        if p.len() == 3 && p.get_str(0) == "=>" {
+            Smt.Derive.try_weak(fuel -| 1, budget, p.get_str(2), h, k +% 1, ws.concat("W"), or_top || (k == 0 && g.starts_with("(=> (or ")))
+        } else { ("", budget) }
+    } else if k == 0 { ("", budget) }
+    else if g == "true" || h.contains("$contra") || h.contains(f"fact:${g}") { (ws.concat("T"), budget -| 1) }
+    else if budget > 64 && fuel > 1 && g.len() < 8192 && (k >= 2 || or_top) {
+        let cap = if budget > 36 { 36.to_u64() } else { budget };
+        let (c, left) = Smt.Derive.search_norm(fuel, cap, g, h, false);
+        let spent = cap -| left;
+        let rem = budget -| (if spent == 0 { 1.to_u64() } else { spent });
+        if c == "" { ("", rem) } else { (ws.concat(c), rem) }
+    } else { ("", budget) }
 }
 
 law Smt.Derive.manual_once_spec(n: u64) -> {

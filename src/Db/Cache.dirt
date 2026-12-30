@@ -1,0 +1,407 @@
+fn Db.Cache.action_cache_schema() -> DbQuery {
+    Core.Sql.create_table("action_cache")
+        .col("action_key", "TEXT", "PRIMARY KEY")
+        .col("kind", "TEXT", "NOT NULL")
+        .col("toolchain_fp", "TEXT", "NOT NULL")
+        .col("result", "TEXT", "NOT NULL")
+        .col("output_hash", "TEXT", "NOT NULL DEFAULT ''")
+        .col("ts", "TEXT", "NOT NULL DEFAULT CURRENT_TIMESTAMP")
+}
+
+fn Db.Cache.cache_tbl(+db: String, +tbl: String) -> String {
+    if Db.Cache.path(db) == db { tbl } else { "cache.".concat(tbl) }
+}
+
+fn Db.Cache.canon_tbl(+db: String, +tbl: String) -> String {
+    if Db.Cache.path(db) == db { tbl } else { "canon.".concat(tbl) }
+}
+
+fn Db.Cache.check_snap_schema() -> DbQuery {
+    Core.Sql.create_table("check_snap")
+        .col("branch", "TEXT", "NOT NULL")
+        .col("name", "TEXT", "NOT NULL")
+        .col("kind", "TEXT", "NOT NULL")
+        .col("hash", "TEXT", "NOT NULL")
+        .col("iface_hash", "TEXT", "NOT NULL")
+        .primary_key("branch, name")
+}
+
+fn Db.Cache.cleanup_stage(+db: String, +st: String) -> String needs { Sqlite } {
+    Db.Cache.drop_branch(db, st)
+}
+
+fn Db.Cache.cov_rec(+db: String, +st: String, +cte_name: String) -> DbQuery {
+    Core.Query.with_join(Core.Sql.from_as(cte_name, "c").select("d.dep_name"), "CROSS JOIN", Db.Cache.canon_tbl(db, "def_deps"), "d", f"d.branch = ${Core.Query.sql_quote(st)} AND d.def_name = c.name")
+}
+
+fn Db.Cache.drop_branch(+db: String, +b: String) -> String needs { Sqlite } {
+    let _leg = if Db.Compact.has_table(db, "test_cov_b") {
+        Core.Sql.run(db, Core.Sql.delete_from("test_cov_b").where_eq("branch", b))
+    } else { "OK" };
+    let +cdb = Db.Cache.path(db);
+    if Db.Compact.has_table(cdb, "verdicts") == false && Db.Compact.has_table(cdb, "cov_edges") == false && Db.Compact.has_table(cdb, "check_snap") == false {
+        "OK"
+    } else {
+        let +tx0 = Core.Sql.tx()
+            .push(Core.Sql.Internal.verdicts_schema())
+            .push(Smt.Cert.schema())
+            .push(Smt.Cert.hint_schema())
+            .push(Db.Cache.check_snap_schema())
+            .push(Db.Cache.meta_schema())
+            .push(Db.Cache.nav_cache_schema())
+            .push(Core.Sql.delete_from("verdicts").where_eq("branch", b))
+            .push(Core.Sql.delete_from("proof_certificates").where_eq("branch", b))
+            .push(Core.Sql.delete_from("proof_hints").where_eq("branch", b))
+            .push(Core.Sql.delete_from("check_snap").where_eq("branch", b))
+            .push(Core.Sql.delete_from("cache_meta").where_eq("key", f"check-snap:${b}"))
+            .push(Core.Sql.delete_from("nav_cache").where_starts_with("branch", b.blake3()));
+        let +tx = if Db.Compact.has_table(cdb, "cov_edges") {
+            tx0.push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", Core.Sql.from("cov_syms").select("id").where_eq("val", b)))
+        } else {
+            tx0
+        };
+        Core.Sql.run_tx(cdb, tx)
+    }
+}
+
+fn Db.Cache.ensure_check_snap(+db: String) -> String needs { Sqlite } {
+    Core.Sql.run_tx(Db.Cache.path(db), Core.Sql.tx().push(Db.Cache.check_snap_schema()).push(Db.Cache.meta_schema()))
+}
+
+fn Db.Cache.ensure_cov(+db: String) -> String needs { Sqlite } {
+    let +cdb = Db.Cache.path(db);
+    if Db.Compact.has_table(cdb, "cov_edges") {
+        "OK"
+    } else {
+        let _av = if Db.Compact.has_table(cdb, "verdicts") == false && Db.Compact.has_table(cdb, "cache_meta") == false {
+            Core.Sql.run(cdb, Core.Sql.pragma("auto_vacuum", "INCREMENTAL"))
+        } else {
+            "OK"
+        };
+        Core.Sql.run_tx(cdb, Db.CovCompact.cov_schema_tx())
+    }
+}
+
+fn Db.Cache.ensure_verdicts(+db: String) -> String needs { Sqlite } {
+    Core.Sql.run(Db.Cache.path(db), Core.Sql.Internal.verdicts_schema())
+}
+
+fn Db.Cache.get_meta(+db: String, +key: String) -> String needs { Sqlite } {
+    let +r = Core.Sql.run_ro(Db.Cache.path(db), Core.Sql.from("cache_meta").select("value").where_eq("key", key).limit(1));
+    if r == "OK" || r.starts_with("ERROR") { "" } else { r }
+}
+
+fn Db.Cache.has_legacy_tables(+db: String) -> bool needs { Sqlite } {
+    Db.Compact.has_table(db, "verdicts")
+        || Db.Compact.has_table(db, "proof_certificates")
+        || Db.Compact.has_table(db, "proof_hints")
+        || Db.Compact.has_table(db, "stage_proofs")
+        || Db.Compact.has_table(db, "action_cache")
+        || Db.Compact.has_table(db, "nav_cache")
+        || Db.Compact.has_table(db, "check_snap")
+        || Db.Compact.has_table(db, "cov_edges")
+        || Db.Compact.has_table(db, "cov_syms")
+        || Core.Sql.run_ro(db, Core.Sql.from("sqlite_master").select("1").where_in("name", Core.Str.empty_strs().push("test_cov_b").push("test_cov")).limit(1)) == "1"
+}
+
+fn Db.Cache.init(+db: String) -> bool needs { Sqlite } {
+    let +cdb = Db.Cache.path(db);
+    let _av = if Db.Compact.has_table(cdb, "verdicts") == false && Db.Compact.has_table(cdb, "cov_edges") == false {
+        Core.Sql.run(cdb, Core.Sql.pragma("auto_vacuum", "INCREMENTAL"))
+    } else {
+        "OK"
+    };
+    let +r0 = Core.Sql.run_tx(cdb, Core.Sql.tx()
+        .push(Core.Sql.Internal.verdicts_schema())
+        .push(Smt.Cert.schema())
+        .push(Smt.Cert.hint_schema())
+        .push(Db.Cache.stage_proofs_schema())
+        .push(Db.Cache.action_cache_schema())
+        .push(Db.Cache.nav_cache_schema())
+        .push(Db.Cache.check_snap_schema())
+        .push(Db.Cache.meta_schema()));
+    let +r1 = Db.Cache.ensure_cov(db);
+    r0.starts_with("ERROR") == false && r1.starts_with("ERROR") == false
+}
+
+fn Db.Cache.meta_schema() -> DbQuery {
+    Core.Sql.create_table("cache_meta")
+        .col("key", "TEXT", "PRIMARY KEY")
+        .col("value", "TEXT", "NOT NULL")
+}
+
+fn Db.Cache.migrate_from_canon(+db: String) -> (bool, u64) needs { Sqlite } {
+    let +cdb = Db.Cache.path(db);
+    if cdb == db || Db.Cache.has_legacy_tables(db) == false {
+        (true, 0)
+    } else if Db.Cache.init(db) == false {
+        (false, 0)
+    } else {
+        let +r_copy = Core.Sql.Internal.run_cache_canon(cdb, db, Db.CacheMigrate.copy_tables_tx(db));
+        let +r_cov = Db.CacheMigrate.copy_cov(db, cdb);
+        if r_copy.starts_with("ERROR") || r_cov.starts_with("ERROR") {
+            (false, 0)
+        } else {
+            let +r_drop = Core.Sql.run_tx(db, Db.CacheMigrate.drop_legacy_tx(db));
+            if r_drop.starts_with("ERROR") || Db.Cache.has_legacy_tables(db) {
+                (false, 0)
+            } else {
+                (true, 1)
+            }
+        }
+    }
+}
+
+fn Db.Cache.nav_cache_schema() -> DbQuery {
+    Core.Sql.create_table("nav_cache")
+        .col("branch", "TEXT", "PRIMARY KEY")
+        .col("payload", "TEXT", "NOT NULL")
+}
+
+fn Db.Cache.orphan_del(+db: String, +tbl: String, include_merge_scratch: bool) -> DbQuery {
+    let +btbl = Db.Cache.canon_tbl(db, "branches");
+    let +lost = Core.QueryCompile.where_not_in_sub(Db.Space.branches_in(tbl, "branch"), "AND", Db.Cache.owner_sql(db, "v", include_merge_scratch), Core.Query.with_select(Core.Query.from(btbl), "name"));
+    Core.Query.where_in_sub(Core.Query.delete_from(tbl), "AND", "branch", lost)
+}
+
+fn Db.Cache.owner_sql(+db: String, +col: String, include_merge_scratch: bool) -> String {
+    let +btbl = Db.Cache.canon_tbl(db, "branches");
+    let +mtbl = Db.Cache.canon_tbl(db, "meta");
+    let +head = f"CASE WHEN ${col} = 'main' OR ${col} IN (SELECT name FROM ${btbl}) THEN NULL";
+    let +saved = f" WHEN substr(${col}, 1, 12) = '$checkpoint.' THEN CASE WHEN ${col} IN (SELECT key FROM ${mtbl}) THEN NULL ELSE '' END";
+    let +rest = f" WHEN substr(${col}, 1, 1) IN ('_', '$') THEN NULL ELSE ${col} END";
+    head.concat(saved).concat(Db.Space.temporary(col, include_merge_scratch)).concat(rest)
+}
+
+fn Db.Cache.path(+db: String) -> String {
+    Core.Sql.Internal.cache_path(db)
+}
+
+fn Db.Cache.promote_stage(+db: String, +st: String) -> String needs { Sqlite } {
+    let +cdb = Db.Cache.path(db);
+    let +t0 = Core.Sql.tx()
+        .push(Core.Sql.Internal.verdicts_schema())
+        .push(Smt.Cert.schema())
+        .push(Smt.Cert.hint_schema())
+        .push(Db.Cache.check_snap_schema())
+        .push(Db.Cache.meta_schema());
+    let +t1 = Db.Delta.hints_tx(Db.Delta.verdicts_tx(t0, "main", st), "main", st)
+        .push(Core.Sql.delete_from("verdicts").where_eq("branch", st))
+        .push(Core.Sql.delete_from("proof_hints").where_eq("branch", st))
+        .push(Core.Sql.delete_from("proof_certificates").where_eq("branch", st))
+        .push(Core.Sql.delete_from("check_snap").where_eq("branch", st))
+        .push(Core.Sql.delete_from("cache_meta").where_eq("key", f"check-snap:${st}"));
+    let +tx = if Db.Compact.has_table(cdb, "cov_edges") {
+        t1.push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", Core.Sql.from("cov_syms").select("id").where_eq("val", st)))
+    } else {
+        t1
+    };
+    Core.Sql.run_tx(cdb, tx)
+}
+
+fn Db.Cache.prune_canon_orphans_tx(use_blobs: bool, include_merge_scratch: bool) -> DbQuery {
+    let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
+    let +iface = Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name");
+    let +attrs = Core.Sql.create_table("def_attrs").col("branch", "TEXT", "NOT NULL").col("def_name", "TEXT", "NOT NULL").col("attr", "TEXT", "NOT NULL").col("arg", "TEXT", "NOT NULL DEFAULT ''").primary_key("branch, def_name, attr, arg");
+    Core.Sql.tx()
+        .push(iface)
+        .push(attrs)
+        .push(Db.CovCompact.orphan_branch_del(dtbl, "branch", include_merge_scratch))
+        .push(Db.CovCompact.orphan_branch_del("def_deps", "branch", include_merge_scratch))
+        .push(Db.CovCompact.orphan_branch_del("def_iface", "branch", include_merge_scratch))
+        .push(Db.CovCompact.orphan_branch_del("def_attrs", "branch", include_merge_scratch))
+        .push(Db.CovCompact.orphan_branch_del("base_defs", "branch", include_merge_scratch))
+        .push(Db.CovCompact.orphan_branch_del("rationale", "branch", include_merge_scratch))
+}
+
+fn Db.Cache.prune_orphans(+db: String, include_merge_scratch: bool, full: bool) -> bool needs { Sqlite } {
+    let +cdb = Db.Cache.path(db);
+    let +has_any = Db.Compact.has_table(cdb, "verdicts") || Db.Compact.has_table(cdb, "cov_edges") || Db.Compact.has_table(cdb, "check_snap");
+    if has_any == false {
+        true
+    } else {
+        let +ub = Db.Compact.has_defs_blobs(db);
+        let +dtbl = Db.Cache.canon_tbl(db, if ub { "defs_rows" } else { "defs" });
+        let +btbl = Db.Cache.canon_tbl(db, "branches");
+        let +snap_del = Core.QueryCompile.where_not_in_sub(
+            Core.Sql.delete_from("cache_meta").where_starts_with("key", "check-snap:").where_ne("key", "check-snap:main"),
+            "AND",
+            "substr(key, 12)",
+            Core.Query.with_select(Core.Query.from(btbl), "name")
+        );
+        let +tx0 = Core.Sql.tx()
+            .push(Core.Sql.Internal.verdicts_schema())
+            .push(Smt.Cert.schema())
+            .push(Smt.Cert.hint_schema())
+            .push(Db.Cache.check_snap_schema())
+            .push(Db.Cache.meta_schema())
+            .push(Db.Cache.orphan_del(db, "verdicts", include_merge_scratch))
+            .push(Db.Cache.orphan_del(db, "check_snap", include_merge_scratch))
+            .push(Db.Cache.orphan_del(db, "proof_hints", include_merge_scratch))
+            .push(Db.Cache.orphan_del(db, "proof_certificates", include_merge_scratch))
+            .push(snap_del);
+        let +r0 = Core.Sql.Internal.run_cache_canon(cdb, db, tx0);
+        let +r1 = if Db.Compact.has_table(cdb, "cov_edges") {
+            let +live_t = Core.Query.with_where(Core.Query.with_select(Core.Query.with_distinct(Core.Query.from(dtbl)), "name"), "AND", "kind", "=", "P", "host_test");
+            let +m_id = Core.Query.with_where(Core.Query.with_select(Core.Query.from("cov_syms"), "id"), "AND", "val", "=", "P", "main");
+            let +pairs = Core.Query.with_join(Core.Query.with_select(Core.Query.from_as("cov_edges", "e"), "s.id, e.test_id, e.def_id, e.hash_id"), "JOIN", "cov_syms", "s", "s.val = '$shared'");
+            let +prom_m = Core.Query.where_in_sub(pairs, "AND", "e.branch_id", m_id);
+            let +lost_ids = Core.QueryCompile.where_not_in_sub(Core.Query.with_select(Core.Query.from("cov_syms"), "id"), "AND", Db.Cache.owner_sql(db, "val", include_merge_scratch), Core.Query.with_select(Core.Query.from(btbl), "name"));
+            let +tx_c0 = Core.Sql.tx()
+                .push(Db.Delta.ensure_sym_q("$shared"))
+                .push(Core.Sql.insert_or_ignore("cov_edges").from_select("branch_id, test_id, def_id, hash_id", prom_m))
+                .push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", m_id))
+                .push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", lost_ids))
+                .push(Db.Space.dead_tests(live_t))
+                .push(Db.Space.lost_tests());
+            let +tx_c = if full { tx_c0.push(Db.Space.unused_syms()) } else { tx_c0 };
+            Core.Sql.Internal.run_cache_canon(cdb, db, tx_c)
+        } else {
+            "OK"
+        };
+        let _rc = Db.Compact.reclaim_space(cdb, false);
+        r0.starts_with("ERROR") == false && r1.starts_with("ERROR") == false
+    }
+}
+
+fn Db.Cache.record_cov_edges_tx(
+    +db: String,
+    +branch: String,
+    +test: String,
+    +csv: String,
+    for_shared: bool,
+    use_blobs: bool,
+    +hfp: String,
+) -> DbQuery {
+    let +dtbl = Db.Cache.canon_tbl(db, if use_blobs { "defs_rows" } else { "defs" });
+    let +datbl = Db.Cache.canon_tbl(db, "def_attrs");
+    let +ddtbl = Db.Cache.canon_tbl(db, "def_deps");
+    let +bval = if for_shared { "$shared" } else { branch };
+    let +bq = Core.Query.sql_quote(branch);
+    let +tq = Core.Query.sql_quote(test);
+    let +suffix = Core.Query.sql_quote(":".concat(hfp));
+    let +rt0 = Core.Str.empty_strs().push("core").push("core2").push("sys");
+    let +need_w = csv.contains("Wasm") || csv.contains("wasm") || test.contains("wasm") || test.contains("coro");
+    let +need_e = csv.contains("Ir.Amd64Link") || csv.contains("Ir.RtBundle") || csv.contains("Emit.Core") || test.contains("http") || test.contains("net") || test.contains("pg") || test.contains("queue") || test.contains("crypto") || test.contains("archive") || test.contains("ops") || test.contains("coro") || test.contains("web") || test.contains("stdlib") || test.contains("db_pool");
+    let +rt1 = if need_w { rt0.push("wasm") } else { rt0 };
+    let +rt_args = if need_e { rt1.push("ext") } else { rt1 };
+    let +rt_sub = Core.Sql.from_as(datbl, "a").select("1").where_eq("a.branch", branch).where_col("a.def_name", "=", "d.name").where_eq("a.attr", "runtime").where_in("a.arg", rt_args);
+    let +hit_or = Core.Query.with_where(Core.Sql.pred(), "AND", "',' || d.name || ','", "", "INSTR", csv).where_eq("d.name", test).where_exists(rt_sub);
+    let +skip_k = Core.Str.empty_strs().push("fn").push("host_test").push("law").push("proof");
+    let +sel1 = Core.Sql.from_as(dtbl, "d").select(f"d.name AS def, CASE WHEN d.name = ${tq} THEN d.hash || ${suffix} ELSE d.hash END AS hash").where_eq("d.branch", branch).where_or(hit_or);
+    let +sel2 = Core.Query.with_where(Core.Sql.from_as(ddtbl, "p").select("x.name AS def, x.hash AS hash").join(dtbl, "x", f"x.branch = ${bq} AND x.name = p.dep_name").where_not_in("x.kind", skip_k).where_eq("p.branch", branch), "AND", "',' || p.def_name || ','", "", "INSTR", csv);
+    let +rc_sel = sel1.union(sel2);
+    let +pre = Db.HostTests.keep_previous(test, for_shared && hfp != "")
+        .push(Core.Sql.drop_table("temp._rc"))
+        .push(Core.Sql.create_temp_as("_rc", rc_sel))
+        .push(Db.Delta.ensure_sym_q(bval))
+        .push(Db.Delta.ensure_sym_q(test))
+        .push(Db.Delta.ensure_syms_rc_q("def"))
+        .push(Db.Delta.ensure_syms_rc_q("hash"));
+    Db.Delta.sync_edges_tx(pre, bval, test).push(Core.Sql.drop_table("temp._rc"))
+}
+
+fn Db.Cache.record_cov_fallback_edges_tx(
+    +db: String,
+    +branch: String,
+    +test: String,
+    for_shared: bool,
+    use_blobs: bool,
+    +hfp: String,
+) -> DbQuery {
+    let +dtbl = Db.Cache.canon_tbl(db, if use_blobs { "defs_rows" } else { "defs" });
+    let +datbl = Db.Cache.canon_tbl(db, "def_attrs");
+    let +bval = if for_shared { "$shared" } else { branch };
+    let +tq = Core.Query.sql_quote(test);
+    let +suffix = Core.Query.sql_quote(":".concat(hfp));
+    let +rt_args = Core.Str.empty_strs().push("core").push("core2").push("sys").push("wasm").push("ext");
+    let +runtime = Core.Sql.from(datbl).select("def_name").where_eq("branch", branch).where_eq("attr", "runtime").where_in("arg", rt_args);
+    let +names = Core.Sql.from("need").select("name").union(runtime);
+    let +rc_sel = Core.Sql.from_as(dtbl, "d").with_recursive("need", "name", Core.Sql.select_val(test), Db.Cache.cov_rec(db, branch, "need")).select(f"d.name AS def, CASE WHEN d.name = ${tq} THEN d.hash || ${suffix} ELSE d.hash END AS hash").where_eq("d.branch", branch).where_in_sub("d.name", names);
+    let +pre = Db.HostTests.keep_previous(test, for_shared && hfp != "")
+        .push(Core.Sql.drop_table("temp._rc"))
+        .push(Core.Sql.create_temp_as("_rc", rc_sel))
+        .push(Db.Delta.ensure_sym_q(bval))
+        .push(Db.Delta.ensure_sym_q(test))
+        .push(Db.Delta.ensure_syms_rc_q("def"))
+        .push(Db.Delta.ensure_syms_rc_q("hash"));
+    Db.Delta.sync_edges_tx(pre, bval, test).push(Core.Sql.drop_table("temp._rc"))
+}
+
+fn Db.Cache.remove_files(+db: String) -> bool needs { Fs, Sqlite } {
+    let +cdb = Db.Cache.path(db);
+    if cdb == "" || cdb == ":memory:" || cdb == db {
+        true
+    } else {
+        let _cl = Core.Sql.close_all();
+        let _r0 = Core.Fs.rm_quiet(cdb);
+        let _r1 = Core.Fs.rm_quiet(f"${cdb}-wal");
+        let _r2 = Core.Fs.rm_quiet(f"${cdb}-shm");
+        true
+    }
+}
+
+fn Db.Cache.stage_batch_verdicts(+db: String, +st: String, +branches: Vec<String>) -> String needs { Sqlite } {
+    let +cdb = Db.Cache.path(db);
+    let +stq = Core.Query.sql_quote(st);
+    let +init = Core.Sql.tx()
+        .push(Core.Sql.Internal.verdicts_schema())
+        .push(Core.Sql.delete_from("verdicts").where_eq("branch", st))
+        .push(Core.Sql.insert_or_replace("verdicts").from_select("branch, law_name, hash, status", Core.Sql.from("verdicts").select(f"${stq}, law_name, hash, status").where_eq("branch", "main")));
+    let +tx = for acc = init; i in 0..branches.len() {
+        acc.push(Core.Sql.insert_or_replace("verdicts").from_select("branch, law_name, hash, status", Core.Sql.from("verdicts").select(f"${stq}, law_name, hash, status").where_eq("branch", branches.get_str(i))))
+    };
+    Core.Sql.run_tx(cdb, tx)
+}
+
+fn Db.Cache.stage_proofs_schema() -> DbQuery {
+    Core.Sql.create_table("stage_proofs")
+        .col("law_name", "TEXT", "PRIMARY KEY")
+        .col("fingerprint", "TEXT", "NOT NULL")
+        .col("steps", "TEXT", "NOT NULL")
+}
+
+fn Db.Cache.stage_verdicts(+db: String, +st: String, +src_branch: String) -> String needs { Sqlite } {
+    let +cdb = Db.Cache.path(db);
+    let +stq = Core.Query.sql_quote(st);
+    Core.Sql.run_tx(cdb, Core.Sql.tx()
+        .push(Core.Sql.Internal.verdicts_schema())
+        .push(Core.Sql.delete_from("verdicts").where_eq("branch", st))
+        .push(Core.Sql.insert_or_replace("verdicts").from_select("branch, law_name, hash, status", Core.Sql.from("verdicts").select(f"${stq}, law_name, hash, status").where_eq("branch", "main")))
+        .push(Core.Sql.insert_or_replace("verdicts").from_select("branch, law_name, hash, status", Core.Sql.from("verdicts").select(f"${stq}, law_name, hash, status").where_eq("branch", src_branch))))
+}
+
+fn Db.Cache.unchanged_canon(+q: DbQuery, +db: String, +branch: String, +run: String) -> DbQuery needs { Sqlite } {
+    if run == "" { q } else {
+        let +defs = Db.Cache.canon_tbl(db, Db.CovCompact.defs_table(Db.Compact.has_defs_blobs(db)));
+        let +ti = Db.Cache.canon_tbl(db, "test_inputs");
+        let +rq = Core.Query.sql_quote(run);
+        let +bq = Core.Query.sql_quote(branch);
+        let +new = Core.Sql.from_as(defs, "d").select("d.name").left_join(ti, "i", f"i.run = ${rq} AND i.name = d.name").where_eq("d.branch", branch).where_col("d.hash", "!=", "COALESCE(i.hash, '')");
+        let +gone = Core.Sql.from_as(ti, "i").select("i.name").left_join(defs, "d", f"d.branch = ${bq} AND d.name = i.name").where_eq("i.run", run).where_null("d.name");
+        q.where_not_exists(new).where_not_exists(gone)
+    }
+}
+
+law Db.Cache.path_idempotent(+db: String) -> {
+    Db.Cache.path(Db.Cache.path(db)) == Db.Cache.path(db)
+}
+
+law Db.Cache.path_len_grows(+db: String) -> {
+    db == "" || db == ":memory:" || db.starts_with("postgres://") || db.starts_with("postgresql://") || db.ends_with(".cache.db") || Db.Cache.path(db).len() > db.len()
+}
+
+law Db.Cache.path_spec(+db: String) -> {
+    (db == "" && Db.Cache.path(db) == "")
+        || (db == ":memory:" && Db.Cache.path(db) == ":memory:")
+        || (db.starts_with("postgres://") && Db.Cache.path(db) == db)
+        || (db.starts_with("postgresql://") && Db.Cache.path(db) == db)
+        || (db.ends_with(".cache.db") && Db.Cache.path(db) == db)
+        || (db != "" && db != ":memory:" && db.starts_with("postgres://") == false && db.starts_with("postgresql://") == false && db.ends_with(".cache.db") == false && Db.Cache.path(db) == db.concat(".cache.db") && Db.Cache.path(db).ends_with(".cache.db"))
+}
+
+law Db.Cache.tbl_qualify_spec(+db: String, +tbl: String) -> {
+    (Db.Cache.path(db) == db && Db.Cache.canon_tbl(db, tbl) == tbl && Db.Cache.cache_tbl(db, tbl) == tbl)
+        || (Db.Cache.path(db) != db && Db.Cache.canon_tbl(db, tbl) == "canon.".concat(tbl) && Db.Cache.cache_tbl(db, tbl) == "cache.".concat(tbl))
+}
+

@@ -7,7 +7,30 @@ law Smt.ReplayLaws.citation_parts(+s: String) -> {
             && ps.get_str(1) == "H\n(define-fun $facts () Int 1)\n(assert (not (=> (or (not W) (let B S)) G)))\n(check-sat)\n")
 }
 
+law Smt.ReplayLaws.citation_trivial(+s: String) -> {
+    let ps = Smt.Replay.cite(Vec::new(), s.split("\n"), 2, "G", "\n");
+    (s != "H\n;CITE:l\n;true\n;B\n;true\n;S"
+        || (ps.get_str(0) == "Z3H:;PROOF:{==}\n(assert (not true))\n(check-sat)\n"
+            && ps.get_str(1) == "H\n(define-fun $facts () Int 1)\n(assert (not (=> (let B S) G)))\n(check-sat)\n"))
+    && (s != "H\n;CITE:l\n;W\n;B\n;true\n;S"
+        || (ps.get_str(0) == "Z3H:;PROOF:{==}\n(assert (not true))\n(check-sat)\n"
+            && ps.get_str(1) == "H\n(define-fun $facts () Int 1)\n(assert (not (=> (or (not W) (let B S)) G)))\n(check-sat)\n"))
+}
+
 law Smt.ReplayLaws.citations_are_replayed(+s: String) -> { Smt.Derive.manual_valid(f"Z3H:;PROOF:\n;CITE:${s}") }
+
+law Smt.ReplayLaws.imp_bool_sub(+a: String, +b: String, +h: Map<String, String>) -> {
+    let p = Core.Util.sexp_args(a);
+    let o = p.get_str(0);
+    let l = p.get_str(1);
+    let nh = Smt.fast_add_hyp(a, h).insert(f"fact:${a}", "1");
+    if a == "false" || a == b || Smt.Native.hyp_implies(a, b) || p.len() != 2 || o != "not" || l == "true" || l == "false" { true }
+    else {
+        let sub = if b.contains("(let ") { b } else { Smt.Term.replace(b, l, "false") };
+        let exp = if sub.contains("(mod ") { Smt.Native.strip_safe_mod(16, sub, nh) } else { sub };
+        Smt.Replay.imp(a, b, h).1 == exp
+    }
+} proof { opaque Core.Util.sexp_args, Smt.Native.hyp_implies, Smt.fast_add_hyp, Smt.Replay.use_order_guard, Smt.Term.replace, Smt.Native.strip_safe_mod, Core.Sexp.subst_ite_cond, Smt.Exact.magnitude, Smt.Str.is_lit, Smt.Coll.is_bound_term; { == } }
 
 law Smt.ReplayLaws.induction_needs_natural(+g: String, +l: String, +d: Map<String, String>) -> { Smt.Replay.induction(g, l, d, Map::new()) == "" }
 
@@ -35,6 +58,12 @@ law Smt.ReplayLaws.log_ov(b: String, h: Map<String, String>) -> {
  && Smt.Replay.logical("V", "=>", "false", b, h) == (true, Smt.Native.neg_cond_rec(16, "false"), "", h)
  && Smt.Replay.logical("V", "and", "false", b, h) == (false, "", "", h)
 } proof { {==} }
+
+law Smt.ReplayLaws.log_w(a: String, b: String, h: Map<String, String>) -> {
+    Smt.Replay.logical("W", "=>", a, b, h) == (true, b, "", h)
+    && Smt.Replay.logical("W", "and", a, b, h) == (false, "", "", h)
+    && Smt.Replay.logical("H", "=>", a, "true", h) == (true, "", "", h)
+} proof { { == } }
 
 law Smt.ReplayLaws.lower_bound(+h: Map<String, String>) -> { Smt.Bounds.constrain(">=", "v__x", "0", h) == Smt.Native.tighten_lb("v__x", 0, h) }
 

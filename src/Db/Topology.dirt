@@ -249,10 +249,11 @@ fn Db.Topology.db_check_topology(+db: String, +branch: String) -> u64 needs { Pr
     } else if decls.len() == 0 {
         0
     } else {
+        let +cdb = Db.Cache.path(db);
         let +sub = Core.Sql.from("defs").select("name, hash").where_eq("branch", branch).order_by("ord", "").order_by("name", "");
         let +manifest = Core.Sql.run(db, Core.Sql.from_sub(sub).select("COALESCE(GROUP_CONCAT(name || ':' || hash, ','), '')"));
         let +th = Core.Hash.content_hash(f"topo_v6:${Core.Hash.compiler_id()}\n${manifest}");
-        let +cached = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$topology").where_eq("hash", th).where_eq("status", "pass").limit(1));
+        let +cached = Core.Sql.run_ro(cdb, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$topology").where_eq("hash", th).where_eq("status", "pass").limit(1));
         if cached == "pass" {
             0
         } else {
@@ -269,7 +270,7 @@ fn Db.Topology.db_check_topology(+db: String, +branch: String) -> u64 needs { Pr
             let (viols, read_ok) = Db.TopologyRead.judge(db, branch, roles, has_ch, mv);
             let +unread = manifest.starts_with("ERROR") || ns_raw.starts_with("ERROR") || read_ok == false;
             let +st = if viols.len() == 0 { "pass" } else { "fail" };
-            let _v = if unread { "" } else { Core.Sql.run_tx(db, Smt.verdict_tx(Core.Sql.tx(), branch, "$topology", th, st)) };
+            let _v = if unread { "" } else { Core.Sql.run_tx(cdb, Smt.verdict_tx(Core.Sql.tx().push(Core.Sql.Internal.verdicts_schema()), branch, "$topology", th, st)) };
             if unread {
                 let _e = Io.println("error: DbReadFailed (topology lookup)");
                 3

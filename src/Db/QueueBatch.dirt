@@ -146,9 +146,11 @@ fn Db.QueueBatch.commit_batch_direct(+db: String, +spec: String) -> u64 needs { 
         let +sh_drop = Db.Policy.is_self_hosting(db) && Core.Sql.run_ro(db, Core.Sql.from("defs").select("1").where_eq("branch", st).where_eq("name", "Emit.Build.compile_dirt_source").limit(1)) != "1";
         if all_fresh == false || branches.len() != ids.len() {
             let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
+            let _clc = Db.Cache.cleanup_stage(db, st);
             9
         } else if st_empty || st_mismatch || sh_drop {
             let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
+            let _clc = Db.Cache.cleanup_stage(db, st);
             19
         } else {
             let +old_main_src = Db.Store.db_load_branch_src(db, "main");
@@ -156,6 +158,7 @@ fn Db.QueueBatch.commit_batch_direct(+db: String, +spec: String) -> u64 needs { 
             let +disjoint = main_moved && Db.QueueBatch.all_commutative_loop(branches.len().wrap_add(1), db, branches, snap_br, 0);
             if main_moved && disjoint == false {
                 let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
+                let _clc = Db.Cache.cleanup_stage(db, st);
                 19
             } else {
                 let _rt0 = Db.Schema.ensure_rationale(db);
@@ -172,7 +175,9 @@ fn Db.QueueBatch.commit_batch_direct(+db: String, +spec: String) -> u64 needs { 
                         Db.Delta.rationale_tx(acc, "main", br)
                             .push(Core.Sql.insert_into("snapshots").set_str_lit("branch", "main").set_str_lit("action", "merge").set("detail", br))
                     };
-                    Core.Sql.run_tx(db, full_p)
+                    let +r = Core.Sql.run_tx(db, full_p);
+                    let _pc = if r.starts_with("ERROR") { "OK" } else { Db.Cache.promote_stage(db, st) };
+                    r
                 };
                 if pr.starts_with("ERROR") {
                     let _e = Io.println("error: DbMergeFailed (batch commit)");
@@ -466,8 +471,10 @@ fn Db.QueueBatch.verify_and_commit_slice(
         let +head_id = ids.get_str(0);
         let _pub0 = for ok = 0; i in 0..ids.len() { let _u = Db.QueueRun.publish(db, ids.get_str(i), "staging"); ok };
         let +sr = Core.Sql.run_tx(db, Db.QueueStage.stage_batch_tx(st, snap_br, branches, ub));
+        let _sv = if sr.starts_with("ERROR") { "OK" } else { Db.Cache.stage_batch_verdicts(db, st, branches) };
         if sr.starts_with("ERROR") {
             let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
+            let _clc = Db.Cache.cleanup_stage(db, st);
             3
         } else {
             let +st_h0 = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, st));
@@ -477,9 +484,11 @@ fn Db.QueueBatch.verify_and_commit_slice(
             let +grc = if crc == 0 { Db.Asset.merge_gates(db, st, head_id) } else { crc };
             if grc != 0 {
                 let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
+                let _clc = Db.Cache.cleanup_stage(db, st);
                 if crc == 9 && Db.Identity.source(db, "main") != main_h0 { 19 } else { grc }
             } else if weaker && Db.Control.read_level(db) == 1 {
                 let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
+                let _clc = Db.Cache.cleanup_stage(db, st);
                 7
             } else {
                 let _pub2 = for ok = 0; i in 0..ids.len() { let _u = Db.QueueRun.publish(db, ids.get_str(i), "commit"); ok };

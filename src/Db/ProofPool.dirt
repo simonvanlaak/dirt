@@ -2,39 +2,81 @@ const Db.ProofPool.POOL: String = r#"LC_ALL=C sort -k1,1nr -k2,2 "$1/plan" | cut
     DIRT_HOST_TESTS= DIRT_RESOURCE_CHILD=1 DIRT_MAX_MEM_MB="$3" xargs -P "$2" -n 1 sh -c '"$0" check --full:prove "$1" >/dev/null 2>&1 || :' "$0""#;
 
 
+fn Db.ProofPool.alone(+smt: String) -> bool {
+    Db.ProofPool.cost(smt) >= 8192
+}
+
+fn Db.ProofPool.cost(+smt: String) -> u64 {
+    smt.len() *% smt.split("(define-fun-rec ").len()
+}
+
+fn Db.ProofPool.hex_str(w0: u64, w1: u64, w2: u64, w3: u64) -> String {
+    Db.ProofPool.push_hex16(Db.ProofPool.push_hex16(Db.ProofPool.push_hex16(Db.ProofPool.push_hex16(StrBuf::new(), w0), w1), w2), w3).finish()
+}
+
+fn Db.ProofPool.hex_u64(+s: String, off: u64) -> u64 {
+    for acc = 0.to_u64(); j in 0..16 {
+        acc.shl(4).bit_or(Core.Text.hex_nibble(s.byte_at(off +% j)))
+    }
+}
+
+fn Db.ProofPool.hint_branches(+branch: String) -> Vec<String> {
+    let +b0 = Core.Str.empty_strs().push("$shared");
+    let +b1 = if branch == "$shared" || branch == "" { b0 } else { b0.push("main") };
+    let +src = if branch.starts_with("_m_") && branch.len() > 3 { branch.slice(3, branch.len()) } else { "" };
+    let +b2 = if src != "" && src != "main" && src != "$shared" { b1.push(src) } else { b1 };
+    if branch != "" && branch != "main" && branch != "$shared" { b2.push(branch) } else { b2 }
+}
+
 fn Db.ProofPool.jobs(want: u64, slots: u64) -> u64 {
     let most = if want == 0 { 4 } else if want > 16 { 16 } else { want };
     if slots == 0 { 1 } else if slots < most { slots } else { most }
 }
 
-fn Db.ProofPool.plan(+dir: String, +todo: Vec<String>, +smts: Vec<String>, single: bool) -> bool needs { Fs, Arena } {
+fn Db.ProofPool.load_hint_rows(+db: String, +branch: String) -> String needs { Sqlite } {
+    let +cols = "CASE WHEN instr(law_name || goal || steps, char(10)) OR instr(law_name || goal || steps, char(0)) OR instr(law_name || goal || steps, char(124)) THEN '!' ELSE law_name || '|' || goal || '|' || steps END";
+    let +cdb = Db.Cache.path(db);
+    let +brs = Db.ProofPool.hint_branches(branch);
+    let +buf = for acc = StrBuf::new(); br in brs {
+        let +raw = Core.Sql.run_ro(cdb, Core.Sql.from("proof_hints").select(cols).where_eq("branch", br));
+        if raw == "" || raw == "OK" || raw.starts_with("ERROR") { acc } else { acc.push(raw).push("\n") }
+    };
+    buf.finish()
+}
+
+fn Db.ProofPool.plan(+dir: String, +todo: Vec<String>, +smts: Vec<String>, single: bool) -> (bool, bool) needs { Fs, Arena } {
     let mark = Arena.mark();
     let (rows, ids, n, weight) = for (sb, group, k, w) = (StrBuf::new(), "", 0.to_u64(), 0.to_u64()); id in todo {
         let smt = smts.get_str(Core.Str.str_to_u64(id));
-        let cost = smt.len() *% smt.split("(define-fun-rec ").len();
-        if single || cost >= 8192 {
+        let cost = Db.ProofPool.cost(smt);
+        if single || Db.ProofPool.alone(smt) {
             let _w = Core.Fs.write_ok(f"${dir}/${id}.list", id);
             (sb.push(f"${cost} ${dir}/${id}.list\n"), group, k, w)
-        } else if k < 7 { (sb, f"${group}${id}\n", k +| 1, w +| cost) }
+        } else if k.bit_and(7) < 7 { (sb, f"${group}${id}\n", k +| 1, w +| cost) }
         else {
             let _w = Core.Fs.write_ok(f"${dir}/${id}.list", group.concat(id));
-            (sb.push(f"${w +| cost} ${dir}/${id}.list\n"), "", 0, 0)
+            (sb.push(f"${w +| cost} ${dir}/${id}.list\n"), "", k +| 1, 0)
         }
     };
     let last = ids.split("\n").get_str(0);
-    let all = if n == 0 { rows } else {
+    let all = if ids == "" { rows } else {
         let _w = Core.Fs.write_ok(f"${dir}/${last}.list", ids);
         rows.push(f"${weight} ${dir}/${last}.list\n")
     };
     let ok = Core.Fs.write_ok(dir.concat("/plan"), all.finish());
+    let batched = n >= 2;
     let _drop = Arena.reset(mark);
-    ok
+    (ok, batched)
 }
 
+fn Db.ProofPool.push_hex16(sb: StrBuf, w: u64) -> StrBuf {
+    for buf = sb; j in 0..16 {
+        buf.push(Core.Text.hex_dig(w.shr((15 -| j) *% 4).bit_and(15)))
+    }
+}
 
 fn Db.ProofPool.ready(+db: String, +branch: String, +cr: CompileRes, +z3: String, +compiler: String, +trusted: Map<String, u64>, reuse: bool, +engine: String, profile: bool) -> Map<String, String> needs { Fs, Process, Sqlite, Arena } {
-    let +cols = "CASE WHEN instr(law_name || goal || steps, char(10)) OR instr(law_name || goal || steps, char(0)) OR instr(law_name || goal || steps, char(124)) THEN '!' ELSE law_name || '|' || goal || '|' || steps END";
-    let +rows = if reuse == false || db == "" { "" } else { Core.Sql.run_ro(db, Core.Sql.from("proof_hints").select(cols).where_eq("branch", branch)) };
+    let +rows = if reuse == false || db == "" { "" } else { Db.ProofPool.load_hint_rows(db, branch) };
     let (goals, steps) = for (g, s) = (Core.Str.empty_str_map(), Core.Str.empty_str_map()); row in rows.split("\n") {
         let p = row.split("|");
         if p.len() == 3 { (g.insert(p.get_str(0), p.get_str(1)), s.insert(p.get_str(0), p.get_str(2))) } else { (g, s) }
@@ -64,39 +106,57 @@ fn Db.ProofPool.room(budget: u64) -> u64 {
 }
 
 
-fn Db.ProofPool.rounds(rem: u64, jobs: u64, room: u64, single: bool, +dir: String, +exe: String, +todo: Vec<String>, +names: Vec<String>, +smts: Vec<String>, +found: Map<String, String>) -> Map<String, String> needs { Fs, Process, Arena } {
-    let +share = room.wrap_div(jobs);
+fn Db.ProofPool.rounds(rem: u64, jobs: u64, budget: u64, room: u64, single: bool, +dir: String, +exe: String, +todo: Vec<String>, +names: Vec<String>, +smts: Vec<String>, +found: Map<String, String>) -> Map<String, String> needs { Fs, Process, Arena } {
+    let +share = if jobs <= 1 { Db.ProofPool.solo_mb(budget, Db.QueueHost.free_mb()) } else { room.wrap_div(jobs) };
     let +cmd = Core.Str.empty_strs().push("sh").push("-c").push(Db.ProofPool.POOL).push(exe).push(dir).push(jobs.to_string()).push(share.to_string());
-    let ran = Db.ProofPool.plan(dir, todo, smts, single) && match Process.exec(cmd, Core.Str.empty_strs(), false, "", 0, "/dev/null", "/dev/null") {
+    let (planned, batched) = Db.ProofPool.plan(dir, todo, smts, single);
+    let ran = planned && match Process.exec(cmd, Core.Str.empty_strs(), false, "", 0, "/dev/null", "/dev/null") {
         Result::Ok(_code) => true,
         Result::Err(_e) => false,
     };
     if rem == 0 || ran == false { found } else {
         let (seen, left) = for (m, rest) = (found, Core.Str.empty_strs()); id in todo {
+            let mark = Arena.mark();
             let i = Core.Str.str_to_u64(id);
-            let subject = Smt.Cert.subject(names.get_str(i), smts.get_str(i));
+            let smt = smts.get_str(i);
+            let subject = Smt.Cert.subject(names.get_str(i), smt);
             let raw = Core.Fs.read_or(f"${dir}/${id}.out", "");
             let told = raw.slice(65, raw.len());
-            if told != "" && raw.slice(0, 64) == Core.Hash.content_hash(subject.concat(told)) { (m.insert(subject, told), rest) }
-            else { (m, rest.push(id)) }
+            let ok = told != "" && raw.slice(0, 64) == Core.Hash.content_hash(subject.concat(told));
+            let settle = !ok && jobs <= 1 && (single || !batched || Db.ProofPool.alone(smt));
+            let w0 = if ok || settle { Db.ProofPool.hex_u64(subject, 0) } else { 0 };
+            let w1 = if ok || settle { Db.ProofPool.hex_u64(subject, 16) } else { 0 };
+            let w2 = if ok || settle { Db.ProofPool.hex_u64(subject, 32) } else { 0 };
+            let w3 = if ok || settle { Db.ProofPool.hex_u64(subject, 48) } else { 0 };
+            let _drop = Arena.reset(mark);
+            if ok {
+                let key = Db.ProofPool.hex_str(w0, w1, w2, w3);
+                let raw2 = Core.Fs.read_or(f"${dir}/${id}.out", "");
+                let told2 = raw2.slice(65, raw2.len());
+                if told2 != "" && raw2.slice(0, 64) == Core.Hash.content_hash(key.concat(told2)) { (m.insert(key, told2), rest) }
+                else if jobs <= 1 { (m.insert(key, "unsettled"), rest) }
+                else { (m, rest.push(id)) }
+            } else if settle {
+                (m.insert(Db.ProofPool.hex_str(w0, w1, w2, w3), "unsettled"), rest)
+            } else { (m, rest.push(id)) }
         };
-        // WHY: A law that outgrew its share runs again with half the workers and twice the memory, at last alone.
-        if left.len() == 0 { seen }
-        else if single && jobs <= 1 {
-            for m = seen; id in left {
-                let i = Core.Str.str_to_u64(id);
-                m.insert(Smt.Cert.subject(names.get_str(i), smts.get_str(i)), "unsettled")
-            }
-        }
-        else { Db.ProofPool.rounds(rem -| 1, if jobs <= 1 { 1 } else { jobs.shr(1) }, room, true, dir, exe, left, names, smts, seen) }
+        // WHY: Outgrown laws retry with fewer workers, ending alone at solo_mb without repeating single-law solo rounds.
+        if left.len() == 0 || (single && jobs <= 1) { seen }
+        else { Db.ProofPool.rounds(rem -| 1, if jobs <= 1 { 1 } else { jobs.shr(1) }, budget, room, true, dir, exe, left, names, smts, seen) }
     }
 }
-
 
 fn Db.ProofPool.slots(room: u64, free: u64) -> u64 {
     (if free < room { free } else { room }).wrap_div(256)
 }
 
+
+fn Db.ProofPool.solo_mb(budget: u64, free: u64) -> u64 {
+    let cap = if budget == 0 { 4096 } else { budget };
+    let base = Db.ProofPool.room(budget);
+    let safe = if free > 2048 { free -| 1024 } else { free.wrap_div(2) };
+    if safe <= base { base } else if safe < cap { safe } else { cap }
+}
 
 fn Db.ProofPool.solve(+todo: Vec<String>, +names: Vec<String>, +smts: Vec<String>, +hints: Map<String, String>, +exe: String, +want: String) -> Map<String, String> needs { Fs, Process, Arena } {
     let +none = Core.Str.empty_str_map();
@@ -112,15 +172,16 @@ fn Db.ProofPool.solve(+todo: Vec<String>, +names: Vec<String>, +smts: Vec<String
             wrote
         };
         let +limits = Core.Fs.read_or("/proc/self/limits", "").split("Max data size").get_str(1).trim().split(" ").get_str(0);
-        let +room = Db.ProofPool.room(Core.Str.str_to_u64(limits).wrap_div(1048576));
-        let +slots = Db.ProofPool.slots(room, Db.QueueHost.free_mb());
+        let +budget = Core.Str.str_to_u64(limits).wrap_div(1048576);
+        let +free = Db.QueueHost.free_mb();
+        let +room = Db.ProofPool.room(budget);
+        let +slots = Db.ProofPool.slots(room, free);
         let +jobs = Db.ProofPool.jobs(Core.Str.str_to_u64(want), slots);
-        let +out = if written { Db.ProofPool.rounds(8, jobs, room, false, dir, exe, todo, names, smts, none) } else { none };
+        let +out = if written { Db.ProofPool.rounds(8, jobs, budget, room, false, dir, exe, todo, names, smts, none) } else { none };
         let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
         out
     }
 }
-
 
 fn Db.ProofPool.verdict(+db: String, +br: String, +name: String, +script: String, +key: String, +goal: String, +engine: String, reuse: bool, +trusted: Map<String, u64>, profile: bool, +ready: Map<String, String>) -> (u64, u64) needs { Fs, Process, Io, Sqlite, Arena } {
     let +told = if ready.len() == 0 { "" } else { ready.get_str(Smt.Cert.subject(name, script)) };
@@ -158,7 +219,14 @@ fn Db.ProofPool.work(+list: String) -> u64 needs { Fs, Arena } {
             let out = f"${dir}${id}.out";
             let (quick, plan) = Db.Verdict.probe(script);
             let known = quick == "" && hint != "" && Smt.Derive.manual_valid(script) && Smt.Replay.check(script, hint);
-            let first = if quick != "" { quick } else if known { hint } else { Smt.Derive.issue(script) };
+            let derived = if quick != "" || known { "" } else {
+                let c = Smt.Derive.issue(script);
+                let rm = Arena.mark();
+                let ok_c = c != "" && Smt.Replay.check(script, c);
+                let _dr = Arena.reset(rm);
+                if ok_c { c } else { "" }
+            };
+            let first = if quick != "" { quick } else if known { hint } else { derived };
             let code = if first == "" && plan == 2 { Db.Verdict.opaque(script) } else { first };
             let told = if code != "" { f"${if known { "replayed" } else { "derived" }}\n${code}" } else {
                 // WHY: Keep the verdict even if the search for a counterexample then runs out of memory.
@@ -172,6 +240,18 @@ fn Db.ProofPool.work(+list: String) -> u64 needs { Fs, Arena } {
             if ok { rc } else { 3 }
         }
     }
+}
+
+law Db.ProofPool.hint_branches_spec(branch: String) -> {
+    let bs = Db.ProofPool.hint_branches(branch);
+    let staged = branch.starts_with("_m_") && branch.len() > 3;
+    let src = if staged { branch.slice(3, branch.len()) } else { "" };
+    let named = branch != "" && branch != "main" && branch != "$shared";
+    bs.len() >= 1 && bs.len() <= 4 && bs.get_str(0) == "$shared"
+        && (branch != "main" || (bs.len() == 2 && bs.get_str(1) == "main"))
+        && (branch != "$shared" || bs.len() == 1)
+        && (named == false || bs.get_str(bs.len() -| 1) == branch)
+        && ((named && staged && src != "" && src != "main" && src != "$shared") == false || (bs.len() == 4 && bs.get_str(2) == src))
 }
 
 law Db.ProofPool.jobs_spec(want: u64, slots: u64) -> {
@@ -198,4 +278,21 @@ law Db.ProofPool.slots_spec(room: u64, free: u64) -> {
     if free < room { got == free.wrap_div(256) } else { got == room.wrap_div(256) }
 }
 
+
+law Db.ProofPool.solo_mb_monotone(budget: u64, lo: u64, hi: u64) -> {
+    if lo <= hi { Db.ProofPool.solo_mb(budget, lo) <= Db.ProofPool.solo_mb(budget, hi) } else { true }
+}
+
+law Db.ProofPool.solo_mb_spec(budget: u64, free: u64) -> {
+    let cap = if budget == 0 { 4096 } else { budget };
+    let base = Db.ProofPool.room(budget);
+    let safe = if free > 2048 { free -| 1024 } else { free.wrap_div(2) };
+    let got = Db.ProofPool.solo_mb(budget, free);
+    got >= base && got <= cap && got >= 1
+        && (got <= free || got == base)
+        && (free -| 1024 < cap || got == cap)
+        && (safe < cap || got == cap)
+        && (safe > base || got == base)
+        && (safe <= base || safe >= cap || got == safe)
+}
 

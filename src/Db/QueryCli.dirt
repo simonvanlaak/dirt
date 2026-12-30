@@ -92,6 +92,7 @@ fn Db.QueryCli.db_branch_prune_loop(rem: u64, +db: String, +cur: String, +brs: V
             };
             if is_batch || diff_cnt == "0" {
                 let _d = Core.Sql.run_tx(db, Db.Schema.branch_drop_full_tx_ex(b, ub, ue));
+                let _cd = Db.Cache.drop_branch(db, b);
                 Db.QueryCli.db_branch_prune_loop(rem.sat_sub(1), db, cur, brs, idx.wrap_add(1), pruned.wrap_add(1))
             } else {
                 Db.QueryCli.db_branch_prune_loop(rem.sat_sub(1), db, cur, brs, idx.wrap_add(1), pruned)
@@ -426,7 +427,7 @@ fn Db.QueryCli.ns_prefix(+ns: String) -> String {
 }
 
 fn Db.QueryCli.record_check_pass(+db: String, +branch: String, +ch: String) -> String needs { Sqlite } {
-    Core.Sql.run_tx(db, Smt.verdict_tx(Core.Sql.tx(), branch, "$branch_check_m", ch, "pass"))
+    Core.Sql.run_tx(Db.Cache.path(db), Smt.verdict_tx(Core.Sql.tx().push(Core.Sql.Internal.verdicts_schema()), branch, "$branch_check_m", ch, "pass"))
 }
 
 fn Db.QueryCli.rx_char_eq(+pat: String, pi: u64, +text: String, ti: u64) -> bool {
@@ -528,21 +529,24 @@ fn Db.QueryCli.select_affected_tests(+db: String, +branch: String, +hfp: String)
     let +ub = Db.Compact.has_defs_blobs(db);
     let +dtbl = if ub { "defs_rows" } else { "defs" };
     let +indexed = Db.BagDeps.ensure(db, branch);
-    if hfp == "" || !indexed {
+    let +legacy = Db.Compact.has_table(db, "test_cov_b");
+    let +edges = Db.Compact.has_cov_edges(db);
+    if hfp == "" || !indexed || (legacy == false && edges == false) {
         Core.Sql.run(db, Core.Sql.from_as(dtbl, "d").select("COALESCE(GROUP_CONCAT(d.name, ','), '')").where_eq("d.branch", branch).where_eq("d.kind", "host_test"))
     } else {
         let (cli_ext, cli_st, comp_ext, comp_st) = Db.HostTests.external_buckets(db, branch);
         if cli_ext == "ERROR" { "ERROR: external test inputs" } else {
-            let +local = Db.CovCompact.cov_valid_pred_buckets(branch, branch, ub, hfp, cli_ext, cli_st, comp_ext, comp_st);
-            let +shared = Db.CovCompact.cov_valid_pred_buckets(branch, "$shared", ub, hfp, cli_ext, cli_st, comp_ext, comp_st);
+            let +cov_tbl = if legacy { "test_cov_b" } else { Db.Cache.cache_tbl(db, "test_cov_b") };
+            let +local = Db.CovCompact.cov_valid_pred_buckets_tbl(branch, branch, ub, hfp, cli_ext, cli_st, comp_ext, comp_st, cov_tbl);
+            let +shared = Db.CovCompact.cov_valid_pred_buckets_tbl(branch, "$shared", ub, hfp, cli_ext, cli_st, comp_ext, comp_st, cov_tbl);
             let +miss = Core.Query.where_not(Core.Sql.pred(), "AND", local);
             let +stale = Core.Query.where_not(miss, "AND", shared);
-            let +uncached = if Db.Compact.has_cov_edges(db) {
-                Core.Query.where_not(stale, "AND", Db.CovCompact.cov_valid_pred_buckets(branch, "$previous", ub, hfp, cli_ext, cli_st, comp_ext, comp_st))
+            let +uncached = if edges {
+                Core.Query.where_not(stale, "AND", Db.CovCompact.cov_valid_pred_buckets_tbl(branch, "$previous", ub, hfp, cli_ext, cli_st, comp_ext, comp_st, cov_tbl))
             } else { stale };
             let +refs = Core.Sql.from("def_deps").select("def_name, dep_name").where_eq("branch", branch).where("dep_name", "LIKE", "%.bundle").group_by("def_name, dep_name");
-            let +q = Core.Sql.from_as(dtbl, "d").with_cte("bag_refs", "caller, owner", refs);
-            Core.Sql.run(db, q.select("COALESCE(GROUP_CONCAT(d.name, ','), '')").where_eq("d.branch", branch).where_eq("d.kind", "host_test").where_or(Core.Query.where_group(Core.Sql.pred(), "AND", uncached, "AND")))
+            let +q = Core.Sql.from_as(dtbl, "d").with_cte("bag_refs", "caller, owner", refs).select("COALESCE(GROUP_CONCAT(d.name, ','), '')").where_eq("d.branch", branch).where_eq("d.kind", "host_test").where_or(Core.Query.where_group(Core.Sql.pred(), "AND", uncached, "AND"));
+            if legacy { Core.Sql.run(db, q) } else { Core.Sql.Internal.run_ro_cache(db, Db.Cache.path(db), q) }
         }
     }
 }

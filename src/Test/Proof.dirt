@@ -60,7 +60,9 @@ host_test Test.Proof.selftest_checked_derivations() {
         let rc = Smt.verify_laws_loop(10, 0, good.law_names, good.law_smts, good.law_labels, "", "");
         let split = Smt.Native.split_bools(2, Core.Str.empty_strs().push("v__x"), 0, "(ite v__x (= (= v__s \"v__x\") (= v__s \"true\")) true)", Core.Str.empty_str_map());
         let manual = Smt.Kernel.prove_manual_smt(good.law_smts.get_str(5)) && Smt.Kernel.prove_manual_smt(bad.law_smts.get_str(5)) == false;
-        errors +% assert(manual && split == false, "direct manual and split paths") +% assert(bad.err == "" && good.err == "" && good.law_names.len() == 9 && bad.law_names.len() == 9 && rc == 0, "all controls must lower and replay")
+        let let_cap = Emit.Build.compile_dirt_source("fn sh() -> bool { let x = 0; x > 5 }\nlaw bad_let_capture(x: u64) -> { !(!(!(!(!(!(!(!(!(!(!(!(!(!(!(!(!(!(!(!(!(!(x <= 5 || sh())))))))))))))))))))))) } proof { { == } }\nfn main() -> u64 { 0 }\n");
+        let no_cap = let_cap.err == "" && let_cap.law_smts.len() == 1 && Smt.Derive.issue(let_cap.law_smts.get_str(0)) == "" && Smt.Replay.check(let_cap.law_smts.get_str(0), "OHT") == false;
+        errors +% assert(manual && split == false && no_cap, "direct manual, split, and let-capture paths") +% assert(bad.err == "" && good.err == "" && good.law_names.len() == 9 && bad.law_names.len() == 9 && rc == 0, "all controls must lower and replay")
     }
 }
 
@@ -419,13 +421,13 @@ fn main() -> u64 {0}
             let (probe_code, probe_plan) = Db.Verdict.probe(padded);
             let (pbad_code, pbad_plan) = Db.Verdict.probe(padded_bad);
             let (rc1, _) = Db.Verdict.verify(db, "main", "Stream.small", gen_smt, Core.Hash.z3_verdict_key(gen_smt, "native", "500000", "test"), Core.Hash.z3_verdict_key(Smt.Cert.hint_key(gen_smt), "native", "500000", "test"), "", false, Core.Util.empty_u64_map(), false);
-            let v1 = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("branch", "main").where_eq("law_name", "Stream.small").limit(1));
+            let v1 = Core.Sql.run_ro(Db.Cache.path(db), Core.Sql.from("verdicts").select("status").where_eq("branch", "main").where_eq("law_name", "Stream.small").limit(1));
             let c1 = Smt.Cert.lookup(db, "main", "Stream.small", gen_smt);
             let (rc2, _) = Db.Verdict.verify(db, "main", "Stream.large", padded, Core.Hash.z3_verdict_key(padded, "native", "500000", "test"), Core.Hash.z3_verdict_key(Smt.Cert.hint_key(padded), "native", "500000", "test"), "", false, Core.Util.empty_u64_map(), false);
-            let v2 = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("branch", "main").where_eq("law_name", "Stream.large").limit(1));
+            let v2 = Core.Sql.run_ro(Db.Cache.path(db), Core.Sql.from("verdicts").select("status").where_eq("branch", "main").where_eq("law_name", "Stream.large").limit(1));
             let c2 = Smt.Cert.lookup(db, "main", "Stream.large", padded);
             let (rcb, _) = Db.Verdict.verify(db, "main", "Stream.bad", padded_bad, Core.Hash.z3_verdict_key(padded_bad, "native", "500000", "test"), Core.Hash.z3_verdict_key(Smt.Cert.hint_key(padded_bad), "native", "500000", "test"), "", false, Core.Util.empty_u64_map(), false);
-            let vb = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("branch", "main").where_eq("law_name", "Stream.bad").limit(1));
+            let vb = Core.Sql.run_ro(Db.Cache.path(db), Core.Sql.from("verdicts").select("status").where_eq("branch", "main").where_eq("law_name", "Stream.bad").limit(1));
             let cb = Smt.Cert.lookup(db, "main", "Stream.bad", padded_bad);
             let explain_ok = Cli.Explain.holds(db, "main", "Stream.uncached", gen_smt) && !Cli.Explain.holds(db, "main", "Stream.uncached_bad", desync_smt);
             let one_ok = co.err == "" && Smt.Derive.issue_one(one_smt) == "STREAM64" && Smt.Cert.portable(Smt.Cert.subject("sound", one_smt), Smt.Cert.pack("sound", one_smt, "STREAM64"));
@@ -548,12 +550,12 @@ fn main() -> u64 { 0 }
             let +k_ok = Core.Hash.z3_verdict_key(t_ok, "native", "500000", "test");
             let +g_ok = Core.Hash.z3_verdict_key(Smt.Cert.hint_key(t_ok), "native", "500000", "test");
             let (rc_ok, rsn_ok) = Db.Verdict.verify(db, "main", "Plan2.ok", t_ok, k_ok, g_ok, "", false, Core.Util.empty_u64_map(), false);
-            let +saved_v = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("branch", "main").where_eq("law_name", "Plan2.ok").limit(1));
+            let +saved_v = Core.Sql.run_ro(Db.Cache.path(db), Core.Sql.from("verdicts").select("status").where_eq("branch", "main").where_eq("law_name", "Plan2.ok").limit(1));
             let +saved_c = Smt.Cert.lookup(db, "main", "Plan2.ok", t_ok);
             let +k_bad = Core.Hash.z3_verdict_key(t_bad, "native", "500000", "test");
             let +g_bad = Core.Hash.z3_verdict_key(Smt.Cert.hint_key(t_bad), "native", "500000", "test");
             let (rc_bad, _rsn_bad) = Db.Verdict.verify(db, "main", "Plan2.bad", t_bad, k_bad, g_bad, "", false, Core.Util.empty_u64_map(), false);
-            let +bad_v = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("branch", "main").where_eq("law_name", "Plan2.bad").limit(1));
+            let +bad_v = Core.Sql.run_ro(Db.Cache.path(db), Core.Sql.from("verdicts").select("status").where_eq("branch", "main").where_eq("law_name", "Plan2.bad").limit(1));
             let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
             assert(compiled.err == "" && t_ok.len() >= 4096 && plan == 2 && fold_ok == false && rc_ok == 2 && rsn_ok == 0 && saved_v == "pass" && saved_c != "", f"plan2 fallback proves and persists: err=${compiled.err} len=${t_ok.len()} plan=${plan} fold=${fold_ok} rc=${rc_ok} rsn=${rsn_ok} v=${saved_v} cert=${saved_c}")
                 .wrap_add(assert(rc_bad == 0 && (bad_v == "" || bad_v == "OK"), f"plan2 still rejects false law: rc_bad=${rc_bad} bad_v=${bad_v}"))

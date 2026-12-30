@@ -55,31 +55,15 @@ fn Db.Schema.branch_drop_full_tx(+b: String) -> DbQuery {
 
 fn Db.Schema.branch_drop_full_tx_ex(+b: String, use_blobs: bool, use_edges: bool) -> DbQuery {
     let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
-    let +cov_del = if use_edges {
-        Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", Core.Sql.from("cov_syms").select("id").where_eq("val", b))
-    } else {
-        Core.Sql.delete_from("test_cov_b").where_eq("branch", b)
-    };
     let +prefix = "$checkpoint.".concat(Core.Hash.content_hash(b)).concat(".");
     let +slots = Core.Sql.from("meta").select("key").where_starts_with("key", prefix);
-    let +tx0 = Core.Sql.tx()
+    Core.Sql.tx()
         .push(Core.Sql.delete_from(dtbl).where_eq("branch", b))
         .push(Core.Sql.delete_from("def_deps").where_eq("branch", b))
         .push(Core.Sql.create_table("def_attrs").col("branch", "TEXT", "NOT NULL").col("def_name", "TEXT", "NOT NULL").col("attr", "TEXT", "NOT NULL").col("arg", "TEXT", "NOT NULL DEFAULT ''").primary_key("branch, def_name, attr, arg"))
         .push(Core.Sql.delete_from("def_attrs").where_eq("branch", b))
         .push(Core.Sql.delete_from("base_defs").where_eq("branch", b))
-        .push(Core.Sql.delete_from("verdicts").where_eq("branch", b))
-        .push(Core.Sql.delete_from("rationale").where_eq("branch", b));
-    let +tx1 = if use_edges {
-        tx0.push(cov_del)
-    } else {
-        tx0
-            .push(Core.Sql.create_table("test_cov_b").col("branch", "TEXT", "NOT NULL").col("test", "TEXT", "NOT NULL").col("def", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("branch, test, def"))
-            .push(cov_del)
-    };
-    tx1
-        .push(Core.Sql.create_table("check_snap").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
-        .push(Core.Sql.delete_from("check_snap").where_eq("branch", b))
+        .push(Core.Sql.delete_from("rationale").where_eq("branch", b))
         .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
         .push(Core.Sql.delete_from("def_iface").where_eq("branch", b))
         .push(Core.Sql.delete_from(dtbl).where_in_sub("branch", slots))
@@ -107,24 +91,14 @@ fn Db.Schema.cleanup_stage_tx(+st: String, +snap_br: String) -> DbQuery {
 
 fn Db.Schema.cleanup_stage_tx_ex(+st: String, +snap_br: String, use_blobs: bool, use_edges: bool) -> DbQuery {
     let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
-    let +tx0 = Core.Sql.tx()
+    Core.Sql.tx()
         .push(Core.Sql.delete_from(dtbl).where_eq("branch", st))
         .push(Core.Sql.delete_from("def_deps").where_eq("branch", st))
-        .push(Core.Sql.delete_from("verdicts").where_eq("branch", st))
         .push(Core.Sql.delete_from("base_defs").where_eq("branch", snap_br))
         .push(Core.Sql.create_table("def_attrs").col("branch", "TEXT", "NOT NULL").col("def_name", "TEXT", "NOT NULL").col("attr", "TEXT", "NOT NULL").col("arg", "TEXT", "NOT NULL DEFAULT ''").primary_key("branch, def_name, attr, arg"))
         .push(Core.Sql.delete_from("def_attrs").where_eq("branch", st))
-        .push(Core.Sql.create_table("check_snap").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
-        .push(Core.Sql.delete_from("check_snap").where_eq("branch", st))
         .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
-        .push(Core.Sql.delete_from("def_iface").where_eq("branch", st));
-    if use_edges {
-        tx0.push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", Core.Sql.from("cov_syms").select("id").where_eq("val", st)))
-    } else {
-        tx0
-            .push(Core.Sql.create_table("test_cov_b").col("branch", "TEXT", "NOT NULL").col("test", "TEXT", "NOT NULL").col("def", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("branch, test, def"))
-            .push(Core.Sql.delete_from("test_cov_b").where_eq("branch", st))
-    }
+        .push(Core.Sql.delete_from("def_iface").where_eq("branch", st))
 }
 
 fn Db.Schema.copy_branch_tx(+dst: String, +src_br: String, copy_rationale: bool) -> DbQuery {
@@ -170,7 +144,7 @@ fn Db.Schema.ensure_base_defs(+db: String) -> String needs { Sqlite } {
 }
 
 fn Db.Schema.ensure_check_snap(+db: String) -> String needs { Sqlite } {
-    Core.Sql.run(db, Core.Sql.create_table("check_snap").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
+    Db.Cache.ensure_check_snap(db)
 }
 
 fn Db.Schema.ensure_def_attrs(+db: String) -> String needs { Sqlite } {
@@ -198,7 +172,7 @@ fn Db.Schema.ensure_test_cov(+db: String) -> String needs { Sqlite } {
         let _t1 = Core.Sql.run(db, Core.Sql.create_table("test_cov").col("test", "TEXT", "NOT NULL").col("def", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("test, def"));
         Core.Sql.run(db, Core.Sql.create_table("test_cov_b").col("branch", "TEXT", "NOT NULL").col("test", "TEXT", "NOT NULL").col("def", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("branch, test, def"))
     } else {
-        Core.Sql.run_tx(db, Db.CovCompact.cov_schema_tx())
+        Db.Cache.ensure_cov(db)
     }
 }
 
@@ -238,7 +212,6 @@ fn Db.Schema.init_core_tables(+db: String) -> bool needs { Sqlite } {
     let +r1b = Core.Sql.run(db, Core.Sql.create_table("def_deps").col("branch", "TEXT", "NOT NULL").col("def_name", "TEXT", "NOT NULL").col("dep_name", "TEXT", "NOT NULL").primary_key("branch, def_name, dep_name"));
     let _r1a = Db.Schema.ensure_def_attrs(db);
     let +r1c = Core.Sql.run(db, Core.Sql.create_table("base_defs").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("branch, name"));
-    let +r2 = Core.Sql.run(db, Core.Sql.create_table("verdicts").col("branch", "TEXT", "NOT NULL").col("law_name", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL DEFAULT ''").col("status", "TEXT", "NOT NULL").primary_key("branch, law_name"));
     let +r3 = Core.Sql.run(db, Core.Sql.create_table("branches").col("name", "TEXT", "PRIMARY KEY"));
     let +r4 = Core.Sql.run(db, Core.Sql.create_table("snapshots").col("id", "INTEGER", "PRIMARY KEY").col("branch", "TEXT", "NOT NULL").col("action", "TEXT", "NOT NULL").col("detail", "TEXT", "NOT NULL"));
     let +r4b = Core.Sql.run(db, Core.Sql.create_table("remotes").col("name", "TEXT", "PRIMARY KEY").col("export_path", "TEXT", "NOT NULL").col("git_remote", "TEXT", "NOT NULL").col("git_branch", "TEXT", "NOT NULL"));
@@ -249,7 +222,8 @@ fn Db.Schema.init_core_tables(+db: String) -> bool needs { Sqlite } {
     let +r5 = Core.Sql.run(db, Core.Sql.insert_or_ignore("branches").set_str_lit("name", "main"));
     let _v0 = Core.Sql.run(db, Core.Sql.insert_or_ignore("meta").set_str_lit("key", "version").set_str_lit("value", "0.1.0"));
     let _sv = if Db.Compact.has_defs_blobs(db) { Core.Sql.run(db, Core.Sql.insert_or_ignore("meta").set_str_lit("key", "schema_version").set("value", Db.Compact.latest_schema_version().to_string())) } else { "OK" };
-    r1.starts_with("ERROR") == false && r1b.starts_with("ERROR") == false && r1c.starts_with("ERROR") == false && r2.starts_with("ERROR") == false && r3.starts_with("ERROR") == false && r4.starts_with("ERROR") == false && r4b.starts_with("ERROR") == false && r4c.starts_with("ERROR") == false && r4d.starts_with("ERROR") == false && r4e.starts_with("ERROR") == false && r5.starts_with("ERROR") == false
+    let +rc_ok = Db.Cache.init(db);
+    r1.starts_with("ERROR") == false && r1b.starts_with("ERROR") == false && r1c.starts_with("ERROR") == false && rc_ok && r3.starts_with("ERROR") == false && r4.starts_with("ERROR") == false && r4b.starts_with("ERROR") == false && r4c.starts_with("ERROR") == false && r4d.starts_with("ERROR") == false && r4e.starts_with("ERROR") == false && r5.starts_with("ERROR") == false
 }
 
 fn Db.Schema.lcov_base(+st: String, include_ht: bool) -> DbQuery {

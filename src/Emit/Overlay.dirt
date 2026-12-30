@@ -1,0 +1,90 @@
+struct Emit.Overlay.Base {
+    root: String,
+    abi: u64,
+    receipt: String,
+    ordered_names: Vec<String>,
+    units: Vec<Ir.Unit.RelocUnit>,
+    index: Map<String, u64>,
+}
+
+struct Emit.Overlay.Delta {
+    base_root: String,
+    ordered_names: Vec<String>,
+    upserts: Vec<Ir.Unit.RelocUnit>,
+    upsert_idx: Map<String, u64>,
+    tombstones: Map<String, u64>,
+}
+
+fn Emit.Overlay.empty_base() -> Emit.Overlay.Base {
+    Emit.Overlay.Base {
+        root: "",
+        abi: 0,
+        receipt: "",
+        ordered_names: Core.Str.empty_strs(),
+        units: Core.Util.empty_u64s().map(|_x| Ir.Unit.empty("")),
+        index: Core.Util.empty_u64_map(),
+    }
+}
+
+fn Emit.Overlay.empty_delta(+base_root: String) -> Emit.Overlay.Delta {
+    Emit.Overlay.Delta {
+        base_root: base_root,
+        ordered_names: Core.Str.empty_strs(),
+        upserts: Core.Util.empty_u64s().map(|_x| Ir.Unit.empty("")),
+        upsert_idx: Core.Util.empty_u64_map(),
+        tombstones: Core.Util.empty_u64_map(),
+    }
+}
+
+fn Emit.Overlay.get_unit(+base: Emit.Overlay.Base, +delta: Emit.Overlay.Delta, +name: String) -> Option<Ir.Unit.RelocUnit> {
+    let +rm = delta.base_root == base.root;
+    let +tomb = delta.tombstones.contains(name);
+    let +us = if delta.upsert_idx.contains(name) { delta.upsert_idx.get_u64(name) } else { 0 };
+    let +bs = if base.index.contains(name) { base.index.get_u64(name) } else { 0 };
+    let +src = Emit.Overlay.resolve_source(rm, tomb, us, delta.upserts.len(), bs, base.units.len());
+    if src == 1 {
+        delta.upserts.get(us.sat_sub(1))
+    } else if src == 2 {
+        base.units.get(bs.sat_sub(1))
+    } else {
+        Option::None
+    }
+}
+
+fn Emit.Overlay.has_unit(+base: Emit.Overlay.Base, +delta: Emit.Overlay.Delta, +name: String) -> bool {
+    let +rm = delta.base_root == base.root;
+    let +tomb = delta.tombstones.contains(name);
+    let +us = if delta.upsert_idx.contains(name) { delta.upsert_idx.get_u64(name) } else { 0 };
+    let +bs = if base.index.contains(name) { base.index.get_u64(name) } else { 0 };
+    Emit.Overlay.resolve_source(rm, tomb, us, delta.upserts.len(), bs, base.units.len()) != 0
+}
+
+fn Emit.Overlay.resolve_source(roots_match: bool, in_tombstone: bool, upsert_slot: u64, upsert_len: u64, base_slot: u64, base_len: u64) -> u64 {
+    // WHY: Slots are 1-based; 0 means absent. Stale delta (roots_match=false) never applies to a mismatched base.
+    if roots_match == false || in_tombstone {
+        0
+    } else if upsert_slot > 0 && upsert_slot <= upsert_len {
+        1
+    } else if base_slot > 0 && base_slot <= base_len {
+        2
+    } else {
+        0
+    }
+}
+
+law Emit.Overlay.stale_delta_rejected(tomb: bool, us: u64, ul: u64, bs: u64, bl: u64) -> {
+    Emit.Overlay.resolve_source(false, tomb, us, ul, bs, bl) == 0
+}
+
+law Emit.Overlay.tombstone_hides_base(rm: bool, us: u64, ul: u64, bs: u64, bl: u64) -> {
+    Emit.Overlay.resolve_source(rm, true, us, ul, bs, bl) == 0
+}
+
+law Emit.Overlay.untouched_falls_through(bs: u64, bl: u64, ul: u64) -> {
+    bs == 0 || bs > bl || Emit.Overlay.resolve_source(true, false, 0, ul, bs, bl) == 2
+}
+
+law Emit.Overlay.upsert_overrides_base(us: u64, ul: u64, bs: u64, bl: u64) -> {
+    us == 0 || us > ul || Emit.Overlay.resolve_source(true, false, us, ul, bs, bl) == 1
+}
+

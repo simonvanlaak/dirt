@@ -15,7 +15,7 @@ fn Cli.NavCache.graph(+db: String, +branch: String, +d: Cli.Nav.Defs, +q: Cli.Na
         if dispatches { Cli.NavIndex.for_query(Cli.NavIndex.bindings(d), q, extra) } else { g }
     } else if direct { Cli.NavIndex.for_query(Cli.NavIndex.bindings(d), q, extra) } else {
         let +snap = Cli.NavCache.snapshot(d);
-        let +meta = Core.Sql.run_ro(db, Core.Sql.from("nav_cache").select("payload").where_eq("branch", branch.blake3().concat("#")));
+        let +meta = Core.Sql.run_ro(Db.Cache.path(db), Core.Sql.from("nav_cache").select("payload").where_eq("branch", branch.blake3().concat("#")));
         let +prior = if meta.len() == 128 { meta.slice(64, meta.len()) } else { "" };
         let +key = if meta.len() == 128 && snap.stamp.concat(prior).blake3() == meta.slice(0, 64) { prior } else { Cli.NavCache.resolver(d, snap.ids) };
         let +saved = Cli.NavCache.load(db, branch, key, snap.ids);
@@ -39,7 +39,7 @@ fn Cli.NavCache.load(+db: String, +branch: String, +key: String, +ids: Map<Strin
 }
 
 fn Cli.NavCache.project(+db: String, +branch: String, +q: Cli.Nav.Request) -> Option<Cli.Nav.Result> needs { Sqlite } {
-    let +meta = Core.Sql.run_ro(db, Core.Sql.from("nav_cache").select("payload").where_eq("branch", branch.blake3().concat("#")));
+    let +meta = Core.Sql.run_ro(Db.Cache.path(db), Core.Sql.from("nav_cache").select("payload").where_eq("branch", branch.blake3().concat("#")));
     let +has_blobs = Core.Sql.run_ro(db, Core.Sql.from("sqlite_master").select("1").where_eq("type", "table").where_eq("name", "defs_rows").limit(1)) == "1";
     if !has_blobs { None } else {
         // WHY: The compact store addresses immutable blobs by source digest. Inline rows still need hashing.
@@ -63,7 +63,7 @@ fn Cli.NavCache.project_graph(+d: Cli.Nav.Defs, +q: Cli.Nav.Request, +entries: M
 }
 
 fn Cli.NavCache.read(+db: String, +branch: String, +key: String, +ids: Map<String, String>, plain: bool) -> Map<String, String> needs { Sqlite } {
-    let +raw = Core.Sql.run_ro(db, Core.Sql.from("nav_cache").select("payload").where_starts_with("branch", branch.blake3().concat(":")));
+    let +raw = Core.Sql.run_ro(Db.Cache.path(db), Core.Sql.from("nav_cache").select("payload").where_starts_with("branch", branch.blake3().concat(":")));
     for saved = Core.Str.empty_str_map(); page in raw.split("\n") {
         if page.len() < 65 { saved } else {
             let +body = page.slice(64, page.len());
@@ -95,6 +95,7 @@ fn Cli.NavCache.resolver(+d: Cli.Nav.Defs, +ids: Map<String, String>) -> String 
 }
 
 fn Cli.NavCache.save(+db: String, +branch: String, +key: String, +d: Cli.Nav.Defs, +next: Map<String, String>, +saved: Map<String, String>, +snap: Cli.NavCache.Snapshot) -> String needs { Sqlite } {
+    let +cdb = Db.Cache.path(db);
     let +table = Core.Sql.create_table("nav_cache").col("branch", "TEXT", "PRIMARY KEY").col("payload", "TEXT", "NOT NULL");
     let +prefix = branch.blake3().concat(":");
     let +start = Core.Sql.tx().push(table);
@@ -117,7 +118,7 @@ fn Cli.NavCache.save(+db: String, +branch: String, +key: String, +d: Cli.Nav.Def
         }
     };
     let +index = Core.Sql.insert_or_replace("nav_cache").set("branch", branch.blake3().concat("#")).set("payload", snap.stamp.concat(key).blake3().concat(key));
-    Core.Sql.run_tx(db, tx.push(index))
+    Core.Sql.run_tx(cdb, tx.push(index))
 }
 
 fn Cli.NavCache.snapshot(+d: Cli.Nav.Defs) -> Cli.NavCache.Snapshot {

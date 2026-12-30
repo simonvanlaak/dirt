@@ -48,7 +48,7 @@ fn Db.AutoMut.check_fn_hermetic_test(+db: String, +st: String, +fname: String) -
         let +ckey = f"$fn_mut_test:${fname}";
         let +fmk = f"dirt-fn-mut-test-v1|compiler=${Db.Runner.compiler_id()}|tests=${only_csv}|fn=${fname}\n${slice_src}";
         let +fmh = Core.Hash.content_hash(fmk);
-        let +ver = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", ckey).where_eq("hash", fmh).where_eq("status", "pass").limit(1));
+        let +ver = Core.Sql.run_ro(Db.Cache.path(db), Core.Sql.from("verdicts").select("status").where_eq("law_name", ckey).where_eq("hash", fmh).where_eq("status", "pass").limit(1));
         if ver.starts_with("pass") {
             (0, true, true)
         } else {
@@ -250,11 +250,12 @@ fn Db.AutoMut.run_fn_hermetic_uncached(
     if fn_src == "" || fn_src == "OK" || fn_src.starts_with("ERROR") {
         (1, false, true)
     } else {
+        let +cdb = Db.Cache.path(db);
         let +fn_ts = Syntax.Lex.lex_source(fn_src);
         let +mut_fns = Db.Mut.find_fn_mutations(fn_ts.kinds.len().wrap_add(1), fn_src, fn_ts, 0, fname);
         let +total = mut_fns.len();
         if total == 0 {
-            let _c0 = Core.Sql.run(db, Db.Delta.upsert_verdict("$shared", ckey, fmh, "pass"));
+            let _c0 = Core.Sql.run_tx(cdb, Core.Sql.tx().push(Core.Sql.Internal.verdicts_schema()).push(Db.Delta.upsert_verdict("$shared", ckey, fmh, "pass")));
             (0, false, true)
         } else {
             let +padded = "\n".concat(slice_src).concat("\n");
@@ -268,7 +269,7 @@ fn Db.AutoMut.run_fn_hermetic_uncached(
                 let (killed, had_inc) = Db.AutoMut.run_test_mutants_loop(total.wrap_add(1), 0, mut_fns, pre, post, slice_src, only_csv, fname);
                 let +missing = Db.Mut.unaccounted(total, killed);
                 let _c1 = if missing == 0 && had_inc == false {
-                    Core.Sql.run(db, Db.Delta.upsert_verdict("$shared", ckey, fmh, "pass"))
+                    Core.Sql.run_tx(cdb, Core.Sql.tx().push(Core.Sql.Internal.verdicts_schema()).push(Db.Delta.upsert_verdict("$shared", ckey, fmh, "pass")))
                 } else { "OK" };
                 (missing, false, true)
             }

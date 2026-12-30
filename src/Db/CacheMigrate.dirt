@@ -1,0 +1,104 @@
+fn Db.CacheMigrate.copy_cov(+db: String, +cdb: String) -> String needs { Sqlite } {
+    if Db.Compact.has_table(db, "cov_edges") && Db.Compact.has_table(db, "cov_syms") {
+        let +sel = Core.Sql.from_as("canon.cov_edges", "e")
+            .select("b.id, t.id, d.id, h.id")
+            .join("canon.cov_syms", "cb", "cb.id = e.branch_id")
+            .join("canon.cov_syms", "ct", "ct.id = e.test_id")
+            .join("canon.cov_syms", "cd", "cd.id = e.def_id")
+            .join("canon.cov_syms", "ch", "ch.id = e.hash_id")
+            .join("cov_syms", "b", "b.val = cb.val")
+            .join("cov_syms", "t", "t.val = ct.val")
+            .join("cov_syms", "d", "d.val = cd.val")
+            .join("cov_syms", "h", "h.val = ch.val");
+        Core.Sql.Internal.run_cache_canon(cdb, db, Core.Sql.tx()
+            .push(Core.Sql.insert_or_ignore("cov_syms").from_select("val", Core.Sql.from("canon.cov_syms").select("val")))
+            .push(Core.Sql.insert_or_ignore("cov_edges").from_select("branch_id, test_id, def_id, hash_id", sel)))
+    } else if Db.Compact.has_table(db, "test_cov_b") {
+        Db.CacheMigrate.copy_legacy_cov(db, cdb)
+    } else {
+        "OK"
+    }
+}
+
+fn Db.CacheMigrate.copy_legacy_cov(+db: String, +cdb: String) -> String needs { Sqlite } {
+    let +has_tc = Db.Compact.has_table(db, "test_cov");
+    let +dtbl = if Db.Compact.has_defs_blobs(db) { "canon.defs_rows" } else { "canon.defs" };
+    let +live_br = Core.Sql.from("canon.branches").select("name");
+    let +live_t = Core.Sql.from(dtbl).distinct().select("name").where_eq("kind", "host_test");
+    let +valid_br = Core.Sql.pred().where_eq("branch", "$shared").where_in_sub("branch", live_br);
+    let +c0 = Core.Sql.tx()
+        .push(Core.Sql.insert_or_ignore("cov_syms").set_str_lit("val", "$shared"))
+        .push(Core.Sql.insert_or_ignore("cov_syms").from_select("val", Core.Sql.from("canon.test_cov_b").distinct().select("branch").where_or(valid_br).where_in_sub("test", live_t)))
+        .push(Core.Sql.insert_or_ignore("cov_syms").from_select("val", Core.Sql.from("canon.test_cov_b").distinct().select("test").where_or(valid_br).where_in_sub("test", live_t)))
+        .push(Core.Sql.insert_or_ignore("cov_syms").from_select("val", Core.Sql.from("canon.test_cov_b").distinct().select("def").where_or(valid_br).where_in_sub("test", live_t)))
+        .push(Core.Sql.insert_or_ignore("cov_syms").from_select("val", Core.Sql.from("canon.test_cov_b").distinct().select("hash").where_or(valid_br).where_in_sub("test", live_t)));
+    let +c1 = if has_tc {
+        c0.push(Core.Sql.insert_or_ignore("cov_syms").from_select("val", Core.Sql.from("canon.test_cov").distinct().select("test").where_in_sub("test", live_t)))
+            .push(Core.Sql.insert_or_ignore("cov_syms").from_select("val", Core.Sql.from("canon.test_cov").distinct().select("def").where_in_sub("test", live_t)))
+            .push(Core.Sql.insert_or_ignore("cov_syms").from_select("val", Core.Sql.from("canon.test_cov").distinct().select("hash").where_in_sub("test", live_t)))
+            .push(Core.Sql.insert_or_ignore("cov_edges").from_select("branch_id, test_id, def_id, hash_id", Core.Sql.from_as("canon.test_cov", "c").select("b.id, t.id, d.id, h.id").join("cov_syms", "b", "b.val = '$shared'").join("cov_syms", "t", "t.val = c.test").join("cov_syms", "d", "d.val = c.def").join("cov_syms", "h", "h.val = c.hash").where_in_sub("c.test", live_t)))
+    } else { c0 };
+    let +sel_sh = Core.Sql.from_as("canon.test_cov_b", "c").select("b.id, t.id, d.id, h.id").join("cov_syms", "b", "b.val = '$shared'").join("cov_syms", "t", "t.val = c.test").join("cov_syms", "d", "d.val = c.def").join("cov_syms", "h", "h.val = c.hash").where_eq("c.branch", "$shared").where_in_sub("c.test", live_t);
+    let +sel_m = Core.Sql.from_as("canon.test_cov_b", "c").select("b.id, t.id, d.id, h.id").join("cov_syms", "b", "b.val = '$shared'").join("cov_syms", "t", "t.val = c.test").join("cov_syms", "d", "d.val = c.def").join("cov_syms", "h", "h.val = c.hash").where_eq("c.branch", "main").where_in_sub("c.test", live_t);
+    let +sel_br = Core.Sql.from_as("canon.test_cov_b", "c").select("b.id, t.id, d.id, h.id").join("cov_syms", "b", "b.val = c.branch").join("cov_syms", "t", "t.val = c.test").join("cov_syms", "d", "d.val = c.def").join("cov_syms", "h", "h.val = c.hash").where_ne("c.branch", "$shared").where_ne("c.branch", "main").where_in_sub("c.branch", live_br).where_in_sub("c.test", live_t);
+    Core.Sql.Internal.run_cache_canon(cdb, db, c1
+        .push(Core.Sql.insert_or_replace("cov_edges").from_select("branch_id, test_id, def_id, hash_id", sel_sh))
+        .push(Core.Sql.insert_or_ignore("cov_edges").from_select("branch_id, test_id, def_id, hash_id", sel_m))
+        .push(Core.Sql.insert_or_ignore("cov_edges").from_select("branch_id, test_id, def_id, hash_id", sel_br)))
+}
+
+fn Db.CacheMigrate.copy_tables_tx(+db: String) -> DbQuery needs { Sqlite } {
+    // WHY: Skip check_snap on migration so two snapshots from different revisions can never mix.
+    let +tx0 = Core.Sql.tx();
+    let +tx1 = if Db.Compact.has_table(db, "verdicts") {
+        tx0.push(Core.Sql.insert_or_ignore("verdicts").from_select("branch, law_name, hash, status", Core.Sql.from("canon.verdicts").select("branch, law_name, hash, status")))
+    } else { tx0 };
+    let +tx2 = if Db.Compact.has_table(db, "proof_certificates") {
+        tx1.push(Core.Sql.insert_or_ignore("proof_certificates").from_select("branch, law_name, subject, steps", Core.Sql.from("canon.proof_certificates").select("branch, law_name, subject, steps")))
+    } else { tx1 };
+    let +tx3 = if Db.Compact.has_table(db, "proof_hints") {
+        tx2.push(Core.Sql.insert_or_ignore("proof_hints").from_select("branch, law_name, goal, steps", Core.Sql.from("canon.proof_hints").select("branch, law_name, goal, steps")))
+    } else { tx2 };
+    let +tx4 = if Db.Compact.has_table(db, "stage_proofs") {
+        tx3.push(Core.Sql.insert_or_ignore("stage_proofs").from_select("law_name, fingerprint, steps", Core.Sql.from("canon.stage_proofs").select("law_name, fingerprint, steps")))
+    } else { tx3 };
+    let +tx5 = if Db.Compact.has_table(db, "action_cache") {
+        tx4.push(Core.Sql.insert_or_ignore("action_cache").from_select("action_key, kind, toolchain_fp, result, output_hash, ts", Core.Sql.from("canon.action_cache").select("action_key, kind, toolchain_fp, result, output_hash, ts")))
+    } else { tx4 };
+    if Db.Compact.has_table(db, "nav_cache") {
+        tx5.push(Core.Sql.insert_or_ignore("nav_cache").from_select("branch, payload", Core.Sql.from("canon.nav_cache").select("branch, payload")))
+    } else { tx5 }
+}
+
+fn Db.CacheMigrate.drop_by_type(+tx: DbQuery, +db: String, +name: String) -> DbQuery needs { Sqlite } {
+    let +kind = Core.Sql.run_ro(db, Core.Sql.from("sqlite_master").select("type").where_eq("name", name).limit(1));
+    if kind == "view" {
+        tx.push(Core.QueryCompile.drop_view(name))
+    } else if kind == "table" {
+        tx.push(Core.Sql.drop_table(name))
+    } else {
+        tx
+    }
+}
+
+fn Db.CacheMigrate.drop_legacy_tx(+db: String) -> DbQuery needs { Sqlite } {
+    // WHY: SQLite rejects DROP VIEW on a table and DROP TABLE on a view; match each object's sqlite_master type.
+    let +tx0 = Core.Sql.tx()
+        .push(Core.QueryCompile.drop_trigger("test_cov_b_ins"))
+        .push(Core.QueryCompile.drop_trigger("test_cov_b_del"))
+        .push(Core.QueryCompile.drop_trigger("test_cov_ins"))
+        .push(Core.QueryCompile.drop_trigger("test_cov_del"));
+    let +tx1 = Db.CacheMigrate.drop_by_type(tx0, db, "test_cov_b");
+    Db.CacheMigrate.drop_by_type(tx1, db, "test_cov")
+        .push(Core.Sql.drop_table("cov_edges"))
+        .push(Core.Sql.drop_table("cov_syms"))
+        .push(Core.Sql.drop_table("verdicts"))
+        .push(Core.Sql.drop_table("proof_certificates"))
+        .push(Core.Sql.drop_table("proof_hints"))
+        .push(Core.Sql.drop_table("stage_proofs"))
+        .push(Core.Sql.drop_table("action_cache"))
+        .push(Core.Sql.drop_table("nav_cache"))
+        .push(Core.Sql.drop_table("check_snap"))
+        .push(Core.Sql.delete_from("meta").where_starts_with("key", "check-snap:"))
+}
+

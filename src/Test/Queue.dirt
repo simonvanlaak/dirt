@@ -61,11 +61,11 @@ fn Test.Queue.check_proof_batch(+db: String) -> u64 needs { Sqlite, Io } {
         Smt.push_verdict_sql(db, "_m_chunk", f"chunk${i.to_string()}", "hash", batch)
     };
     let +q = Core.Sql.from("verdicts").select("COUNT(*)").where_eq("branch", "$shared").where("law_name", "LIKE", "chunk%");
-    let +early = Core.Sql.run_ro(db, q);
+    let +early = Core.Sql.run_ro(Db.Cache.path(db), q);
     let _flush = Smt.flush_verdicts(db, tail);
-    let +all = Core.Sql.run_ro(db, q);
-    let _fail = Core.Sql.run_tx(db, Smt.verdict_tx(Core.Sql.tx(), "_m_chunk", "chunk0", "new", "fail"));
-    let +shared = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("hash").where_eq("branch", "$shared").where_eq("law_name", "chunk0"));
+    let +all = Core.Sql.run_ro(Db.Cache.path(db), q);
+    let _fail = Core.Sql.run_tx(Db.Cache.path(db), Smt.verdict_tx(Core.Sql.tx(), "_m_chunk", "chunk0", "new", "fail"));
+    let +shared = Core.Sql.run_ro(Db.Cache.path(db), Core.Sql.from("verdicts").select("hash").where_eq("branch", "$shared").where_eq("law_name", "chunk0"));
     assert(early == "16" && all == "17" && shared == "hash", f"proof batch: ${early} then ${all}, shared=${shared}")
 }
 
@@ -91,7 +91,7 @@ fn Test.Queue.check_retry(+db: String) -> u64 needs { Fs, Process, Sqlite, Io, E
     let +rc = Db.Merge.merge_once(db, "retry", false, false);
     let +st = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "_m_retry"));
     let +keys = Vec::new().push("same").push("same2").push("$branch_check").push("$branch_check_m").push("$budgets");
-    let +passes = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("COUNT(*)").where_eq("branch", "$shared").where_eq("status", "pass").where_in("law_name", keys));
+    let +passes = Core.Sql.run_ro(Db.Cache.path(db), Core.Sql.from("verdicts").select("COUNT(*)").where_eq("branch", "$shared").where_eq("status", "pass").where_in("law_name", keys));
     let +fp = Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version());
     let +sel = Db.QueryCli.select_affected_tests(db, "retry", fp);
     let +old = Db.QueryCli.select_affected_tests(db, "retry", "old-toolchain");

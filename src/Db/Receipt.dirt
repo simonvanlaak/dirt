@@ -2,10 +2,20 @@ fn Db.Receipt.batch(+manifest_hash: String, +certs: String) -> String {
     Core.Hash.content_hash(f"checked-certificates-v1\n${manifest_hash}\n${certs}")
 }
 
+fn Db.Receipt.cert_hints(+db: String, +branch: String) -> Map<String, String> needs { Sqlite } {
+    let +src = if branch.starts_with("_m_") && branch.len() > 3 { branch.slice(3, branch.len()) } else { "" };
+    let +r0 = Db.Receipt.certificates(db, "main");
+    let +r1 = if src != "" && src != "main" { r0.concat("\n").concat(Db.Receipt.certificates(db, src)) } else { r0 };
+    let +r2 = if branch != "" && branch != "main" { r1.concat("\n").concat(Db.Receipt.certificates(db, branch)) } else { r1 };
+    for m = Core.Str.empty_str_map(); row in r2.split("\n") {
+        let +p = row.split("|");
+        if p.len() == 3 { m.insert(p.get_str(0), p.get_str(2)) } else { m }
+    }
+}
+
 fn Db.Receipt.certificates(+db: String, +branch: String) -> String needs { Sqlite } {
-    // WHY: One ordered read binds the exact subjects and steps. Reject embedded record delimiters and NULs.
     let +cols = "CASE WHEN instr(law_name || subject || steps, char(10)) OR instr(law_name || subject || steps, char(0)) OR instr(law_name || subject || steps, char(124)) THEN '!' ELSE law_name || '|' || subject || '|' || steps END";
-    let +raw = Core.Sql.run_ro(db, Core.Sql.from("proof_certificates").select(cols).where_eq("branch", branch).order_by("law_name", ""));
+    let +raw = Core.Sql.run_ro(Db.Cache.path(db), Core.Sql.from("proof_certificates").select(cols).where_eq("branch", branch).order_by("law_name", ""));
     if raw.starts_with("ERROR") || raw == "OK" { "" } else { raw }
 }
 
@@ -97,13 +107,14 @@ fn Db.Receipt.unreplayed(+db: String, +branch: String, +cr: CompileRes) -> Compi
 
 fn Db.Receipt.verify(+db: String, +br: String, +name: String, +script: String, +key: String, +goal: String, reuse: bool, +trusted: Map<String, u64>) -> u64 needs { Sqlite } {
     if reuse == false || trusted.len() == 0 { Smt.Cert.verify(db, br, name, script, key, goal, reuse) } else {
+        let +cdb = Db.Cache.path(db);
         let +current = Smt.Cert.lookup(db, br, name, script);
         let +code = if current != "" { current } else {
-            Core.Sql.run_ro(db, Core.Sql.from("proof_hints").select("steps").where_eq("branch", br).where_eq("law_name", name).where_eq("goal", goal).limit(1))
+            Core.Sql.run_ro(cdb, Core.Sql.from("proof_hints").select("steps").where_eq("branch", br).where_eq("law_name", name).where_eq("goal", goal).limit(1))
         };
         if code == "" || trusted.contains(Db.Receipt.key(name, script, code)) == false {
             Smt.Cert.verify(db, br, name, script, key, goal, reuse)
-        } else if current != "" && Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("branch", br).where_eq("law_name", name).where_eq("hash", key).where_eq("status", "pass").limit(1)) == "pass" {
+        } else if current != "" && Core.Sql.run_ro(cdb, Core.Sql.from("verdicts").select("status").where_eq("branch", br).where_eq("law_name", name).where_eq("hash", key).where_eq("status", "pass").limit(1)) == "pass" {
             4.to_u64()
         } else {
             // WHY: An unchanged proof slice may have a new source snapshot. Bind that exact subject before reporting a hit.

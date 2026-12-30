@@ -1,3 +1,11 @@
+fn Core.Sql.Internal.cache_path(+db: String) -> String {
+    if db == "" || db == ":memory:" || db.starts_with("postgres://") || db.starts_with("postgresql://") || db.ends_with(".cache.db") {
+        db
+    } else {
+        db.concat(".cache.db")
+    }
+}
+
 fn Core.Sql.Internal.close_path(+db: String) -> String needs { Sqlite } {
     Core.Sql.exec(db, "__CLOSE_PATH__", "", "", "")
 }
@@ -6,5 +14,63 @@ fn Core.Sql.Internal.read_boundary(+db: String, opening: bool) -> bool needs { S
     // WHY: use the same cached query-only SQLite handle as run_ro for the whole command.
     let answer = Core.Sql.exec(db, if opening { "RO:BEGIN" } else { "RO:ROLLBACK" }, "", "", "");
     answer == "" || answer == "OK"
+}
+
+fn Core.Sql.Internal.run_cache_canon(+cache_db: String, +canon_db: String, +q: DbQuery) -> String needs { Sqlite } {
+    if cache_db == canon_db {
+        Core.Sql.run(cache_db, q)
+    } else {
+        Core.Sql.Internal.run_prefixed(cache_db.concat("\n").concat(canon_db), "CW:", q)
+    }
+}
+
+fn Core.Sql.Internal.run_prefixed(+spec: String, +pfx: String, +q: DbQuery) -> String needs { Sqlite } {
+    let +verr = Core.QueryDdl.validate_query_err(q);
+    if verr != "" {
+        verr
+    } else if q.op == "TX" {
+        if q.meta.contains("invalid_stmt") {
+            q.meta.get_str("invalid_stmt")
+        } else {
+            let +tsql = Core.QueryCompile.compile_tx(q);
+            if tsql == "" {
+                "OK"
+            } else if q.where_vals.len() > 0 {
+                Core.Sql.exec(spec, "P:".concat(pfx).concat(tsql), Core.QueryDdl.pack_params(q.where_vals), "", "")
+            } else {
+                Core.Sql.exec(spec, pfx.concat(tsql), "", "", "")
+            }
+        }
+    } else {
+        let +ddl = Core.QueryCompile.compile_ddl_op(q.op, q.table, q.cols);
+        let +sql0 = if ddl != "" { ddl } else { Core.QueryCompile.compile_sqlite(q) };
+        let +sql = pfx.concat(sql0);
+        let +ps = if ddl != "" { Core.Str.empty_strs() } else { Core.QueryCompile.collect_params(q) };
+        if ps.len() > 3 {
+            Core.Sql.exec(spec, "P:".concat(sql), Core.QueryDdl.pack_params(ps), "", "")
+        } else {
+            let +p1 = if ps.len() >= 1 { ps.get_str(0) } else { "" };
+            let +p2 = if ps.len() >= 2 { ps.get_str(1) } else { "" };
+            let +p3 = if ps.len() >= 3 { ps.get_str(2) } else { "" };
+            Core.Sql.exec(spec, sql, p1, p2, p3)
+        }
+    }
+}
+
+fn Core.Sql.Internal.run_ro_cache(+db: String, +cache_db: String, +q: DbQuery) -> String needs { Sqlite } {
+    if db == cache_db {
+        Core.Sql.run_ro(db, q)
+    } else {
+        Core.Sql.Internal.run_prefixed(db.concat("\n").concat(cache_db), "RJ:", q)
+    }
+}
+
+fn Core.Sql.Internal.verdicts_schema() -> DbQuery {
+    Core.Sql.create_table("verdicts")
+        .col("branch", "TEXT", "NOT NULL")
+        .col("law_name", "TEXT", "NOT NULL")
+        .col("hash", "TEXT", "NOT NULL DEFAULT ''")
+        .col("status", "TEXT", "NOT NULL")
+        .primary_key("branch, law_name")
 }
 

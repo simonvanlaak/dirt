@@ -1,6 +1,5 @@
 fn Db.Merge.apply_delta_to_main(+db: String, +st: String, +src_branch: String, +snap_br: String) -> String needs { Sqlite } {
     let +ub = Db.Compact.has_defs_blobs(db);
-    let +ue = Db.Compact.has_cov_edges(db);
     let +dtbl = if ub { "defs_rows" } else { "defs" };
     let +dsel = if ub { "'main', s.name, s.kind, s.hash, s.ord, s.blob_hash, s.src_inline" } else { "'main', s.name, s.kind, s.hash, s.ord, s.src" };
     let +sq = Core.Query.sql_quote(src_branch);
@@ -18,31 +17,55 @@ fn Db.Merge.apply_delta_to_main(+db: String, +st: String, +src_branch: String, +
         .push(Core.Sql.create_table("def_attrs").col("branch", "TEXT", "NOT NULL").col("def_name", "TEXT", "NOT NULL").col("attr", "TEXT", "NOT NULL").col("arg", "TEXT", "NOT NULL DEFAULT ''").primary_key("branch, def_name, attr, arg"))
         .push(Core.Sql.delete_from("def_attrs").where_eq("branch", "main").where_in_sub("def_name", del_sub));
     let +t1 = Db.Delta.chg_deps_attrs_tx(t0, src_branch, st, dtbl, chg_sub);
-    let +t2 = Db.Delta.rationale_tx(Db.Delta.verdicts_tx(t1, "main", st), "main", src_branch);
-    let +tx0 = t2
+    let +tx = Db.Delta.rationale_tx(t1, "main", src_branch)
         .push(Core.Sql.insert_into("snapshots").set_str_lit("branch", "main").set_str_lit("action", "merge").set("detail", src_branch))
         .push(Core.Sql.delete_from(dtbl).where_eq("branch", st))
         .push(Core.Sql.delete_from("def_deps").where_eq("branch", st))
-        .push(Core.Sql.delete_from("verdicts").where_eq("branch", st))
         .push(Core.Sql.delete_from("base_defs").where_eq("branch", snap_br))
         .push(Core.Sql.delete_from("def_attrs").where_eq("branch", st))
-        .push(Core.Sql.create_table("check_snap").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
-        .push(Core.Sql.delete_from("check_snap").where_eq("branch", st))
         .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
         .push(Core.Sql.delete_from("def_iface").where_eq("branch", "main").where_in_sub("name", del_sub))
         .push(up_if)
         .push(Core.Sql.delete_from("def_iface").where_eq("branch", st));
-    let +tx = if ue {
-        tx0.push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", Core.Sql.from("cov_syms").select("id").where_eq("val", st)))
-    } else {
-        tx0.push(Core.Sql.create_table("test_cov_b").col("branch", "TEXT", "NOT NULL").col("test", "TEXT", "NOT NULL").col("def", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("branch, test, def"))
-            .push(Core.Sql.delete_from("test_cov_b").where_eq("branch", st))
+    let +res = Core.Sql.run_tx(db, tx);
+    let _pc = if res.starts_with("ERROR") { "OK" } else { Db.Cache.promote_stage(db, st) };
+    res
+}
+
+fn Db.Merge.branch_hash(+db: String, +branch: String, allow_err: bool) -> String needs { Sqlite, Arena } {
+    // WHY: Reclaim the full multi-MiB branch source before returning only the 64-byte BLAKE3 hex digest.
+    let mk = Arena.mark();
+    let (w0, w1, w2, w3) = {
+        let +src = Db.Store.db_load_branch_src(db, branch);
+        let +ok = allow_err || src.starts_with("ERROR") == false;
+        let +h = if ok { Core.Hash.content_hash(src) } else { "" };
+        if h.len() != 64 { (0, 0, 0, 0) } else {
+            let +a0 = for acc = 0; i in 0..16 { acc.wrap_mul(16).wrap_add(Core.Text.hex_nibble(h.byte_at(i))) };
+            let +a1 = for acc = 0; i in 16..32 { acc.wrap_mul(16).wrap_add(Core.Text.hex_nibble(h.byte_at(i))) };
+            let +a2 = for acc = 0; i in 32..48 { acc.wrap_mul(16).wrap_add(Core.Text.hex_nibble(h.byte_at(i))) };
+            let +a3 = for acc = 0; i in 48..64 { acc.wrap_mul(16).wrap_add(Core.Text.hex_nibble(h.byte_at(i))) };
+            (a0, a1, a2, a3)
+        }
     };
-    Core.Sql.run_tx(db, tx)
+    let _r = Arena.reset(mk);
+    if w0 == 0 && w1 == 0 && w2 == 0 && w3 == 0 { "" } else {
+        let +ws = Core.Util.empty_u64s().push(w0).push(w1).push(w2).push(w3);
+        let +sb = for s = StrBuf::new(); wi in 0..4 {
+            let +w = ws.get_u64(wi);
+            for s2 = s; j in 0..16 { s2.push(Core.Text.hex_dig(w.shr(60.sat_sub(j.wrap_mul(4))).bit_and(15))) }
+        };
+        sb.finish()
+    }
 }
 
 fn Db.Merge.check_gates_preflight(+db: String, +br: String, as_json: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     Db.Merge.preflight_mode(db, br, as_json, true)
+}
+
+fn Db.Merge.cleanup_stage(+db: String, +st: String, +snap_br: String, ub: bool, ue: bool) -> bool needs { Sqlite } {
+    let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
+    let _clc = Db.Cache.cleanup_stage(db, st);
+    true
 }
 
 fn Db.Merge.commit_staged_direct(
@@ -63,6 +86,7 @@ fn Db.Merge.commit_staged_direct(
     let +sh_drop = Db.Policy.is_self_hosting(db) && Core.Sql.run(db, Core.Sql.from("defs").select("1").where_eq("branch", st).where_eq("name", "Emit.Build.compile_dirt_source").limit(1)) != "1";
     if hparts.len() >= 3 && Db.Identity.source(db, src_branch) != hparts.get_str(2) {
         let _clear = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+        let _clc = Db.Cache.cleanup_stage(db, st);
         let _e = Io.println("error: MergeSourceChanged (branch changed during verification)");
         9
     } else if st_empty || st_mismatch || sh_drop {
@@ -76,6 +100,7 @@ fn Db.Merge.commit_staged_direct(
         let +disjoint = main_moved && src_branch != "main" && Db.Merge.is_commutative(db, src_branch, snap_br);
         if main_moved && disjoint == false {
             let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
+            let _clc = Db.Cache.cleanup_stage(db, st);
             19
         } else {
             let _rt0 = Db.Schema.ensure_rationale(db);
@@ -86,7 +111,9 @@ fn Db.Merge.commit_staged_direct(
                 Db.Merge.apply_delta_to_main(db, st, src_branch, snap_br)
             } else {
                 let _pm = Core.Sql.run_tx(db, Db.Merge.promote_meta_tx(Core.Sql.tx(), st));
-                Core.Sql.run_tx(db, Db.Merge.promote_tx_ex(st, src_branch, snap_br, ub, ue))
+                let +r = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex(st, src_branch, snap_br, ub, ue));
+                let _pc = if r.starts_with("ERROR") { "OK" } else { Db.Cache.promote_stage(db, st) };
+                r
             };
             if pr.starts_with("ERROR") {
                 let _e = Io.println("error: DbMergeFailed");
@@ -197,40 +224,64 @@ fn Db.Merge.merge_cli(+av: Vec<String>, +db: String, +target: String) -> u64 nee
 }
 
 fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: bool, keep: bool) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
-    let +rc = Db.Merge.preflight_conflicts(db, src_branch);
+    let mk_pf = Arena.mark();
+    let rc = Db.Merge.preflight_conflicts(db, src_branch);
+    let _r_pf = Arena.reset(mk_pf);
     if rc != 0 { rc } else {
-        let +main_h0 = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "main"));
+        let +main_h0 = Db.Merge.branch_hash(db, "main", true);
         let +st = "_m_".concat(src_branch);
         let +snap_br = "_m0_".concat(src_branch);
-        let +ub = Db.Compact.has_defs_blobs(db);
-        let +ue = Db.Compact.has_cov_edges(db);
+        let ub = Db.Compact.has_defs_blobs(db);
+        let ue = Db.Compact.has_cov_edges(db);
         let +job = Db.QueueRun.worker_job(db);
-        let +source = Db.Identity.source(db, src_branch);
-        let +normal = job != "" && Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("1").where_int_eq("id", job).where_eq("mode", "").limit(1)) == "1";
-        let _stage = Db.QueueRun.publish(db, job, "staging");
-        let +sr = Core.Sql.run_tx(db, Db.Merge.stage_iface_tx(Db.Merge.stage_tx_ex(st, src_branch, snap_br, ub), st, src_branch, ub));
-        if source.is_empty() || normal && Db.QueueRun.matches_source(db, job, src_branch, source) == false {
-            let _clear = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
+        let +source = Db.Merge.branch_hash(db, src_branch, false);
+        let mk_st = Arena.mark();
+        let (stale, sr_err) = {
+            let normal = job != "" && Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("1").where_int_eq("id", job).where_eq("mode", "").limit(1)) == "1";
+            let _stage = Db.QueueRun.publish(db, job, "staging");
+            let +sr = Core.Sql.run_tx(db, Db.Merge.stage_iface_tx(Db.Merge.stage_tx_ex(st, src_branch, snap_br, ub), st, src_branch, ub));
+            let _sv = if sr.starts_with("ERROR") { "OK" } else { Db.Cache.stage_verdicts(db, st, src_branch) };
+            (source.is_empty() || normal && Db.QueueRun.matches_source(db, job, src_branch, source) == false, sr.starts_with("ERROR"))
+        };
+        let _r_st = Arena.reset(mk_st);
+        if stale {
+            let _clear = Db.Merge.cleanup_stage(db, st, snap_br, ub, ue);
             let _stale = Io.println("error: MergeSourceChanged (branch changed during staging)");
             9
-        } else if sr.starts_with("ERROR") {
+        } else if sr_err {
             let _e = Io.println("error: DbMergeFailed");
             3
         } else {
-            let +st_h0 = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, st));
-            let _early = Db.QueueRun.publish(db, job, "preflight");
-            let (listed, weaker) = Db.Shift.print(db, st, job);
-            let _checking = Db.QueueRun.publish(db, job, "check");
-            let +crc = if listed != 0 { listed } else { Db.Ops.branch_check_or_cached(db, st, src_branch) };
+            let +st_h0 = Db.Merge.branch_hash(db, st, true);
+            let mk_sh = Arena.mark();
+            let (listed, weaker) = {
+                let _early = Db.QueueRun.publish(db, job, "preflight");
+                Db.Shift.print(db, st, job)
+            };
+            let _r_sh = Arena.reset(mk_sh);
+            let mk_chk = Arena.mark();
+            let crc = {
+                let _checking = Db.QueueRun.publish(db, job, "check");
+                if listed != 0 { listed } else if st_h0.is_empty() { 3 } else { Db.Ops.branch_check_or_cached(db, st, src_branch) }
+            };
+            let _r_chk = Arena.reset(mk_chk);
+            let mk_mg = Arena.mark();
             let grc = if crc == 0 { Db.Asset.merge_gates(db, st, job) } else { crc };
+            let _r_mg = Arena.reset(mk_mg);
             if grc != 0 {
-                let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
-                let _e = if grc == 137 { true } else { Io.println("error: UnverifiedMerge") };
-                if crc == 9 && Db.Identity.source(db, "main") != main_h0 { 19 } else { grc }
+                let mk_cl = Arena.mark();
+                let res = {
+                    let _cl = Db.Merge.cleanup_stage(db, st, snap_br, ub, ue);
+                    let _e = if grc == 137 { true } else { Io.println("error: UnverifiedMerge") };
+                    if crc == 9 && Db.Identity.source(db, "main") != main_h0 { 19 } else { grc }
+                };
+                let _r_cl = Arena.reset(mk_cl);
+                res
             } else {
+                let mk_pr = Arena.mark();
                 let (gate_block, ctrl_lvl) = if src_branch != "main" {
                     let _pt0 = Db.Ops.pr_ensure_tables(db);
-                    let +src_h = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, src_branch));
+                    let +src_h = Db.Merge.branch_hash(db, src_branch, true);
                     let +appr = Core.Sql.run(db, Core.Sql.from_as("proposals", "p").select("p.id").join("pr_approvals", "a", "a.pr_id = p.id").where_eq("p.src_branch", src_branch).where_eq("p.status", "approved").where_eq("a.branch_hash", src_h).limit(1));
                     if appr == "" || appr == "OK" || appr.starts_with("ERROR") {
                         let (held, lvl) = Db.Control.needs_pr_gate(db, src_branch);
@@ -241,21 +292,17 @@ fn Db.Merge.merge_once(+db: String, +src_branch: String, do_push: bool, keep: bo
                 } else {
                     (false, 1)
                 };
+                let _r_pr = Arena.reset(mk_pr);
                 if gate_block {
-                    let _clg = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
-                    let _pt = Db.Ops.pr_ensure_tables(db);
-                    let +pr_msg = if ctrl_lvl == 0 { "auto-pr: control_level=0 (all changes require PR)" } else { "auto-pr: boundary, capability, law or test expectation shift" };
-                    let _ip = Core.Sql.run(db, Core.Sql.insert_into("proposals").set("src_branch", src_branch).set("target_branch", "main").set_int("is_refactor", "0").set("status", "open").set("msg", pr_msg));
-                    let +pid = Core.Sql.run(db, Core.Sql.from("proposals").select("MAX(id)").where_eq("src_branch", src_branch));
-                    let _pm = Db.Review.record_pr_meta(db, pid, src_branch, "");
-                    let +why = if ctrl_lvl == 0 { "control_level=0" } else { "contract shift" };
-                    let _m = Io.println(f"auto_pr_opened: p${pid} (${src_branch} -> main; ${why} requires `dirt pr approve ${pid}`)");
-                    let _gd = Db.Review.emit_open_guidance(db, pid, src_branch, "");
-                    let _cd = Db.Mirror.db_diff_contracts(db, src_branch, "main");
-                    7
+                    Db.Merge.open_auto_pr(db, src_branch, st, snap_br, ub, ue, ctrl_lvl)
                 } else {
-                    let _commit = Db.QueueRun.publish(db, job, "commit");
-                    Db.Merge.commit_staged_locked(db, src_branch, st, snap_br, f"${main_h0}|${st_h0}|${source}", do_push, keep)
+                    let mk_cm = Arena.mark();
+                    let cm_rc = {
+                        let _commit = Db.QueueRun.publish(db, job, "commit");
+                        Db.Merge.commit_staged_locked(db, src_branch, st, snap_br, f"${main_h0}|${st_h0}|${source}", do_push, keep)
+                    };
+                    let _r_cm = Arena.reset(mk_cm);
+                    cm_rc
                 }
             }
         }
@@ -284,6 +331,20 @@ fn Db.Merge.merge_with_retries(rem: u64, +db: String, +src_branch: String, do_pu
             rc
         }
     }
+}
+
+fn Db.Merge.open_auto_pr(+db: String, +src_branch: String, +st: String, +snap_br: String, ub: bool, ue: bool, ctrl_lvl: u64) -> u64 needs { Fs, Sqlite, Env, Io } {
+    let _clg = Db.Merge.cleanup_stage(db, st, snap_br, ub, ue);
+    let _pt = Db.Ops.pr_ensure_tables(db);
+    let +pr_msg = if ctrl_lvl == 0 { "auto-pr: control_level=0 (all changes require PR)" } else { "auto-pr: boundary, capability, law or test expectation shift" };
+    let _ip = Core.Sql.run(db, Core.Sql.insert_into("proposals").set("src_branch", src_branch).set("target_branch", "main").set_int("is_refactor", "0").set("status", "open").set("msg", pr_msg));
+    let +pid = Core.Sql.run(db, Core.Sql.from("proposals").select("MAX(id)").where_eq("src_branch", src_branch));
+    let _pm = Db.Review.record_pr_meta(db, pid, src_branch, "");
+    let +why = if ctrl_lvl == 0 { "control_level=0" } else { "contract shift" };
+    let _m = Io.println(f"auto_pr_opened: p${pid} (${src_branch} -> main; ${why} requires `dirt pr approve ${pid}`)");
+    let _gd = Db.Review.emit_open_guidance(db, pid, src_branch, "");
+    let _cd = Db.Mirror.db_diff_contracts(db, src_branch, "main");
+    7
 }
 
 fn Db.Merge.preflight_conflicts(+db: String, +src_branch: String) -> u64 needs { Sqlite, Io } {
@@ -326,9 +387,7 @@ fn Db.Merge.preflight_mode(+db: String, +br: String, as_json: bool, reuse: bool)
 }
 
 fn Db.Merge.promote_meta_tx(+tx: DbQuery, +st: String) -> DbQuery {
-    let +t1 = Db.Delta.hints_tx(tx.push(Smt.Cert.hint_schema()), "main", st)
-        .push(Core.Sql.delete_from("proof_hints").where_eq("branch", st))
-        .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"));
+    let +t1 = tx.push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"));
     Db.Delta.iface_tx(t1, "main", st, false)
 }
 
@@ -356,27 +415,16 @@ fn Db.Merge.promote_tx_ex(+st: String, +src_branch: String, +snap_br: String, us
         let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
         let +t1 = Db.Delta.defs_tx(Core.Sql.tx(), "main", st, use_blobs);
         let +t2 = Db.Delta.deps_tx(t1, "main", st);
-        let +t3 = Db.Delta.verdicts_tx(t2, "main", st);
-        let +t4 = Db.Delta.rationale_tx(t3, "main", src_branch)
+        let +t3 = Db.Delta.rationale_tx(t2, "main", src_branch)
             .push(Core.Sql.insert_into("snapshots").set_str_lit("branch", "main").set_str_lit("action", "merge").set("detail", src_branch))
             .push(Core.Sql.create_table("def_attrs").col("branch", "TEXT", "NOT NULL").col("def_name", "TEXT", "NOT NULL").col("attr", "TEXT", "NOT NULL").col("arg", "TEXT", "NOT NULL DEFAULT ''").primary_key("branch, def_name, attr, arg"));
-        let +tx0 = Db.Delta.attrs_tx(t4, "main", st)
+        Db.Delta.attrs_tx(t3, "main", st)
             .push(Core.Sql.delete_from(dtbl).where_eq("branch", st))
             .push(Core.Sql.delete_from("def_deps").where_eq("branch", st))
-            .push(Core.Sql.delete_from("verdicts").where_eq("branch", st))
             .push(Core.Sql.delete_from("base_defs").where_eq("branch", snap_br))
             .push(Core.Sql.delete_from("def_attrs").where_eq("branch", st))
-            .push(Core.Sql.create_table("check_snap").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
-            .push(Core.Sql.delete_from("check_snap").where_eq("branch", st))
             .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
-            .push(Core.Sql.delete_from("def_iface").where_eq("branch", st));
-        if use_edges {
-            tx0.push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", Core.Sql.from("cov_syms").select("id").where_eq("val", st)))
-        } else {
-            tx0
-                .push(Core.Sql.create_table("test_cov_b").col("branch", "TEXT", "NOT NULL").col("test", "TEXT", "NOT NULL").col("def", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("branch, test, def"))
-                .push(Core.Sql.delete_from("test_cov_b").where_eq("branch", st))
-        }
+            .push(Core.Sql.delete_from("def_iface").where_eq("branch", st))
     }
 }
 
@@ -442,9 +490,6 @@ fn Db.Merge.stage_tx_ex(+st: String, +src_branch: String, +snap_br: String, use_
             .push(Core.Sql.delete_from("def_attrs").where_eq("branch", st))
             .push(Core.Sql.delete_from("defs_rows").where_eq("branch", st))
             .push(Core.Sql.delete_from("def_deps").where_eq("branch", st))
-            .push(Core.Sql.delete_from("verdicts").where_eq("branch", st))
-            .push(Core.Sql.insert_or_replace("verdicts").from_select("branch, law_name, hash, status", Core.Sql.from("verdicts").select(f"${stq}, law_name, hash, status").where_eq("branch", "main")))
-            .push(Core.Sql.insert_or_replace("verdicts").from_select("branch, law_name, hash, status", Core.Sql.from("verdicts").select(f"${stq}, law_name, hash, status").where_eq("branch", src_branch)))
             .push(Core.Sql.insert_into("defs_rows").from_select("branch, name, kind, hash, ord, blob_hash, src_inline", Core.Sql.from("defs_rows").select(f"${stq}, name, kind, hash, ord, blob_hash, src_inline").where_eq("branch", "main")))
             .push(Core.Sql.insert_into("def_deps").from_select("branch, def_name, dep_name", Core.Sql.from("def_deps").select(f"${stq}, def_name, dep_name").where_eq("branch", "main")))
             .push(Core.Sql.delete_from("defs_rows").where_eq("branch", st).where_in_sub("name", del_sub))
@@ -454,6 +499,12 @@ fn Db.Merge.stage_tx_ex(+st: String, +src_branch: String, +snap_br: String, use_
             .push(Core.Sql.delete_from("def_deps").where_eq("branch", st).where_in_sub("def_name", mod_sub))
             .push(Core.Sql.insert_or_replace("def_deps").from_select("branch, def_name, dep_name", mod_deps))
     }
+}
+
+law Db.Merge.hex_nibble_ascii_roundtrip(n: u64) -> {
+    if n < 10 { Core.Text.hex_nibble(n +% 48) == n }
+    else if n < 16 { Core.Text.hex_nibble(n +% 87) == n }
+    else { true }
 }
 
 law Db.Merge.tx_helpers_sound(flag: bool) -> {

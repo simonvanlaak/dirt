@@ -1,3 +1,8 @@
+layer Test.SelftestArgs : Args {
+    fn arg_count() -> u64 { 3 }
+    fn arg(idx: u64) -> String { if idx == 1 { "guide" } else if idx == 2 { "syntax" } else { "dirt" } }
+}
+
 topology Test = enabling;
 
 host_test Test.application_graph() {
@@ -60,6 +65,56 @@ fn observe(c:RemoteCommand) -> String {
     let +types = out.contains("action\treturns\tRemoteCommand") && out.contains("Model\tfield\tModel.revision");
     if types && im.err.is_empty() && Db.Routes.sources(edges,"Send") == "action " && out.contains("action\treads\tModel.revision")
         && out.contains("RemoteCommand::Send\thandled-by\tobserve") { 0 } else { 1 }
+}
+
+host_test Test.web_enum_tags() {
+    provide { RealProcess } {
+        let +src = r#"enum Stage { Start, Frame, Waiting, Ready }
+struct BoxedStage { stage: Stage }
+fn phase(n:u64)->Stage { if n==0 { Stage::Start } else if n==1 { Stage::Frame } else if n==2 { Stage::Waiting } else { Stage::Ready } }
+@export fn same(a:u64,b:u64)->bool { phase(a) == phase(b) }
+@export fn different(a:u64,b:u64)->bool {
+    let x = BoxedStage{stage:phase(a)};
+    let y = BoxedStage{stage:phase(b)};
+    x != y
+}"#;
+        let (plain,tables) = Emit.Remote.lower_web(src.split("@export fn different").get_str(0));
+        let (_,fail) = Ir.WasmMod.compile_target(plain,tables,false);
+        let (im,syms) = Emit.Remote.lower_web(Ir.RtBundle.tier_src(16).concat("\n").concat(src));
+        let (hex,err) = Ir.WasmMod.compile_target(im,syms,true);
+        let +js = r#"const assert=require("node:assert/strict");
+const e=new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(process.argv[1],"hex")),{}).exports;
+for(let a=0n;a<4n;a++)for(let b=0n;b<4n;b++){
+  assert.equal(e.same(a,b),BigInt(a===b));
+  assert.equal(e.different(a,b),BigInt(a!==b));
+}"#;
+        if plain.err != "" || fail != "" { assert(false, plain.err.concat(fail)) } else if im.err != "" || err != "" { assert(false, im.err.concat(err)) } else {
+            let out = Core.Proc.run_out("node","-e",js,hex,"","");
+            assert(out.starts_with("0\n"),out)
+        }
+    }
+}
+
+host_test Test.web_helper_binding() {
+    let +src = r#"fn fetch(s:String)->bool needs { Web } { Web.fetch_with("GET",s,"","","loaded") }
+fn via(s:String)->bool needs { Web } { fetch(s) }
+fn loop_fetch(s:String)->bool needs { Diverge, Web } { Web.fetch_with("GET",s,"","","loaded") }
+@export fn load(s:String)->bool { provide { BrowserWeb } { via(s) } }"#;
+    let +full = Ir.RtBundle.tier_src(16).concat("\n").concat(src);
+    let (im,syms) = Emit.Remote.lower_web(full);
+    let (hex,err) = Ir.WasmMod.compile_target(im,syms,true);
+    let (tested,ts) = Emit.Remote.lower_web(full.concat("\nhost_test local() { provide { MemWeb } { assert(via(\"/\"),\"test\") } }"));
+    let (_,test_err) = Ir.WasmMod.compile_target(tested,ts,true);
+    let (leak,ls) = Emit.Remote.lower_web(full.concat("\n@export fn leak(s:String)->bool needs { Web } { via(s) }"));
+    let (_,leak_err) = Ir.WasmMod.compile_target(leak,ls,true);
+    let (mixed,both) = Emit.Remote.lower_web(full.concat("\n@export fn other(s:String)->bool { provide { MemWeb } { via(s) } }"));
+    let (_,bad) = Ir.WasmMod.compile_target(mixed,both,true);
+    let (_,plain) = Ir.WasmMod.compile_target(im,syms,false);
+    assert(im.err == "" && err == "" && hex.contains("646972745f7765625f66657463685f77697468"),f"browser helper: ${im.err} ${err}")
+        .wrap_add(assert(mixed.err == "" && bad.contains("Web.fetch_with"),f"ambiguous providers: ${mixed.err} ${bad}"))
+        .wrap_add(assert(tested.err == "" && test_err == "",f"test provider leaked: ${tested.err} ${test_err}"))
+        .wrap_add(assert(leak.err == "" && leak_err.contains("Web.fetch_with"),f"unbound export: ${leak.err} ${leak_err}"))
+        .wrap_add(assert(plain != "","plain Wasm cannot inherit browser imports"))
 }
 
 host_test Test.web_navigation_imports() {

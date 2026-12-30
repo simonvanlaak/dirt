@@ -145,8 +145,8 @@ fn Db.Identity.engine_installed(+db: String, +branch: String) -> bool needs { Pr
 }
 
 fn Db.Identity.engines(+db: String, +branch: String) -> (String, String) needs { Sqlite } {
-    // WHY: First: lowering, proving and code generation. Second: the recursion rule, proof search and checking.
-    (Db.Identity.engine_hash(db, branch, "Db.Mut.check_full_uncached Db.Build.compile_file_opts"), Db.Identity.engine_hash(db, branch, "Db.Build.verify_laws_arena Ir.Shrink.check Ir.Reach.edges Ir.Reach.marks Ir.Reach.settle Ir.Term.check_rec_measures"))
+    // WHY: First: lowering, proving, worker and codegen. Second: recursion rule, proof search and checking.
+    (Db.Identity.engine_hash(db, branch, "Db.Mut.check_full_uncached Db.Build.compile_file_opts Db.ProofPool.work"), Db.Identity.engine_hash(db, branch, "Db.Build.verify_laws_arena Ir.Shrink.check Ir.Reach.edges Ir.Reach.marks Ir.Reach.settle Ir.Term.check_rec_measures"))
 }
 
 fn Db.Identity.fingerprint(+db: String) -> String needs { Process, Sqlite } {
@@ -212,7 +212,7 @@ fn Db.Identity.native(+db: String) -> (String, String) needs { Sqlite, Process }
 
 fn Db.Identity.passed(+db: String, +inputs: String) -> bool needs { Sqlite } {
     let +key = Core.Hash.content_hash(inputs);
-    inputs != "" && Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_check_m").where_eq("hash", key).where_eq("status", "pass").limit(1)) == "pass"
+    inputs != "" && Core.Sql.run_ro(Db.Cache.path(db), Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_check_m").where_eq("hash", key).where_eq("status", "pass").limit(1)) == "pass"
 }
 
 fn Db.Identity.prover_hash(+db: String, +branch: String) -> String needs { Sqlite } {
@@ -241,10 +241,11 @@ fn Db.Identity.record_check(+db: String, +branch: String, +key: String) -> Strin
         f"CheckInputsChanged expected=${key} actual=${now} inputs=${inputs}"
     } else {
         let +manifest = Db.Identity.manifest(inputs, "pass", "");
-        let +v = Smt.verdict_tx(Core.Sql.tx(), branch, "$branch_check_m", key, "pass");
+        let +v = Smt.verdict_tx(Core.Sql.tx().push(Core.Sql.Internal.verdicts_schema()), branch, "$branch_check_m", key, "pass");
+        let +stored_v = Core.Sql.run_tx(Db.Cache.path(db), v);
         let +m = Db.Delta.upsert_meta(f"verification:${branch}", manifest);
-        let +stored = Core.Sql.run_tx(db, v.push(m));
-        if stored.starts_with("ERROR") { f"CheckRecordFailed (${stored})" } else { "" }
+        let +stored_m = if stored_v.starts_with("ERROR") { stored_v } else { Core.Sql.run(db, m) };
+        if stored_m.starts_with("ERROR") { f"CheckRecordFailed (${stored_m})" } else { "" }
     }
 }
 

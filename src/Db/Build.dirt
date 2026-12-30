@@ -336,27 +336,26 @@ fn Db.Build.finish_verified_snap(+db: String, +branch: String, +run: String, as_
     }
 }
 
+fn Db.Build.insert_verdict_rows(+base: Map<String, u64>, +raw: String, +pfx: String) -> Map<String, u64> {
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        base
+    } else {
+        for m = base; row in raw.split("\n") {
+            if row == "" { m } else { m.insert(pfx.concat(row), 1) }
+        }
+    }
+}
+
 fn Db.Build.load_cached_verdicts(+db: String, +branch: String, +base: Map<String, u64>) -> Map<String, u64> needs { Sqlite } {
     if db == "" {
         base
     } else {
+        let +cdb = Db.Cache.path(db);
         let +brs = Core.Str.empty_strs().push(branch).push("main").push("$shared");
-        let +raw = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("DISTINCT law_name || '|' || hash").where_in("branch", brs).where_eq("status", "pass").where("law_name", "NOT LIKE", "$oblig:%"));
-        let +m1 = if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
-            base
-        } else {
-            for m = base; row in raw.split("\n") {
-                if row == "" { m } else { m.insert("pass:".concat(row), 1) }
-            }
-        };
-        let +hraw = Core.Sql.run_ro(db, Core.Sql.from("proof_hints").select("DISTINCT law_name || '|' || goal").where_in("branch", brs));
-        if hraw == "" || hraw == "OK" || hraw.starts_with("ERROR") {
-            m1
-        } else {
-            for m = m1; row in hraw.split("\n") {
-                if row == "" { m } else { m.insert("goal:".concat(row), 1) }
-            }
-        }
+        let +raw = Core.Sql.run_ro(cdb, Core.Sql.from("verdicts").select("DISTINCT law_name || '|' || hash").where_in("branch", brs).where_eq("status", "pass").where("law_name", "NOT LIKE", "$oblig:%"));
+        let +m1 = Db.Build.insert_verdict_rows(base, raw, "pass:");
+        let +hraw = Core.Sql.run_ro(cdb, Core.Sql.from("proof_hints").select("DISTINCT law_name || '|' || goal").where_in("branch", brs));
+        Db.Build.insert_verdict_rows(m1, hraw, "goal:")
     }
 }
 

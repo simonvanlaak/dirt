@@ -55,7 +55,7 @@ fn Db.Budget.mode(+db: String, +branch: String, as_json: bool, reuse: bool, show
     let +src = Db.Identity.source(db, branch);
     let +base = if sh_tag == "sh_ratchet" { Db.Identity.source(db, "main") } else { "none" };
     let +bh = Core.Hash.content_hash(f"${cfg_raw}\n${deps}\n${src}\n${base}");
-    let +cached = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$budgets").where_eq("hash", bh).where_eq("status", "pass").limit(1));
+    let +cached = Core.Sql.run_ro(Db.Cache.path(db), Core.Sql.from("verdicts").select("status").where_eq("law_name", "$budgets").where_eq("hash", bh).where_eq("status", "pass").limit(1));
     let has_kernel = is_sh && Core.Sql.run_ro(db, Core.Sql.from("defs").select("1").where_in("branch", Core.Str.empty_strs().push("main").push(branch)).where_eq("name", "Smt.Cert.portable").limit(1)) == "1";
     if deps.len() == 0 || src.len() == 0 || base.len() == 0 { 3 } else if has_kernel && Db.Trust.check(db, branch) != 0 { 7 } else if is_sh && Db.Identity.has_commands(db, branch) && Db.Identity.dispatch_gate(db, branch) != 0 { 7 } else if reuse && compiler.len() == 64 && cached == "pass" {
         let (ok_cnt, checked) = Db.Budget.db_checked_count(db, branch);
@@ -108,7 +108,7 @@ fn Db.Budget.scan_ex(+db: String, +branch: String, as_json: bool, reuse: bool, +
     let (viols, has_block) = res;
     let +status = if has_block { "fail" } else if viols.len() > 0 { "warn" } else { "pass" };
     let +db_err = cone_raw.starts_with("ERROR") || has_pkgs_raw.starts_with("ERROR") || names_raw.starts_with("ERROR");
-    let _v = if db_err { "" } else { Core.Sql.run_tx(db, Smt.verdict_tx(Core.Sql.tx(), branch, "$budgets", bh, status)) };
+    let _v = if db_err { "" } else { Core.Sql.run_tx(Db.Cache.path(db), Smt.verdict_tx(Core.Sql.tx().push(Core.Sql.Internal.verdicts_schema()), branch, "$budgets", bh, status)) };
     if db_err { 3 } else if as_json {
         let +j = Core.Text.join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), ",");
         let _p = Io.println(f"{\"branch\":\"${branch}\",\"status\":\"${status}\",\"checked\":${checked},\"violations\":[${j}]}");

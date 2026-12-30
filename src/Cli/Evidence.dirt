@@ -29,9 +29,17 @@ fn Cli.Evidence.line(+db: String, +branch: String, +name: String) -> String need
 
 fn Cli.Evidence.passing(+db: String, +branch: String, +name: String) -> String needs { Process, Sqlite } {
     let +where_run = Core.Str.empty_strs().push("$shared").push(branch);
-    let +ran = Core.Sql.run_ro(db, Core.Sql.from_as("test_cov_b", "c").distinct().select("c.test")
-        .join("defs", "t", f"t.branch = ${Core.Query.sql_quote(branch)} AND t.name = c.test AND t.kind = 'host_test'")
-        .where_in("c.branch", where_run).where_eq("c.def", name).order_by("c.test", ""));
+    let +legacy = Db.Compact.has_table(db, "test_cov_b");
+    let +cdb = Db.Cache.path(db);
+    let +ran = if legacy {
+        Core.Sql.run_ro(db, Core.Sql.from_as("test_cov_b", "c").distinct().select("c.test")
+            .join("defs", "t", f"t.branch = ${Core.Query.sql_quote(branch)} AND t.name = c.test AND t.kind = 'host_test'")
+            .where_in("c.branch", where_run).where_eq("c.def", name).order_by("c.test", ""))
+    } else if Db.Compact.has_cov_edges(db) {
+        Core.Sql.Internal.run_ro_cache(db, cdb, Core.Sql.from_as(Db.Cache.cache_tbl(db, "test_cov_b"), "c").distinct().select("c.test")
+            .join("defs", "t", f"t.branch = ${Core.Query.sql_quote(branch)} AND t.name = c.test AND t.kind = 'host_test'")
+            .where_in("c.branch", where_run).where_eq("c.def", name).order_by("c.test", ""))
+    } else { "" };
     if ran == "" || ran.starts_with("ERROR") { "" } else {
         let +stale = Db.QueryCli.select_affected_tests(db, branch, Db.TestKey.pack(db, branch));
         if stale.starts_with("ERROR") { "" } else {

@@ -179,7 +179,11 @@ fn Smt.find_law_layer(rem: u64, +ts: TokStream, pos: u64, end_pos: u64) -> Strin
 }
 
 fn Smt.flush_verdicts(+db_path: String, +batch: DbQuery) -> String needs { Sqlite } {
-    if db_path != "" { Core.Sql.run(db_path, batch) } else { "OK" }
+    if db_path != "" {
+        let +cdb = Core.Sql.Internal.cache_path(db_path);
+        let _v = Core.Sql.run(cdb, Core.Sql.Internal.verdicts_schema());
+        Core.Sql.run(cdb, batch)
+    } else { "OK" }
 }
 
 fn Smt.has_extern_provide(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pdepth: u64) -> bool {
@@ -368,11 +372,13 @@ fn Smt.verify_laws_inner(
         } else {
             let (falsified, msg) = provide { Smt.Falsify.RetainedArena } { Smt.Falsify.explain(lname, smt, false) };
             let _u = if db_path != "" {
-                Core.Sql.run(db_path, Core.QueryDdl.with_conflict(
+                let +cdb = Core.Sql.Internal.cache_path(db_path);
+                let +q = Core.QueryDdl.with_conflict(
                     Core.Sql.insert_into("verdicts").set("branch", branch).set("law_name", lname).set("hash", sh).set_str_lit("status", "fail"),
                     "branch, law_name", "hash=excluded.hash, status=excluded.status",
                     "verdicts.hash != excluded.hash OR verdicts.status != excluded.status"
-                ))
+                );
+                Core.Sql.run_tx(cdb, Core.Sql.tx().push(Core.Sql.Internal.verdicts_schema()).push(q))
             } else {
                 "OK"
             };
@@ -428,11 +434,13 @@ fn Smt.verify_laws_quiet_loop(
             Smt.verify_laws_quiet_loop(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, tmp_prefix, db_path, branch, compiler_hash)
         } else {
             let _u = if db_path != "" && ro == false {
-                Core.Sql.run(db_path, Core.QueryDdl.with_conflict(
+                let +cdb = Core.Sql.Internal.cache_path(db_path);
+                let +q = Core.QueryDdl.with_conflict(
                     Core.Sql.insert_into("verdicts").set("branch", branch).set("law_name", lname).set("hash", sh).set_str_lit("status", "fail"),
                     "branch, law_name", "hash=excluded.hash, status=excluded.status",
                     "verdicts.hash != excluded.hash OR verdicts.status != excluded.status"
-                ))
+                );
+                Core.Sql.run_tx(cdb, Core.Sql.tx().push(Core.Sql.Internal.verdicts_schema()).push(q))
             } else {
                 "OK"
             };

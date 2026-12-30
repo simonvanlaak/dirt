@@ -1,7 +1,9 @@
 fn Db.Repo.cache_export_file(+db: String, +out_gz: String) -> u64 needs { Fs, Process, Sqlite, Io } {
     let _tc = Db.Ops.cache_ensure_table(db);
-    let +vrows = Core.Sql.run(db, Core.Sql.from("verdicts").select("'V' || char(9) || branch || char(9) || law_name || char(9) || hash || char(9) || status").where_eq("status", "pass").order_by("branch", "").order_by("law_name", ""));
-    let +arows = Core.Sql.run(db, Core.Sql.from("action_cache").select("'A' || char(9) || action_key || char(9) || kind || char(9) || toolchain_fp || char(9) || result || char(9) || output_hash").order_by("action_key", ""));
+    let _tv = Db.Cache.ensure_verdicts(db);
+    let +cdb = Db.Cache.path(db);
+    let +vrows = Core.Sql.run(cdb, Core.Sql.from("verdicts").select("'V' || char(9) || branch || char(9) || law_name || char(9) || hash || char(9) || status").where_eq("status", "pass").order_by("branch", "").order_by("law_name", ""));
+    let +arows = Core.Sql.run(cdb, Core.Sql.from("action_cache").select("'A' || char(9) || action_key || char(9) || kind || char(9) || toolchain_fp || char(9) || result || char(9) || output_hash").order_by("action_key", ""));
     let +vpart = if vrows == "" || vrows == "OK" || vrows.starts_with("ERROR") { "" } else { vrows.concat("\n") };
     let +apart = if arows == "" || arows == "OK" || arows.starts_with("ERROR") { "" } else { arows.concat("\n") };
     let +body = f"DIRT_CACHE_V2:${Db.Identity.fingerprint(db)}\n${vpart}${apart}";
@@ -50,7 +52,8 @@ fn Db.Repo.cache_import_loop(rem: u64, +db: String, +lines: Vec<String>, idx: u6
     } else {
         let +ps = lines.get_str(idx).split("\t");
         if ps.len() >= 5 && ps.get_str(0) == "V" && ps.get_str(4) == "pass" && ps.get_str(2).starts_with("$") == false {
-            let _r = Core.Sql.run(db, Db.Delta.upsert_verdict(ps.get_str(1), ps.get_str(2), ps.get_str(3), "pass"));
+            let _tv = if loaded == 0 { Db.Cache.ensure_verdicts(db) } else { "OK" };
+            let _r = Core.Sql.run(Db.Cache.path(db), Db.Delta.upsert_verdict(ps.get_str(1), ps.get_str(2), ps.get_str(3), "pass"));
             Db.Repo.cache_import_loop(rem.sat_sub(1), db, lines, idx.wrap_add(1), loaded.wrap_add(1))
         } else if ps.len() >= 6 && ps.get_str(0) == "A" {
             let _p = Db.Ops.db_cache_put(db, ps.get_str(1), ps.get_str(2), ps.get_str(3), ps.get_str(4), ps.get_str(5));

@@ -78,7 +78,8 @@ fn Ir.Amd64Mod.emit_alloc_and_sys(ctx: DirectCtx) -> DirectCtx {
     let +s1 = Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p3(s0, 72, 137, 202), 77, 137, 194), 77, 137, 200);
     let +s2 = Ir.Bin.p4(Ir.Bin.p4(s1, 76, 139, 76, 36), 8, 15, 5, 195);
     let +c2 = Ir.Bin.def_sym(Ir.Bin.with_buf(c1, s2), "__dirt_rc_retain", s2.len());
-    let +r0 = Ir.Bin.p4(Ir.Bin.p3(Ir.Bin.u32_le(Ir.Bin.p3(c2.buf, 72, 129, 255), 67174400), 114, 4, 72), 255, 71, 240, 195);
+    let +r0a = Ir.Bin.p4(Ir.Bin.p2(Ir.Bin.u32_le(Ir.Bin.p3(c2.buf, 72, 129, 255), 67174400), 114, 10), 131, 127, 244, 0);
+    let +r0 = Ir.Bin.p3(Ir.Bin.p4(r0a, 117, 4, 72, 255), 71, 240, 195);
     let +c3 = Ir.Bin.def_sym(Ir.Bin.with_buf(c2, r0), "__dirt_rc_release", r0.len());
     let +r2 = Ir.Amd64Alloc.emit_release_tail(Ir.Amd64Mod.emit_release_bytes(c3.buf));
     let +c4 = Ir.Bin.def_sym(Ir.Bin.with_buf(c3, r2), "__dirt_rc_unique", r2.len());
@@ -125,87 +126,81 @@ fn Ir.Amd64Mod.emit_decls(rem: u64, +ar: IrArena, +ds: IrDecls, idx: u64, +syms:
                 Ir.Amd64Mod.emit_decls(rem.sat_sub(1), ar, ds, idx.wrap_add(1), syms, emitted, fn_ord.wrap_add(1), objects)
             }
         } else {
-            Ir.Amd64Mod.emit_decls_p1(rem, ar, ds, idx, syms, ctx, fn_ord, objects)
+            // WHY: Keep emit_decls directly self-tail-recursive so non-fn decls do not push mutual-recursion stack frames.
+            let (nc, nf) = Ir.Amd64Mod.emit_decls_p1(ar, ds, idx, syms, ctx, fn_ord);
+            Ir.Amd64Mod.emit_decls(rem.sat_sub(1), ar, ds, idx.wrap_add(1), syms, nc, nf, objects)
         }
     }
 }
 
-fn Ir.Amd64Mod.emit_decls_p1(rem: u64, +ar: IrArena, +ds: IrDecls, idx: u64, +syms: SymTables, ctx: DirectCtx, fn_ord: u64, +objects: Map<String, String>) -> DirectCtx {
-    if rem == 0 {
-        Ir.Bin.set_err(ctx, "FuelExhausted")
-    } else {
-        let +kd = ds.kinds.get_str(idx);
-        if kd == "ref" {
-            let +cn = "ref_new__".concat(ds.names.get_str(idx));
-            let +c0 = Ir.Bin.def_sym(ctx, cn, ctx.buf.len());
-            let +b0 = Ir.Bin.p4(Ir.Bin.p3(Ir.Bin.p4(c0.buf, 85, 72, 137, 229), 83, 65, 84), 65, 85, 65, 86);
-            let +sub_pos = b0.len().wrap_add(3);
-            let +b1 = Ir.Amd64.arg_mem(Ir.Bin.u32_le(Ir.Bin.p3(b0, 72, 129, 236), 0), 137, 0, 0);
-            let +epi = "$epi:".concat(fn_ord.to_string());
-            let +tco_p1 = b1.len();
-            let +c1 = Ir.Bin.with_locals(Ir.Bin.with_buf(c0, b1), Core.Util.empty_u64_map().insert("self", 0), 1, tco_p1);
-            let +fuel = ar.op.len().wrap_mul(8).wrap_add(64);
-            let +c2 = Ir.Amd64.expr(fuel, ar, ds.roots.get_u64(idx), syms, c1, epi);
-            if c2.err != "" { c2 } else {
-                let (b2, p_none) = Ir.Amd64.jz_placeholder(c2.buf);
-                let +c3 = Ir.Amd64Ext.alloc_words(Ir.Bin.with_buf(c2, b2), 2);
-                let (c4, ps) = Ir.Bin.alloc_slot(c3);
-                let +b3 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.mov_imm(Ir.Amd64.st_rax(c4.buf, ps), 1), ps), 0);
-                let +b4 = Ir.Amd64.ld_rax(Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.ld_rax(b3, 0), ps), 8), ps);
-                let (b5, p_end) = Ir.Amd64.jmp_placeholder(b4);
-                let +n_off = b5.len();
-                let +c5 = Ir.Amd64Ext.alloc_words(Ir.Bin.with_buf(c4, Ir.Amd64.patch_rel(b5, p_none, n_off)), 2);
-                let +b6 = Ir.Amd64.patch_here(c5.buf, p_end);
-                let +b6_len = b6.len();
-                let +c6 = Ir.Bin.def_sym(Ir.Bin.with_buf(c5, b6), epi, b6_len);
-                let +frame_sz = c6.n_locals.sat_sub(4).wrap_mul(8).wrap_add(15).bit_and(18446744073709551600);
-                let +b7 = Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p4(Ir.Bin.patch_u32(c6.buf, sub_pos, frame_sz), 72, 141, 101, 224), 65, 94, 65), 93, 65, 92), 91, 93, 195);
-                Ir.Amd64Mod.emit_decls(rem.sat_sub(1), ar, ds, idx.wrap_add(1), syms, Ir.Bin.with_buf(c6, b7), fn_ord.wrap_add(1), objects)
-            }
-        } else {
-            Ir.Amd64Mod.emit_decls_p2(rem, ar, ds, idx, syms, ctx, fn_ord, objects)
+fn Ir.Amd64Mod.emit_decls_p1(+ar: IrArena, +ds: IrDecls, idx: u64, +syms: SymTables, ctx: DirectCtx, fn_ord: u64) -> (DirectCtx, u64) {
+    let +kd = ds.kinds.get_str(idx);
+    if kd == "ref" {
+        let +cn = "ref_new__".concat(ds.names.get_str(idx));
+        let +c0 = Ir.Bin.def_sym(ctx, cn, ctx.buf.len());
+        let +b0 = Ir.Bin.p4(Ir.Bin.p3(Ir.Bin.p4(c0.buf, 85, 72, 137, 229), 83, 65, 84), 65, 85, 65, 86);
+        let +sub_pos = b0.len().wrap_add(3);
+        let +b1 = Ir.Amd64.arg_mem(Ir.Bin.u32_le(Ir.Bin.p3(b0, 72, 129, 236), 0), 137, 0, 0);
+        let +epi = "$epi:".concat(fn_ord.to_string());
+        let +tco_p1 = b1.len();
+        let +c1 = Ir.Bin.with_locals(Ir.Bin.with_buf(c0, b1), Core.Util.empty_u64_map().insert("self", 0), 1, tco_p1);
+        let +fuel = ar.op.len().wrap_mul(8).wrap_add(64);
+        let +c2 = Ir.Amd64.expr(fuel, ar, ds.roots.get_u64(idx), syms, c1, epi);
+        if c2.err != "" { (c2, fn_ord) } else {
+            let (b2, p_none) = Ir.Amd64.jz_placeholder(c2.buf);
+            let +c3 = Ir.Amd64Ext.alloc_words(Ir.Bin.with_buf(c2, b2), 2);
+            let (c4, ps) = Ir.Bin.alloc_slot(c3);
+            let +b3 = Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.mov_imm(Ir.Amd64.st_rax(c4.buf, ps), 1), ps), 0);
+            let +b4 = Ir.Amd64.ld_rax(Ir.Amd64Ext.st_rcx_off(Ir.Amd64.ld_rcx(Ir.Amd64.ld_rax(b3, 0), ps), 8), ps);
+            let (b5, p_end) = Ir.Amd64.jmp_placeholder(b4);
+            let +n_off = b5.len();
+            let +c5 = Ir.Amd64Ext.alloc_words(Ir.Bin.with_buf(c4, Ir.Amd64.patch_rel(b5, p_none, n_off)), 2);
+            let +b6 = Ir.Amd64.patch_here(c5.buf, p_end);
+            let +b6_len = b6.len();
+            let +c6 = Ir.Bin.def_sym(Ir.Bin.with_buf(c5, b6), epi, b6_len);
+            let +frame_sz = c6.n_locals.sat_sub(4).wrap_mul(8).wrap_add(15).bit_and(18446744073709551600);
+            let +b7 = Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p4(Ir.Bin.patch_u32(c6.buf, sub_pos, frame_sz), 72, 141, 101, 224), 65, 94, 65), 93, 65, 92), 91, 93, 195);
+            (Ir.Bin.with_buf(c6, b7), fn_ord.wrap_add(1))
         }
+    } else {
+        Ir.Amd64Mod.emit_decls_p2(ds, idx, ctx, fn_ord)
     }
 }
 
-fn Ir.Amd64Mod.emit_decls_p2(rem: u64, +ar: IrArena, +ds: IrDecls, idx: u64, +syms: SymTables, ctx: DirectCtx, fn_ord: u64, +objects: Map<String, String>) -> DirectCtx {
-    if rem == 0 {
-        Ir.Bin.set_err(ctx, "FuelExhausted")
+fn Ir.Amd64Mod.emit_decls_p2(+ds: IrDecls, idx: u64, ctx: DirectCtx, fn_ord: u64) -> (DirectCtx, u64) {
+    let +kd = ds.kinds.get_str(idx);
+    if kd == "struct_from_json" {
+        let +sname = ds.names.get_str(idx);
+        let +cn = "from_json__".concat(sname);
+        let +site = sname.concat("::from_json");
+        let +flds = ds.extra.get_str(idx).split(",");
+        let +c0 = Ir.Bin.def_sym(ctx, cn, ctx.buf.len());
+        let +b0 = Ir.Bin.p4(Ir.Bin.p3(Ir.Bin.p4(c0.buf, 85, 72, 137, 229), 83, 65, 84), 65, 85, 65, 86);
+        let +sub_pos = b0.len().wrap_add(3);
+        let +b1 = Ir.Amd64.arg_mem(Ir.Bin.u32_le(Ir.Bin.p3(b0, 72, 129, 236), 0), 137, 0, 0);
+        let +fail_lbl = "$fjfail:".concat(fn_ord.to_string());
+        let +epi = "$epi:".concat(fn_ord.to_string());
+        let +tco_p2 = b1.len();
+        let +c1 = Ir.Bin.with_locals(Ir.Bin.with_buf(c0, b1), Core.Util.empty_u64_map(), 1, tco_p2);
+        let +c2 = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c1, Ir.Amd64.ld_rax(c1.buf, 0)), "rt__json_is_obj");
+        let (b_jo, p_ok) = Ir.Amd64.jnz_placeholder(c2.buf);
+        let +c3 = Ir.Amd64.jmp_sym(Ir.Bin.with_buf(c2, b_jo), fail_lbl);
+        let +c4 = Ir.Amd64Ext.alloc_words(Ir.Bin.with_buf(c3, Ir.Amd64.patch_here(c3.buf, p_ok)), flds.len());
+        let (c5, st_s) = Ir.Bin.alloc_slot(c4);
+        let +c6 = Ir.Amd64Meth.from_json_fields(flds.len().wrap_add(1), flds, 0, st_s, site, epi, Ir.Bin.with_buf(c5, Ir.Amd64.st_rax(c5.buf, st_s)));
+        let +c7 = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c6, Ir.Amd64.ld_rax(c6.buf, st_s)), "rt__res_ok");
+        let +c8 = Ir.Amd64.jmp_sym(c7, epi);
+        let +c9 = Ir.Bin.def_sym(c8, fail_lbl, c8.buf.len());
+        let +c10 = Ir.Amd64Meth.emit_ro_lit(c9, "");
+        let (c11, ef_s) = Ir.Bin.alloc_slot(c10);
+        let +c12 = Ir.Amd64Meth.emit_json_err(Ir.Bin.with_buf(c11, Ir.Amd64.st_rax(c11.buf, ef_s)), ef_s, "invalid json object", site, epi);
+        let +c13 = Ir.Bin.def_sym(c12, epi, c12.buf.len());
+        let +frame_sz = c13.n_locals.sat_sub(4).wrap_mul(8).wrap_add(15).bit_and(18446744073709551600);
+        let +bf = Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p4(Ir.Bin.patch_u32(c13.buf, sub_pos, frame_sz), 72, 141, 101, 224), 65, 94, 65), 93, 65, 92), 91, 93, 195);
+        let +c14 = Ir.Amd64Meth.emit_struct_to_json(Ir.Bin.with_buf(c13, bf), sname, flds);
+        (c14, fn_ord.wrap_add(1))
     } else {
-        let +kd = ds.kinds.get_str(idx);
-        if kd == "struct_from_json" {
-            let +sname = ds.names.get_str(idx);
-            let +cn = "from_json__".concat(sname);
-            let +site = sname.concat("::from_json");
-            let +flds = ds.extra.get_str(idx).split(",");
-            let +c0 = Ir.Bin.def_sym(ctx, cn, ctx.buf.len());
-            let +b0 = Ir.Bin.p4(Ir.Bin.p3(Ir.Bin.p4(c0.buf, 85, 72, 137, 229), 83, 65, 84), 65, 85, 65, 86);
-            let +sub_pos = b0.len().wrap_add(3);
-            let +b1 = Ir.Amd64.arg_mem(Ir.Bin.u32_le(Ir.Bin.p3(b0, 72, 129, 236), 0), 137, 0, 0);
-            let +fail_lbl = "$fjfail:".concat(fn_ord.to_string());
-            let +epi = "$epi:".concat(fn_ord.to_string());
-            let +tco_p2 = b1.len();
-            let +c1 = Ir.Bin.with_locals(Ir.Bin.with_buf(c0, b1), Core.Util.empty_u64_map(), 1, tco_p2);
-            let +c2 = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c1, Ir.Amd64.ld_rax(c1.buf, 0)), "rt__json_is_obj");
-            let (b_jo, p_ok) = Ir.Amd64.jnz_placeholder(c2.buf);
-            let +c3 = Ir.Amd64.jmp_sym(Ir.Bin.with_buf(c2, b_jo), fail_lbl);
-            let +c4 = Ir.Amd64Ext.alloc_words(Ir.Bin.with_buf(c3, Ir.Amd64.patch_here(c3.buf, p_ok)), flds.len());
-            let (c5, st_s) = Ir.Bin.alloc_slot(c4);
-            let +c6 = Ir.Amd64Meth.from_json_fields(flds.len().wrap_add(1), flds, 0, st_s, site, epi, Ir.Bin.with_buf(c5, Ir.Amd64.st_rax(c5.buf, st_s)));
-            let +c7 = Ir.Amd64Ext.call_rt1(Ir.Bin.with_buf(c6, Ir.Amd64.ld_rax(c6.buf, st_s)), "rt__res_ok");
-            let +c8 = Ir.Amd64.jmp_sym(c7, epi);
-            let +c9 = Ir.Bin.def_sym(c8, fail_lbl, c8.buf.len());
-            let +c10 = Ir.Amd64Meth.emit_ro_lit(c9, "");
-            let (c11, ef_s) = Ir.Bin.alloc_slot(c10);
-            let +c12 = Ir.Amd64Meth.emit_json_err(Ir.Bin.with_buf(c11, Ir.Amd64.st_rax(c11.buf, ef_s)), ef_s, "invalid json object", site, epi);
-            let +c13 = Ir.Bin.def_sym(c12, epi, c12.buf.len());
-            let +frame_sz = c13.n_locals.sat_sub(4).wrap_mul(8).wrap_add(15).bit_and(18446744073709551600);
-            let +bf = Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p4(Ir.Bin.patch_u32(c13.buf, sub_pos, frame_sz), 72, 141, 101, 224), 65, 94, 65), 93, 65, 92), 91, 93, 195);
-            let +c14 = Ir.Amd64Meth.emit_struct_to_json(Ir.Bin.with_buf(c13, bf), sname, flds);
-            Ir.Amd64Mod.emit_decls(rem.sat_sub(1), ar, ds, idx.wrap_add(1), syms, c14, fn_ord.wrap_add(1), objects)
-        } else {
-            Ir.Amd64Mod.emit_decls(rem.sat_sub(1), ar, ds, idx.wrap_add(1), syms, ctx, fn_ord, objects)
-        }
+        (ctx, fn_ord)
     }
 }
 
@@ -352,10 +347,10 @@ fn Ir.Amd64Mod.emit_ht_runner(ctx: DirectCtx, +ht_csv: String) -> DirectCtx {
 }
 
 fn Ir.Amd64Mod.emit_release_bytes(+buf: Vec<u64>) -> Vec<u64> {
-    let +b0 = Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(buf, 72, 133, 255, 15), 132, 222, 0, 0), 0, 72, 255, 79), 240, 15, 133, 212);
-    let +b1 = Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(b0, 0, 0, 0, 65), 184, 0, 0, 0), 4, 73, 255, 64), 48, 73, 57, 120);
-    let +b2 = Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(b1, 80, 117, 8, 73), 199, 64, 80, 0), 0, 0, 0, 72), 137, 249, 72, 193);
-    b2
+    let +b0 = Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(buf, 72, 133, 255, 15), 132, 232, 0, 0), 0, 131, 127, 244), 0, 15, 133, 222);
+    let +b1 = Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(b0, 0, 0, 0, 72), 255, 79, 240, 15), 133, 212, 0, 0), 0, 65, 184, 0);
+    let +b2 = Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(Ir.Bin.p4(b1, 0, 0, 4, 73), 255, 64, 48, 73), 57, 120, 80, 117), 8, 73, 199, 64);
+    Ir.Bin.p2(Ir.Bin.p4(Ir.Bin.p4(b2, 80, 0, 0, 0), 0, 72, 137, 249), 72, 193)
 }
 
 fn Ir.Amd64Mod.emit_rt_helpers(ctx: DirectCtx) -> DirectCtx {

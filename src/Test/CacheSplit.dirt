@@ -1,0 +1,181 @@
+host_test Test.CacheSplit.selftest_corrupt_recovery_uri_and_lock_isolation() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-cs2-XXXXXX", "", "", "");
+        let +dir = Core.Text.first_out_line(mk);
+        if mk.starts_with("0\n") == false || dir == "" {
+            assert(false, f"mktemp failed: ${mk}")
+        } else {
+            let +sdir = dir.concat("/p%20q?a#b");
+            let _md = Core.Proc.run_out("mkdir", "-p", sdir, "", "", "");
+            let +sdb = sdir.concat("/repo.db");
+            let +scdb = Db.Cache.path(sdb);
+            let +si = Db.Store.db_init(sdb);
+            let _sb = Db.Vcs.db_branch_create(sdb, "dev");
+            let _sf = Db.Store.db_tee_src_core(sdb, "dev", "App.f", "fn App.f(x: u64) -> u64 { x }", "f");
+            let +ssnap = Db.Inspect.db_save_check_snap(sdb, "dev");
+            let +sslice = Db.Inspect.db_check_incr_slice(sdb, "dev");
+            let +ds_db = "/".concat(sdb);
+            let +ds_cdb = Db.Cache.path(ds_db);
+            let +ds_rj = Core.Sql.Internal.run_ro_cache(ds_db, ds_cdb, Core.Sql.from("cache.check_snap").select("COUNT(*)").where_eq("branch", "dev"));
+            let +ds_cw = Core.Sql.Internal.run_cache_canon(ds_cdb, ds_db, Core.Sql.from("canon.defs_rows").select("COUNT(*)").where_eq("branch", "dev"));
+            let +ro_block = Core.Sql.Internal.run_cache_canon(scdb, sdb, Core.Sql.insert_or_replace("canon.meta").set("key", "illegal").set("value", "1"));
+            let _cl0 = Core.Sql.close_all();
+            let _garb = Core.Fs.write_ok(scdb, "this is garbage not a sqlite database 01234567890123456789");
+            let +rec_garb = Db.Cache.init(sdb);
+            let +ic_garb = Core.Sql.run(scdb, Core.Sql.pragma("integrity_check", ""));
+            let +av_garb = Core.Sql.run(scdb, Core.Sql.pragma("auto_vacuum", ""));
+            let _cl1 = Core.Sql.close_all();
+            let _trunc = Core.Fs.write_ok(scdb, "SQLite format 3\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n");
+            let +rec_trunc = Db.Inspect.db_save_check_snap(sdb, "dev").starts_with("ERROR") == false;
+            let +ic_trunc = Core.Sql.run(scdb, Core.Sql.pragma("integrity_check", ""));
+            let +ready = dir.concat("/lock.ready");
+            let +done = dir.concat("/lock.done");
+            let +py = "import sqlite3,sys,time,os; c=sqlite3.connect(sys.argv[1]); c.execute('BEGIN IMMEDIATE'); open(sys.argv[2]+'/lock.ready','w').write('1'); t=time.time()+10\nwhile not os.path.exists(sys.argv[2]+'/lock.done') and time.time()<t: time.sleep(0.02)\nc.rollback(); c.close()";
+            let _bg = Core.Proc.run_out("sh", "-c", "python3 -c \"$0\" \"$1\" \"$2\" >/dev/null 2>&1 & i=0; while [ ! -f \"$2/lock.ready\" ] && [ $i -lt 200 ]; do sleep 0.01; i=$((i+1)); done", py, sdb, dir);
+            let +locked_ok = Fs.exists(ready);
+            let +cw_under_lock = Db.Inspect.save_verified_snap(sdb, "dev", "underlock", "");
+            let +cw_snap_val = Db.Cache.get_meta(sdb, "check-snap:dev");
+            let _sig = Core.Fs.write_ok(done, "1");
+            let +fdb = dir.concat("/failmig.db");
+            let _fi = Db.Store.db_init(fdb);
+            let _fr = Db.Cache.remove_files(fdb);
+            let _fseed = Core.Sql.run_tx(fdb, Core.Sql.tx()
+                .push(Core.Sql.insert_or_replace("meta").set_str_lit("key", "schema_version").set_str_lit("value", "2"))
+                .push(Core.Sql.Internal.verdicts_schema()));
+            // WHY: Replace cache DB path with a directory so cache init/migration fails cleanly.
+            let _fblk = Core.Proc.run_out("mkdir", "-p", Db.Cache.path(fdb), "", "", "");
+            let +frc = Db.Compact.db_migrate(fdb, false);
+            let +fv = Db.Compact.current_schema_version(fdb);
+            let +f_leg = Db.Cache.has_legacy_tables(fdb);
+            let _cl2 = Core.Sql.close_all();
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(si == 0 && ssnap.starts_with("ERROR") == false && sslice == "" && ds_rj == "1" && ds_cw == "1", f"URI special chars + // collapse: si=${si} ssnap=${ssnap} rj=${ds_rj} cw=${ds_cw}")
+                .wrap_add(assert(ro_block.starts_with("ERROR"), f"CW: rejects write to canon.*: ${ro_block}"))
+                .wrap_add(assert(rec_garb && ic_garb == "ok" && av_garb == "2" && rec_trunc && ic_trunc == "ok", f"corrupt/truncated cache auto-recovers: g=${rec_garb}/${ic_garb}/${av_garb} t=${rec_trunc}/${ic_trunc}"))
+                .wrap_add(assert(locked_ok && cw_under_lock.starts_with("ERROR") == false && cw_snap_val == "underlock", f"CW: succeeds while canon write-locked: lock=${locked_ok} cw=${cw_under_lock} val=${cw_snap_val}"))
+                .wrap_add(assert(frc != 0 && fv == 2 && f_leg, f"failed migration preserves v2: rc=${frc} v=${fv}"))
+        }
+    }
+}
+
+host_test Test.CacheSplit.selftest_legacy_v2_migration_to_v3() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-migv3-XXXXXX", "", "", "");
+        let +dir = Core.Text.first_out_line(mk);
+        if mk.starts_with("0\n") == false || dir == "" {
+            assert(false, f"mktemp failed: ${mk}")
+        } else {
+            let +db = dir.concat("/dirt.db");
+            let +cdb = Db.Cache.path(db);
+            let _i = Db.Store.db_init(db);
+            let _b = Db.Vcs.db_branch_create(db, "dev");
+            let _t1 = Db.Store.db_tee_src_core(db, "dev", "App.a", "fn App.a() -> u64 { 1 }", "seed a");
+            let _t2 = Db.Store.db_tee_src_core(db, "dev", "App.t", "host_test App.t() { 0 }", "seed t");
+            // WHY: Simulate an existing v2 dirt.db with legacy cache tables inside canonical dirt.db and no sibling cache DB.
+            let _rmc = Db.Cache.remove_files(db);
+            let _seed_v2 = Core.Sql.run_tx(db, Core.Sql.tx()
+                .push(Core.Sql.insert_or_replace("meta").set_str_lit("key", "schema_version").set_str_lit("value", "2"))
+                .push(Core.Sql.insert_or_replace("meta").set_str_lit("key", "check-snap:main").set_str_lit("value", "snapfp"))
+                .push(Core.Sql.Internal.verdicts_schema())
+                .push(Smt.Cert.schema())
+                .push(Smt.Cert.hint_schema())
+                .push(Db.Cache.stage_proofs_schema())
+                .push(Db.Cache.action_cache_schema())
+                .push(Db.Cache.nav_cache_schema())
+                .push(Db.Cache.check_snap_schema())
+                .push(Core.Sql.insert_or_replace("verdicts").set_str_lit("branch", "main").set_str_lit("law_name", "App.l").set_str_lit("hash", "h1").set_str_lit("status", "pass"))
+                .push(Core.Sql.insert_or_replace("proof_certificates").set_str_lit("branch", "main").set_str_lit("law_name", "App.l").set_str_lit("subject", "s1").set_str_lit("steps", "STEP"))
+                .push(Core.Sql.insert_or_replace("proof_hints").set_str_lit("branch", "main").set_str_lit("law_name", "App.l").set_str_lit("goal", "g1").set_str_lit("steps", "STEP"))
+                .push(Core.Sql.insert_or_replace("stage_proofs").set_str_lit("law_name", "App.l").set_str_lit("fingerprint", "f1").set_str_lit("steps", "STEP"))
+                .push(Core.Sql.insert_or_replace("action_cache").set_str_lit("action_key", "ak").set_str_lit("kind", "k").set_str_lit("toolchain_fp", "tf").set_str_lit("result", "pass"))
+                .push(Core.Sql.insert_or_replace("nav_cache").set_str_lit("branch", "nb").set_str_lit("payload", "np"))
+                .push(Core.Sql.insert_or_replace("check_snap").set_str_lit("branch", "main").set_str_lit("name", "App.a").set_str_lit("kind", "fn").set_str_lit("hash", "ha").set_str_lit("iface_hash", "ia")));
+            let _seed_cov = Core.Sql.run_tx(db, Db.CovCompact.cov_schema_tx()
+                .push(Core.Sql.insert_or_replace("test_cov").set_str_lit("test", "App.t").set_str_lit("def", "App.a").set_str_lit("hash", "ha")));
+            let +v_before = Db.Compact.current_schema_version(db);
+            let +rc_mig = Db.Compact.db_migrate(db, false);
+            let +v_after = Db.Compact.current_schema_version(db);
+            let +canon_clean = Db.Cache.has_legacy_tables(db) == false;
+            let +ic_canon = Core.Sql.run(db, Core.Sql.pragma("integrity_check", ""));
+            let +ic_cache = Core.Sql.run(cdb, Core.Sql.pragma("integrity_check", ""));
+            let +v_m = Core.Sql.run_ro(cdb, Core.Sql.from("verdicts").select("status").where_eq("law_name", "App.l"));
+            let +pc_m = Core.Sql.run_ro(cdb, Core.Sql.from("proof_certificates").select("steps").where_eq("law_name", "App.l"));
+            let +ph_m = Core.Sql.run_ro(cdb, Core.Sql.from("proof_hints").select("steps").where_eq("law_name", "App.l"));
+            let +sp_m = Core.Sql.run_ro(cdb, Core.Sql.from("stage_proofs").select("steps").where_eq("law_name", "App.l"));
+            let +ac_m = Core.Sql.run_ro(cdb, Core.Sql.from("action_cache").select("result").where_eq("action_key", "ak"));
+            let +nc_m = Core.Sql.run_ro(cdb, Core.Sql.from("nav_cache").select("payload").where_eq("branch", "nb"));
+            let +cs_m = Core.Sql.run_ro(cdb, Core.Sql.from("check_snap").select("COUNT(*)"));
+            let +cm_m = Db.Cache.get_meta(db, "check-snap:main");
+            let +cv_m = Core.Sql.run_ro(cdb, Core.Sql.from("test_cov").select("COUNT(*)").where_eq("test", "App.t").where_eq("def", "App.a"));
+            let _cl1 = Core.Sql.close_all();
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(v_before == 2 && rc_mig == 0 && v_after == 3 && canon_clean, f"v2 -> v3 migration clean: v=${v_before}->${v_after} rc=${rc_mig} clean=${canon_clean}")
+                .wrap_add(assert(ic_canon == "ok" && ic_cache == "ok", f"both DBs pass integrity_check: canon=${ic_canon} cache=${ic_cache}"))
+                .wrap_add(assert(v_m == "pass" && pc_m == "STEP" && ph_m == "STEP" && sp_m == "STEP" && ac_m == "pass" && nc_m == "np" && cs_m == "0" && cm_m == "" && cv_m == "1", f"cache tables migrated cleanly (check_snap dropped): v=${v_m} pc=${pc_m} ph=${ph_m} sp=${sp_m} ac=${ac_m} nc=${nc_m} cs=${cs_m} cm=${cm_m} cv=${cv_m}"))
+        }
+    }
+}
+
+host_test Test.CacheSplit.selftest_split_and_cold_recovery() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-cachesplit-XXXXXX", "", "", "");
+        let +dir = Core.Text.first_out_line(mk);
+        if mk.starts_with("0\n") == false || dir == "" {
+            assert(false, f"mktemp failed: ${mk}")
+        } else {
+            let +db = dir.concat("/dirt.db");
+            let +cdb = Db.Cache.path(db);
+            let +rc_init = Db.Store.db_init(db);
+            let +syn_canon = Core.Sql.run(db, Core.Sql.pragma("synchronous", ""));
+            let +syn_cache = Core.Sql.run(cdb, Core.Sql.pragma("synchronous", ""));
+            let +wal_cache = Core.Sql.run(cdb, Core.Sql.pragma("journal_mode", ""));
+            let +av_cache = Core.Sql.run(cdb, Core.Sql.pragma("auto_vacuum", ""));
+            let +canon_clean0 = Db.Cache.has_legacy_tables(db) == false;
+            let _br = Db.Vcs.db_branch_create(db, "dev");
+            let _f1 = Db.Store.db_tee_src_core(db, "dev", "App.inc", "fn App.inc(x: u64) -> u64 { x.sat_add(1) }", "add inc");
+            let _f2 = Db.Store.db_tee_src_core(db, "dev", "App.use", "fn App.use(x: u64) -> u64 { App.inc(x) }", "add use");
+            let _l1 = Db.Store.db_tee_src_core(db, "dev", "App.inc_ge", "law App.inc_ge(x: u64) -> { App.inc(x) >= x }", "add law");
+            let _t1 = Db.Store.db_tee_src_core(db, "dev", "Rt.t_inc", "host_test Rt.t_inc() { if App.inc(1) == 2 { 0 } else { 1 } }", "add test");
+            let +canon_hash0 = Db.Identity.source(db, "dev");
+            let +rc_ck = Db.Query.db_check(db, "dev");
+            let +rc_ts = Db.Query.db_test_cached(db, "dev");
+            let _sn = Db.Inspect.db_save_check_snap(db, "dev");
+            let _ac = Db.Ops.db_cache_put(db, "k1", "test", "fp1", "pass", "h1");
+            let +nav_q = Cli.Nav.Request { cmd: "callers", root: "App.inc", target: "", task: "", depth: 0, reverse: true, tree: false, contracts: false, budget: 1200 };
+            let +nav1 = Cli.Nav.run(db, "dev", "", nav_q);
+            let +v_cnt = Core.Sql.run_ro(cdb, Core.Sql.from("verdicts").select("COUNT(*)").where_eq("status", "pass"));
+            let +pc_cnt = Core.Sql.run_ro(cdb, Core.Sql.from("proof_certificates").select("COUNT(*)").where_eq("branch", "dev"));
+            let +ph_cnt = Core.Sql.run_ro(cdb, Core.Sql.from("proof_hints").select("COUNT(*)").where_eq("branch", "dev"));
+            let +cs_cnt = Core.Sql.run_ro(cdb, Core.Sql.from("check_snap").select("COUNT(*)").where_eq("branch", "dev"));
+            let +ce_cnt = Core.Sql.run_ro(cdb, Core.Sql.from("cov_edges").select("COUNT(*)"));
+            let +nc_cnt = Core.Sql.run_ro(cdb, Core.Sql.from("nav_cache").select("COUNT(*)"));
+            let +ac_val = Db.Ops.db_cache_get(db, "k1", "fp1");
+            let +canon_clean1 = Db.Cache.has_legacy_tables(db) == false;
+            let _rmc = Db.Cache.remove_files(db);
+            let +deleted = Fs.exists(cdb) == false;
+            let +canon_hash1 = Db.Identity.source(db, "dev");
+            let +cold_fp = Db.TestKey.pack(db, "dev");
+            let +cold_sel = Db.QueryCli.select_affected_tests(db, "dev", cold_fp);
+            let +cold_incr = Db.Inspect.db_check_incr_slice(db, "dev");
+            let +cold_unp = Cli.Verb.find_rows(db, "dev", "--unproved", "");
+            let +rc_ck2 = Db.Query.db_check(db, "dev");
+            let +rc_ts2 = Db.Query.db_test_cached(db, "dev");
+            let _sn2 = Db.Inspect.db_save_check_snap(db, "dev");
+            let +nav2 = Cli.Nav.run(db, "dev", "", nav_q);
+            let +warm_sel = Db.QueryCli.select_affected_tests(db, "dev", cold_fp);
+            let +syn_cache2 = Core.Sql.run(cdb, Core.Sql.pragma("synchronous", ""));
+            let +av_cache2 = Core.Sql.run(cdb, Core.Sql.pragma("auto_vacuum", ""));
+            let +rc_merge = Db.Merge.merge_once(db, "dev", false, false);
+            let +main_src = Db.Schema.get_def_src(db, "main", "App.inc");
+            let +canon_clean2 = Db.Cache.has_legacy_tables(db) == false;
+            let _cl2 = Core.Sql.close_all();
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(rc_init == 0 && syn_canon == "1" && syn_cache == "0" && wal_cache == "wal" && av_cache == "2", f"sync/wal/av split: canon=${syn_canon} cache=${syn_cache} wal=${wal_cache} av=${av_cache}")
+                .wrap_add(assert(canon_clean0 && canon_clean1 && canon_clean2, "canonical dirt.db never creates cache tables"))
+                .wrap_add(assert(rc_ck == 0 && rc_ts == 0 && Core.Str.str_to_u64(v_cnt) > 0 && pc_cnt == "1" && ph_cnt == "1" && cs_cnt == "4" && Core.Str.str_to_u64(ce_cnt) > 0 && Core.Str.str_to_u64(nc_cnt) > 0 && ac_val == "pass", f"all cache writes land in cache DB: v=${v_cnt} pc=${pc_cnt} ph=${ph_cnt} cs=${cs_cnt} ce=${ce_cnt} nc=${nc_cnt} ac=${ac_val}"))
+                .wrap_add(assert(deleted && canon_hash1 == canon_hash0 && cold_sel.contains("Rt.t_inc") && cold_incr == "" && cold_unp.contains("App.inc_ge"), f"cold start after cache delete preserves canon and misses cleanly: del=${deleted} sel=${cold_sel} incr=${cold_incr} unp=${cold_unp}"))
+                .wrap_add(assert(rc_ck2 == 0 && rc_ts2 == 0 && warm_sel == "" && syn_cache2 == "0" && av_cache2 == "2" && nav1.status == 0 && nav2.status == 0 && rc_merge == 0 && main_src.contains("sat_add(1)"), f"cold recovery recomputes, rewarms, and merges cleanly: ck2=${rc_ck2} ts2=${rc_ts2} warm=${warm_sel} syn2=${syn_cache2} av2=${av_cache2} merge=${rc_merge}"))
+        }
+    }
+}
+

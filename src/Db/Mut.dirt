@@ -1,3 +1,12 @@
+struct Db.Mut.SelfCheckTally {
+    replayed: u64,
+    derived: u64,
+    fails: Vec<String>,
+    names: Vec<String>,
+    smts: Vec<String>,
+    labels: Vec<String>,
+}
+
 fn Db.Mut.check_fn_mutant_sliced(+db: String, +st: String, +fname: String, +prover: String, +exe: String) -> (u64, bool, bool) needs { Fs, Process, Sqlite } {
     provide { Db.Build.RetainedArena } {
         let (missing, hit, tested, stopped) = Db.Mut.check_fn_scoped(db, st, fname, prover, exe);
@@ -11,10 +20,11 @@ fn Db.Mut.check_fn_scoped(+db: String, +st: String, +fname: String, +prover: Str
     if slice_src.len() == 0 || key == "" {
         (1, false, false, false)
     } else {
+        let +cdb = Db.Cache.path(db);
         let +ckey = f"$fn_mut:${fname}";
         let +fmk = f"dirt-fn-mut-v4-baseline|compiler=${key}|prover=${prover}|fn=${fname}\n${slice_src}";
         let +fmh = Core.Hash.content_hash(fmk);
-        let +ver = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", ckey).where_eq("hash", fmh).where_eq("status", "pass").limit(1));
+        let +ver = Core.Sql.run_ro(cdb, Core.Sql.from("verdicts").select("status").where_eq("law_name", ckey).where_eq("hash", fmh).where_eq("status", "pass").limit(1));
         if ver.starts_with("pass") {
             (0, true, false, false)
         } else {
@@ -26,7 +36,7 @@ fn Db.Mut.check_fn_scoped(+db: String, +st: String, +fname: String, +prover: Str
                 let +mut_fns = Db.Mut.find_fn_mutations(fn_ts.kinds.len().wrap_add(1), fn_src, fn_ts, 0, fname);
                 let +total = mut_fns.len();
                 if total == 0 {
-                    let _c0 = Core.Sql.run(db, Db.Delta.upsert_verdict("$shared", ckey, fmh, "pass"));
+                    let _c0 = Core.Sql.run_tx(cdb, Core.Sql.tx().push(Core.Sql.Internal.verdicts_schema()).push(Db.Delta.upsert_verdict("$shared", ckey, fmh, "pass")));
                     (0, false, false, false)
                 } else {
                     let +padded = "\n".concat(slice_src).concat("\n");
@@ -40,7 +50,7 @@ fn Db.Mut.check_fn_scoped(+db: String, +st: String, +fname: String, +prover: Str
                         let (killed, stopped) = Db.MutPool.run(mut_fns, pre, post, exe, slice_src, fname);
                         let +missing = Db.Mut.unaccounted(total, killed);
                         if stopped { (1, false, true, true) } else if missing == 0 {
-                            let _c1 = Core.Sql.run(db, Db.Delta.upsert_verdict("$shared", ckey, fmh, "pass"));
+                            let _c1 = Core.Sql.run_tx(cdb, Core.Sql.tx().push(Core.Sql.Internal.verdicts_schema()).push(Db.Delta.upsert_verdict("$shared", ckey, fmh, "pass")));
                             (0, false, true, false)
                         } else {
                             (missing, false, true, false)
@@ -64,17 +74,13 @@ fn Db.Mut.check_full_uncached(+db: String, +branch: String, prove: bool) -> u64 
             let +errs = Db.Diag.ordered(db, branch, cr.err);
             let _pr = Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "error: ", true, true);
             5
+        } else if prove == false {
+            let _ok = Io.println("selfcheck: ok");
+            0
         } else {
-            let (_engine, search) = if prove && selfhost { Db.Identity.engines(db, branch) } else { ("", "") };
-            let +todo = if search != "" && Db.Schema.get_meta(db, "seed_search") == search { Db.Receipt.unreplayed(db, branch, cr) } else { cr };
-            let +total = cr.law_names.len();
-            let +fresh = todo.law_names.len();
-            let +rc = if prove { Db.Build.verify_laws_arena(fresh.wrap_add(1), 0, todo.law_names, todo.law_smts, todo.law_labels, "", branch) } else { 0 };
-            let _p = if rc != 0 { true } else {
-                let _n = if prove { Io.println(f"selfcheck: laws=${total} replayed=${total -| fresh} derived=${fresh}") } else { true };
-                Io.println("selfcheck: ok")
-            };
-            rc
+            let (_engine, search) = if selfhost { Db.Identity.engines(db, branch) } else { ("", "") };
+            let +use_certs = selfhost && search != "" && Db.Schema.get_meta(db, "seed_search") == search;
+            Db.Mut.selfcheck_prove(db, branch, cr, use_certs)
         }
     }
 }
@@ -179,6 +185,13 @@ fn Db.Mut.check_orphan_proofs(+db: String, +br: String) -> String needs { Sqlite
         .order_by("s.name", "");
     let +raw = Core.Sql.run(db, q);
     if raw == "OK" { "" } else { raw }
+}
+
+fn Db.Mut.classify_selfcheck_entry(+told: String) -> u64 {
+    if told.starts_with("replayed\n") && told.len() > 9 && told.slice(9, told.len()).contains("\n") == false { 1 }
+    else if told.starts_with("derived\n") && told.len() > 8 && told.slice(8, told.len()).contains("\n") == false { 2 }
+    else if told == "failed" || told.starts_with("failed\n") { 3 }
+    else { 0 }
 }
 
 fn Db.Mut.find_fn_mutations(rem: u64, +src: String, +ts: TokStream, pos: u64, +target_fn: String) -> Vec<String> {
@@ -356,6 +369,74 @@ fn Db.Mut.selfcheck_candidate_bin(+bin_path: String, +db: String, +branch: Strin
     }
 }
 
+fn Db.Mut.selfcheck_fail_msg(+name: String, +told: String) -> String {
+    let +p = told.split("\n");
+    if p.len() >= 3 {
+        told.slice(p.get_str(0).len() +| p.get_str(1).len() +| 2, told.len())
+    } else {
+        f"error: ProofRequired (${name})"
+    }
+}
+
+fn Db.Mut.selfcheck_prove(+db: String, +branch: String, +cr: CompileRes, use_certs: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let +total = cr.law_names.len();
+    let +exe = Db.Runner.self_exe_path();
+    if total == 0 {
+        let _n = Io.println("selfcheck: laws=0 replayed=0 derived=0");
+        let _ok = Io.println("selfcheck: ok");
+        0
+    } else if exe == "" || Db.Runner.is_test_bin(exe) {
+        let +todo = if use_certs { Db.Receipt.unreplayed(db, branch, cr) } else { cr };
+        let +fresh = todo.law_names.len();
+        let +rc = Db.Build.verify_laws_arena(fresh.wrap_add(1), 0, todo.law_names, todo.law_smts, todo.law_labels, "", branch);
+        if rc != 0 { rc } else {
+            let _n = Io.println(f"selfcheck: laws=${total} replayed=${total -| fresh} derived=${fresh}");
+            let _ok = Io.println("selfcheck: ok");
+            0
+        }
+    } else {
+        let +hints = if use_certs { Db.Receipt.cert_hints(db, branch) } else { Core.Str.empty_str_map() };
+        let _cl = Core.Sql.close_all();
+        let +all_ids = for acc = Core.Str.empty_strs(); i in 0..total { acc.push(i.to_string()) };
+        let +want = Core.Text.first_out_line(Core.Proc.run_out("printenv", "DIRT_TEST_JOBS", "", "", "", ""));
+        let +ready = Db.ProofPool.solve(all_ids, cr.law_names, cr.law_smts, hints, exe, want);
+        let +none = Core.Str.empty_strs();
+        let +init = Db.Mut.SelfCheckTally { replayed: 0, derived: 0, fails: none, names: none, smts: none, labels: none };
+        let +tally = for t = init; i in 0..total {
+            let mk = Arena.mark();
+            let +cls = Db.Mut.classify_selfcheck_entry(ready.get_str(Smt.Cert.subject(cr.law_names.get_str(i), cr.law_smts.get_str(i))));
+            let _drop = Arena.reset(mk);
+            if cls == 1 {
+                Db.Mut.SelfCheckTally { replayed: t.replayed +| 1, derived: t.derived, fails: t.fails, names: t.names, smts: t.smts, labels: t.labels }
+            } else if cls == 2 {
+                Db.Mut.SelfCheckTally { replayed: t.replayed, derived: t.derived +| 1, fails: t.fails, names: t.names, smts: t.smts, labels: t.labels }
+            } else if cls == 3 {
+                let +lname = cr.law_names.get_str(i);
+                let +told = ready.get_str(Smt.Cert.subject(lname, cr.law_smts.get_str(i)));
+                Db.Mut.SelfCheckTally { replayed: t.replayed, derived: t.derived, fails: t.fails.push(Db.Mut.selfcheck_fail_msg(lname, told)), names: t.names, smts: t.smts, labels: t.labels }
+            } else {
+                Db.Mut.SelfCheckTally { replayed: t.replayed, derived: t.derived, fails: t.fails, names: t.names.push(cr.law_names.get_str(i)), smts: t.smts.push(cr.law_smts.get_str(i)), labels: t.labels.push(cr.law_labels.get_str(i)) }
+            }
+        };
+        if tally.fails.len() > 0 {
+            Smt.print_law_summary(tally.replayed +| tally.derived, 0, "", tally.fails, 6)
+        } else {
+            let +left = tally.names.len();
+            let +rc = if left == 0 {
+                Smt.print_law_summary(total, 0, "proved(manual)", none, 0)
+            } else {
+                Db.Build.verify_laws_arena(left.wrap_add(1), 0, tally.names, tally.smts, tally.labels, "", branch)
+            };
+            let +final_d = tally.derived +| left;
+            if rc != 0 { rc } else {
+                let _n = Io.println(f"selfcheck: laws=${total} replayed=${tally.replayed} derived=${final_d}");
+                let _ok = Io.println("selfcheck: ok");
+                0
+            }
+        }
+    }
+}
+
 fn Db.Mut.stage2_reuses_seed(+db: String, +st: String) -> bool needs { Process, Sqlite } {
     if Db.Policy.is_self_hosting(db) == false || Db.Vcs.seed_is_stale(db) || Db.Identity.engine_installed(db, st) == false {
         false
@@ -400,6 +481,18 @@ fn Db.Mut.verify_scoped(+names: Vec<String>, +scripts: Vec<String>) -> u64 needs
         let _reset = Arena.reset(mark);
         if rc != 0 { break rc } else { status }
     }
+}
+
+law Db.Mut.classify_selfcheck_entry_spec(told: String) -> {
+    let c = Db.Mut.classify_selfcheck_entry(told);
+    let rep_ok = told.starts_with("replayed\n") && told.len() > 9 && told.slice(9, told.len()).contains("\n") == false;
+    let der_ok = told.starts_with("derived\n") && told.len() > 8 && told.slice(8, told.len()).contains("\n") == false;
+    let fail_ok = told == "failed" || told.starts_with("failed\n");
+    c <= 3
+        && (rep_ok == false || c == 1)
+        && ((rep_ok || der_ok == false) || c == 2)
+        && ((rep_ok || der_ok || fail_ok == false) || c == 3)
+        && ((rep_ok || der_ok || fail_ok) || c == 0)
 }
 
 law Db.Mut.complete_accounting(total: u64, accounted: u64) -> {

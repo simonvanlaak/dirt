@@ -252,7 +252,8 @@ fn Db.Query.db_check_opts(+db: String, +branch: String, as_json: bool) -> u64 ne
 
 fn Db.Query.db_covers(+db: String, +def_name: String) -> u64 needs { Sqlite, Io } {
     let _ct = Db.Schema.ensure_test_cov(db);
-    let +rows = Core.Sql.run(db, Core.Sql.from("test_cov").distinct().select("test").where_eq("def", def_name).order_by("test", ""));
+    let +target = if Db.Compact.has_table(db, "test_cov_b") { db } else { Db.Cache.path(db) };
+    let +rows = Core.Sql.run(target, Core.Sql.from("test_cov").distinct().select("test").where_eq("def", def_name).order_by("test", ""));
     if rows.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
         3
@@ -309,7 +310,13 @@ fn Db.Query.db_find(+db: String, +branch: String, +flag: String, +val: String) -
     } else if flag == "--complex" {
         Core.Util.print_sql_rows(Core.Sql.run(db, Core.Sql.from("defs").select("name, kind, LENGTH(src)").where_eq("branch", branch).order_by("LENGTH(src)", "DESC").limit(20)))
     } else if flag == "--unproved" {
-        Core.Util.print_sql_rows(Core.Sql.run(db, Core.Sql.from_as("defs", "d").select("d.name, d.hash").left_join("verdicts", "v", "v.branch = d.branch AND v.law_name = d.name AND v.status = 'pass'").where_eq("d.branch", branch).where_eq("d.kind", "law").where_null("v.law_name").order_by("d.name", "")))
+        let +cdb = Db.Cache.path(db);
+        let +rows = if Db.Compact.has_table(cdb, "verdicts") {
+            Core.Sql.Internal.run_ro_cache(db, cdb, Core.Sql.from_as("defs", "d").select("d.name, d.hash").left_join(Db.Cache.cache_tbl(db, "verdicts"), "v", "v.branch = d.branch AND v.law_name = d.name AND v.status = 'pass'").where_eq("d.branch", branch).where_eq("d.kind", "law").where_null("v.law_name").order_by("d.name", ""))
+        } else {
+            Core.Sql.run_ro(db, Core.Sql.from("defs").select("name, hash").where_eq("branch", branch).where_eq("kind", "law").order_by("name", ""))
+        };
+        Core.Util.print_sql_rows(rows)
     } else if flag != "" {
         let _e = Io.println(f"error: UnknownFlag (${flag}) | hint: valid flags are --kind K, --needs E, --ns Ns, --dup, --complex, --unproved");
         1
@@ -551,9 +558,9 @@ fn Db.Query.record_pass(+db: String, +branch: String, +ln: String, update_shared
         for count = 0; i in first..end {
             let +shared = i == 1;
             let +tx = if csv == "" {
-                Db.CovCompact.record_cov_fallback_edges_tx(branch, test, shared, ub, hfp)
+                Db.Cache.record_cov_fallback_edges_tx(db, branch, test, shared, ub, hfp)
             } else {
-                Db.CovCompact.record_cov_edges_tx(branch, test, csv, shared, ub, hfp)
+                Db.Cache.record_cov_edges_tx(db, branch, test, csv, shared, ub, hfp)
             };
             let +who = if shared { "$shared" } else { branch };
             if Db.TestInputs.record(db, branch, tx, who, test, hfp, run) { 1 } else { count }
@@ -564,7 +571,8 @@ fn Db.Query.record_pass(+db: String, +branch: String, +ln: String, update_shared
 fn Db.Query.record_run(rem: u64, +db: String, +branch: String, +lines: Vec<String>, idx: u64, n: u64, update_shared: bool, +hfp: String, +run: String) -> u64 needs { Sqlite } {
     if rem == 0 || idx >= lines.len() {
         n
-    } else if Db.Compact.has_cov_edges(db) {
+    } else if Db.Compact.has_table(db, "test_cov_b") == false {
+        let _ec = if idx == 0 { Db.Cache.ensure_cov(db) } else { "OK" };
         let _ea = if idx == 0 { Db.Store.ensure_def_attrs(db, branch) } else { 0 };
         let +add = Db.Query.record_pass(db, branch, lines.get_str(idx), update_shared, hfp, run);
         Db.Query.record_run(rem.sat_sub(1), db, branch, lines, idx.wrap_add(1), n.wrap_add(add), update_shared, hfp, run)

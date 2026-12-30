@@ -1,3 +1,66 @@
+fn Test.ProofPool.in_solo_last(+parts: Vec<String>) -> bool needs { Fs } {
+    Test.ProofPool.in_solo_range(Core.Str.str_to_u64(parts.get_str(parts.len() -| 1).split("\n").get_str(0)))
+}
+
+fn Test.ProofPool.in_solo_range(mb: u64) -> bool needs { Fs } {
+    let +limits = Core.Fs.read_or("/proc/self/limits", "").split("Max data size").get_str(1).trim().split(" ").get_str(0);
+    let +budget = Core.Str.str_to_u64(limits).wrap_div(1048576);
+    let +cap = if budget == 0 { 4096 } else { budget };
+    mb >= Db.ProofPool.room(budget) && mb <= cap
+}
+
+host_test Test.ProofPool.selftest_solo_no_dup() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo, RealArena } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-proofsolo-XXXXXX", "", "", "");
+        if mk.starts_with("0\n/tmp/apparent-dev-dirt-proofsolo-") == false { 1 } else {
+            let +dir = Core.Text.first_out_line(mk);
+            let +child = dir.concat("/child");
+            let +dirt = Test.SuiteLang.suite_dirt_bin();
+            let +script = r#"#!/bin/sh
+d=${3%/*}
+for id in $(cat "$3"); do
+    read -r name <"$d/$id.job"
+    echo "$name $DIRT_MAX_MEM_MB" >>"${0%/*}/log"
+    case "$name" in
+        dead|huge_dead) exit 137;;
+    esac
+done
+exec "$DIRT_UNDER_TEST" "$@"
+"#.replace("$DIRT_UNDER_TEST", dirt);
+            let _w = Core.Fs.write_ok(child, script);
+            let _x = Core.Proc.run_out("chmod", "+x", child, "", "", "");
+            let +good = Emit.Build.compile_dirt_source(r#"law ok_a(s: String) -> { if !s.contains("ab") { (if s.contains("ab") { 1 } else { 2 }) == 2 } else { true } }
+law ok_b(s: String) -> { if s == "x" { s.len() == 1 } else { true } }
+law dead(x: u32) -> { x <= 4294967295 }
+fn main() -> u64 { 0 }
+"#);
+            let +hints = Core.Str.empty_str_map();
+            let +one_id = Core.Str.empty_strs().push("2");
+            let +res1 = Db.ProofPool.solve(one_id, good.law_names, good.law_smts, hints, child, "1");
+            let +log1 = Core.Fs.read_or(dir.concat("/log"), "");
+            let +pad = for sb = StrBuf::new(); _i in 0..256 { sb.push("; 0123456789abcdef0123456789abcdef\n") };
+            let +big_smt = pad.finish().concat(good.law_smts.get_str(2));
+            let +names3 = Core.Str.empty_strs().push(good.law_names.get_str(0)).push(good.law_names.get_str(1)).push("huge_dead");
+            let +smts3 = Core.Str.empty_strs().push(good.law_smts.get_str(0)).push(good.law_smts.get_str(1)).push(big_smt);
+            let +ids3 = Core.Str.empty_strs().push("0").push("1").push("2");
+            let +res2 = Db.ProofPool.solve(ids3, names3, smts3, hints, child, "1");
+            let +log2 = Core.Fs.read_or(dir.concat("/log"), "").slice(log1.len(), Core.Fs.read_or(dir.concat("/log"), "").len());
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            let +dead_parts = log1.split("dead ");
+            let +got_mb = Core.Str.str_to_u64(dead_parts.get_str(1).split("\n").get_str(0));
+            let +huge_parts = log2.split("huge_dead ");
+            let +k0 = Smt.Cert.subject(names3.get_str(0), smts3.get_str(0));
+            let +k1 = Smt.Cert.subject(names3.get_str(1), smts3.get_str(1));
+            let +k2 = Smt.Cert.subject("huge_dead", big_smt);
+            let +kd = Smt.Cert.subject("dead", good.law_smts.get_str(2));
+            assert(dead_parts.len() == 2 && res1.get_str(kd) == "unsettled", f"single solo OOM runs once without duplicate round: ${log1}")
+                +% assert(Test.ProofPool.in_solo_range(got_mb), f"solo worker gets solo_mb budget: got=${got_mb}")
+                +% assert(Db.ProofPool.alone(big_smt) && huge_parts.len() == 2 && res2.get_str(k2) == "unsettled", f"large solo OOM alongside batched small laws runs once: ${log2}")
+                +% assert(res2.get_str(k0).starts_with("derived\n") && res2.get_str(k1).starts_with("derived\n"), "batched small laws still prove alongside large solo OOM")
+        }
+    }
+}
+
 host_test Test.ProofPool.selftest_workers() {
     provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo, RealArena } {
         let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-proofpool-XXXXXX", "", "", "");
@@ -65,14 +128,27 @@ fn main() -> u64 { 0 }
             let spent = Db.ProofPool.verdict("", "main", "dead", good.law_smts.get_str(6), "k", "g", "", false, never, false, wide).0;
             let tail = early.split("dead ");
             let solo = both.slice(early.len(), both.len()).split("dead ");
-            let most = solo.get_str(solo.len() -| 1).split("\n").get_str(0);
             let stray = match Process.exec(Core.Str.empty_strs().push(dirt).push("check").push("--full:prove").push(child), Core.Str.empty_strs(), false, "", 0, "/dev/null", "/dev/null") { Result::Ok(code) => code == 3, Result::Err(_e) => false };
             forged +% assert(log != "" && wide.len() == 7 && alone.len() == 7 && wrong.len() == 6, "every law has a result")
                 +% assert(log.contains("swapped ") && wide.get_str(subjects.get_str(5)) == "unsettled" && alone.get_str(subjects.get_str(5)) == "unsettled", "a result sealed for another law is never accepted")
-                +% assert(tail.len() >= 3 && most != "" && tail.get_str(tail.len() -| 1).split("\n").get_str(0) == most, f"an exhausted law ends alone with the whole share: ${both}")
+                +% assert(tail.len() >= 3 && Test.ProofPool.in_solo_last(tail) && Test.ProofPool.in_solo_last(solo), f"an exhausted law ends alone within the solo budget: ${both}")
                 +% assert(log != "" && whole == 2 && spent == 2 && wide.get_str(subjects.get_str(6)) == "unsettled" && stray, "good steps count, unsettled laws are proved here, foreign lists are refused")
         }
     }
 }
 
+host_test Test.ProofPool.solo_mb_cases() {
+    let +h1 = Smt.Cert.subject("a", "(check-sat)");
+    let +h2 = Smt.Cert.subject("b", "(assert true)");
+    let +r1 = Db.ProofPool.hex_str(Db.ProofPool.hex_u64(h1, 0), Db.ProofPool.hex_u64(h1, 16), Db.ProofPool.hex_u64(h1, 32), Db.ProofPool.hex_u64(h1, 48));
+    let +r2 = Db.ProofPool.hex_str(Db.ProofPool.hex_u64(h2, 0), Db.ProofPool.hex_u64(h2, 16), Db.ProofPool.hex_u64(h2, 32), Db.ProofPool.hex_u64(h2, 48));
+    assert(Db.ProofPool.solo_mb(4096, 8192) == 4096 && Db.ProofPool.solo_mb(4096, 8192) > Db.ProofPool.room(4096), "solo_mb grants full budget above room when free allows")
+        +% assert(Db.ProofPool.solo_mb(4096, 5120) == 4096, "solo_mb hits cap at budget + 1024")
+        +% assert(Db.ProofPool.solo_mb(4096, 4096) == 3072, "solo_mb degrades smoothly between room and cap")
+        +% assert(Db.ProofPool.solo_mb(4096, 3072) == 2048 && Db.ProofPool.solo_mb(4096, 0) == 2048, "solo_mb falls back to room on tight free or 0")
+        +% assert(Db.ProofPool.solo_mb(0, 8192) == 4096 && Db.ProofPool.solo_mb(0, 0) == 4096, "solo_mb caps unlimited budget at 4096")
+        +% assert(Db.ProofPool.solo_mb(8192, 65536) == 8192 && Db.ProofPool.solo_mb(8192, 8192) == 7168, "solo_mb respects larger budget cap")
+        +% assert(Db.ProofPool.solo_mb(1600, 1024) == 800 && Db.ProofPool.solo_mb(1600, 2048) == 1024 && Db.ProofPool.solo_mb(1600, 2049) == 1025, "solo_mb is smooth at 2048 boundary")
+        +% assert(r1 == h1 && r2 == h2 && r1 != r2, "hex pack/unpack roundtrips blake3 subject digests")
+}
 

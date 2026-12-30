@@ -19,7 +19,7 @@ fn Test.SelfCompact.check_ddl_and_hygiene(+db: String) -> u64 needs { Fs, Proces
         .wrap_add(assert(bc_after_rm != bc_before_rm, "db_branch_rm auto-swept unreferenced blob"))
         .wrap_add(assert_eq(rc_mig, 0, "db migrate --status ok"))
         .wrap_add(assert_eq(rc_pr, 0, "dispatch_vcs_a branch prune ok"))
-        .wrap_add(assert_eq(sv, 2, "fresh db starts at schema v2"))
+        .wrap_add(assert_eq(sv, 3, "fresh db starts at schema v3"))
         .wrap_add(assert_eq(ic, "ok", "integrity_check ok"))
         .wrap_add(assert_eq(q_vac, "VACUUM", "vacuum sql"))
         .wrap_add(assert_eq(q_ix, "CREATE INDEX IF NOT EXISTS ix1 ON t(a)", "create_index sql"))
@@ -88,12 +88,13 @@ host_test Test.SelfCompact.selftest_compact_fresh_db_blobs_cov_and_rollback() {
         let _rm0 = Core.Fs.rm_quiet(db);
         let _rm1 = Core.Fs.rm_quiet(f"${db}-wal");
         let _rm2 = Core.Fs.rm_quiet(f"${db}-shm");
+        let _rmc0 = Db.Cache.remove_files(db);
         let +rc_init = Db.Store.db_init(db);
         let +av = Core.Sql.run(db, Core.Sql.pragma("auto_vacuum", ""));
         let +t_defs = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("type").where_eq("name", "defs"));
         let +t_trunk = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("type").where_eq("name", "trunk_defs"));
-        let +t_covb = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("type").where_eq("name", "test_cov_b"));
-        let +t_cov = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("type").where_eq("name", "test_cov"));
+        let +t_covb = Core.Sql.run(Db.Cache.path(db), Core.Sql.from("sqlite_master").select("type").where_eq("name", "test_cov_b"));
+        let +t_cov = Core.Sql.run(Db.Cache.path(db), Core.Sql.from("sqlite_master").select("type").where_eq("name", "test_cov"));
         let _b1 = Db.Vcs.db_branch_create(db, "dev1");
         let _t1 = Db.Store.db_tee_src_core(db, "dev1", "App.f1", "fn App.f1() -> u64 { 1 }", "init f1");
         let _t2 = Db.Store.db_tee_src_core(db, "dev1", "App.f2", "fn App.f2() -> u64 { 1 }", "init f2");
@@ -113,11 +114,12 @@ host_test Test.SelfCompact.selftest_compact_fresh_db_blobs_cov_and_rollback() {
         let +m_rb = Db.Schema.get_def_src(db, "main", "App.f1");
         let _rcov = Db.Query.record_cov_entry(db, "main", "App.t1\tApp.t1,App.f1,", true);
         let _rcov_fb = Db.Query.record_cov_entry(db, "main", "App.t1", false);
-        let +cov_cnt = Core.Sql.run(db, Core.Sql.from("test_cov").select("COUNT(*)").where_eq("test", "App.t1").where_eq("def", "App.f1"));
+        let +cov_cnt = Core.Sql.run(Db.Cache.path(db), Core.Sql.from("test_cov").select("COUNT(*)").where_eq("test", "App.t1").where_eq("def", "App.f1"));
         let +dh_rc = Test.SelfCompact.check_ddl_and_hygiene(db);
         let _rm3 = Core.Fs.rm_quiet(db);
         let _rm4 = Core.Fs.rm_quiet(f"${db}-wal");
         let _rm5 = Core.Fs.rm_quiet(f"${db}-shm");
+        let _rmc1 = Db.Cache.remove_files(db);
         assert_eq(rc_init, 0, "db_init ok")
             .wrap_add(assert_eq(av, "2", "auto_vacuum is INCREMENTAL"))
             .wrap_add(assert_eq(t_defs, "view", "defs is view"))
@@ -142,20 +144,22 @@ host_test Test.SelfCompact.selftest_legacy_db_migration_gc_and_orphan_prune() {
         let _rm0 = Core.Fs.rm_quiet(db);
         let _rm1 = Core.Fs.rm_quiet(f"${db}-wal");
         let _rm2 = Core.Fs.rm_quiet(f"${db}-shm");
+        let _rmc0 = Db.Cache.remove_files(db);
         let _sd = Test.SelfCompact.seed_legacy_fixture(db);
         let +v_before = Db.Compact.current_schema_version(db);
         let +rc_st = Db.Compact.db_migrate(db, true);
         let +rc_p = Db.Compact.db_migrate(db, false);
         let +v_after = Db.Compact.current_schema_version(db);
+        let +canon_clean = Db.Cache.has_legacy_tables(db) == false;
         let +t_defs = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("type").where_eq("name", "defs"));
         let +t_trunk = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("type").where_eq("name", "trunk_defs"));
-        let +t_covb = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("type").where_eq("name", "test_cov_b"));
+        let +t_covb = Core.Sql.run(Db.Cache.path(db), Core.Sql.from("sqlite_master").select("type").where_eq("name", "test_cov_b"));
         let +av = Core.Sql.run(db, Core.Sql.pragma("auto_vacuum", ""));
         let +ic = Core.Sql.run(db, Core.Sql.pragma("integrity_check", ""));
         let +feat_src = Db.Schema.get_def_src(db, "feat_active", "App.a");
         let +orph_defs = Core.Sql.run(db, Core.Sql.from("defs_rows").select("COUNT(*)").where_eq("branch", "_m_feat_active"));
-        let +dead_cov = Core.Sql.run(db, Core.Sql.from("test_cov_b").select("COUNT(*)").where_eq("test", "App.dead_test"));
-        let +live_cov = Core.Sql.run(db, Core.Sql.from("test_cov").select("COUNT(*)").where_eq("test", "App.t").where_eq("def", "App.a"));
+        let +dead_cov = Core.Sql.run(Db.Cache.path(db), Core.Sql.from("test_cov_b").select("COUNT(*)").where_eq("test", "App.dead_test"));
+        let +live_cov = Core.Sql.run(Db.Cache.path(db), Core.Sql.from("test_cov").select("COUNT(*)").where_eq("test", "App.t").where_eq("def", "App.a"));
         let _leg_ins = Core.Sql.run(db, Core.Sql.insert_or_replace("defs").set_str_lit("branch", "feat_active").set_str_lit("name", "App.leg").set_str_lit("kind", "fn").set_str_lit("hash", "hl1").set_int("ord", "3").set_str_lit("src", "fn App.leg() -> u64 { 7 }"));
         let +rc_gc2 = Db.Compact.db_migrate(db, false);
         let +leg_inl = Core.Sql.run(db, Core.Sql.from("defs_rows").select("COUNT(*)").where_eq("name", "App.leg").where_ne("src_inline", ""));
@@ -168,7 +172,8 @@ host_test Test.SelfCompact.selftest_legacy_db_migration_gc_and_orphan_prune() {
         assert_eq(v_before, 1, "legacy db detected as v1")
             .wrap_add(assert_eq(rc_st, 0, "migrate --status ok"))
             .wrap_add(assert_eq(rc_p, 0, "migrate v1->v2 ok"))
-            .wrap_add(assert_eq(v_after, 2, "migrated db bumped to v2"))
+            .wrap_add(assert_eq(v_after, 3, "migrated db bumped to v3"))
+            .wrap_add(assert(canon_clean, "canonical db has no legacy cache tables after v1->v3 migration"))
             .wrap_add(assert_eq(t_defs, "view", "legacy defs migrated to view"))
             .wrap_add(assert_eq(t_trunk, "view", "legacy trunk_defs migrated to view"))
             .wrap_add(assert_eq(t_covb, "view", "legacy test_cov_b migrated to view"))
@@ -204,7 +209,7 @@ host_test Test.SelfCompact.selftest_merge_sweep() {
         let _mark = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "swept_rows").set("value", Db.Space.row_count(db)));
         let light = Db.Compact.merge_sweep(db);
         let left = Core.Sql.run(db, Core.Sql.from("defs_rows").select("branch").where_eq("name", "App.f").order_by("branch", ""));
-        let tests = Core.Sql.run(db, Core.Sql.from("test_cov_b").select("branch || ' ' || test").distinct().order_by("branch", "").order_by("test", ""));
+        let tests = Core.Sql.run(Db.Cache.path(db), Core.Sql.from("test_cov_b").select("branch || ' ' || test").distinct().order_by("branch", "").order_by("test", ""));
         let stray = Core.Sql.run(db, Core.Sql.from("blobs").select("COUNT(*)").where_eq("hash", "stray"));
         let _due = Core.Sql.run(db, Core.Sql.delete_from("meta").where_eq("key", "swept_rows"));
         let full = Db.Compact.merge_sweep(db);

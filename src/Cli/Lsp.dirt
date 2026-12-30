@@ -46,12 +46,15 @@ fn Cli.Lsp.handle_msg(+db: String, +line: String) -> u64 needs { Sqlite, Io } {
 }
 
 fn Cli.Lsp.hover(+db: String, +line: String, +br: String, +id: String) -> String needs { Sqlite } {
+    let +cdb = Db.Cache.path(db);
     let +sym = Core.Str.extract_json_str(line, "symbol");
     let +src = Core.Sql.run_ro(db, Core.Sql.from("defs").select("src").where_eq("branch", br).where_eq("name", sym));
     let +sig = if src == "" || src == "OK" || src.starts_with("ERROR") { "" } else { Cli.Lsp.sig_line(src) };
     let +rat = Core.Sql.run_ro(db, Core.Sql.from("rationale").select("msg").where_eq("branch", br).where_eq("def_name", sym)).trim();
-    let +st_direct = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("branch", br).where_eq("law_name", sym)).trim();
-    let +st_laws = Core.Sql.run_ro(db, Core.Sql.from_as("verdicts", "v").select("group_concat(v.law_name || ':' || v.status, ', ')").join("def_deps", "d", "d.branch = v.branch AND d.def_name = v.law_name").where_eq("v.branch", br).where_eq("d.dep_name", sym)).trim();
+    let +st_direct = Core.Sql.run_ro(cdb, Core.Sql.from("verdicts").select("status").where_eq("branch", br).where_eq("law_name", sym)).trim();
+    let +st_laws = if Db.Compact.has_table(cdb, "verdicts") {
+        Core.Sql.Internal.run_ro_cache(db, cdb, Core.Sql.from_as(Db.Cache.cache_tbl(db, "verdicts"), "v").select("group_concat(v.law_name || ':' || v.status, ', ')").join("def_deps", "d", "d.branch = v.branch AND d.def_name = v.law_name").where_eq("v.branch", br).where_eq("d.dep_name", sym)).trim()
+    } else { "" };
     let +z3_st = if st_direct != "" && st_direct != "OK" && st_direct.starts_with("ERROR") == false {
         st_direct
     } else if st_laws != "" && st_laws != "OK" && st_laws.starts_with("ERROR") == false {

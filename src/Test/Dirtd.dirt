@@ -1,0 +1,57 @@
+test Test.Dirtd.phase0_contracts() {
+    let +req = Daemon.Protocol.Request {
+        proto: Daemon.Protocol.proto_major(),
+        id: 42,
+        op: "admit",
+        compiler_id: "0.370.0|abc",
+        db_dev_ino: "2049:12345",
+        branch: "a\tb\nc",
+        expect_snapshot: "snap0",
+        payload: "check\t512",
+    };
+    let +dec_ok = match Daemon.Protocol.decode_req(Daemon.Protocol.encode_req(req)) {
+        Option::Some(r) => r.proto == 1 && r.id == 42 && r.op == "admit" && r.compiler_id == "0.370.0|abc" && r.branch == "a\tb\nc" && r.expect_snapshot == "snap0" && r.payload == "check\t512",
+        Option::None => false,
+    };
+    let +bad_req_ok = match Daemon.Protocol.decode_req("5:1junk3:abc") {
+        Option::Some(_r) => false,
+        Option::None => true,
+    };
+    let +resp = Daemon.Protocol.Response {
+        proto: 1,
+        id: 42,
+        ok: true,
+        code: "OK",
+        compiler_id: "0.370.0|abc",
+        served_snapshot: "snap0",
+        payload: "ticket:7\t512",
+    };
+    let +resp_ok = match Daemon.Protocol.decode_resp(Daemon.Protocol.encode_resp(resp)) {
+        Option::Some(r) => r.proto == 1 && r.id == 42 && r.ok && r.code == "OK" && r.compiler_id == "0.370.0|abc" && r.served_snapshot == "snap0" && r.payload == "ticket:7\t512",
+        Option::None => false,
+    };
+    let +ask = Daemon.Protocol.Ask { kind: "check", est_mb: 768, cpus: 2, cgroup_path: "/sys/fs/cgroup/a", client_pid: 999 };
+    let +ask_ok = match Daemon.Protocol.decode_ask(Daemon.Protocol.encode_ask(ask)) {
+        Option::Some(a) => a.kind == "check" && a.est_mb == 768 && a.cpus == 2 && a.cgroup_path == "/sys/fs/cgroup/a" && a.client_pid == 999,
+        Option::None => false,
+    };
+    let +tk = Daemon.Protocol.Ticket { id: 7, granted_mb: 768, cpus: 2 };
+    let +tk_ok = match Daemon.Protocol.decode_ticket(Daemon.Protocol.encode_ticket(tk)) {
+        Option::Some(t) => t.id == 7 && t.granted_mb == 768 && t.cpus == 2,
+        Option::None => false,
+    };
+    let +base = Emit.Overlay.empty_base();
+    let +delta = Emit.Overlay.empty_delta("root0");
+    let +ov_ok = Emit.Overlay.has_unit(base, delta, "Foo.bar") == false && match Emit.Overlay.get_unit(base, delta, "Foo.bar") { Option::None => true, Option::Some(_u) => false };
+    let +tag_ok = Image.Contract.is_str_tag(Image.Contract.encode_str_tag(99)) && Image.Contract.decode_str_len(Image.Contract.encode_str_tag(99)) == 99 && Image.Contract.encode_str_tag(4294967296) == 0 && Image.Contract.page_addr(1) == Image.Contract.base_addr() +| 4096 && Image.Contract.max_addr() == 137438953472 && Image.Contract.immortal_rc() == 4294967296 && Image.Contract.layout_abi() == 1 && Image.Contract.str_tag_hi() == 3512160844;
+    let +excl_ok = Daemon.Protocol.is_excluded_env("1", "", "", "", "")
+        && Daemon.Protocol.is_excluded_env("true", "", "", "", "")
+        && Daemon.Protocol.is_excluded_env("", "1", "", "", "")
+        && Daemon.Protocol.is_excluded_env("", "", "1", "", "")
+        && Daemon.Protocol.is_excluded_env("", "", "", "1", "")
+        && Daemon.Protocol.is_excluded_env("", "", "", "", "1")
+        && Daemon.Protocol.is_excluded_env("", "", "", "", "") == false;
+    let +misc_ok = Daemon.Protocol.max_frame_bytes() == 16777216 && Daemon.Protocol.socket_name("2049:1").starts_with("dirtd-") && Ir.Unit.unit_key("c", 1, "i", "d", "s") != "" && Ir.Unit.operand_kind(5, 0) == 1 && Ir.Unit.operand_kind(10, 1) == 2 && Ir.Unit.operand_kind(1, 0) == 0;
+    if dec_ok && bad_req_ok && resp_ok && ask_ok && tk_ok && ov_ok && tag_ok && excl_ok && misc_ok { 0 } else { 1 }
+}
+
