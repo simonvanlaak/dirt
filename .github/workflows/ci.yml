@@ -3,6 +3,8 @@ name: ci
 on:
   pull_request:
     branches: [main]
+  schedule:
+    - cron: '0 3 * * *'
   workflow_dispatch:
     inputs:
       reason:
@@ -25,6 +27,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: "Install toolchain (core: sqlite; optional features/tests: libssl, git, curl)"
         run: |
@@ -34,11 +37,14 @@ jobs:
           git config --global user.email "dirt-ci@users.noreply.github.com"
 
       - uses: ./.github/actions/bootstrap-dirt
+        with:
+          clean-room: ${{ github.event_name != 'pull_request' }}
 
       # Every check lives in this script. Dirt runs the same script before it pushes main.
       - name: Run the shared CI gate
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DIRT_CLEAN_ROOM: ${{ github.event_name != 'pull_request' && '1' || '0' }}
         run: bash .github/scripts/ci-gate.sh
 
       - name: Export verified proof cache and prebuilt dirt.db artifacts
@@ -59,13 +65,13 @@ jobs:
           retention-days: 1
 
       - name: Package verified Linux release artifact
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
         run: |
           mkdir -p dist
           cp bin/dirt dist/dirt-linux-x86_64
 
       - name: Upload verified Linux release artifact
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: dirt-release-linux-x86_64
@@ -74,7 +80,7 @@ jobs:
 
   release:
     needs: [gate]
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.repository == 'simonvanlaak/dirt' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -82,6 +88,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Check if VERSION tag already exists
         id: ver
@@ -122,7 +129,7 @@ jobs:
 
   publish-cache:
     needs: [gate]
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    if: github.repository == 'simonvanlaak/dirt' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -130,6 +137,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: dirt-proof-cache
