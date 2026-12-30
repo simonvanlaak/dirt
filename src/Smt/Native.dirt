@@ -1,15 +1,16 @@
-fn Smt.Native.expr_ub(fuel:u64, +e:String, +bounds:Map<String,String>) -> String {
+fn Smt.Native.expr_ub(fuel:u64, +e:String, +h:Map<String,String>) -> String {
+    if fuel == 0 { "" } else {
     let t = e.trim();
-    if fuel == 0 { "" } else if Smt.Exact.word(t) { t }
-    else if bounds.contains(f"ub:${t}") { bounds.get_str(f"ub:${t}") }
+    if Smt.Exact.word(t) { t }
+    else if h.contains(f"ub:${t}") { h.get_str(f"ub:${t}") }
     else {
         let p = Core.Util.sexp_args(t);
         let n = p.len();
         if n == 2 && (p.get_str(0) == "arr.len" || p.get_str(0) == "map.len") { "4611686018427387903" }
         else if n == 3 && p.get_str(0) == "str.at_byte" { "255" }
         else if (n == 3 && p.get_str(0) == "+") || (n == 4 && p.get_str(0) == "ite") {
-            let a = Smt.Native.expr_ub(fuel -| 1,p.get_str(n -| 2),bounds);
-            let b = Smt.Native.expr_ub(fuel -| 1,p.get_str(n -| 1),bounds);
+            let a = Smt.Native.expr_ub(fuel -| 1,p.get_str(n -| 2),h);
+            let b = Smt.Native.expr_ub(fuel -| 1,p.get_str(n -| 1),h);
             if a == "" || b == "" { "" } else {
                 let x = Core.Str.str_to_u64(a);
                 let y = Core.Str.str_to_u64(b);
@@ -17,14 +18,15 @@ fn Smt.Native.expr_ub(fuel:u64, +e:String, +bounds:Map<String,String>) -> String
                 else if x <= 9223372036854775807 && y <= 9223372036854775807 { (x +% y).to_string() }
                 else { "" }
             }
-        } else if n == 3 && p.get_str(0) == "-" && Smt.Native.fast_is_nonneg(fuel -| 1,p.get_str(2),bounds) {
-            Smt.Native.expr_ub(fuel -| 1,p.get_str(1),bounds)
+        } else if n == 3 && p.get_str(0) == "-" && Smt.Native.fast_is_nonneg(fuel -| 1,p.get_str(2),h) {
+            Smt.Native.expr_ub(fuel -| 1,p.get_str(1),h)
         } else if n == 3 && p.get_str(0) == "mod" {
             let m = p.get_str(2).trim();
             if m == "18446744073709551616" { "18446744073709551615" }
             else if Smt.Exact.word(m) && Core.Str.str_to_u64(m) > 0 { (Core.Str.str_to_u64(m) -| 1).to_string() }
             else { "" }
-        } else { "" }
+        } else { Smt.Bounds.product(fuel,p,h) }
+    }
     }
 }
 
@@ -47,6 +49,13 @@ fn Smt.Native.fast_extract_nonneg_loop(rem:u64,+lines:Vec<String>,idx:u64,+acc:M
     for m = acc; i in idx..lines.len() {
         let line = lines.get_str(i).trim();
         if i -| idx >= rem { break m }
+        else if line.starts_with(";RANGE:") {
+            let p = line.slice(7,line.len()).split("|");
+            let k = p.get_str(0);
+            let u = p.get_str(1);
+            let r = m.insert(f"range:${k}",u);
+            if k.starts_with("fn__") { r.insert(k,"1").insert(f"ub:${k}",u) } else { r }
+        }
         else if !line.starts_with("(assert (") || !line.ends_with("))") { m } else {
             let p = Core.Util.sexp_args(line.slice(8,line.len() -| 1));
             let x = p.get_str(1);
@@ -84,7 +93,8 @@ fn Smt.Native.fast_is_nonneg(fuel:u64, +e:String, +nonneg:Map<String,String>) ->
     else {
         let p = Core.Util.sexp_args(t);
         let n = p.len();
-        if n == 2 { p.get_str(0) == "str.len" || p.get_str(0) == "arr.len" || p.get_str(0) == "map.len" }
+        if Smt.Bounds.declared(p,nonneg) != "" { true }
+        else if n == 2 { p.get_str(0) == "str.len" || p.get_str(0) == "arr.len" || p.get_str(0) == "map.len" }
         else if (n == 4 && p.get_str(0) == "ite") || (n == 3 && (p.get_str(0) == "+" || p.get_str(0) == "*")) {
             Smt.Native.fast_is_nonneg(fuel -| 1,p.get_str(n -| 2),nonneg) &&
             Smt.Native.fast_is_nonneg(fuel -| 1,p.get_str(n -| 1),nonneg)
@@ -374,8 +384,8 @@ fn Smt.Native.strip_safe_mod(fuel:u64,+e:String,+h:Map<String,String>) -> String
             if ub!="" && Syntax.Ascii.is_uint_str(y) && Smt.Exact.lt(ub,y) && Smt.Native.fast_is_nonneg(8,v,h) { v }
             else { f"(mod ${raw} ${y})" }
         } else {
-            let binary = p.len()==3 && op!="" && " + - = <= >= < > and or ".contains(f" ${op} ") && !op.contains(" ");
-            if binary || (p.len()==4 && op=="ite") {
+            // WHY: Equal arguments give equal terms. Only let binds names.
+            if p.len() > 1 && op!="" && op!="let" && !op.starts_with("(") {
                 let out = for s = StrBuf::new().push("(").push(op); i in 1..p.len() {
                     s.push(" ").push(Smt.Native.strip_safe_mod(fuel -| 1,p.get_str(i),h))
                 };

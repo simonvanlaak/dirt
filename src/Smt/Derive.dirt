@@ -2,7 +2,7 @@ fn Smt.Derive.choices(+g: String) -> String {
     let p = Core.Util.sexp_args(g);
     let op = p.get_str(0);
     if op == "ite" { "I" } else if op == "and" { "A" }
-    else if op == "or" { if p.get_str(2).contains("(ite ") { "OLRS" } else { "SLRO" } } else if op == "=>" { "HV" }
+    else if op == "or" { if p.get_str(2).contains("(ite ") { "OLRS" } else { "SLRO" } } else if op == "=>" { if p.get_str(1).starts_with("(ite ") || p.get_str(1).starts_with("(not (ite ") { "HSV" } else { "HV" } }
     else if op == "not" { "NS" } else if op == "=" { "BEFPS" }
     else { "BCS" }
 }
@@ -30,7 +30,11 @@ fn Smt.Derive.issue_one(+script: String) -> String {
     let code = if shallow && Smt.Stream.check(script) { "STREAM64" }
         else if shallow && Smt.Fold.check(script) { "FOLD64" }
         else { Smt.Derive.issue_at_depth(script, shallow) };
-    if !shallow || code != "" { code } else if Smt.Eval.string_witness(script) != "" { "" } else { Smt.Derive.issue_at_depth(script, false) }
+    if code != "" { code } else if shallow && Smt.Eval.string_witness(script) != "" { "" } else {
+        // WHY: One unfolding is far smaller than the full expansion, so try it first.
+        let near = Smt.Derive.once(script);
+        if near != "" || !shallow { near } else { Smt.Derive.issue_at_depth(script, false) }
+    }
 }
 
 fn Smt.Derive.manual_valid(script: String) -> bool {
@@ -47,6 +51,16 @@ fn Smt.Derive.manual_valid(script: String) -> bool {
         let defs = Smt.fast_extract_defs_loop(end, ls, 0, Map::new());
         let lemmas = Smt.Proof.extract_lemmas(end, ls, 0, Map::new());
         Smt.Proof.check_steps(24, steps, goal, "", "", defs, h, lemmas, ls)
+    }
+}
+
+fn Smt.Derive.once(+script: String) -> String {
+    // WHY: Opening each recursive call once, but not its own smaller call, proves the equation that defines the function.
+    if script.contains("(define-fun-rec ") == false { "" } else {
+        let (goal, bounds) = Smt.Replay.open(script, 2);
+        let (code, left) = if goal == "" { ("", 0.to_u64()) } else { Smt.Derive.search(48, 32768, goal, bounds) };
+        let step = "U".concat(code);
+        if code != "" && Smt.Replay.check_one(script, step) { step } else { "" }
     }
 }
 

@@ -10,7 +10,7 @@ law Smt.NormLaws.coll_norm_binop_spec(fuel: u64, op: String, a: String, b: Strin
     else { f"(arr.push_n ${a} 1)" }
    } else { f"(arr.push ${a} ${b})" }
   }
-  else if op.starts_with("arr.get_") { Smt.Coll.norm_arr_get(fuel, op, a, b) }
+  else if op.starts_with("arr.get") { Smt.Coll.norm_arr_get(fuel, op, a, b) }
   else if op.starts_with("map.") { if op == "map.del" { f"(map.del ${a} ${b})" } else { Smt.Coll.norm_map_op(fuel, op, a, b) } }
   else if op.starts_with("arr.push_") { f"(${op} ${a} ${b})" }
   else { Smt.Native.fast_norm_bool(op, a, b) }
@@ -19,6 +19,10 @@ law Smt.NormLaws.coll_norm_binop_spec(fuel: u64, op: String, a: String, b: Strin
 
 law Smt.NormLaws.coll_norm_binop_split(fuel: u64) -> {
  Smt.Coll.norm_binop(fuel, "str.split", "\"a,b\"", "\",\"") == "(arr.push (arr.push arr__empty \"a\") \"b\")"
+}
+
+law Smt.NormLaws.empty_lookup(index: String) -> {
+    Smt.Coll.norm_arr_get(1, "arr.get", "arr__empty", index) == "opt__none"
 }
 
 law Smt.NormLaws.fnb_and(a: String, b: String) -> {
@@ -87,6 +91,20 @@ law Smt.NormLaws.pred_suffix(a: String, b: String) -> {
   else { f"(str.suffixof ${a} ${b})" }
  )
 } proof { {==} }
+
+law Smt.NormLaws.product_requires_nonnegative(fuel: u64, parts: Vec<String>, bounds: Map<String, String>) -> {
+    if parts.len() == 3 && parts.get_str(0) == "*" && (!Smt.Native.fast_is_nonneg(fuel, parts.get_str(1), bounds) || !Smt.Native.fast_is_nonneg(fuel, parts.get_str(2), bounds)) {
+        Smt.Bounds.product(fuel, parts, bounds) == ""
+    } else { true }
+} proof { opaque Smt.Native.fast_is_nonneg, Smt.Native.expr_ub, Smt.Bounds.declared, Smt.Exact.product, Smt.Exact.word; {==} }
+
+law Smt.NormLaws.pushed_lookup(a: String, fuel: u64) -> {
+    let parts = Core.Util.sexp_args(a);
+    if fuel == 0 { true } else if a != "arr__empty" && parts.len() == 3 && parts.get_str(0) == "arr.push" {
+        let index = Smt.Coll.norm_arr_len(fuel -| 1, parts.get_str(1));
+        Smt.Coll.norm_arr_get(fuel, "arr.get", a, index) == f"(opt__some ${parts.get_str(2)})"
+    } else { true }
+} proof { opaque Core.Util.sexp_args, Smt.Coll.norm_arr_len, Syntax.Ascii.is_uint_str, Core.Str.str_to_u64; match fuel { 0 => {==}, _ => {==} } }
 
 law Smt.NormLaws.str_norm_binop_a(a: String, b: String) -> {
  Smt.Str.norm_binop(0, "str.++", a, b) == f"(str.++ ${a} ${b})"

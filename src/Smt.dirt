@@ -142,13 +142,13 @@ fn Smt.fast_inline_one(fuel:u64,+expr:String,+defs:Map<String,String>) -> String
                 let rec = defs.get_str(h).starts_with("(define-fun-rec ");
                 let df = Core.Util.sexp_args(defs.get_str(h));
                 let call = Smt.fast_inline_args(fuel.sat_sub(1),p,1,defs,StrBuf::new().push("(").push(h)).concat(")");
-                if !defs.contains(h) || (rec && (fuel < 24 || t.len() >= 16384)) { Smt.Native.fast_norm_expr(6,call) }
+                if !defs.contains(h) || (rec && (fuel < (if defs.contains("$once") && call.starts_with(f"(${h} 0 ") { 8 } else { 24 }) || t.len() >= 16384)) { Smt.Native.fast_norm_expr(6,call) }
                 else if df.len() != 5 { t } else {
                     let args = Core.Util.sexp_args(df.get_str(2));
                     let norm = Core.Util.sexp_args(Smt.Native.fast_norm_expr(8,call));
                     let use = if norm.len() == p.len() { norm } else { p };
                     let first = use.get_str(1);
-                    if rec && (first.contains("fn__") || (defs.contains("$base") && first != "0")) { call }
+                    if rec && (first.contains("fn__") || (defs.contains("$base") && first != "0") || (defs.contains("$once") && call.contains("(- "))) { call }
                     else {
                         let body = Smt.fast_subst_params(args.len(),df.get_str(4),args,use,0);
                         // WHY: One symbolic unfolding exposes the case guard without expanding the recursive tail.
@@ -160,7 +160,6 @@ fn Smt.fast_inline_one(fuel:u64,+expr:String,+defs:Map<String,String>) -> String
         }
     }
 }
-
 
 fn Smt.fast_prove_goal(fuel: u64, +goal: String, +nonneg: Map<String, String>) -> bool {
     Smt.Prove.goal_b(fuel, 32768, goal, nonneg).0

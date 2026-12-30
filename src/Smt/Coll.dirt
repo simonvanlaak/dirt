@@ -20,55 +20,37 @@ fn Smt.Coll.is_bound_term(+s: String) -> bool {
 }
 
 fn Smt.Coll.norm_arr_get(fuel: u64, +op: String, +a: String, +b: String) -> String {
-    let +defv = if op == "arr.get_str" { "\"\"" } else { "0" };
-    if fuel == 0 {
-        f"(${op} ${a} ${b})"
-    } else if a == "arr__empty" {
-        defv
-    } else {
-        let +ap = Core.Util.sexp_args(a);
-        if ap.len() == 3 && ap.get_str(0) == "arr.push" {
-            let +inner = ap.get_str(1).trim();
-            let +val = ap.get_str(2).trim();
-            let +il = Smt.Coll.norm_arr_len(fuel.sat_sub(1), inner);
-            if b == il { val }
-            else if Syntax.Ascii.is_uint_str(b) && Syntax.Ascii.is_uint_str(il) {
-                if Core.Str.str_to_u64(b) < Core.Str.str_to_u64(il) { Smt.Coll.norm_arr_get(fuel.sat_sub(1), op, inner, b) } else { defv }
-            } else { f"(${op} ${a} ${b})" }
-        } else {
-            f"(${op} ${a} ${b})"
-        }
-    }
+    let +ap = Core.Util.sexp_args(a);
+    let some = op == "arr.get";
+    let +defv = if op == "arr.get_str" { "\"\"" } else if some { "opt__none" } else { "0" };
+    if fuel > 0 && a == "arr__empty" { defv }
+    else if fuel > 0 && ap.len() == 3 && ap.get_str(0) == "arr.push" {
+        let +inner = ap.get_str(1);
+        let +il = Smt.Coll.norm_arr_len(fuel -| 1, inner);
+        if b == il { if some { f"(opt__some ${ap.get_str(2)})" } else { ap.get_str(2) } }
+        else if Syntax.Ascii.is_uint_str(b) && Syntax.Ascii.is_uint_str(il) {
+            if Core.Str.str_to_u64(b) < Core.Str.str_to_u64(il) { Smt.Coll.norm_arr_get(fuel -| 1, op, inner, b) } else { defv }
+        } else { f"(${op} ${a} ${b})" }
+    } else { f"(${op} ${a} ${b})" }
 }
 
 fn Smt.Coll.norm_arr_len(fuel: u64, +sub: String) -> String {
-    if fuel == 0 {
-        f"(arr.len ${sub})"
-    } else if sub == "arr__empty" {
-        "0"
-    } else {
-        let +sp = Core.Util.sexp_args(sub);
-        if sp.len() == 4 && sp.get_str(0) == "ite" {
-            let +t = Smt.Coll.norm_arr_len(fuel.sat_sub(1), sp.get_str(2).trim());
-            let +el = Smt.Coll.norm_arr_len(fuel.sat_sub(1), sp.get_str(3).trim());
-            if t == el { t } else { f"(ite ${sp.get_str(1)} ${t} ${el})" }
-        } else if sp.len() == 3 && sp.get_str(0) == "arr.push_n" {
-            let +il = Smt.Coll.norm_arr_len(fuel.sat_sub(1), sp.get_str(1).trim());
-            let +kn = sp.get_str(2).trim();
-            if Syntax.Ascii.is_uint_str(il) && Syntax.Ascii.is_uint_str(kn) { Core.Str.str_to_u64(il).wrap_add(Core.Str.str_to_u64(kn)).to_string() } else { f"(+ ${il} ${kn})" }
-        } else if sp.len() == 3 && sp.get_str(0) == "arr.push" {
-            let +il = Smt.Coll.norm_arr_len(fuel.sat_sub(1), sp.get_str(1).trim());
-            if Syntax.Ascii.is_uint_str(il) { Core.Str.str_to_u64(il).wrap_add(1).to_string() } else { f"(+ ${il} 1)" }
-        } else {
-            f"(arr.len ${sub})"
-        }
-    }
+    let +p = Core.Util.sexp_args(sub);
+    let op = p.get_str(0);
+    if fuel > 0 && sub == "arr__empty" { "0" }
+    else if fuel > 0 && p.len() == 4 && op == "ite" {
+        let +t = Smt.Coll.norm_arr_len(fuel -| 1, p.get_str(2));
+        let +el = Smt.Coll.norm_arr_len(fuel -| 1, p.get_str(3));
+        if t == el { t } else { f"(ite ${p.get_str(1)} ${t} ${el})" }
+    } else if fuel > 0 && p.len() == 3 && (op == "arr.push" || op == "arr.push_n") {
+        Smt.Native.norm_sum(Smt.Coll.norm_arr_len(fuel -| 1, p.get_str(1)), if op == "arr.push" { "1" } else { p.get_str(2) })
+    } else { f"(arr.len ${sub})" }
 }
 
 fn Smt.Coll.norm_binop(fuel:u64,+op:String,+a:String,+b:String) -> String {
 if op=="str.split" {if Smt.Str.is_lit(a)&&Smt.Str.is_lit(b) {let ps=Smt.Str.unquote(a).split(Smt.Str.unquote(b));Smt.Coll.split_to_arr(ps.len()+%1,ps,0,"arr__empty")} else {f"(str.split ${a} ${b})"}}
 else if op=="arr.push" {if b.len()==11&&b.starts_with("arr__opaque") {let p=Core.Util.sexp_args(a);if p.len()==3&&p.get_str(0)=="arr.push_n"&&Syntax.Ascii.is_uint_str(p.get_str(2).trim()) {f"(arr.push_n ${p.get_str(1).trim()} ${Core.Str.str_to_u64(p.get_str(2).trim())+%1})"} else {f"(arr.push_n ${a} 1)"}} else {f"(arr.push ${a} ${b})"}}
-else if op.starts_with("arr.get_") {Smt.Coll.norm_arr_get(fuel,op,a,b)}
+else if op.starts_with("arr.get") {Smt.Coll.norm_arr_get(fuel,op,a,b)}
 else if op.starts_with("map.") {if op=="map.del" {f"(map.del ${a} ${b})"} else {Smt.Coll.norm_map_op(fuel,op,a,b)}}
 else if op.starts_with("arr.push_") {f"(${op} ${a} ${b})"}
 else {Smt.Native.fast_norm_bool(op,a,b)}

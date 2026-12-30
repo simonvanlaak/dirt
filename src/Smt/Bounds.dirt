@@ -11,6 +11,13 @@ else if op=="=" {Smt.Native.tighten_ub(v,k,Smt.Native.tighten_lb(v,k,h))}
 else {h}
 }
 
+fn Smt.Bounds.declared(p: Vec<String>, h: Map<String, String>) -> String {
+    let op = p.get_str(0);
+    let q = if op == "opt__val" { Core.Util.sexp_args(p.get_str(1)) } else { p };
+    // WHY: opt__val of None has no fixed value, so any value in range is a valid reading of it.
+    h.get_str(if op.starts_with("fn__") { f"range:${op}" } else if q.get_str(0).starts_with("arr.get") { f"range:${q.get_str(1)}" } else { "" })
+}
+
 fn Smt.Bounds.lower(fuel: u64, term: String, h: Map<String, String>) -> Option<u64> {
     if fuel == 0 { None }
     else if Smt.Exact.word(term) { Some(Core.Str.str_to_u64(term)) }
@@ -38,6 +45,17 @@ fn Smt.Bounds.lower(fuel: u64, term: String, h: Map<String, String>) -> Option<u
 fn Smt.Bounds.positive_vs_zero(expr: String, h: Map<String, String>) -> bool {
     let p = Core.Util.sexp_args(expr);
     p.len() == 3 && p.get_str(0) == "=" && p.get_str(2) == "0" && Smt.Bounds.at_least(p.get_str(1), 1, h)
+}
+
+fn Smt.Bounds.product(fuel: u64, p: Vec<String>, h: Map<String, String>) -> String {
+    if p.len() != 3 || p.get_str(0) != "*" { Smt.Bounds.declared(p, h) }
+    else if !Smt.Native.fast_is_nonneg(fuel, p.get_str(1), h) || !Smt.Native.fast_is_nonneg(fuel, p.get_str(2), h) { "" }
+    else {
+        let a = Smt.Native.expr_ub(fuel -| 1, p.get_str(1), h);
+        let b = Smt.Native.expr_ub(fuel -| 1, p.get_str(2), h);
+        let top = if a == "" || b == "" { "" } else { Smt.Exact.product(a, b) };
+        if Smt.Exact.word(top) { top } else { "" }
+    }
 }
 
 fn Smt.Bounds.rounded_div_le(x: String, p: Vec<String>, h: Map<String, String>) -> bool {

@@ -30,7 +30,7 @@ fn Cli.Explain.cases(+script: String, +name: String) -> String needs { Arena } {
 
 fn Cli.Explain.close(+label: String, +raw: String, +bounds: Map<String, String>) -> String needs { Arena } {
     let +goal = Smt.Native.fast_norm_expr(128, Smt.Native.strip_safe_mod(16, raw, bounds));
-    let +shown = Cli.Explain.readable(goal);
+    let +shown = Cli.Explain.readable(Cli.Explain.leaf(24, goal, bounds, ""));
     let mark = Arena.mark();
     let (code, left) = Smt.Derive.search(48, 32768, goal, bounds);
     let closed = code != "";
@@ -82,10 +82,27 @@ fn Cli.Explain.law(+db: String, +br: String, +name: String) -> Cli.Contract.Resu
         else {
             let +tried = Smt.Falsify.outcome(found);
             let +step = Smt.Falsify.blame(script).strip_prefix(" | ");
-            let (why, next) = if step != "" { (Cli.Explain.readable(step), "cite a law that gives this step. A function hidden by opaque needs a law with both of its bounds (dirt guide laws)") }
+            let (why, next) = if step != "" { (Cli.Explain.readable(step), "cite a law that gives this step. Opaque u8, u32 and u64 results keep their type bounds. Cite a law for tighter bounds (dirt guide laws)") }
                 else { provide { Smt.Falsify.RetainedArena } { Cli.Explain.unproved(name, script, cr.law_names, part, syms.struct_fields.get_str("$proof_src:".concat(name))) } };
             Cli.Explain.report(name, Core.Verdict.name(Smt.Falsify.verdict(found)), goal, f"${why}\ntried: ${tried}", next)
         }
+        }
+    }
+}
+
+fn Cli.Explain.leaf(fuel: u64, +goal: String, +h: Map<String, String>, +seen: String) -> String {
+    if fuel == 0 { goal } else {
+        let +g = Smt.Native.fast_norm_expr(32, goal);
+        let +p = Core.Util.sexp_args(g);
+        let +tag = if " ite and => ".contains(f" ${p.get_str(0)} ") { Smt.Derive.choices(g).slice(0, 1) } else { "" };
+        let (ok, a, b, next) = if tag.is_empty() { (false, "", "", h) } else { Smt.Replay.step(tag, g, h) };
+        if !ok || a.is_empty() { if seen.is_empty() { g } else { f"${g} when ${seen}" } } else {
+            let +first = b.is_empty() || Smt.Derive.search(24, 4096, a, next).0 == "";
+            // WHY: A premise that is only taken apart is not yet a fact, its parts follow as their own premises.
+            let +parts = Core.Util.sexp_args(p.get_str(1));
+            let +kept = tag == "H" && b.is_empty() && !(parts.len() == 3 && a.starts_with(f"(=> ${parts.get_str(1)} (=> "));
+            let +facts = if !kept { seen } else if seen.is_empty() { p.get_str(1) } else { f"${seen}, ${p.get_str(1)}" };
+            Cli.Explain.leaf(fuel -| 1, if first { a } else { b }, next, facts)
         }
     }
 }
@@ -176,7 +193,9 @@ fn Cli.Explain.unproved(+name: String, +script: String, +laws: Vec<String>, +sou
     let +ty = Ir.Cite.declared(params.split(";"), on);
     let +how = f"by induction and with the operator of ${callee}";
     let +typed = params.replace(":", ": ").replace(";", ", ");
-    if define != "" {
+    if !proof.is_empty() && !proof.starts_with("opaque ") && Smt.Derive.issue(plain) != "" {
+        ("the law holds, but not by the steps of this manual proof", f"${name} needs no manual proof, store it again without one")
+    } else if define != "" {
         let +why = Cli.Explain.recursion(callee, on, ty, proof);
         if on.is_empty() { (why, Cli.Explain.lemma(name, typed, callee, how)) }
         else if ty != "u64" { (why, "state the function and the law over u64, dirt guide proof has the form") } else {
@@ -197,7 +216,7 @@ fn Cli.Explain.unproved(+name: String, +script: String, +laws: Vec<String>, +sou
         let +post = f"with the parameters of ${left} and its invariant from ${left}__post";
         let +next = if looped && proof.is_empty() && Cli.Explain.fits(f"${source}\n${steps}\n", name) { f"this proof checks, add it with dirt tee\n${steps}" }
             else if looped { Cli.Explain.lemma(name, typed, left, post) }
-            else if proof.starts_with("opaque ") { Cli.Explain.lemma(name, typed, left, f"by induction and with the operator of ${left}") } else { "dirt guide proof" };
+            else if proof.starts_with("opaque ") { Cli.Explain.lemma(name, typed, left, f"by induction and with the operator of ${left}") } else if why.is_empty() { "dirt guide proof" } else { Smt.Falsify.next_step(name, "", left, false) };
         (if why.is_empty() { case } else { why }, next)
     }
 }

@@ -51,6 +51,10 @@ fn Smt.Falsify.blame(+script: String) -> String {
     }
 }
 
+fn Smt.Falsify.builtin(name: String) -> bool {
+    name == "to_string" || name.starts_with("String.") || name.starts_with("Vec.") || name.starts_with("Map.")
+}
+
 fn Smt.Falsify.choices(+name: String, +sort: String, +ty: String, +script: String, +body: String, +range: String) -> Vec<String> needs { Arena } {
     if sort == "Bool" { "false,true".split(",") }
     else if sort == "String" {
@@ -78,7 +82,8 @@ fn Smt.Falsify.explain(+name: String, +smt: String, bounded: bool) -> (bool, Str
         let callee = part.split(" ").get_str(0);
         if goal.contains(f"(fn__${callee} ") { break callee } else { seen }
     };
-    let next = Smt.Falsify.next_step(name, call, found.opaque, bounded);
+    let shut = found.opaque.contains(" ") || smt.contains(f" fn__${found.opaque} (");
+    let next = Smt.Falsify.next_step(name, call, if shut { "" } else { found.opaque }, bounded);
     let why = if found.model == "" { Smt.Falsify.blame(smt) } else { "" };
     (found.model != "", Smt.Falsify.report(name, found.model, Smt.Falsify.outcome(found), next, smt.starts_with("Z3H:")).concat(why).concat(Core.Verdict.tag(Smt.Falsify.verdict(found))))
 }
@@ -136,7 +141,8 @@ fn Smt.Falsify.lengths(+body: String, +of: String, cap: u64) -> Vec<String> need
 fn Smt.Falsify.next_step(+name: String, +call: String, +opaque: String, bounded: bool) -> String {
     if bounded { "nested string folds left opaque during proof search. Supply supporting lemmas and a manual proof." }
     else if call != "" { f"${call} is recursive. Write a manual proof ${name} block by induction, with supporting lemmas about ${call} first." }
-    else if opaque != "" { f"the prover may also treat ${opaque} as opaque. Prove a lemma about it first, then write a manual proof ${name} block with the law parameters." }
+    else if opaque != "" && Smt.Falsify.builtin(opaque) { f"the prover has no rule for ${opaque}. State the law about its result, passed as a parameter, or show this behavior with a test." }
+    else if opaque != "" { f"the prover cannot open ${opaque}. If the law depends on its result, write its loop as recursion on a u64 count, move the rule into a function without it, or show this behavior with a test." }
     else { f"write a manual proof ${name} block with the law parameters. Prove supporting lemmas first." }
 }
 
@@ -170,7 +176,7 @@ fn Smt.Falsify.outcome(+found: Smt.Falsify.Search) -> String {
 fn Smt.Falsify.report(+name: String, +model: String, +tried: String, +next: String, manual: bool) -> String {
     if model != "" { f"error: LawFalsified (${name}) | counterexample: ${model}" }
     else if manual { f"error: ProofUnverified (${name}) | ${tried} | hint: manual proof could not be discharged | next: dirt proof explain ${name}" }
-    else { f"error: ProofRequired (${name}) | ${tried} | hint: ${next} | next: dirt guide proof" }
+    else { f"error: ProofRequired (${name}) | ${tried} | hint: ${next} | next: dirt proof explain ${name}" }
 }
 
 fn Smt.Falsify.search(+smt: String) -> Smt.Falsify.Search needs { Arena } {
@@ -228,11 +234,15 @@ fn Smt.Falsify.verdict(+found: Smt.Falsify.Search) -> Core.Verdict.Kind {
     Core.Verdict.searched(found.model != "", found.decided)
 }
 
+law Smt.Falsify.builtin_spec(name: String) -> {
+    Smt.Falsify.builtin(name) == (name == "to_string" || name.starts_with("String.") || name.starts_with("Vec.") || name.starts_with("Map."))
+}
+
 law Smt.Falsify.next_step_spec(name: String, call: String, opaque: String) -> {
     Smt.Falsify.next_step(name, call, opaque, true) == "nested string folds left opaque during proof search. Supply supporting lemmas and a manual proof."
     && Smt.Falsify.next_step(name, "", "", false) == f"write a manual proof ${name} block with the law parameters. Prove supporting lemmas first."
     && (call == "" || Smt.Falsify.next_step(name, call, opaque, false) == f"${call} is recursive. Write a manual proof ${name} block by induction, with supporting lemmas about ${call} first.")
-    && (opaque == "" || Smt.Falsify.next_step(name, "", opaque, false) == f"the prover may also treat ${opaque} as opaque. Prove a lemma about it first, then write a manual proof ${name} block with the law parameters.")
+    && (opaque == "" || Smt.Falsify.next_step(name, "", opaque, false) == (if Smt.Falsify.builtin(opaque) { f"the prover has no rule for ${opaque}. State the law about its result, passed as a parameter, or show this behavior with a test." } else { f"the prover cannot open ${opaque}. If the law depends on its result, write its loop as recursion on a u64 count, move the rule into a function without it, or show this behavior with a test." }))
 }
 
 law Smt.Falsify.omitted_spec(name: String) -> {
@@ -249,7 +259,7 @@ law Smt.Falsify.outcome_spec(found: Smt.Falsify.Search) -> {
 law Smt.Falsify.report_spec(name: String, model: String, tried: String, next: String, manual: bool) -> {
     (model == "" || Smt.Falsify.report(name, model, tried, next, manual) == f"error: LawFalsified (${name}) | counterexample: ${model}")
     && Smt.Falsify.report(name, "", tried, next, true) == f"error: ProofUnverified (${name}) | ${tried} | hint: manual proof could not be discharged | next: dirt proof explain ${name}"
-    && Smt.Falsify.report(name, "", tried, next, false) == f"error: ProofRequired (${name}) | ${tried} | hint: ${next} | next: dirt guide proof"
+    && Smt.Falsify.report(name, "", tried, next, false) == f"error: ProofRequired (${name}) | ${tried} | hint: ${next} | next: dirt proof explain ${name}"
 }
 
 law Smt.Falsify.verdict_spec(found: Smt.Falsify.Search) -> {

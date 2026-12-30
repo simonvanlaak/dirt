@@ -147,8 +147,9 @@ fn Ir.EmitSmtSlice.emit_law(
         let +steps = if !stacked { psrc } else if last.starts_with("match ") { last } else { "{==}" };
         let +param_conditions = if ldecls.contains("fn__") { ldecls } else { "" };
         let +sf_txt = Ir.ProofGraph.slice(f"${sr.expr}\n${cites}${param_conditions}", psrc, Ir.Cite.hide(graph, psrc), lnames, llines);
+        let +ranges = Ir.EmitSmtSlice.ranges(f"${sf_txt}${cites}${sr.expr}", p_arr, syms);
         let ctx = syms.struct_fields.get_str("$proof_context");
-        let +raw_script = f"(set-logic ALL)\n;DIRT:${nm}|${sd}|${ex}|${ctx}\n${dt_hdr}${sf_txt}${cites}${ldecls}(assert (not ${sr.expr}))\n(check-sat)\n";
+        let +raw_script = f"(set-logic ALL)\n;DIRT:${nm}|${sd}|${ex}|${ctx}\n${dt_hdr}${sf_txt}${cites}${ranges}${ldecls}(assert (not ${sr.expr}))\n(check-sat)\n";
         let +script = if has_manual { f"Z3H:;PROOF:${steps}\n${raw_script}" } else { raw_script };
         // WHY: reflexivity is a display label only. Every manual proof still needs the full script and a checked certificate.
         let label = if has_manual == false { ex } else if fl.bit_and(8) != 0 { "proved(refl)" } else { "proved(manual)" };
@@ -274,6 +275,21 @@ fn Ir.EmitSmtSlice.mod_loop(
     }
 }
 
+fn Ir.EmitSmtSlice.ranges(+text: String, +params: Vec<String>, +syms: SymTables) -> String {
+    // WHY: A call that stays closed is an unknown integer to the prover. Its unsigned type still bounds it.
+    let +calls = text.replace(")", " ").split("fn__");
+    let +fns = for out = ""; i in 1..calls.len() {
+        let +name = calls.get_str(i).split(" ").get_str(0);
+        let +top = Ir.EmitSmtSlice.top(syms.fn_ret.get_str(name));
+        if top == "" || out.contains(f":fn__${name}|") || text.contains(f"(define-fun fn__${name} ") { out } else { f"${out};RANGE:fn__${name}|${top}\n" }
+    };
+    for out = fns; p in params {
+        let +ty = p.split(":").get_str(1);
+        let +top = if ty.starts_with("Vec<") { Ir.EmitSmtSlice.top(ty.slice(4, ty.len() -| 1)) } else { "" };
+        if top == "" { out } else { f"${out};RANGE:v__${p.split(":").get_str(0)}|${top}\n" }
+    }
+}
+
 fn Ir.EmitSmtSlice.scan_pref_loop(
     rem: u64,
     +s: String,
@@ -354,5 +370,14 @@ fn Ir.EmitSmtSlice.slice_for_law(
 
 fn Ir.EmitSmtSlice.source_kind(+kind: String) -> String {
     if kind == "cached_fn" { "fn" } else { kind }
+}
+
+fn Ir.EmitSmtSlice.top(ty: String) -> String {
+    if ty == "u8" { "255" } else if ty == "u32" { "4294967295" } else if ty == "u64" { "18446744073709551615" } else { "" }
+}
+
+law Ir.EmitSmtSlice.top_spec(ty: String) -> {
+    let top = Ir.EmitSmtSlice.top(ty);
+    if ty == "u8" { top == "255" } else if ty == "u32" { top == "4294967295" } else if ty == "u64" { top == "18446744073709551615" } else { top == "" }
 }
 

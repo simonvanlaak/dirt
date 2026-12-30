@@ -40,7 +40,8 @@ fn Smt.Replay.check_one(+s:String,+c:String) -> bool {
 if c=="STREAM64" {Smt.Stream.check(s)}
 else if c=="FOLD64" {Smt.Fold.check(s)}
 else if c=="BV64" {Smt.Bv.prove(s)}
-else if c.len()==0||c.len()>32768 {false} else {
+else if c.len()==0||c.len()>32768 {false}
+else if c.starts_with("U") {let (g2,h2)=Smt.Replay.open(s,2);g2!=""&&Smt.Replay.read(48,g2,h2,c,1)==c.len()} else {
 let (g0,h0)=if !s.starts_with("Z3H:")&&s.contains("(define-fun-rec ") {Smt.Replay.start(s,true)} else {("",Map::new())};
 if g0!=""&&Smt.Replay.read(48,g0,h0,c,0)==c.len() {true} else {let (g1,h1)=Smt.Replay.start(s,false);g1!=""&&Smt.Replay.read(48,g1,h1,c,0)==c.len()}
 }
@@ -190,6 +191,34 @@ fn Smt.Replay.obligations(script: String) -> Vec<String> {
     }
 }
 
+fn Smt.Replay.open(+script: String, mode: u64) -> (String, Map<String, String>) {
+    let ls = script.split("\n");
+    let i = ls.len() -| 3;
+    let assertion = Core.Util.sexp_args(ls.get_str(i));
+    let neg = Core.Util.sexp_args(assertion.get_str(1));
+    if i == 0 || ls.get_str(i +% 1) != "(check-sat)" || assertion.len() != 2 || assertion.get_str(0) != "assert" || neg.len() != 2 || neg.get_str(0) != "not" {
+        ("", Map::new())
+    } else {
+        let bounds = Smt.Native.fast_extract_nonneg_loop(i, ls, 0, Map::new());
+        let manual = script.starts_with("Z3H:");
+        let cases_hint = manual && ls.get_str(0).contains("match ");
+        let all = Smt.fast_extract_defs_loop(i, ls, 0, Map::new());
+        let once = mode == 2;
+        let defs = if manual && !cases_hint && !once { all.insert("$base", "1") } else { all };
+        let goal = Smt.Term.instantiate(neg.get_str(1).len() +% 1, neg.get_str(1), Map::new());
+        let proof_line = ls.get_str(0);
+        let ind = !once && cases_hint && proof_line.contains("IH") && proof_line.starts_with("Z3H:;PROOF:match ") && script.contains("(assert (let ") == false;
+        // WHY: Try one symbolic unfolding first. Full expansion is still available for deeper proofs and old receipts.
+        let scoped = if once { defs.insert("$cases", "1").insert("$once", "1") } else if cases_hint || mode == 1 { defs.insert("$cases", "1") } else { defs };
+        let inl = if ind { Smt.Replay.induction(goal, proof_line, defs, bounds) }
+            else { Smt.fast_inline_one(48, goal, scoped) };
+        let norm = Smt.Native.fast_norm_expr(128, Smt.Native.strip_safe_mod(16, inl, bounds));
+        let g = Smt.Native.wrap_ref_asserts(i, ls, 0, defs, norm);
+        let vars = Smt.Native.extract_bools_loop(i, ls, 0, Vec::new());
+        (Smt.Replay.cases(vars, g), bounds)
+    }
+}
+
 fn Smt.Replay.read(fuel: u64, +goal: String, +h: Map<String, String>, +code: String, pos: u64) -> u64 {
     if fuel == 0 || pos >= code.len() || goal == "" { 0 }
     else {
@@ -208,7 +237,7 @@ fn Smt.Replay.sat_eq(a: String, b: String, h: Map<String, String>) -> bool {
     if x != "" && y != "" { Smt.Native.lin_eq(x, y, h) }
     else if x != "" { Smt.Native.lin_eq(x, b, h) && Smt.Native.fast_is_nonneg(8, b, h) && Smt.Replay.ge("18446744073709551615", b, h) }
     else if y != "" { Smt.Native.lin_eq(a, y, h) && Smt.Native.fast_is_nonneg(8, a, h) && Smt.Replay.ge("18446744073709551615", a, h) }
-    else { false }
+    else { Smt.Exact.word(b) && Smt.Replay.ge(a, b, h) && Smt.Replay.ge(b, a, h) }
 }
 
 fn Smt.Replay.split(g:String,h:Map<String,String>) -> (bool,String,String,Map<String,String>) {
@@ -216,30 +245,7 @@ let c=Smt.Native.find_ite_cond(12,g);if c=="" {(false,"","",h)} else {let t=Core
 }
 
 fn Smt.Replay.start(+script: String, shallow: bool) -> (String, Map<String, String>) {
-    let ls = script.split("\n");
-    let i = ls.len() -| 3;
-    let assertion = Core.Util.sexp_args(ls.get_str(i));
-    let neg = Core.Util.sexp_args(assertion.get_str(1));
-    if i == 0 || ls.get_str(i +% 1) != "(check-sat)" || assertion.len() != 2 || assertion.get_str(0) != "assert" || neg.len() != 2 || neg.get_str(0) != "not" {
-        ("", Map::new())
-    } else {
-        let bounds = Smt.Native.fast_extract_nonneg_loop(i, ls, 0, Map::new());
-        let manual = script.starts_with("Z3H:");
-        let cases_hint = manual && ls.get_str(0).contains("match ");
-        let all = Smt.fast_extract_defs_loop(i, ls, 0, Map::new());
-        let defs = if manual && !cases_hint { all.insert("$base", "1") } else { all };
-        let goal = Smt.Term.instantiate(neg.get_str(1).len() +% 1, neg.get_str(1), Map::new());
-        let proof_line = ls.get_str(0);
-        let ind = cases_hint && proof_line.contains("IH") && proof_line.starts_with("Z3H:;PROOF:match ") && script.contains("(assert (let ") == false;
-        // WHY: Try one symbolic unfolding first. Full expansion is still available for deeper proofs and old receipts.
-        let scoped = if cases_hint || shallow { defs.insert("$cases", "1") } else { defs };
-        let inl = if ind { Smt.Replay.induction(goal, proof_line, defs, bounds) }
-            else { Smt.fast_inline_one(48, goal, scoped) };
-        let norm = Smt.Native.fast_norm_expr(128, Smt.Native.strip_safe_mod(16, inl, bounds));
-        let g = Smt.Native.wrap_ref_asserts(i, ls, 0, defs, norm);
-        let vars = Smt.Native.extract_bools_loop(i, ls, 0, Vec::new());
-        (Smt.Replay.cases(vars, g), bounds)
-    }
+    Smt.Replay.open(script, if shallow { 1 } else { 0 })
 }
 
 fn Smt.Replay.step(+tag: String, +g: String, +h: Map<String, String>) -> (bool, String, String, Map<String, String>) {

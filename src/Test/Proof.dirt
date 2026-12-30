@@ -64,6 +64,36 @@ host_test Test.Proof.selftest_checked_derivations() {
     }
 }
 
+host_test Test.Proof.selftest_consumer_shapes() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let fns = "fn sum(n: u64, xs: Vec<u64>) -> u64 { if n == 0 { 0 } else { match xs.get(n -| 1) { Some(x) => sum(n -| 1, xs) +| x, None => 0 } } }\nfn fits(cmd: String, n: u64) -> bool { if cmd == \"add\" { n == 6 } else { if cmd == \"rm\" { n == 4 } else { (cmd == \"ls\" || cmd == \"sum\") && n == 2 } } }\nfn words(s: String) -> u64 { for n = 0; w in s.split(\",\") { if w == \"\" { n } else { n +% 1 } } }\nfn drift(s: String) -> i64 { for n = 0.to_i64(); w in s.split(\",\") { if w == \"\" { n.wrap_sub(1) } else { n } } }\n";
+        let good = Emit.Build.compile_dirt_source(fns.concat("law equation(n: u64, xs: Vec<u64>) -> { if n == 0 { sum(n, xs) == 0 } else { match xs.get(n -| 1) { Some(x) => sum(n, xs) == sum(n -| 1, xs) +| x, None => sum(n, xs) == 0 } } }\nlaw first(xs: Vec<u64>) -> { match xs.get(0) { Some(x) => sum(1, xs) == x, None => sum(1, xs) == 0 } }\nlaw single(x: u64) -> { sum(1, [x]) == x }\nlaw branch(cmd: String, n: u64) -> { if fits(cmd, n) { n >= 2 } else { true } }\nlaw scaled(n: u64) -> { if n < 10 { n *% 10 < 100 } else { true } }\nlaw divided(t: u64, n: u64) -> { (t *% 1).wrap_div(n) == t.wrap_div(n) }\nlaw closed(s: String) -> { if words(s) > 0 { true } else { words(s) == 0 } }\nlaw hidden(s: String) -> { if words(s) > 0 { true } else { words(s) == 0 } } proof { opaque words; {==} }\nfn main() -> u64 { 0 }\n"));
+        let bad = Emit.Build.compile_dirt_source(fns.concat("law equation(n: u64, xs: Vec<u64>) -> { if n == 0 { sum(n, xs) == 0 } else { match xs.get(n -| 1) { Some(x) => sum(n, xs) == sum(n -| 1, xs) +% x, None => sum(n, xs) == 0 } } }\nlaw first(xs: Vec<u64>) -> { match xs.get(0) { Some(x) => sum(2, xs) == x, None => sum(1, xs) == 0 } }\nlaw single(x: u64) -> { sum(1, [x]) == x +| 1 }\nlaw branch(cmd: String, n: u64) -> { if fits(cmd, n) { n >= 3 } else { true } }\nlaw scaled(n: u64) -> { if n < 11 { n *% 10 < 100 } else { true } }\nlaw divided(t: u64, n: u64) -> { (t *% 2).wrap_div(n) == t.wrap_div(n) }\nlaw closed(s: String) -> { if drift(s) > 0 { true } else { drift(s) == 0 } }\nlaw hidden(s: String) -> { if words(s) > 1 { true } else { words(s) == 0 } } proof { opaque words; {==} }\nfn main() -> u64 { 0 }\n"));
+        let lowered = good.err == "" && bad.err == "" && good.law_names.len() == 8 && bad.law_names.len() == 8;
+        for n = assert(lowered, f"lower consumer shapes ${good.err} ${bad.err}"); i in 0..good.law_names.len() {
+            let name = good.law_names.get_str(i);
+            let goal = good.law_smts.get_str(i);
+            let other = bad.law_smts.get_str(i);
+            let code = Smt.Derive.issue(goal);
+            n +% assert(code != "" && Smt.Replay.check(goal, code) && !Smt.Replay.check(goal, code.concat("T")), name)
+              +% assert(Smt.Derive.issue(other) == "" && !Smt.Replay.check(other, code), f"negative control ${name}")
+        }
+    }
+}
+
+host_test Test.Proof.selftest_declared_ranges() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let out = Emit.Build.compile_dirt_source("fn fixed() -> u8 { 1 }\nfn byte(s: String) -> u8 { for n = 0.to_u8(); w in s.split(\",\") { if w == \"\" { n } else { n +% 1 } } }\nfn drift(s: String) -> i64 { for n = 0.to_i64(); w in s.split(\",\") { if w == \"\" { n.wrap_sub(1) } else { n } } }\nfn open(n: u64) -> u64 { n }\nlaw calls(s: String, n: u64) -> { byte(s) <= 255 && (drift(s) == drift(s) || open(n) == n) }\nlaw items(xs: Vec<u8>, ys: Vec<i64>) -> { match xs.get(0) { Some(x) => x <= 255, None => ys.len() >= 0 } }\nlaw fixed_range(n: u8) -> { if n == 0 { fixed() <= 255 } else { true } } proof { opaque fixed; {==} }\nfn main() -> u64 { 0 }\n");
+        let calls = out.law_smts.get_str(0);
+        let items = out.law_smts.get_str(1);
+        let fixed = out.law_smts.get_str(2);
+        assert(out.err == "" && out.law_names.len() == 3, out.err)
+            +% assert(fixed.contains(";RANGE:fn__fixed|255") && Smt.Replay.check(fixed, Smt.Derive.issue(fixed)), "opaque zero-argument call retains its range")
+            +% assert(calls.contains("\n;RANGE:fn__byte|255\n") && !calls.contains(";RANGE:fn__drift|") && !calls.contains(";RANGE:fn__open|"), "only closed unsigned calls get a range")
+            +% assert(items.contains("\n;RANGE:v__xs|255\n") && !items.contains(";RANGE:v__ys|"), "only unsigned items get a range")
+    }
+}
+
 host_test Test.Proof.selftest_enum_field_scope() {
     provide { RealFs, RealProcess, RealSqlite, RealIo } {
         let good = Emit.Build.compile_dirt_source("enum Timing { Missing, Measured { ms: u64 } }\nfn timing_eq(a: Timing, b: Timing) -> bool {\n    match a {\n        Timing::Missing => match b {\n            Timing::Missing => true,\n            Timing::Measured { ms } => { let _ = ms; false },\n        },\n        Timing::Measured { ms } => {\n            let left = ms;\n            match b {\n                Timing::Missing => false,\n                Timing::Measured { ms } => left == ms,\n            }\n        },\n    }\n}\nlaw measured_eq(a: u64, b: u64) -> {\n    timing_eq(Timing::Measured { ms: a }, Timing::Measured { ms: b }) == (a == b)\n}\nfn main() -> u64 { if timing_eq(Timing::Measured { ms: 0 }, Timing::Measured { ms: 7 }) { 1 } else { 0 } }\n");
@@ -129,6 +159,18 @@ host_test Test.Proof.selftest_guarded_bounds() {
     }
 }
 
+host_test Test.Proof.selftest_hint_names_cause() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo, RealArena } {
+        let out = Emit.Build.compile_dirt_source("fn words(s: String) -> u64 { for n = 0; w in s.split(\",\") { if w == \"\" { n } else { n +% 1 } } }\nlaw loops(s: String) -> { words(s) < 9000 }\nlaw parsed(s: String) -> { match s.concat(\"0\").parse_u64() { Some(n) => n.wrap_rem(10) == 0, None => true } }\nfn main() -> u64 { 0 }\n");
+        let (_a, loops) = Smt.Falsify.explain("loops", out.law_smts.get_str(0), false);
+        let (_b, parsed) = Smt.Falsify.explain("parsed", out.law_smts.get_str(1), false);
+        let leaf = Cli.Explain.leaf(24, "(ite (and (= v__d 1) (< v__n 10)) (and (= v__d 1) (< v__n 5)) true)", Map::new().insert("v__n", "1").insert("v__d", "1"), "");
+        assert(loops.contains("the prover cannot open words.") && loops.contains("next: dirt proof explain loops"), loops)
+            +% assert(parsed.contains("the prover has no rule for String.parse_u64."), parsed)
+            +% assert_eq(leaf, "(< v__n 5) when (= v__d 1), (< v__n 10)", "the open case with its guards")
+    }
+}
+
 host_test Test.Proof.selftest_instruction_corruption() {
     provide { RealIo } {
         let forms = "amd64 arm64 wasm amd64.imm amd64.local".split(" ");
@@ -170,6 +212,16 @@ host_test Test.Proof.selftest_predecessor_bounds() {
             n +% assert(code != "" && Smt.Replay.check(good, code), cases.law_names.get_str(i))
               +% assert(Smt.Derive.issue(bad) == "" && !Smt.Replay.check(bad, code), cases.law_names.get_str(i +% 2))
         }
+    }
+}
+
+host_test Test.Proof.selftest_signed_product_bounds() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        // WHY: At x = -2 the square is nonnegative, but exceeds 1.
+        let out = Emit.Build.compile_dirt_source("law negative(x: i64) -> { if x <= 1 { match x.checked_mul(x) { Some(p) => if p >= 0 { p <= 1 } else { true }, None => true } } else { true } }\nfn main() -> u64 { 0 }\n");
+        let goal = out.law_smts.get_str(0);
+        assert(out.err == "" && goal != "", out.err)
+            +% assert(Smt.Derive.issue(goal) == "" && !Smt.Replay.check(goal, "IHIHBHTHT"), "the sign of the product cannot justify either factor")
     }
 }
 
