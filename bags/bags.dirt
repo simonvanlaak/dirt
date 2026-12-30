@@ -5961,29 +5961,45 @@ fn Cf.Host.workflow_class()->String {
     r#"
 export class DirtWorkflow extends WorkflowEntrypoint {
   async run(event,step){
-    let state=JSON.stringify({instanceId:event.instanceId,payload:event.payload??{},cursor:"",step:"",output:""});
-    for(let i=0;i<512;i++){
-      const plan=JSON.parse(await invoke("edge_workflow_step",{state},this.env));
-      if(plan.kind==="done")return plan.value;
-      if(plan.kind==="sleep"){
-        const until=Number(plan.untilMs),ms=Number(plan.ms);
-        if(Number.isFinite(until)&&until>0)await step.sleepUntil(plan.name,until);
-        else if(Number.isFinite(ms)&&ms>0)await step.sleep(plan.name,Math.max(1,Math.ceil(ms/1000))+" seconds");
-        else throw new Error("Invalid workflow sleep duration");
-        state=JSON.stringify({instanceId:event.instanceId,payload:event.payload??{},cursor:plan.cursor??"",step:plan.name,output:""});
-        continue;
+    let lastCursor="",state=JSON.stringify({instanceId:event.instanceId,payload:event.payload??{},cursor:"",step:"",output:""});
+    try{
+      for(let i=0;i<2048;i++){
+        const plan=JSON.parse(await invoke("edge_workflow_step",{state},this.env));
+        if(plan.kind==="done")return plan.value;
+        if(typeof plan.cursor==="string")lastCursor=plan.cursor;
+        if(plan.kind==="sleep"){
+          const until=Number(plan.untilMs),ms=Number(plan.ms);
+          if(Number.isFinite(until)&&until>0)await step.sleepUntil(plan.name,until);
+          else if(Number.isFinite(ms)&&ms>0)await step.sleep(plan.name,Math.max(1,Math.ceil(ms/1000))+" seconds");
+          else throw new Error("Invalid workflow sleep duration");
+          state=JSON.stringify({instanceId:event.instanceId,payload:event.payload??{},cursor:plan.cursor??"",step:plan.name,output:""});
+          continue;
+        }
+        if(plan.kind!=="do")throw new Error("Invalid workflow plan kind");
+        const opts=plan.retries!==undefined||plan.timeout?{...(plan.retries!==undefined?{retries:plan.retries}:{}),...(plan.timeout?{timeout:plan.timeout}:{})}:undefined;
+        const runDo=async()=>{
+          const res=await invoke("edge_workflow_do",{instanceId:event.instanceId,name:plan.name,input:plan.input??""},this.env);
+          if(res.startsWith('{"__retry":'))throw new Error(JSON.parse(res).__retry||"retry");
+          return res;
+        };
+        const out=opts?await step.do(plan.name,opts,runDo):await step.do(plan.name,runDo);
+        state=JSON.stringify({instanceId:event.instanceId,payload:event.payload??{},cursor:plan.cursor??"",step:plan.name,output:out});
       }
-      if(plan.kind!=="do")throw new Error("Invalid workflow plan kind");
-      const opts=plan.retries!==undefined||plan.timeout?{...(plan.retries!==undefined?{retries:plan.retries}:{}),...(plan.timeout?{timeout:plan.timeout}:{})}:undefined;
-      const runDo=async()=>{
-        const res=await invoke("edge_workflow_do",{instanceId:event.instanceId,name:plan.name,input:plan.input??""},this.env);
-        if(res.startsWith('{"__retry":'))throw new Error(JSON.parse(res).__retry||"retry");
-        return res;
-      };
-      const out=opts?await step.do(plan.name,opts,runDo):await step.do(plan.name,runDo);
-      state=JSON.stringify({instanceId:event.instanceId,payload:event.payload??{},cursor:plan.cursor??"",step:plan.name,output:out});
+      throw new Error("Workflow step limit exceeded");
+    }catch(err){
+      const errMsg=String(err&&err.message||err||"workflow_error").slice(0,500);
+      await step.do("dirt-workflow-abort",{retries:{limit:3,delay:"10 seconds",backoff:"exponential"},timeout:"2 minutes"},async()=>{
+        const errState=JSON.stringify({instanceId:event.instanceId,payload:event.payload??{},cursor:lastCursor,step:"__error__",output:errMsg});
+        const plan=JSON.parse(await invoke("edge_workflow_step",{state:errState},this.env));
+        if(plan.kind==="do"){
+          const res=await invoke("edge_workflow_do",{instanceId:event.instanceId,name:plan.name,input:plan.input??""},this.env);
+          if(res.startsWith('{"__retry":'))throw new Error(JSON.parse(res).__retry||"retry");
+          return res;
+        }
+        return plan.value??"";
+      });
+      throw err;
     }
-    throw new Error("Workflow step limit exceeded");
   }
 }
 "#
@@ -5998,6 +6014,8 @@ export class DirtWorkflow extends WorkflowEntrypoint {
             .push(("if(!upload&&Number(req.headers.get(\"content-length\"))>524288)","if(!upload&&Number(req.headers.get(\"content-length\"))>4194304)"))
             .push(("await limited(req.body,524288)","await limited(req.body,4194304)"))
             .push(("await limited(res.body,1048575)","await limited(res.body,4194304)"))
+            .push(("streams.delete(a);await (stream.reader??stream.response?.body)?.cancel();","streams.delete(a);if(!stream.done)await (stream.reader??stream.response?.body)?.cancel();"))
+            .push(("if(done)stream.reader=null;else stream.chunk=value;","if(done){stream.reader=null;stream.done=true;}else stream.chunk=value;"))
             .push(("        const r2=url.startsWith(\"r2://\");\n        if(r2){","        const r2=url.startsWith(\"r2://\"),wf=url.startsWith(\"workflow://\");\n        if(wf){\n          const end=url.indexOf(\"/\",11),name=url.slice(11,end);\n          if(end<12||!wfNames.includes(name)||!Object.hasOwn(env,name)||!env[name]||op!==\"HttpClient.request_ex\")return fail(op);\n          res=await workflowRequest(env[name],url.slice(end+1),method,body);\n        }else if(r2){"));
         let base=for s=Cf.Host.bridge(d,b); pair in pairs { s.replace(pair.0, pair.1) };
         head.concat("import { WorkflowEntrypoint } from \"cloudflare:workers\";\n").concat(Cf.Host.workflow_helpers()).concat(base).concat(Cf.Host.workflow_class())
