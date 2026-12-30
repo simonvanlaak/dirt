@@ -10,7 +10,7 @@ ARCH="$(uname -m)"
 case "$OS" in
   Linux) OS_TAG="linux" ;;
   *)
-    echo "error: unsupported OS '$OS' (prebuilt binaries ship for Linux x86_64; other platforms can compile dirt-bootstrap.c from GitHub Releases)" >&2
+    echo "error: unsupported OS '$OS' (prebuilt binaries require Linux x86_64)" >&2
     exit 1
     ;;
 esac
@@ -18,7 +18,7 @@ esac
 case "$ARCH" in
   x86_64|amd64) ARCH_TAG="x86_64" ;;
   *)
-    echo "error: unsupported arch '$ARCH' (prebuilt binaries ship for Linux x86_64; other platforms can compile dirt-bootstrap.c from GitHub Releases)" >&2
+    echo "error: unsupported arch '$ARCH' (prebuilt binaries require Linux x86_64)" >&2
     exit 1
     ;;
 esac
@@ -59,7 +59,6 @@ mv -f "${TMP_DIR}/${ASSET}" "${INSTALL_DIR}/dirt"
 
 echo "Installed dirt to ${INSTALL_DIR}/dirt (SHA-256 verified)."
 "${INSTALL_DIR}/dirt" --version || true
-"${INSTALL_DIR}/dirt" skill --install || true
 
 case ":${PATH}:" in
   *":${INSTALL_DIR}:"*) ;;
