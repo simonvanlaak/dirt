@@ -16,6 +16,15 @@ if [ ! -x bin/dirt ]; then
   bash .github/scripts/bootstrap-dirt.sh
 fi
 export PATH="$root/bin:$PATH" DIRT_BRANCH_BIN="$root/bin/dirt"
+step "Compiler version matches VERSION"
+version="$(tr -d ' \t\r\n' < VERSION)"
+identity="$(./bin/dirt --version)"
+echo "$identity"
+if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$identity" != "dirt $version "* ]]; then
+  echo "error: expected bin/dirt '$version', got '$identity'" >&2
+  exit 1
+fi
+
 work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dirt-gate-XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
@@ -36,7 +45,6 @@ step "@dirt/json from source"
 bash .github/scripts/build-json-bag.sh "$work/dist"
 
 step "CLI, guide and generated skill"
-dirt --version
 dirt guide --verify
 dirt guide skill --install "$work/SKILL.md"
 diff -u .agents/skills/dirt/SKILL.md "$work/SKILL.md"
