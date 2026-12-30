@@ -1,0 +1,91 @@
+host_test Test.AutoMut.pure_selection_and_classification() {
+    let +rows = "App.a\t1\t0\t1\nApp.b\t0\t1\t1\nApp.lawonly\t1\t0\t0\nApp.uncov\t0\t0\t1\nReq.z\t1\t0\t1\nReq.a\t1\t1\t0";
+    let +picked = Db.AutoMut.select_targets(rows, "Req.,Pay.sum", 1);
+    let +skip_only = Db.AutoMut.Report { blocked: Core.Str.empty_strs(), advisory: Core.Str.empty_strs(), oom_blocked: false, read_err: "", skipped_cap: 3, skipped_time: 1 };
+    assert(picked.len() == 3 && picked.get_str(0).starts_with("Req.z\t1\t") && picked.get_str(1).starts_with("Req.a\t1\t") && picked.get_str(2).starts_with("App.a\t0\t"), "all proof_required uncapped including law-only, advisory capped")
+        .wrap_add(assert(Db.AutoMut.format_advisory(skip_only).contains("skipped 4 advisory fns"), "skipped count printed even when advisory is empty"))
+        .wrap_add(assert(Db.AutoMut.classify(true, true, true, 1, true, 0) == "block", "proof_required pure fn requires laws alone"))
+        .wrap_add(assert(Db.AutoMut.classify(true, false, false, 0, true, 0) == "pass", "effectful fn in proof_required passes via hermetic test"))
+        .wrap_add(assert(Db.AutoMut.classify(false, true, true, 1, false, 0) == "advisory", "non-req fn with surviving mutants is advisory"))
+        .wrap_add(assert(Db.AutoMut.classify(false, true, false, 0, true, 0) == "pass", "non-req fn killed by hermetic test passes"))
+        .wrap_add(assert(Db.AutoMut.classify_test_verdict(5, "") == 1 && Db.AutoMut.classify_test_verdict(3, "") == 2 && Db.AutoMut.classify_test_verdict(4, "") == 2, "compile verdict distinguishes type error from infra error"))
+        .wrap_add(assert(Db.AutoMut.classify_test_verdict(0, "0\nhost_test_pass: t\n") == 0 && Db.AutoMut.classify_test_verdict(0, "1\nhost_test_fail: t\n") == 1 && Db.AutoMut.classify_test_verdict(0, "1\nhost_test_timeout: t\n") == 2 && Db.AutoMut.classify_test_verdict(0, "137\n") == 2, "run verdict distinguishes fail from timeout and OOM"))
+        .wrap_add(assert(Db.MutPool.is_small_slice(65535) && Db.MutPool.is_small_slice(65536) == false, "64 KiB in-process arena threshold"))
+        .wrap_add(assert(Db.MutPool.worker_mb(0) == 512 && Db.MutPool.worker_mb(131072) == 1024 && Db.MutPool.worker_mb(1048576) == 2048, "bounded worker RAM cap"))
+}
+
+host_test Test.AutoMut.selftest_cli_gates_and_law_weakening_and_over_cap() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-automut-reg-XXXXXX", "", "", "");
+        let +dir = Core.Text.first_out_line(mk);
+        if mk.starts_with("0\n") == false || dir == "" {
+            assert(false, f"temp dir: ${mk}")
+        } else {
+            let +db = dir.concat("/dirt.db");
+            let +b0 = Env.get("DIRT_BRANCH_BIN");
+            let +dirt = if b0 != "" { b0 } else { Db.Runner.self_exe_path() };
+            let _i = Db.Store.db_init(db);
+            let _yolo = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_level").set("value", "2"));
+            let _toml = Core.Fs.write_ok(dir.concat("/dirt.toml"), "[control]\nlevel = \"2\"\n\n[proof_required]\n\"Req.\" = \"law\"\n");
+            let _pr = Db.ProofRequired.sync(db);
+            let _b1 = Db.Vcs.db_branch_create(db, "weak_cli");
+            let _s1 = Db.Store.db_batch_core(db, "weak_cli", "@@tee\nfn Req.pick(x: u64) -> u64 { if x == 0 { 10 } else { 20 } }\nlaw Req.pick_spec(x: u64) -> { Req.pick(x) >= 0 }\nfn main() -> u64 { Req.pick(0) }\n", "weak", false, false);
+            let +cg_weak = Core.Proc.run_out("sh", "-c", "DIRT_HOST_TESTS= DIRT_DB=\"$1\" \"$0\" -b weak_cli check --gates", dirt, db, "");
+            let +cg_json = Core.Proc.run_out("sh", "-c", "DIRT_HOST_TESTS= DIRT_DB=\"$1\" \"$0\" -b weak_cli check --gates --json", dirt, db, "");
+            let _s2 = Db.Store.db_tee_src_core(db, "weak_cli", "Req.pick_spec", "law Req.pick_spec(x: u64) -> { if x == 0 { Req.pick(x) == 10 } else { Req.pick(x) == 20 } }", "strong");
+            let +mg_ok = Core.Proc.run_out("sh", "-c", "DIRT_HOST_TESTS= \"$0\" merge \"$1\" weak_cli", dirt, db, "");
+            let _b2 = Db.Vcs.db_branch_create(db, "weaken_law");
+            let _w = Db.Store.db_tee_src_core(db, "weaken_law", "Req.pick_spec", "law Req.pick_spec(x: u64) -> { Req.pick(x) >= 0 }", "weaken");
+            let +wl_gates = Core.Proc.run_out("sh", "-c", "DIRT_HOST_TESTS= DIRT_DB=\"$1\" \"$0\" -b weaken_law check --gates", dirt, db, "");
+            let +wl_merge = Core.Proc.run_out("sh", "-c", "DIRT_HOST_TESTS= \"$0\" merge \"$1\" weaken_law", dirt, db, "");
+            let _b3 = Db.Vcs.db_branch_create(db, "over16");
+            let +batch18 = for buf = "@@tee\n"; i in 1..18 {
+                let +tag = if i < 10 { f"0${i}" } else { i.to_string() };
+                buf.concat(f"fn Req.f${tag}(x: u64) -> u64 { x }\nlaw Req.l${tag}(x: u64) -> { Req.f${tag}(x) == x }\n")
+            };
+            let +full18 = batch18.concat("fn Req.z18(x: u64) -> u64 { if x == 0 { 10 } else { 20 } }\nlaw Req.lz18(x: u64) -> { Req.z18(x) >= 0 }\n");
+            let _s3 = Db.Store.db_batch_core(db, "over16", full18, "over16", false, false);
+            let +o18_merge = Core.Proc.run_out("sh", "-c", "DIRT_HOST_TESTS= \"$0\" merge \"$1\" over16", dirt, db, "");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(cg_weak.starts_with("6\n") && cg_weak.contains("WeakLaw (Req.pick"), f"check --gates blocks weak proof_required: ${cg_weak}")
+                .wrap_add(assert(cg_json.starts_with("6\n"), f"check --gates --json exits 6 on weak proof_required: ${cg_json}"))
+                .wrap_add(assert(mg_ok.starts_with("0\n"), f"strong proof_required merges: ${mg_ok}"))
+                .wrap_add(assert(wl_gates.starts_with("6\n") && wl_gates.contains("WeakLaw (Req.pick"), f"check --gates catches law weakening without fn edit: ${wl_gates}"))
+                .wrap_add(assert(wl_merge.starts_with("6\n") && wl_merge.contains("WeakLaw (Req.pick"), f"merge catches law weakening without fn edit: ${wl_merge}"))
+                .wrap_add(assert(o18_merge.starts_with("6\n") && o18_merge.contains("WeakLaw (Req.z18"), f"18th proof_required fn is never dropped by K=16 cap: ${o18_merge}"))
+        }
+    }
+}
+
+host_test Test.AutoMut.selftest_proof_required_blocks_and_advisory_passes() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-automut-XXXXXX", "", "", "");
+        let +dir = Core.Text.first_out_line(mk);
+        if mk.starts_with("0\n") == false || dir == "" {
+            assert(false, f"temp dir: ${mk}")
+        } else {
+            let +db = dir.concat("/dirt.db");
+            let +b0 = Env.get("DIRT_BRANCH_BIN");
+            let +dirt = if b0 != "" { b0 } else { Db.Runner.self_exe_path() };
+            let _i = Db.Store.db_init(db);
+            let _yolo = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_level").set("value", "2"));
+            let _toml = Core.Fs.write_ok(dir.concat("/dirt.toml"), "[control]\nlevel = \"2\"\n\n[proof_required]\n\"Req.\" = \"law\"\n");
+            let _b1 = Db.Vcs.db_branch_create(db, "weak_req");
+            let _s1 = Db.Store.db_batch_core(db, "weak_req", "@@tee\nfn Req.pick(x: u64) -> u64 { if x == 0 { 10 } else { 20 } }\nlaw Req.pick_weak(x: u64) -> { Req.pick(x) >= 0 }\nfn main() -> u64 { Req.pick(0) }\n", "seed", false, false);
+            let +blk = Core.Proc.run_out(dirt, "merge", db, "weak_req", "", "");
+            let _s2 = Db.Store.db_tee_src_core(db, "weak_req", "Req.pick_weak", "law Req.pick_weak(x: u64) -> { if x == 0 { Req.pick(x) == 10 } else { Req.pick(x) == 20 } }", "strong");
+            let +ok_req = Core.Proc.run_out(dirt, "merge", db, "weak_req", "", "");
+            let +c_law = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("branch", "$shared").where_eq("law_name", "$fn_mut:Req.pick").limit(1));
+            let _b2 = Db.Vcs.db_branch_create(db, "adv_br");
+            let _s3 = Db.Store.db_batch_core(db, "adv_br", "@@tee\nfn App.pick(x: u64) -> u64 { if x == 0 { 10 } else { 20 } }\nlaw App.pick_weak(x: u64) -> { App.pick(x) >= 0 }\nfn App.add(x: u64) -> u64 { x.sat_add(1) }\ntest App.t_add() { assert(App.add(0) == 1 && App.add(5) == 6, \"add\") }\n", "adv", false, false);
+            let +ok_adv = Core.Proc.run_out(dirt, "merge", db, "adv_br", "", "");
+            let +c_test = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("branch", "$shared").where_eq("law_name", "$fn_mut_test:App.add").limit(1));
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(blk.starts_with("6\n") && blk.contains("WeakLaw (Req.pick"), f"proof_required pure fn blocks weak law: ${blk}")
+                .wrap_add(assert(ok_req.starts_with("0\n") && c_law == "pass", f"strong proof_required fn merges and caches: ${ok_req} ${c_law}"))
+                .wrap_add(assert(ok_adv.starts_with("0\n") && ok_adv.contains("mutation_advisory:") && ok_adv.contains("WeakLaw") == false, f"non-req fn prints advisory and merges: ${ok_adv}"))
+                .wrap_add(assert(c_test == "pass", f"hermetic test oracle cached under $fn_mut_test: ${c_test}"))
+        }
+    }
+}
+

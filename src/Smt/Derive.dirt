@@ -188,3 +188,56 @@ host_test Smt.Derive.selftest_exp4_rules() {
         .wrap_add(assert(ok_rc, "resolve_cond flipped eq, negated guard, and nonneg guard"))
 }
 
+host_test Smt.Derive.selftest_exp9c_rules() {
+    let m1 = Smt.Prove.assume(2, "(ite p q true)", false, Map::new());
+    let m2 = Smt.Prove.assume(2, "(ite p false q)", true, Map::new());
+    let ok_assume = m1.get_str("p") == "true" && m1.get_str("q") == "false"
+        && m2.get_str("p") == "false" && m2.get_str("q") == "true";
+    let ok_nn = Smt.Native.fast_is_nonneg(2, "(ite (< (- a b) 0) 0 (- a b))", Map::new())
+        && Smt.Native.fast_is_nonneg(2, "(ite (< v__a 0) 0 v__a)", Map::new())
+        && Smt.Native.fast_is_nonneg(2, "(ite (< v__a 0) 0 v__b)", Map::new()) == false;
+    let ss = "(ite (> (- x y) 18446744073709551615) 18446744073709551615 (ite (< (- x y) 0) 0 (- x y)))";
+    let ok_imp = Smt.Replay.imp("(<= x y)", ss, Map::new()).1 == "0"
+        && Smt.Replay.imp("(< x y)", ss, Map::new()).1 == "0"
+        && Smt.Replay.imp("(>= x y)", ss, Map::new()).1 == ss;
+    let ok_pfx = Smt.fast_inline_prefix(4, "\"ab\"", "(str.++ \"abc\" v__x)", Map::new()) == "true"
+        && Smt.fast_inline_prefix(4, "\"ab\"", "(str.++ \"xy\" v__x)", Map::new()) == "false"
+        && Smt.fast_inline_prefix(4, "\"ab\"", "(str.++ \"a\" v__x)", Map::new()) == "";
+    let (bs, qbits) = Smt.Bv.atom(Smt.Bdd.init(), "v__q", Map::new().insert("v__q", 0).insert("v__c", 1));
+    let (bs2, cbits) = Smt.Bv.atom(bs, "v__c", Map::new().insert("v__q", 0).insert("v__c", 1));
+    let ok_stream_rt = Smt.Stream.read(8321, bs2, qbits, qbits.len(), 0, 123456789, 66, 0) == 123456789
+        && Smt.Stream.read(8321, bs2, cbits, cbits.len(), 0, 123456789, 66, 0) == 66;
+    let ok_mask_rt = Smt.BvModel.word(Vec::new().push((63 -% 0) *% 16).push((63 -% 1) *% 16).push((63 -% 6) *% 16), 0) == 67;
+    let bad_stream = r#"fn gate(q:u64,c:u64) -> u64 { if c==0 {0} else {100} }
+fn scan(n:u64,s:String,i:u64,q:u64) -> bool { if q==0 {false} else if n==0 {q==100} else { let +c=s.byte_at(i); let +a=gate(q,c); scan(n -| 1,s,i +% 1,a) } }
+fn domain(s:String) -> bool { scan(s.len(),s,0,100) }
+fn escapes(c:u64) -> bool { c==33 || c==64 }
+fn emit(c:u64) -> String { if c==33 {"xy"} else {""} }
+fn encode(n:u64,s:String,i:u64,j:u64,b:StrBuf) -> String { if n==0 {b.push(s.slice(j,i)).push("]").finish()} else { let +c=s.byte_at(i); let +k=i +% 1; if escapes(c) {encode(n -| 1,s,k,k,b.push(s.slice(j,i)).push(emit(c)))} else {encode(n -| 1,s,k,j,b)} } }
+fn finish(v:bool,t:String) -> Option<String> { if v {Some(t)} else {None} }
+fn pack(s:String) -> Option<String> { let +v=domain(s); let +p=if v {s} else {""}; finish(v,encode(p.len(),p,0,0,StrBuf::new().push("["))) }
+fn ctx(z:u64) -> u64 {z}
+fn step(q:u64,c:u64,z:u64) -> u64 { if z!=7 {0} else if c==0 {0} else if c==66 {0} else {202} }
+fn reject(z:u64,a:u64) -> bool { z!=7 || a==0 || a>202 }
+fn dest(a:u64) -> u64 {a}
+fn move(z:u64,a:u64) -> u64 { if a>202 {0} else {z} }
+fn done(q:u64) -> u64 { if q==202 {1} else {0} }
+fn doc(n:u64,s:String,i:u64,q:u64,z:u64) -> u64 { if n==0 {if z==7 {done(q)} else {0}} else { let +a=step(q,s.byte_at(i),ctx(z)); if reject(z,a) {0} else {doc(n -| 1,s,i +% 1,dest(a),move(z,a))} } }
+fn accept(s:String) -> bool { if s=="" {false} else {doc(s.len(),s,0,5,7)==1} }
+law sound(t:String) -> { match pack(t) { Some(x) => accept(x), None => !domain(t) } }
+fn main() -> u64 {0}"#;
+    let cr = Emit.Build.compile_dirt_source(bad_stream);
+    let bsmt = cr.law_smts.get_str(0);
+    let ok_false_stream = cr.err == "" && bsmt.len() > 0
+        && !Smt.Replay.check(bsmt, "STREAM64")
+        && Smt.Derive.issue_one(bsmt) == ""
+        && !Smt.Cert.portable(Smt.Cert.subject("sound", bsmt), Smt.Cert.pack("sound", bsmt, "STREAM64"));
+    assert(ok_assume, "assume ite inversion")
+        .wrap_add(assert(ok_nn, "fast_is_nonneg clamp-at-zero"))
+        .wrap_add(assert(ok_imp, "Replay.imp sat_sub under <=/<"))
+        .wrap_add(assert(ok_pfx, "fast_inline_prefix concat hit/miss/ambig"))
+        .wrap_add(assert(ok_stream_rt, "Stream.read MSB roundtrip on Bv.atom"))
+        .wrap_add(assert(ok_mask_rt, "BvModel.word MSB roundtrip"))
+        .wrap_add(assert(ok_false_stream, "Opus false stream repro rejected"))
+}
+

@@ -92,58 +92,51 @@ if p.len()==5 { m.insert(p.get_str(1),t) } else { m }
 }
 }
 
-fn Smt.fast_inline_args(fuel: u64, +ps: Vec<String>, idx: u64, +fdefs: Map<String, String>, acc: StrBuf) -> String {
-if fuel == 0 || idx >= ps.len() {
-let rest = for s = acc; i in idx..ps.len() { s.push(" ").push(ps.get_str(i)) };
-rest.finish()
-} else {
-let +sub = Smt.Native.fast_norm_expr(8, Smt.fast_inline_one(fuel.sat_sub(1), ps.get_str(idx), fdefs));
-Smt.fast_inline_args(fuel.sat_sub(1), ps, idx.wrap_add(1), fdefs, acc.push(" ").push(sub))
-}
-}
+fn Smt.fast_inline_args(fuel:u64,+ps:Vec<String>,idx:u64,+fdefs:Map<String,String>,acc:StrBuf)-> String{if fuel==0||idx>=ps.len(){let rest=for s=acc;i in idx..ps.len(){s.push(" ").push(ps.get_str(i))};rest.finish()} else {let +sub=Smt.Native.fast_norm_expr(8,Smt.fast_inline_one(fuel-|1,ps.get_str(idx),fdefs));Smt.fast_inline_args(fuel-|1,ps,idx+%1,fdefs,acc.push(" ").push(sub))}}
 
-fn Smt.fast_inline_lazy(h:String,p:Vec<String>,df:Vec<String>,defs:Map<String,String>) -> String {
-let args=Core.Util.sexp_args(df.get_str(2));
-let np=for v=Vec::new().push(h); i in 1..p.len() {v.push(Smt.Native.fast_norm_expr(8,p.get_str(i)))};
-let x=np.get_str(1);
-if x.contains("fn__")||(defs.contains("$base")&&x!="0")||(defs.contains("$once")&&x.contains("(- ")) {""}
-else {let lb=Smt.fast_subst_params(args.len(),df.get_str(4),args,np,0);if !lb.contains("(fn__") {lb} else {""}}
-}
+fn Smt.fast_inline_lazy(call:String,p:Vec<String>,df:Vec<String>,defs:Map<String,String>)-> (String,bool){
+let args=Core.Util.sexp_args(df.get_str(2));let lazy=call=="";let rec=df.get_str(0)=="define-fun-rec";
+let use=if lazy{for v=Vec::new().push(p.get_str(0));i in 1..p.len(){v.push(Smt.Native.fast_norm_expr(8,p.get_str(i)))}} else {let norm=Core.Util.sexp_args(Smt.Native.fast_norm_expr(8,call));if norm.len()==p.len(){norm} else {p}};
+let x=use.get_str(1);let sym=if lazy{false} else {call.contains("v__")};
+let big=defs.contains("$cases")&&Syntax.Ascii.is_uint_str(x)&&Core.Str.str_to_u64(x)>24&&sym;
+if rec&&(x.contains("fn__")||big||(defs.contains("$base")&&x!="0")||(defs.contains("$once")&&(if lazy{x} else {call}).contains("(- "))){("",false)} else {
+let lb=Smt.fast_subst_params(args.len(),df.get_str(4),args,use,0);
+if lazy&&(lb.contains("(fn__")||(defs.contains("$cases")&&Syntax.Ascii.is_uint_str(x)&&Core.Str.str_to_u64(x)>24&&lb.contains("v__"))){("",false)}
+else {(lb,rec&&defs.contains("$cases")&&!Syntax.Ascii.is_uint_str(x))}
+}}
 
-fn Smt.fast_inline_one(fuel:u64,+expr:String,+defs:Map<String,String>) -> String {
-if fuel==0||expr.len()>16777216 {expr} else {
+fn Smt.fast_inline_one(fuel:u64,+expr:String,+defs:Map<String,String>)-> String{
+if fuel==0||expr.len()>16777216{expr} else {
 let t=Core.Sexp.trim(expr);let known=defs.get_str(t);let tv="true";let fv="false";
-if known!=""&&!known.starts_with("(define-fun") {known} else {
+if known!=""&&!known.starts_with("(define-fun"){known} else {
 let p=Core.Util.sexp_args(t);let n=p.len();let h=p.get_str(0);let a=p.get_str(1);let b=p.get_str(2);let ite=n==4&&p.get_str(0)=="ite";
-let nn=if n==3 {Smt.Native.nn_cmp(h,a,b,defs)} else {""};
-if nn!="" {nn}
-else if n==3&&p.get_str(0)=="="&&(a==b||Smt.Term.same_after_call(2,a,b,defs)) {tv}
-else if n==3&&p.get_str(0)=="let" {Smt.fast_inline_one(fuel-|1,Smt.Term.instantiate(t.len()+%1,t,Map::new()),defs)}
-else if ite||(n==3&&" and or => ".contains(f" ${h} ")) {
-let eq_br=if ite {Smt.fast_inline_same(fuel-|1,a,b,p.get_str(3),defs)} else {""};
-if eq_br!="" {eq_br} else {
-let raw=Smt.Native.fast_norm_expr(32,if ite {Smt.fast_inline_one(fuel-|1,a,defs)} else {Smt.fast_inline_one(fuel-|2,a,defs)});
+let fast=if n==3&&p.get_str(0)=="str.prefixof"{Smt.fast_inline_prefix(fuel-|1,a,b,defs)} else if n==3{Smt.Native.nn_cmp(h,a,b,defs)} else {""};
+if fast!=""{if fast.starts_with("(ite "){Smt.fast_inline_one(fuel-|1,fast,defs)} else {fast}}
+else if n==3&&p.get_str(0)=="="&&(a==b||Smt.Term.same_after_call(2,a,b,defs)){tv}
+else if n==3&&p.get_str(0)=="let"{Smt.fast_inline_one(fuel-|1,Smt.Term.instantiate(t.len()+%1,t,Map::new()),defs)}
+else if ite||(n==3&&" and or => ".contains(f" ${h} ")){
+let eq_br=if ite{Smt.fast_inline_same(fuel-|1,a,b,p.get_str(3),defs)} else {""};
+if eq_br!=""{eq_br} else {
+let sw=n==3&&p.get_str(0)=="or"&&a.starts_with("(= ")&&b.starts_with("(str.prefixof ");let x1=if sw{b} else {a};let x2=if sw{a} else {b};
+let raw=Smt.Native.fast_norm_expr(32,if ite{Smt.fast_inline_one(fuel-|1,x1,defs)} else {Smt.fast_inline_one(fuel-|2,x1,defs)});
 let c=Smt.Native.resolve_cond(raw,defs);
-let or=p.get_str(0)=="or";let yes=if or {tv} else {b};let no=if ite {p.get_str(3)} else if or {b} else if p.get_str(0)=="and" {fv} else {tv};
-if c==tv {Smt.fast_inline_one(fuel-|1,yes,defs)} else if c==fv {Smt.fast_inline_one(fuel-|1,no,defs)}
-else if ite {Smt.Native.norm_branches(c,Smt.fast_inline_one(fuel-|1,yes,Smt.Prove.assume(8,c,true,defs)),Smt.fast_inline_one(fuel-|1,no,Smt.Prove.assume(8,c,false,defs)))}
-else {Smt.Native.fast_norm_expr(6,f"(${h} ${c} ${Smt.fast_inline_one(fuel-|3,b,Smt.Prove.assume(8,c,!or,defs))})")}
-}
-} else if n<2 {let df=Core.Util.sexp_args(known);if df.len()==5 {Smt.fast_inline_one(fuel-|1,df.get_str(4),defs)} else {t}}
+let or=p.get_str(0)=="or";let yes=if or{tv} else {x2};let no=if ite{p.get_str(3)} else if or{x2} else if p.get_str(0)=="and"{fv} else {tv};
+if c==tv||c==fv{Smt.fast_inline_one(fuel-|1,if c==tv{yes} else {no},defs)}
+else if ite{Smt.Native.norm_branches(c,Smt.fast_inline_one(fuel-|1,yes,Smt.Prove.assume(8,c,true,defs)),Smt.fast_inline_one(fuel-|1,no,Smt.Prove.assume(8,c,false,defs)))}
+else {Smt.Native.fast_norm_expr(6,f"(${h} ${c} ${Smt.fast_inline_one(fuel-|3,x2,Smt.Prove.assume(8,c,!or,defs))})")}
+}} else if n<2{let df=Core.Util.sexp_args(known);if df.len()==5{Smt.fast_inline_one(fuel-|1,df.get_str(4),defs)} else {t}}
 else {
-let field=if n==2&&h.starts_with("fld__") {Smt.Term.project(h,a,defs)} else {""};
-if field!="" {Smt.fast_inline_one(fuel-|1,field,defs)} else {
+let field=if n==2&&h.starts_with("fld__"){Smt.Term.project(h,a,defs)} else {""};
+if field!=""{Smt.fast_inline_one(fuel-|1,field,defs)} else {
 let dh=defs.get_str(h);let rec=dh.starts_with("(define-fun-rec ");let df=Core.Util.sexp_args(dh);
-let lazy=if rec&&df.len()==5&&t.len()<16384&&fuel>=24 {Smt.fast_inline_lazy(h,p,df,defs)} else {""};
-if lazy!="" {Smt.fast_inline_one(fuel-|1,lazy,defs)} else {
+let (lazy,lb)=if rec&&df.len()==5&&t.len()<16384&&fuel>=24{Smt.fast_inline_lazy("",p,df,defs)} else {("",false)};
+if lazy!=""{Smt.fast_inline_one(fuel-|1,lazy,if lb{defs.insert("$base","1")} else {defs})} else {
 let call=Smt.fast_inline_args(fuel-|1,p,1,defs,StrBuf::new().push("(").push(h)).concat(")");
-if !defs.contains(h)||(rec&&(fuel<(if defs.contains("$once")&&call.starts_with(f"(${h} 0 ") {8} else {24})||t.len()>=16384)) {Smt.Native.fast_norm_expr(6,call)}
-else if df.len()!=5 {t} else {
-let args=Core.Util.sexp_args(df.get_str(2));let norm=Core.Util.sexp_args(Smt.Native.fast_norm_expr(8,call));let use=if norm.len()==n {norm} else {p};let first=use.get_str(1);
-if rec&&(first.contains("fn__")||(defs.contains("$base")&&first!="0")||(defs.contains("$once")&&call.contains("(- "))) {call}
-else {
+if !defs.contains(h)||(rec&&(fuel<(if defs.contains("$once")&&call.starts_with(f"(${h} 0 "){8} else {24})||t.len()>=16384)){Smt.Native.fast_norm_expr(6,call)}
+else if df.len()!=5{t} else {
 // WHY: One symbolic unfolding exposes the case guard without expanding the recursive tail.
-Smt.fast_inline_one(fuel-|1,Smt.fast_subst_params(args.len(),df.get_str(4),args,use,0),if rec&&defs.contains("$cases")&&!Syntax.Ascii.is_uint_str(first) {defs.insert("$base","1")} else {defs})
+let (body,sb)=Smt.fast_inline_lazy(call,p,df,defs);
+if body==""{call} else {Smt.fast_inline_one(fuel-|1,body,if sb{defs.insert("$base","1")} else {defs})}
 }
 }
 }
@@ -151,7 +144,8 @@ Smt.fast_inline_one(fuel-|1,Smt.fast_subst_params(args.len(),df.get_str(4),args,
 }
 }
 }
-}
+
+fn Smt.fast_inline_prefix(f:u64,+pf:String,+b:String,+d:Map<String,String>)-> String{let tv="true";let fv="false";let em="\"\"";if f==0||pf.is_empty(){""} else if pf==em{tv} else {let bt=Core.Sexp.trim(b);let k=d.get_str(bt);let pl=Smt.Str.is_lit(pf);if !k.is_empty()&&!k.starts_with("(define-fun"){Smt.fast_inline_prefix(f-|1,pf,k,d)} else if pl&&Smt.Str.is_lit(bt){if Smt.Str.unquote(bt).starts_with(Smt.Str.unquote(pf)){tv} else {fv}} else if !bt.starts_with("("){""} else {let q=Core.Util.sexp_args(bt);let n=q.len();let qh=q.get_str(0);let q1=q.get_str(1);let q2=q.get_str(2);if n==3&&q.get_str(0)=="str.++"{let l=Smt.fast_inline_prefix(f-|1,pf,q1,d);let s1=Core.Sexp.trim(q1);if l==tv{tv} else if l==fv&&pl&&Smt.Str.is_lit(s1)&&!Smt.Str.unquote(pf).starts_with(Smt.Str.unquote(s1)){fv} else if s1==em{Smt.fast_inline_prefix(f-|1,pf,q2,d)} else {""}} else if n==3&&q.get_str(0)=="let"{Smt.fast_inline_prefix(f-|1,pf,Smt.Term.instantiate(bt.len()+%1,bt,Map::new()),d)} else if n==2&&qh.starts_with("fld__"){let pr=Smt.Term.project(qh,q1,d);if !pr.is_empty(){Smt.fast_inline_prefix(f-|1,pf,pr,d)} else {""}} else if n==4&&q.get_str(0)=="ite"{f"(ite ${q1} (str.prefixof ${pf} ${q2}) (str.prefixof ${pf} ${q.get_str(3)}))"} else if qh.starts_with("fn__")&&d.get_str(qh).starts_with("(define-fun "){let u=Smt.Term.unfold_call(bt,d);if !u.is_empty()&&u!=bt{Smt.fast_inline_prefix(f-|1,pf,u,d)} else {""}} else {""}}}}
 
 fn Smt.fast_inline_same(f:u64,a:String,b:String,d:String,defs:Map<String,String>) -> String {
 if f==0 {""} else if b==d {Smt.fast_inline_one(f-|1,b,defs)}

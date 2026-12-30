@@ -29,31 +29,45 @@ fn Syntax.Scan.lex_loop(
     +cols: Vec<u64>,
     +offsets: Vec<u64>,
 ) -> TokStream {
-    if rem == 0 || pos >= src.len() {
+    let +n = src.len();
+    if rem == 0 || pos >= n {
         TokStream { kinds: kinds.push(0), texts: texts.push(""), lines: lines.push(line), cols: cols.push(col), offsets: offsets.push(pos), err: "" }
     } else {
         let +b = src.byte_at(pos);
-        if Syntax.Ascii.is_ws(b) {
-            let +wr = Core.Ast.scan_ws(src.len().sat_sub(pos).wrap_add(1), src, pos, line, col);
-            Syntax.Scan.lex_loop(rem.sat_sub(1), src, wr.pos, wr.line, wr.col, kinds, texts, lines, cols, offsets)
-        } else if b == 47 && pos.wrap_add(1) < src.len() && (src.byte_at(pos.wrap_add(1)) == 47 || src.byte_at(pos.wrap_add(1)) == 42) {
-            let +cs = Core.Doc.scan_comment_step(src, pos, line, col);
-            if cs.err != "" {
-                TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: cs.err }
-            } else {
-                let +nl = cs.counter.bit_and(4294967295);
-                let +nc = cs.counter.shr(32);
-                Syntax.Scan.lex_loop(rem.sat_sub(1), src, cs.pos, nl, nc, kinds, texts, lines, cols, offsets)
-            }
+        if b == 32 || b == 9 || b == 13 {
+            Syntax.Scan.lex_loop(rem.sat_sub(1), src, pos.wrap_add(1), line, col.wrap_add(1), kinds, texts, lines, cols, offsets)
+        } else if b == 10 {
+            Syntax.Scan.lex_loop(rem.sat_sub(1), src, pos.wrap_add(1), line.wrap_add(1), 1, kinds, texts, lines, cols, offsets)
         } else {
-            let +st = Syntax.Scan.step_token(src, pos, line, col);
-            if st.err != "" {
-                TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: st.err }
+            let +b2 = if pos.wrap_add(1) < n { src.byte_at(pos.wrap_add(1)) } else { 0 };
+            let +span = Syntax.Lex.fast_span(src, pos, b, b2);
+            if span != 0 {
+                let +kd = span.bit_and(63);
+                let +end = span.shr(6);
+                let +txt = Syntax.Lex.fast_text(src, pos, end, kd, b, b2);
+                if txt != "" {
+                    Syntax.Scan.lex_loop(rem.sat_sub(1), src, end, line, col.wrap_add(end.sat_sub(pos)), kinds.push(kd), texts.push(txt), lines.push(line), cols.push(col), offsets.push(pos))
+                } else {
+                    let +st = Syntax.Scan.step_token(src, pos, line, col);
+                    TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: st.err }
+                }
+            } else if b == 47 && pos.wrap_add(1) < n && (b2 == 47 || b2 == 42) {
+                let +cs = Core.Doc.scan_comment_step(src, pos, line, col);
+                if cs.err != "" {
+                    TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: cs.err }
+                } else {
+                    Syntax.Scan.lex_loop(rem.sat_sub(1), src, cs.pos, cs.counter.bit_and(4294967295), cs.counter.shr(32), kinds, texts, lines, cols, offsets)
+                }
             } else {
-                let +kd = st.counter.bit_and(255);
-                let +nl = st.counter.shr(8).bit_and(1048575);
-                let +nc = st.counter.shr(28);
-                Syntax.Scan.lex_loop(rem.sat_sub(1), src, st.pos, nl, nc, kinds.push(kd), texts.push(st.expr), lines.push(line), cols.push(col), offsets.push(pos))
+                let +st = Syntax.Scan.step_token(src, pos, line, col);
+                if st.err != "" {
+                    TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: st.err }
+                } else {
+                    let +kd = st.counter.bit_and(255);
+                    let +nl = st.counter.shr(8).bit_and(1048575);
+                    let +nc = st.counter.shr(28);
+                    Syntax.Scan.lex_loop(rem.sat_sub(1), src, st.pos, nl, nc, kinds.push(kd), texts.push(st.expr), lines.push(line), cols.push(col), offsets.push(pos))
+                }
             }
         }
     }

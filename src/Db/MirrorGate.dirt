@@ -35,6 +35,16 @@ fn Db.MirrorGate.clear_meta_ok(+db: String, +used_mode: String, +full_marker: St
     Core.Sql.run_tx(db, tx)
 }
 
+fn Db.MirrorGate.dirty_status_line(has_remote: bool, +dirty: String, +synced: String, +gate_err: String) -> String {
+    if has_remote == false || dirty == "" || dirty == synced {
+        ""
+    } else if gate_err == "" {
+        "mirror: dirty (run 'dirt merge --mirror-flush')"
+    } else {
+        "mirror: dirty (".concat(gate_err).concat("; run 'dirt merge --mirror-flush')")
+    }
+}
+
 fn Db.MirrorGate.path_allows_fast(+rel: String, +path: String) -> bool {
     if rel == "" || path == "" {
         false
@@ -93,6 +103,17 @@ fn Db.MirrorGate.prepare_gate_meta(
     let +chk_key = if inputs != "" { Core.Hash.content_hash(inputs) } else { "" };
     let _w = Core.Fs.write_ok(f"${stage}/gate_meta.txt", f"${mode}\n${db_abs}\n${main_h}\n${exp_h}\n${chk_key}\n");
     mode
+}
+
+fn Db.MirrorGate.status_mirror_line(+db: String) -> String needs { Sqlite } {
+    let +exp_raw = Core.Sql.run_ro(db, Core.Sql.from("remotes").select("export_path").where_eq("name", "main"));
+    let +dirty0 = Db.Schema.get_meta(db, "mirror_dirty_hash");
+    let +synced0 = Db.Schema.get_meta(db, "mirror_synced_hash");
+    let +gate0 = Db.Schema.get_meta(db, "mirror_gate_error");
+    let +dirty = if Core.Str.no_rows(dirty0) { "" } else { dirty0 };
+    let +synced = if Core.Str.no_rows(synced0) { "" } else { synced0 };
+    let +gate = if Core.Str.no_rows(gate0) { "" } else { gate0.trim().replace("\n", " ") };
+    Db.MirrorGate.dirty_status_line(Core.Str.no_rows(exp_raw) == false, dirty, synced, gate)
 }
 
 fn Db.MirrorGate.verify_fast(+db: String, +src_dir: String) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
@@ -175,6 +196,15 @@ law Db.MirrorGate.classify_mode_spec(
         && (check_ok || m == "full")
         && (tests_ok || m == "full")
         && ((is_dir && force_full == false && is_release == false && prior_err == false && barrier_dirty == false && stale_seed == false && check_ok && tests_ok) == false || m == "fast")
+}
+
+law Db.MirrorGate.dirty_status_line_spec(has_remote: bool, dirty: String, synced: String, gate_err: String) -> {
+    let +got = Db.MirrorGate.dirty_status_line(has_remote, dirty, synced, gate_err);
+    let clean = has_remote == false || dirty == "" || dirty == synced;
+    (clean == false || got == "")
+        && (clean || got.starts_with("mirror: dirty ("))
+        && (clean || gate_err != "" || got == "mirror: dirty (run 'dirt merge --mirror-flush')")
+        && (clean || gate_err == "" || got == "mirror: dirty (".concat(gate_err).concat("; run 'dirt merge --mirror-flush')"))
 }
 
 law Db.MirrorGate.path_allows_fast_spec(dummy: bool) -> {

@@ -1,0 +1,216 @@
+fn Syntax.Lex.NumParity.is_float_dot(+src: String, end: u64) -> bool {
+    let +n = src.len();
+    end < n && src.byte_at(end) == 46 && end.wrap_add(1) < n && Syntax.Ascii.is_digit(src.byte_at(end.wrap_add(1)))
+}
+
+law Syntax.Lex.NumParity.digit_bounds(b: u64) -> {
+    !Syntax.Ascii.is_digit(b) || (b != 47 && b != 34 && b != 102 && b != 114 && !Syntax.Ascii.is_ident_start(b))
+}
+
+law Syntax.Lex.NumParity.fast_num_end_flt(+src: String, pos: u64) -> {
+    let +n = src.len();
+    let +d0 = Syntax.Scan.digits_end(n.sat_sub(pos).wrap_add(1), src, pos);
+    let +d1 = Syntax.Scan.digits_end(n.sat_sub(d0).wrap_add(1), src, d0.wrap_add(1));
+    Syntax.Lex.NumParity.is_float_dot(src, d0) == false
+        || Syntax.Lex.fast_num_end(src, pos) == d1.wrap_mul(64).wrap_add(34)
+} proof {
+    opaque Syntax.Scan.digits_end;
+    { == }
+}
+
+law Syntax.Lex.NumParity.fast_num_end_int(+src: String, pos: u64) -> {
+    let +n = src.len();
+    let +d0 = Syntax.Scan.digits_end(n.sat_sub(pos).wrap_add(1), src, pos);
+    Syntax.Lex.NumParity.is_float_dot(src, d0) == true
+        || Syntax.Lex.fast_num_end(src, pos) == d0.wrap_mul(64).wrap_add(2)
+} proof {
+    opaque Syntax.Scan.digits_end;
+    { == }
+}
+
+law Syntax.Lex.NumParity.fast_num_text_ne(+src: String, pos: u64, fend: u64, is_flt: bool, b: u64, b2: u64) -> {
+    src.slice(pos, fend) == "" || Syntax.Lex.fast_num_text(src, pos, fend, is_flt, b, b2) != ""
+} proof {
+    opaque Syntax.Token.one_digit_text, Syntax.Token.two_digit_text;
+    use Syntax.Lex.NumParity.one_digit_text_ne(b);
+    { == }
+}
+
+law Syntax.Lex.NumParity.fast_parity_num(+src: String, pos: u64, line: u64, col: u64) -> {
+    let +n = src.len();
+    let +b = src.byte_at(pos);
+    let +b2 = if pos.wrap_add(1) < n { src.byte_at(pos.wrap_add(1)) } else { 0 };
+    let +span = Syntax.Lex.fast_span(src, pos, b, b2);
+    let +kd = Syntax.Lex.Parity.span_kind(span);
+    let +end = Syntax.Lex.Parity.span_end(span);
+    let +txt = Syntax.Lex.fast_text(src, pos, end, kd, b, b2);
+    let +st = Syntax.Scan.step_token(src, pos, line, col);
+    let +d0 = Syntax.Scan.digits_end(n.sat_sub(pos).wrap_add(1), src, pos);
+    let +d1 = Syntax.Scan.digits_end(n.sat_sub(d0).wrap_add(1), src, d0.wrap_add(1));
+    if pos < n && Syntax.Ascii.is_digit(b) && span != 0 && d0 < 288230376151711744 && d1 < 288230376151711744 && src.slice(pos, d0) != "" && src.slice(pos, d1) != "" {
+        if txt != "" {
+            st.pos == end && st.expr == txt && st.counter == Syntax.Scan.pack_meta(kd, line, col.wrap_add(end.sat_sub(pos))) && st.err == ""
+        } else {
+            st.err != ""
+        }
+    } else {
+        true
+    }
+} proof {
+    opaque Syntax.Ascii.is_digit, Syntax.Lex.NumParity.is_float_dot, Syntax.Lex.fast_span, Syntax.Lex.Parity.span_kind, Syntax.Lex.Parity.span_end, Syntax.Lex.fast_text, Syntax.Scan.step_token, Syntax.Scan.pack_meta, Syntax.Scan.digits_end;
+    use Syntax.Lex.NumParity.fast_parity_num_int(src, pos, line, col);
+    use Syntax.Lex.NumParity.fast_parity_num_flt(src, pos, line, col);
+    { == }
+}
+
+law Syntax.Lex.NumParity.fast_parity_num_flt(+src: String, pos: u64, line: u64, col: u64) -> {
+    let +n = src.len();
+    let +b = src.byte_at(pos);
+    let +b2 = if pos.wrap_add(1) < n { src.byte_at(pos.wrap_add(1)) } else { 0 };
+    let +span = Syntax.Lex.fast_span(src, pos, b, b2);
+    let +kd = Syntax.Lex.Parity.span_kind(span);
+    let +end = Syntax.Lex.Parity.span_end(span);
+    let +txt = Syntax.Lex.fast_text(src, pos, end, kd, b, b2);
+    let +st = Syntax.Scan.step_token(src, pos, line, col);
+    let +d0 = Syntax.Scan.digits_end(n.sat_sub(pos).wrap_add(1), src, pos);
+    let +d1 = Syntax.Scan.digits_end(n.sat_sub(d0).wrap_add(1), src, d0.wrap_add(1));
+    if pos < n && Syntax.Ascii.is_digit(b) && Syntax.Lex.NumParity.is_float_dot(src, d0) == true && span != 0 && d1 < 288230376151711744 && src.slice(pos, d1) != "" {
+        if txt != "" {
+            st.pos == end && st.expr == txt && st.counter == Syntax.Scan.pack_meta(kd, line, col.wrap_add(end.sat_sub(pos))) && st.err == ""
+        } else {
+            st.err != ""
+        }
+    } else {
+        true
+    }
+} proof {
+    opaque Syntax.Ascii.is_digit, Syntax.Lex.NumParity.is_float_dot, Syntax.Lex.fast_span, Syntax.Lex.fast_num_end, Syntax.Lex.Parity.span_kind, Syntax.Lex.Parity.span_end, Syntax.Lex.fast_text, Syntax.Lex.fast_num_text, Syntax.Scan.step_token, Syntax.Scan.pack_meta, Syntax.Scan.digits_end;
+    use Syntax.Lex.NumParity.fast_span_num(src, pos, src.byte_at(pos), if pos.wrap_add(1) < src.len() { src.byte_at(pos.wrap_add(1)) } else { 0 });
+    use Syntax.Lex.NumParity.fast_num_end_flt(src, pos);
+    use Syntax.Lex.Parity.span_kind_pack(Syntax.Scan.digits_end(src.len().sat_sub(Syntax.Scan.digits_end(src.len().sat_sub(pos).wrap_add(1), src, pos)).wrap_add(1), src, Syntax.Scan.digits_end(src.len().sat_sub(pos).wrap_add(1), src, pos).wrap_add(1)), 34);
+    use Syntax.Lex.Parity.span_end_pack(Syntax.Scan.digits_end(src.len().sat_sub(Syntax.Scan.digits_end(src.len().sat_sub(pos).wrap_add(1), src, pos)).wrap_add(1), src, Syntax.Scan.digits_end(src.len().sat_sub(pos).wrap_add(1), src, pos).wrap_add(1)), 34);
+    use Syntax.Lex.NumParity.fast_text_num_flt(src, pos, Syntax.Scan.digits_end(src.len().sat_sub(Syntax.Scan.digits_end(src.len().sat_sub(pos).wrap_add(1), src, pos)).wrap_add(1), src, Syntax.Scan.digits_end(src.len().sat_sub(pos).wrap_add(1), src, pos).wrap_add(1)), src.byte_at(pos), if pos.wrap_add(1) < src.len() { src.byte_at(pos.wrap_add(1)) } else { 0 });
+    use Syntax.Lex.NumParity.fast_num_text_ne(src, pos, Syntax.Scan.digits_end(src.len().sat_sub(Syntax.Scan.digits_end(src.len().sat_sub(pos).wrap_add(1), src, pos)).wrap_add(1), src, Syntax.Scan.digits_end(src.len().sat_sub(pos).wrap_add(1), src, pos).wrap_add(1)), true, src.byte_at(pos), if pos.wrap_add(1) < src.len() { src.byte_at(pos.wrap_add(1)) } else { 0 });
+    use Syntax.Lex.NumParity.step_token_num_flt(src, pos, line, col);
+    { == }
+}
+
+law Syntax.Lex.NumParity.fast_parity_num_int(+src: String, pos: u64, line: u64, col: u64) -> {
+    let +n = src.len();
+    let +b = src.byte_at(pos);
+    let +b2 = if pos.wrap_add(1) < n { src.byte_at(pos.wrap_add(1)) } else { 0 };
+    let +span = Syntax.Lex.fast_span(src, pos, b, b2);
+    let +kd = Syntax.Lex.Parity.span_kind(span);
+    let +end = Syntax.Lex.Parity.span_end(span);
+    let +txt = Syntax.Lex.fast_text(src, pos, end, kd, b, b2);
+    let +st = Syntax.Scan.step_token(src, pos, line, col);
+    let +d0 = Syntax.Scan.digits_end(n.sat_sub(pos).wrap_add(1), src, pos);
+    if pos < n && Syntax.Ascii.is_digit(b) && Syntax.Lex.NumParity.is_float_dot(src, d0) == false && span != 0 && d0 < 288230376151711744 && src.slice(pos, d0) != "" {
+        if txt != "" {
+            st.pos == end && st.expr == txt && st.counter == Syntax.Scan.pack_meta(kd, line, col.wrap_add(end.sat_sub(pos))) && st.err == ""
+        } else {
+            st.err != ""
+        }
+    } else {
+        true
+    }
+} proof {
+    opaque Syntax.Ascii.is_digit, Syntax.Lex.NumParity.is_float_dot, Syntax.Lex.fast_span, Syntax.Lex.fast_num_end, Syntax.Lex.Parity.span_kind, Syntax.Lex.Parity.span_end, Syntax.Lex.fast_text, Syntax.Lex.fast_num_text, Syntax.Scan.step_token, Syntax.Scan.pack_meta, Syntax.Scan.digits_end;
+    use Syntax.Lex.NumParity.fast_span_num(src, pos, src.byte_at(pos), if pos.wrap_add(1) < src.len() { src.byte_at(pos.wrap_add(1)) } else { 0 });
+    use Syntax.Lex.NumParity.fast_num_end_int(src, pos);
+    use Syntax.Lex.Parity.span_kind_pack(Syntax.Scan.digits_end(src.len().sat_sub(pos).wrap_add(1), src, pos), 2);
+    use Syntax.Lex.Parity.span_end_pack(Syntax.Scan.digits_end(src.len().sat_sub(pos).wrap_add(1), src, pos), 2);
+    use Syntax.Lex.NumParity.fast_text_num_int(src, pos, Syntax.Scan.digits_end(src.len().sat_sub(pos).wrap_add(1), src, pos), src.byte_at(pos), if pos.wrap_add(1) < src.len() { src.byte_at(pos.wrap_add(1)) } else { 0 });
+    use Syntax.Lex.NumParity.fast_num_text_ne(src, pos, Syntax.Scan.digits_end(src.len().sat_sub(pos).wrap_add(1), src, pos), false, src.byte_at(pos), if pos.wrap_add(1) < src.len() { src.byte_at(pos.wrap_add(1)) } else { 0 });
+    use Syntax.Lex.NumParity.step_token_num_int(src, pos, line, col);
+    { == }
+}
+
+law Syntax.Lex.NumParity.fast_span_num(+src: String, pos: u64, b: u64, b2: u64) -> {
+    !Syntax.Ascii.is_digit(b) || Syntax.Lex.fast_span(src, pos, b, b2) == Syntax.Lex.fast_num_end(src, pos)
+} proof {
+    opaque Syntax.Lex.fast_num_end, Syntax.Scan.Util.scan_ident, Core.Str.scan_str, Syntax.Token.two_char_kind, Syntax.Token.one_char_kind;
+    use Syntax.Lex.NumParity.digit_bounds(b);
+    { == }
+}
+
+law Syntax.Lex.NumParity.fast_text_num_flt(+src: String, pos: u64, end: u64, b: u64, b2: u64) -> {
+    Syntax.Lex.fast_text(src, pos, end, 34, b, b2) == Syntax.Lex.fast_num_text(src, pos, end, true, b, b2)
+} proof {
+    opaque Syntax.Lex.fast_ident_text, Syntax.Lex.fast_num_text, Syntax.Lex.fast_str_text, Syntax.Lex.fast_op_text;
+    { == }
+}
+
+law Syntax.Lex.NumParity.fast_text_num_int(+src: String, pos: u64, end: u64, b: u64, b2: u64) -> {
+    Syntax.Lex.fast_text(src, pos, end, 2, b, b2) == Syntax.Lex.fast_num_text(src, pos, end, false, b, b2)
+} proof {
+    opaque Syntax.Lex.fast_ident_text, Syntax.Lex.fast_num_text, Syntax.Lex.fast_str_text, Syntax.Lex.fast_op_text;
+    { == }
+}
+
+law Syntax.Lex.NumParity.one_digit_text_ne(b: u64) -> {
+    Syntax.Token.one_digit_text(b) != ""
+}
+
+law Syntax.Lex.NumParity.step_token_num_flt(+src: String, pos: u64, line: u64, col: u64) -> {
+    let +n = src.len();
+    let +b = src.byte_at(pos);
+    let +b2 = if pos.wrap_add(1) < n { src.byte_at(pos.wrap_add(1)) } else { 0 };
+    let +d0 = Syntax.Scan.digits_end(n.sat_sub(pos).wrap_add(1), src, pos);
+    let +d1 = Syntax.Scan.digits_end(n.sat_sub(d0).wrap_add(1), src, d0.wrap_add(1));
+    !Syntax.Ascii.is_digit(b)
+        || Syntax.Lex.NumParity.is_float_dot(src, d0) == false
+        || Syntax.Scan.step_token(src, pos, line, col)
+            == ExprRes { pos: d1, stmts: "", expr: Syntax.Lex.fast_num_text(src, pos, d1, true, b, b2), ty: "", counter: Syntax.Scan.pack_meta(34, line, col.wrap_add(d1.sat_sub(pos))), err: "" }
+} proof {
+    opaque Syntax.Ascii.is_digit, Syntax.Scan.step_token, Syntax.Scan.digits_end, Syntax.Lex.fast_num_text, Syntax.Scan.pack_meta;
+    use Syntax.Lex.NumParity.step_token_num_flt_raw(src, pos, line, col);
+    { == }
+}
+
+law Syntax.Lex.NumParity.step_token_num_flt_raw(+src: String, pos: u64, line: u64, col: u64) -> {
+    let +n = src.len();
+    let +b = src.byte_at(pos);
+    let +b2 = if pos.wrap_add(1) < n { src.byte_at(pos.wrap_add(1)) } else { 0 };
+    let +d0 = Syntax.Scan.digits_end(n.sat_sub(pos).wrap_add(1), src, pos);
+    let +d1 = Syntax.Scan.digits_end(n.sat_sub(d0).wrap_add(1), src, d0.wrap_add(1));
+    !Syntax.Ascii.is_digit(b)
+        || !(d0 < n && src.byte_at(d0) == 46 && d0.wrap_add(1) < n && Syntax.Ascii.is_digit(src.byte_at(d0.wrap_add(1))))
+        || Syntax.Scan.step_token(src, pos, line, col)
+            == ExprRes { pos: d1, stmts: "", expr: Syntax.Lex.fast_num_text(src, pos, d1, true, b, b2), ty: "", counter: Syntax.Scan.pack_meta(34, line, col.wrap_add(d1.sat_sub(pos))), err: "" }
+} proof {
+    opaque Syntax.Ascii.is_ident_start, Syntax.Scan.pack_meta, Syntax.Scan.step_raw_str, Syntax.Scan.step_str_lit, Syntax.Scan.Util.scan_ident, Syntax.Scan.digits_end, Syntax.Token.intern_ident, Syntax.Token.one_digit_text, Syntax.Token.two_digit_text, Syntax.Token.two_char_kind, Syntax.Token.one_char_kind, Syntax.Token.two_char_text, Syntax.Token.one_char_text;
+    use Syntax.Lex.NumParity.digit_bounds(src.byte_at(pos));
+    { == }
+}
+
+law Syntax.Lex.NumParity.step_token_num_int(+src: String, pos: u64, line: u64, col: u64) -> {
+    let +n = src.len();
+    let +b = src.byte_at(pos);
+    let +b2 = if pos.wrap_add(1) < n { src.byte_at(pos.wrap_add(1)) } else { 0 };
+    let +d0 = Syntax.Scan.digits_end(n.sat_sub(pos).wrap_add(1), src, pos);
+    !Syntax.Ascii.is_digit(b)
+        || Syntax.Lex.NumParity.is_float_dot(src, d0) == true
+        || Syntax.Scan.step_token(src, pos, line, col)
+            == ExprRes { pos: d0, stmts: "", expr: Syntax.Lex.fast_num_text(src, pos, d0, false, b, b2), ty: "", counter: Syntax.Scan.pack_meta(2, line, col.wrap_add(d0.sat_sub(pos))), err: "" }
+} proof {
+    opaque Syntax.Ascii.is_digit, Syntax.Scan.step_token, Syntax.Scan.digits_end, Syntax.Lex.fast_num_text, Syntax.Scan.pack_meta;
+    use Syntax.Lex.NumParity.step_token_num_int_raw(src, pos, line, col);
+    { == }
+}
+
+law Syntax.Lex.NumParity.step_token_num_int_raw(+src: String, pos: u64, line: u64, col: u64) -> {
+    let +n = src.len();
+    let +b = src.byte_at(pos);
+    let +b2 = if pos.wrap_add(1) < n { src.byte_at(pos.wrap_add(1)) } else { 0 };
+    let +d0 = Syntax.Scan.digits_end(n.sat_sub(pos).wrap_add(1), src, pos);
+    !Syntax.Ascii.is_digit(b)
+        || (d0 < n && src.byte_at(d0) == 46 && d0.wrap_add(1) < n && Syntax.Ascii.is_digit(src.byte_at(d0.wrap_add(1))))
+        || Syntax.Scan.step_token(src, pos, line, col)
+            == ExprRes { pos: d0, stmts: "", expr: Syntax.Lex.fast_num_text(src, pos, d0, false, b, b2), ty: "", counter: Syntax.Scan.pack_meta(2, line, col.wrap_add(d0.sat_sub(pos))), err: "" }
+} proof {
+    opaque Syntax.Ascii.is_ident_start, Syntax.Scan.pack_meta, Syntax.Scan.step_raw_str, Syntax.Scan.step_str_lit, Syntax.Scan.Util.scan_ident, Syntax.Scan.digits_end, Syntax.Token.intern_ident, Syntax.Token.one_digit_text, Syntax.Token.two_digit_text, Syntax.Token.two_char_kind, Syntax.Token.one_char_kind, Syntax.Token.two_char_text, Syntax.Token.one_char_text;
+    use Syntax.Lex.NumParity.digit_bounds(src.byte_at(pos));
+    { == }
+}
+

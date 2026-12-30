@@ -19,25 +19,32 @@ fn Db.Query.check_mode(+db: String, +branch: String, as_json: bool, reuse: bool)
 }
 
 fn Db.Query.check_result(+db: String, +branch: String, as_json: bool, reuse: bool, profile: bool) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io, Arena } {
+    Db.Query.check_result_pre(db, branch, as_json, reuse, profile, "", "")
+}
+
+fn Db.Query.check_result_pre(+db: String, +branch: String, as_json: bool, reuse: bool, profile: bool, +manifest0: String, +tools0: String) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io, Arena } {
     if db == "--mut" {
         (Db.Mut.check_mut_file(branch), "", false)
     } else if db.starts_with("--full:") {
         (Db.Mut.check_full_uncached(db.slice(7, db.len()), branch, true), "", false)
     } else {
-        let (manifest, tools) = Db.Identity.capture_check(db, branch);
+        let (manifest, tools) = if manifest0 != "" && manifest0 != "unavailable" {
+            (manifest0, tools0)
+        } else {
+            Db.CheckSpill.capture_check_compact(db, branch, f"chk_${branch}")
+        };
         if manifest == "" {
             let _e = Io.println(if as_json { f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":1,\"errors\":[{\"def\":\"\",\"line\":0,\"col\":0,\"code\":\"DbReadFailed\",\"message\":\"failed to read branch defs\",\"hint\":\"\"}]}" } else { "error: DbReadFailed" });
             (3, "", false)
         } else {
             let +ch = Core.Hash.content_hash(manifest);
-            let +proved = Db.ProvedLaws.key(db, branch, manifest);
             let +slot = if db.starts_with("postgres") == false { Db.Receipt.slot(db, branch, tools) } else { "" };
-            // WHY: Forced checks derive every proof independently but can publish the verified result for later checks.
             let +trusted = if reuse { Db.Receipt.load(db, slot) } else { Core.Util.empty_u64_map() };
-            let +checked = trusted.contains(Core.Hash.content_hash("checked:".concat(ch)));
+            let +proved = Db.CheckSpill.proved_key_compact(db, branch, manifest, ch.slice(0, 16));
+            let +checked = reuse && trusted.contains(Core.Hash.content_hash("checked:".concat(ch)));
             let +certs = if checked { Db.Receipt.certificates(db, branch) } else { "" };
             let +complete = certs != "" && trusted.contains(Db.Receipt.batch(ch, certs));
-            let +empty = trusted.contains(Core.Hash.content_hash("empty:".concat(ch))) && Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", branch).where_eq("kind", "law")) == "0";
+            let +empty = reuse && trusted.contains(Core.Hash.content_hash("empty:".concat(ch))) && Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", branch).where_eq("kind", "law")) == "0";
             if reuse && (complete || empty) && Db.Identity.passed(db, manifest) && Db.Ops.branch_check_is_cached(db, proved) && Db.Identity.check_inputs(db, branch) == manifest {
                 if as_json {
                     let _p = Io.println(f"{\"ok\":true,\"cached\":true,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}");
@@ -56,7 +63,7 @@ fn Db.Query.check_result(+db: String, +branch: String, as_json: bool, reuse: boo
                 (0, "", true)
             } else {
                 let (rc, diagnostics, covered) = Db.Build.run_check_body(db, branch, manifest, tools, as_json, reuse, slot, trusted, profile);
-                let _seal = rc == 0 && Db.ProvedLaws.seal(db, branch, proved, covered);
+                let _seal = if rc == 0 { Db.ProvedLaws.seal(db, branch, proved, covered) } else { false };
                 (rc, diagnostics, false)
             }
         }
@@ -193,6 +200,34 @@ fn Db.Query.db_check_no_laws(+db: String, +branch: String, as_json: bool) -> u64
         let +selfhost = Db.Policy.is_self_hosting(db);
         let (src1, ts) = Emit.Remote.parsed(if selfhost { Db.Canon.blank_host_tests(src) } else { src }, false);
         let +out = Emit.Build.lower_checked(src1, ts, false, true, Db.Diag.edited(db, branch, Core.Str.empty_str_map()));
+        let +err = if out.im.err != "" { out.im.err } else { Ir.EmitSmtSlice.check_mod(out.im, out.syms) };
+        if err != "" {
+            let +errs = Db.Diag.ordered(db, branch, err);
+            if as_json {
+                let +j = Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new());
+                let _p = Io.println(f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":${errs.len()},\"errors\":[${j}]}");
+                5
+            } else {
+                let _pr = Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "error: ", true, false);
+                5
+            }
+        } else {
+            let _p = Io.println(if as_json { f"{\"ok\":true,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}" } else { "check: ok" });
+            0
+        }
+    }
+}
+
+fn Db.Query.db_check_no_laws_arena(+db: String, +branch: String, as_json: bool) -> u64 needs { Fs, Sqlite, Io, Arena } {
+    let +src = Db.Store.db_load_branch_src(db, branch);
+    if src.starts_with("ERROR") {
+        let _e = Io.println(if as_json { f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":1,\"errors\":[{\"def\":\"\",\"line\":0,\"col\":0,\"code\":\"DbReadFailed\",\"message\":\"failed to read branch defs\",\"hint\":\"\"}]}" } else { "error: DbReadFailed" });
+        3
+    } else {
+        let +selfhost = Db.Policy.is_self_hosting(db);
+        let +raw_in = if selfhost { Db.Canon.blank_host_tests(src) } else { src };
+        let (src1, ts) = Emit.Remote.scoped_input(raw_in);
+        let +out = Emit.Build.lower_checked_arena(src1, ts, false, true, Db.Diag.edited(db, branch, Core.Str.empty_str_map()), false, false, true);
         let +err = if out.im.err != "" { out.im.err } else { Ir.EmitSmtSlice.check_mod(out.im, out.syms) };
         if err != "" {
             let +errs = Db.Diag.ordered(db, branch, err);

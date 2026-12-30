@@ -1,0 +1,493 @@
+struct Db.AutoMut.Report {
+    blocked: Vec<String>,
+    advisory: Vec<String>,
+    oom_blocked: bool,
+    read_err: String,
+    skipped_cap: u64,
+    skipped_time: u64,
+}
+
+fn Db.AutoMut.candidates(+db: String, +st: String) -> String needs { Sqlite } {
+    let +lp_kinds = Core.Str.empty_strs().push("law").push("proof");
+    let +sq = Core.Query.sql_quote(st);
+    let +chg_lp = Core.Sql.from_as("defs", "s").select("s.name")
+        .left_join("defs", "m", "m.branch = 'main' AND m.name = s.name")
+        .where_eq("s.branch", st).where_in("s.kind", lp_kinds)
+        .where_col("s.hash", "!=", "COALESCE(m.hash, '')")
+        .union(Core.Sql.from_as("defs", "m").select("m.name")
+            .left_join("defs", "s", f"s.branch = ${sq} AND s.name = m.name")
+            .where_eq("m.branch", "main").where_in("m.kind", lp_kinds)
+            .where_null("s.name"));
+    let +lp_rec = Core.Query.with_join(
+        Core.Sql.from_as("lp_reach", "r").select("d.dep_name"),
+        "CROSS JOIN",
+        "def_deps",
+        "d",
+        f"(d.branch = ${sq} OR d.branch = 'main') AND d.def_name = r.name",
+    );
+    let +pred = Core.Sql.pred()
+        .where_col("s.hash", "!=", "COALESCE(m.hash, '')")
+        .where_in_sub("s.name", Core.Sql.from("lp_reach").select("name"));
+    let +q = Db.Evidence.functions(st)
+        .with_cte("chg_lp", "name", chg_lp)
+        .with_recursive("lp_reach", "name", Core.Sql.from("chg_lp").select("name"), lp_rec)
+        .distinct()
+        .select("s.name || char(9) || (l.name IS NOT NULL) || char(9) || (t.name IS NOT NULL) || char(9) || (s.hash != COALESCE(m.hash, ''))")
+        .left_join("defs", "m", "m.branch = 'main' AND m.name = s.name")
+        .where_or(pred)
+        .order_by("s.name", "");
+    Core.Sql.run_ro(db, q)
+}
+
+fn Db.AutoMut.check_fn_hermetic_test(+db: String, +st: String, +fname: String) -> (u64, bool, bool) needs { Fs, Process, Sqlite, Arena } {
+    let +only_csv = Db.AutoMut.hermetic_tests_for(db, st, fname);
+    let +slice_src = if only_csv == "" { "" } else { Db.Runner.select_test_slice(db, st, only_csv, true) };
+    if slice_src == "" {
+        (0, false, false)
+    } else {
+        let +ckey = f"$fn_mut_test:${fname}";
+        let +fmk = f"dirt-fn-mut-test-v1|compiler=${Db.Runner.compiler_id()}|tests=${only_csv}|fn=${fname}\n${slice_src}";
+        let +fmh = Core.Hash.content_hash(fmk);
+        let +ver = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", ckey).where_eq("hash", fmh).where_eq("status", "pass").limit(1));
+        if ver.starts_with("pass") {
+            (0, true, true)
+        } else {
+            Db.AutoMut.run_fn_hermetic_uncached(db, st, fname, only_csv, slice_src, ckey, fmh)
+        }
+    }
+}
+
+fn Db.AutoMut.check_one(
+    +db: String,
+    +st: String,
+    +entry: String,
+    +prover: String,
+    +exe: String,
+) -> (String, String) needs { Fs, Process, Sqlite, Arena } {
+    let +col = entry.split("\t");
+    let +fname = col.get_str(0);
+    let +in_req = col.get_str(1) == "1";
+    let +has_law = col.get_str(2) == "1";
+    let +has_test = col.get_str(3) == "1";
+    let +fn_src = Db.Schema.get_def_src(db, st, fname);
+    if fn_src == "" || fn_src == "OK" || fn_src.starts_with("ERROR") {
+        if in_req { ("read_err", fname) } else { ("pass", "") }
+    } else {
+        let +is_pure = Db.Mirror.extract_needs_csv(fn_src) == "";
+        let (law_missing, _lhit, _ltested, law_stopped) = if has_law {
+            Db.Mut.check_fn_scoped(db, st, fname, prover, exe)
+        } else {
+            (0.to_u64(), false, false, false)
+        };
+        if in_req && is_pure {
+            if law_stopped {
+                ("oom", fname)
+            } else if Db.AutoMut.classify(true, true, has_law, law_missing, false, 0) == "block" {
+                ("block", f"${fname}: survived=${if has_law { law_missing } else { 1 }}")
+            } else {
+                ("pass", "")
+            }
+        } else if has_law && law_stopped == false && law_missing == 0 {
+            ("pass", "")
+        } else {
+            let (test_missing, _thit, has_hermetic) = if has_test {
+                Db.AutoMut.check_fn_hermetic_test(db, st, fname)
+            } else {
+                (0.to_u64(), false, false)
+            };
+            let +law_ok_oracle = has_law && law_stopped == false;
+            let +verdict = Db.AutoMut.classify(in_req, is_pure, law_ok_oracle, law_missing, has_hermetic, test_missing);
+            if verdict == "advisory" {
+                let +detail = if law_ok_oracle && has_hermetic {
+                    f"${fname} (law_survived=${law_missing} test_survived=${test_missing})"
+                } else if law_ok_oracle {
+                    f"${fname} (law_survived=${law_missing})"
+                } else {
+                    f"${fname} (test_survived=${test_missing})"
+                };
+                ("advisory", detail)
+            } else {
+                ("pass", "")
+            }
+        }
+    }
+}
+
+fn Db.AutoMut.classify(
+    in_req: bool,
+    is_pure: bool,
+    has_law: bool,
+    law_missing: u64,
+    has_hermetic: bool,
+    test_missing: u64,
+) -> String {
+    // WHY: Pure functions in [proof_required] must have all mutants killed by laws alone; tests cannot weaken that bar.
+    if in_req && is_pure {
+        if has_law && law_missing == 0 { "pass" } else { "block" }
+    } else if has_law && law_missing == 0 {
+        "pass"
+    } else if has_hermetic && test_missing == 0 {
+        "pass"
+    } else if has_law || has_hermetic {
+        "advisory"
+    } else {
+        "skip"
+    }
+}
+
+fn Db.AutoMut.classify_test_verdict(crc: u64, +run_out: String) -> u64 {
+    if crc == 5 {
+        1
+    } else if crc != 0 {
+        2
+    } else if run_out.starts_with("0\n") {
+        0
+    } else if (run_out.starts_with("1\n") || run_out.starts_with("6\n"))
+        && run_out.contains("host_test_fail:")
+        && run_out.contains("host_test_timeout:") == false {
+        1
+    } else {
+        2
+    }
+}
+
+fn Db.AutoMut.count_eligible(+changed_rows: String, +rules_csv: String) -> u64 {
+    if Core.Str.no_rows(changed_rows) {
+        0
+    } else {
+        for n = 0.to_u64(); row in changed_rows.split("\n") {
+            let +col = row.split("\t");
+            let +name = col.get_str(0);
+            let +fn_chg = col.len() < 4 || col.get_str(3) == "1";
+            let +keep = name != "" && (Db.AutoMut.in_proof_required(name, rules_csv) || (fn_chg && (col.get_str(1) == "1" || col.get_str(2) == "1")));
+            if keep { n +| 1 } else { n }
+        }
+    }
+}
+
+fn Db.AutoMut.format_advisory(+rep: Db.AutoMut.Report) -> String {
+    let +skipped = rep.skipped_cap +| rep.skipped_time;
+    if rep.advisory.len() > 0 {
+        let +skip_note = if skipped > 0 { f" (+${skipped} advisory fns skipped)" } else { "" };
+        f"mutation_advisory: ${Core.Text.summarize_csv(rep.advisory, 8)}${skip_note} | advisory: mutants survived on changed functions; run dirt test mutate <fn> to strengthen"
+    } else if skipped > 0 {
+        f"mutation: skipped ${skipped} advisory fns (cap=${rep.skipped_cap} timeout=${rep.skipped_time})"
+    } else {
+        ""
+    }
+}
+
+fn Db.AutoMut.hermetic_tests_for(+db: String, +st: String, +fname: String) -> String needs { Sqlite } {
+    let +rev_r = Core.Sql.from_as("def_deps", "d").select("d.def_name")
+        .join("rev", "r", "d.dep_name = r.name").where_eq("d.branch", st);
+    let +q = Core.Sql.from_as("defs", "x")
+        .with_recursive("rev", "name", Core.Sql.select_val(fname), rev_r)
+        .distinct()
+        .select("x.name")
+        .join("rev", "r", "r.name = x.name")
+        .join("def_attrs", "a", "a.branch = x.branch AND a.def_name = x.name")
+        .where_eq("x.branch", st)
+        .where_eq("x.kind", "host_test")
+        .where_eq("a.attr", "$hermetic")
+        .order_by("x.name", "");
+    let +raw = Core.Sql.run_ro(db, q);
+    if Core.Str.no_rows(raw) {
+        ""
+    } else {
+        for csv = ""; name in raw.split("\n") {
+            if name == "" || name == "OK" { csv } else if csv == "" { name } else { csv.concat(",").concat(name) }
+        }
+    }
+}
+
+fn Db.AutoMut.in_proof_required(+name: String, +rules_csv: String) -> bool {
+    if rules_csv == "" {
+        false
+    } else {
+        for hit = false; rule in rules_csv.split(",") {
+            hit || Db.AutoMut.matches_rule(name, rule)
+        }
+    }
+}
+
+fn Db.AutoMut.matches_rule(+name: String, +rule: String) -> bool {
+    if rule == "" {
+        false
+    } else if rule.ends_with(".") {
+        name.starts_with(rule)
+    } else {
+        name == rule
+    }
+}
+
+fn Db.AutoMut.max_fns() -> u64 {
+    16
+}
+
+fn Db.AutoMut.other_quota(cap: u64, other_n: u64) -> u64 {
+    if other_n < cap { other_n } else { cap }
+}
+
+fn Db.AutoMut.preflight_finish(+db: String, +br: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let (mrc, adv) = Db.AutoMut.run_gate(db, br, "");
+    if mrc != 0 { mrc } else {
+        let _ok = Io.println("gates: ok");
+        let _ap = if adv != "" { Io.println(adv) } else { true };
+        0
+    }
+}
+
+fn Db.AutoMut.run_fn_hermetic_uncached(
+    +db: String,
+    +st: String,
+    +fname: String,
+    +only_csv: String,
+    +slice_src: String,
+    +ckey: String,
+    +fmh: String,
+) -> (u64, bool, bool) needs { Fs, Process, Sqlite, Arena } {
+    let +fn_src = Db.Schema.get_def_src(db, st, fname);
+    if fn_src == "" || fn_src == "OK" || fn_src.starts_with("ERROR") {
+        (1, false, true)
+    } else {
+        let +fn_ts = Syntax.Lex.lex_source(fn_src);
+        let +mut_fns = Db.Mut.find_fn_mutations(fn_ts.kinds.len().wrap_add(1), fn_src, fn_ts, 0, fname);
+        let +total = mut_fns.len();
+        if total == 0 {
+            let _c0 = Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", "$shared").set("law_name", ckey).set("hash", fmh).set("status", "pass"));
+            (0, false, true)
+        } else {
+            let +padded = "\n".concat(slice_src).concat("\n");
+            let +needle = "\n".concat(fn_src).concat("\n");
+            let +pos = Core.Str.find_sub_loop(padded.len().wrap_add(1), padded, needle, 0);
+            if pos >= padded.len() || Db.AutoMut.run_test_mutant(slice_src, only_csv) != 0 {
+                (total, false, true)
+            } else {
+                let +pre = padded.slice(1, pos.wrap_add(1));
+                let +post = padded.slice(pos.wrap_add(1).wrap_add(fn_src.len()), padded.len());
+                let (killed, had_inc) = Db.AutoMut.run_test_mutants_loop(total.wrap_add(1), 0, mut_fns, pre, post, slice_src, only_csv, fname);
+                let +missing = Db.Mut.unaccounted(total, killed);
+                let _c1 = if missing == 0 && had_inc == false {
+                    Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", "$shared").set("law_name", ckey).set("hash", fmh).set("status", "pass"))
+                } else { "OK" };
+                (missing, false, true)
+            }
+        }
+    }
+}
+
+fn Db.AutoMut.run_gate(+db: String, +st: String, +job: String) -> (u64, String) needs { Fs, Process, Sqlite, Io, Arena } {
+    let +changed = Db.AutoMut.candidates(db, st);
+    if Core.Str.no_rows(changed) {
+        if Core.Str.row_error(changed) != "" {
+            let _e = Io.println(f"error: DbReadFailed (auto_mut: ${changed})");
+            (3, "")
+        } else {
+            (0, "")
+        }
+    } else {
+        let +rules = Db.ProofRequired.stored(db);
+        if rules.starts_with("ERROR") {
+            let _e = Io.println(f"error: DbReadFailed (auto_mut proof_required: ${rules})");
+            (3, "")
+        } else {
+            let +eligible = Db.AutoMut.count_eligible(changed, rules);
+            let +targets = Db.AutoMut.select_targets(changed, rules, Db.AutoMut.max_fns());
+            if targets.len() == 0 {
+                (0, "")
+            } else {
+                let _pub = if job != "" { Db.QueueRun.publish(db, job, "mutation") } else { "OK" };
+                let +prover = Core.Hash.probe_z3_version();
+                let +exe = Db.Runner.self_exe_path();
+                let +deadline = Db.Stats.now_ms().sat_add(30000);
+                let +init = Db.AutoMut.Report {
+                    blocked: Core.Str.empty_strs(),
+                    advisory: Core.Str.empty_strs(),
+                    oom_blocked: false,
+                    read_err: "",
+                    skipped_cap: eligible.sat_sub(targets.len()),
+                    skipped_time: 0,
+                };
+                let +rep = Db.AutoMut.run_loop(targets.len().wrap_add(1), 0, db, st, targets, prover, exe, deadline, init);
+                if rep.read_err != "" {
+                    let _e = Io.println(f"error: DbReadFailed (auto_mut src: ${rep.read_err})");
+                    (3, "")
+                } else if rep.oom_blocked {
+                    let _e = Io.println("error: MutationOom ([proof_required] mutation worker exceeded memory limit)");
+                    (137, "")
+                } else if rep.blocked.len() > 0 {
+                    let _e = Io.println(f"error: WeakLaw (${Core.Text.summarize_csv(rep.blocked, 12)}) | hint: [proof_required] demands that laws kill all mutants of changed pure functions; strengthen laws and re-run dirt test mutate <fn>");
+                    (6, "")
+                } else {
+                    (0, Db.AutoMut.format_advisory(rep))
+                }
+            }
+        }
+    }
+}
+
+fn Db.AutoMut.run_loop(
+    rem: u64,
+    idx: u64,
+    +db: String,
+    +st: String,
+    +targets: Vec<String>,
+    +prover: String,
+    +exe: String,
+    deadline_ms: u64,
+    +acc: Db.AutoMut.Report,
+) -> Db.AutoMut.Report needs { Fs, Process, Sqlite, Arena } {
+    if rem == 0 || idx >= targets.len() {
+        acc
+    } else {
+        let +entry = targets.get_str(idx);
+        let +in_req = entry.split("\t").get_str(1) == "1";
+        if in_req == false && deadline_ms > 0 && Db.Stats.now_ms() >= deadline_ms {
+            Db.AutoMut.Report {
+                blocked: acc.blocked,
+                advisory: acc.advisory,
+                oom_blocked: acc.oom_blocked,
+                read_err: acc.read_err,
+                skipped_cap: acc.skipped_cap,
+                skipped_time: acc.skipped_time +| targets.len().sat_sub(idx),
+            }
+        } else {
+            let (kind, detail) = Db.AutoMut.check_one(db, st, entry, prover, exe);
+            let +next = Db.AutoMut.Report {
+                blocked: if kind == "block" { acc.blocked.push(detail) } else { acc.blocked },
+                advisory: if kind == "advisory" { acc.advisory.push(detail) } else { acc.advisory },
+                oom_blocked: acc.oom_blocked || kind == "oom",
+                read_err: if acc.read_err == "" && kind == "read_err" { detail } else { acc.read_err },
+                skipped_cap: acc.skipped_cap,
+                skipped_time: acc.skipped_time,
+            };
+            Db.AutoMut.run_loop(rem -| 1, idx +% 1, db, st, targets, prover, exe, deadline_ms, next)
+        }
+    }
+}
+
+fn Db.AutoMut.run_test_mutant(+ms: String, +only_csv: String) -> u64 needs { Fs, Process, Arena } {
+    let mark = Arena.mark();
+    let +made = Core.Proc.run_out("mktemp", "/tmp/dt_tmut_XXXXXX", "", "", "", "");
+    let +tmp_bin = if made.starts_with("0\n/tmp/dt_tmut_") { Core.Text.first_out_line(made) } else { "" };
+    let rc = if tmp_bin == "" {
+        2
+    } else {
+        let crc = Emit.Build.compile_direct_bin(ms, tmp_bin);
+        if crc != 0 {
+            Db.AutoMut.classify_test_verdict(crc, "")
+        } else {
+            let +res = Core.Proc.run_out("env", f"DIRT_HOST_TESTS=|${only_csv}", "DIRT_TEST_TIMEOUT_S=5", tmp_bin, "", "");
+            Db.AutoMut.classify_test_verdict(0, res)
+        }
+    };
+    let _rm = tmp_bin != "" && Core.Fs.rm_quiet(tmp_bin);
+    let _drop = Arena.reset(mark);
+    rc
+}
+
+fn Db.AutoMut.run_test_mutants_loop(
+    rem: u64,
+    idx: u64,
+    +mut_fns: Vec<String>,
+    +pre: String,
+    +post: String,
+    +slice_src: String,
+    +only_csv: String,
+    +fname: String,
+) -> (u64, bool) needs { Fs, Process, Arena } {
+    if rem == 0 || idx >= mut_fns.len() {
+        (0, false)
+    } else {
+        let mark = Arena.mark();
+        let +ms = pre.concat(mut_fns.get_str(idx)).concat(post);
+        let verdict = Db.AutoMut.run_test_mutant(ms, only_csv);
+        let killed = verdict == 1 || (verdict == 0 && Db.MutProof.equivalent(slice_src, ms, fname));
+        let inc = verdict == 2;
+        let _drop = Arena.reset(mark);
+        let (rest, rest_inc) = Db.AutoMut.run_test_mutants_loop(rem -| 1, idx +% 1, mut_fns, pre, post, slice_src, only_csv, fname);
+        (if killed { rest +% 1 } else { rest }, inc || rest_inc)
+    }
+}
+
+fn Db.AutoMut.select_targets(+changed_rows: String, +rules_csv: String, cap: u64) -> Vec<String> {
+    if Core.Str.no_rows(changed_rows) {
+        Core.Str.empty_strs()
+    } else {
+        let (req_rows, oth_rows) = for (reqs, oths) = (Core.Str.empty_strs(), Core.Str.empty_strs()); row in changed_rows.split("\n") {
+            let +col = row.split("\t");
+            let +name = col.get_str(0);
+            let +has_law = col.get_str(1) == "1";
+            let +has_test = col.get_str(2) == "1";
+            let +fn_chg = col.len() < 4 || col.get_str(3) == "1";
+            if name == "" {
+                (reqs, oths)
+            } else if Db.AutoMut.in_proof_required(name, rules_csv) {
+                (reqs.push(f"${name}\t1\t${col.get_str(1)}\t${col.get_str(2)}"), oths)
+            } else if fn_chg && (has_law || has_test) {
+                (reqs, oths.push(f"${name}\t0\t${col.get_str(1)}\t${col.get_str(2)}"))
+            } else {
+                (reqs, oths)
+            }
+        };
+        let +oq = Db.AutoMut.other_quota(cap, oth_rows.len());
+        for out = req_rows; j in 0..oq { out.push(oth_rows.get_str(j)) }
+    }
+}
+
+fn Db.AutoMut.selected_total(cap: u64, req_n: u64, other_n: u64) -> u64 {
+    req_n.sat_add(Db.AutoMut.other_quota(cap, other_n))
+}
+
+law Db.AutoMut.classify_spec(
+    in_req: bool,
+    is_pure: bool,
+    has_law: bool,
+    law_missing: u64,
+    has_hermetic: bool,
+    test_missing: u64,
+) -> {
+    let got = Db.AutoMut.classify(in_req, is_pure, has_law, law_missing, has_hermetic, test_missing);
+    if in_req && is_pure {
+        (has_law && law_missing == 0 && got == "pass")
+            || ((has_law == false || law_missing > 0) && got == "block")
+    } else if (has_law && law_missing == 0) || (has_hermetic && test_missing == 0) {
+        got == "pass"
+    } else if has_law || has_hermetic {
+        got == "advisory"
+    } else {
+        got == "skip"
+    }
+}
+
+law Db.AutoMut.classify_test_verdict_spec(crc: u64, run_out: String) -> {
+    let v = Db.AutoMut.classify_test_verdict(crc, run_out);
+    v <= 2
+        && (crc != 5 || v == 1)
+        && (crc == 0 || crc == 5 || v == 2)
+        && (crc != 0 || run_out.starts_with("0\n") == false || v == 0)
+        && (crc != 0 || run_out.starts_with("0\n") || run_out.contains("host_test_timeout:") == false || v == 2)
+        && (crc != 0 || run_out.starts_with("0\n") || run_out.contains("host_test_fail:") || v == 2)
+        && Db.AutoMut.classify_test_verdict(0, "127\n") == 2
+        && Db.AutoMut.classify_test_verdict(0, "137\n") == 2
+        && Db.AutoMut.classify_test_verdict(0, "1\nhost_test_fail: x\n") == 1
+        && Db.AutoMut.classify_test_verdict(0, "1\nhost_test_timeout: x\n") == 2
+}
+
+law Db.AutoMut.matches_rule_spec(name: String, rule: String) -> {
+    let got = Db.AutoMut.matches_rule(name, rule);
+    (rule != "" || got == false)
+        && (rule == "" || rule.ends_with(".") == false || got == name.starts_with(rule))
+        && (rule == "" || rule.ends_with(".") || got == (name == rule))
+}
+
+law Db.AutoMut.quota_spec(cap: u64, req_n: u64, other_n: u64) -> {
+    let oq = Db.AutoMut.other_quota(cap, other_n);
+    let tot = Db.AutoMut.selected_total(cap, req_n, other_n);
+    oq <= cap && oq <= other_n
+        && (other_n < cap || oq == cap)
+        && (other_n >= cap || oq == other_n)
+        && tot >= req_n
+        && tot == req_n.sat_add(oq)
+}
+

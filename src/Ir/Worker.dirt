@@ -3,6 +3,10 @@ fn Ir.Worker.call(ctx:DirectCtx,+name:String,idx:u64)->DirectCtx {
     if ctx.providers.contains("$discover") { Ir.Bin.add_fix(out,0,name,0) } else { out }
 }
 
+fn Ir.Worker.callable(+kind:String)->bool {
+    kind == "fn" || kind == "mono_fn" || kind == "layer_method" || kind == "impl_method"
+}
+
 fn Ir.Worker.capture_args(rem:u64,ctx:DirectCtx,+name:String,i:u64)->DirectCtx {
     if rem == 0 { ctx } else {
         let +key = f"$capture:${name}:${i.to_string()}";
@@ -23,8 +27,7 @@ fn Ir.Worker.compile(+im: IrMod, +syms: SymTables) -> (String, String) {
         ("", "DirectWasmUnsupported: no functions found")
     } else {
         let (t_body, f_body) = Ir.WasmMod.build_tf(ds.kinds.len().wrap_add(1), ds, 0, 0, Core.Util.empty_u64s(), Core.Util.empty_u64s());
-        let +exp0 = Ir.WasmMod.push_export(Core.Util.empty_u64s(), "memory", 2, 0);
-        let (e_body, e_cnt) = Ir.WasmMod.build_exps(ds.kinds.len().wrap_add(1), ds, 0, 1, exp0, 1);
+        let (e_body, e_cnt) = Ir.Worker.exports(ds);
         let (ctx1, c_body) = Ir.WasmMod.emit_code(ds.kinds.len().wrap_add(1), ar, ds, 0, syms, ctx0, Core.Util.empty_u64s());
         if ctx1.err != "" {
             ("", ctx1.err)
@@ -58,6 +61,30 @@ fn Ir.Worker.compile(+im: IrMod, +syms: SymTables) -> (String, String) {
     }
 }
 
+fn Ir.Worker.conflict(+symbol:String,explicit:bool,runtime:bool,seen:bool,previous:bool)->bool {
+    (seen && (explicit || previous)) || (explicit && (symbol == "memory" || symbol.starts_with("dirt_wasm_") || runtime))
+}
+
+fn Ir.Worker.entry(+syms:SymTables,+name:String)->bool {
+    syms.fn_export.get_u64(name) == 1 && syms.fn_ret.get_str(name) == "String" && syms.struct_fields.get_str("$fn_ptys:".concat(name)) == "String" && syms.fn_needs.get_str(name) == ""
+}
+
+fn Ir.Worker.exports(+ds:IrDecls)->(Vec<u64>,u64) {
+    let +memory = Ir.WasmMod.push_export(Core.Util.empty_u64s(),"memory",2,0);
+    // WHY: env.call occupies index zero. Count every function in the order used by build_tf.
+    let (body,count,_ordinal) = for (buf,n,ordinal) = (memory,1,1); i in 0..ds.kinds.len() {
+        let +kind = ds.kinds.get_str(i);
+        if !Ir.Worker.callable(kind) { (buf,n,ordinal) } else {
+            let +symbol = Ir.Bin.decl_cname(ds,i);
+            let +flags = ds.flags.get_u64(i);
+            if Ir.Worker.visible(kind,flags.bit_and(1) != 0,flags.bit_and(16) != 0,symbol) {
+                (Ir.WasmMod.push_export(buf,symbol,0,ordinal),n +% 1,ordinal +% 1)
+            } else { (buf,n,ordinal +% 1) }
+        }
+    };
+    (body,count)
+}
+
 fn Ir.Worker.host_call(fuel:u64,+ar:IrArena,a:u64,+syms:SymTables,ctx:DirectCtx,depth:u64,+op:String)->DirectCtx {
     if fuel == 0 { Ir.Bin.set_err(ctx,"FuelExhausted") } else {
         let +n = Ir.Bin.list_len(ar.list_val.len().wrap_add(1),ar,a,0);
@@ -72,18 +99,38 @@ fn Ir.Worker.host_call(fuel:u64,+ar:IrArena,a:u64,+syms:SymTables,ctx:DirectCtx,
     }
 }
 
+fn Ir.Worker.index(+ds:IrDecls,+syms:SymTables)->(Map<String,u64>,Vec<String>,String) {
+    let +defaults = Core.Str.empty_strs().push("edge_fetch").push("edge_scheduled").push("dirt_wasm_alloc").push("dirt_wasm_str_len");
+    for (index,roots,err) = (Core.Util.empty_u64_map(),defaults,""); i in 0..ds.kinds.len() {
+        let +kind = ds.kinds.get_str(i);
+        if !Ir.Worker.callable(kind) { (index,roots,err) } else {
+            let +symbol = Ir.Bin.decl_cname(ds,i);
+            let +flags = ds.flags.get_u64(i);
+            let +explicit = kind == "fn" && flags.bit_and(1) != 0;
+            let +name = ds.names.get_str(i);
+            let +prior = index.get_u64(symbol);
+            let +previous = index.contains(symbol) && ds.kinds.get_str(prior) == "fn" && ds.flags.get_u64(prior).bit_and(1) != 0;
+            if Ir.Worker.conflict(symbol,explicit,flags.bit_and(16) != 0,index.contains(symbol),previous) {
+                break (index,roots,f"WorkerExportConflict: '${name}' conflicts with Worker symbol '${symbol}'")
+            } else if explicit && !Ir.Worker.entry(syms,name) {
+                break (index,roots,f"WorkerExportSignature: expected @export fn ${name}(String) -> String without needs")
+            } else {
+                let more = explicit && symbol != "edge_fetch" && symbol != "edge_scheduled";
+                (index.insert(symbol,i),if more { roots.push(symbol) } else { roots },err)
+            }
+        }
+    }
+}
+
 fn Ir.Worker.slice(+im:IrMod,+syms:SymTables)->IrMod {
     let +ds = im.decls;
     let +n = ds.kinds.len();
     let (base,_count) = Ir.Bin.index_decls(n.wrap_add(1),ds,0,Ir.Bin.ctx_new(),0);
     let +ctx = Ir.WorkerScope.context(ds,syms,Ir.Bin.with_providers(base,base.providers.insert("$discover","1")));
-    let +index = for m = Core.Util.empty_u64_map(); i in 0..n {
-        if "|fn|mono_fn|layer_method|impl_method|".contains(f"|${ds.kinds.get_str(i)}|") { m.insert(Ir.Bin.decl_cname(ds,i),i) } else { m }
-    };
-    let +roots = Core.Str.empty_strs().push("edge_fetch").push("edge_scheduled").push("dirt_wasm_alloc").push("dirt_wasm_str_len");
+    let (index,roots,invalid) = Ir.Worker.index(ds,syms);
     let +initial = for m = Core.Util.empty_u64_map(); root in roots { m.insert(root,1) };
-    let (live,queue,err) = for (seen,todo,msg) = (initial,roots,""); j in 0..n.wrap_mul(64).wrap_add(4) {
-        if j >= todo.len() { break (seen,todo,msg) } else {
+    let (live,queue,err) = for (seen,todo,msg) = (initial,roots,invalid); j in 0..n.wrap_mul(64).wrap_add(4) {
+        if msg != "" || j >= todo.len() { break (seen,todo,msg) } else {
             let +name = todo.get_str(j);
             let +base_name = name.split("@").get_str(0);
             if index.contains(base_name) == false { break (seen,todo,"missing Worker symbol ".concat(name)) } else {
@@ -116,6 +163,10 @@ fn Ir.Worker.trace(+im:IrMod,+syms:SymTables,+ctx:DirectCtx,i:u64)->DirectCtx {
     Ir.Wasm.expr(im.arena.op.len().wrap_mul(8).wrap_add(64),im.arena,im.decls.roots.get_u64(i),syms,start,0)
 }
 
+fn Ir.Worker.visible(+kind:String,annotated:bool,runtime:bool,+symbol:String)->bool {
+    kind == "fn" && (annotated || (runtime && symbol.starts_with("dirt_wasm_")))
+}
+
 law Ir.Worker.call_spec(+name:String)->{
     let +c = Ir.Bin.ctx_new();
     Ir.Worker.call(c,name,0).fix_sym.len() == 0
@@ -126,6 +177,12 @@ law Ir.Worker.capture_spec(+name:String)->{
     let +c = Ir.Bin.ctx_new();
     Ir.WasmMod.load_captures(c,name,syms).err == ""
         && Ir.Worker.capture_args(1,c,name,0).err == "MissingLayerArgument"
+}
+
+law Ir.Worker.conflict_spec(+symbol:String,annotated:bool,runtime:bool,seen:bool,prior:bool)->{
+    let +bad = Ir.Worker.conflict(symbol,annotated,runtime,seen,prior);
+    if annotated { bad == (runtime || seen || symbol.starts_with("dirt_wasm_") || symbol == "memory") }
+    else { bad == (prior && seen) }
 }
 
 law Ir.Worker.key_mode_spec(+ty:String,+key:String)->{
@@ -139,5 +196,17 @@ law Ir.Worker.lookup_spec(+symbol:String)->{
         && Ir.WasmExt.lookup(c,"get_str","Vec").err == "DirectWasmUnsupported: missing rt fn 'rt__coll_get'"
         && Ir.WasmExt.lookup(c,"contains","Map").err == "DirectWasmUnsupported: missing rt fn 'rt__coll_contains'"
         && Ir.WasmExt.lookup(c,"contains","Vec").err == "DirectWasmUnsupported: Vec.contains"
+}
+
+law Ir.Worker.runtime_exports(+kind:String,+symbol:String,annotated:bool)->{
+    Ir.Worker.visible(kind,annotated,true,symbol) == (kind == "fn" && (symbol.starts_with("dirt_wasm_") || annotated))
+}
+
+law Ir.Worker.signature(+syms:SymTables,+name:String)->{
+    Ir.Worker.entry(syms,name) == (syms.fn_export.get_u64(name) == 1 && syms.fn_ret.get_str(name) == "String" && syms.struct_fields.get_str("$fn_ptys:".concat(name)) == "String" && syms.fn_needs.get_str(name) == "")
+} proof { {==} }
+
+law Ir.Worker.user_exports(+kind:String,+symbol:String,annotated:bool)->{
+    Ir.Worker.visible(kind,annotated,false,symbol) == (kind == "fn" && annotated)
 }
 

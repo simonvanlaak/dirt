@@ -1,15 +1,4 @@
-fn Smt.Word.add(s:Smt.Bdd.State,+a:Vec<u64>,+b:Vec<u64>,sub:bool) -> (Smt.Bdd.State,Vec<u64>) {
-  let (done,bits,_)=for (st,out,k)=(s,Vec::new(),0); i in 0..64 {
-    let y=b.get_u64(i);
-    let (t,ny)=Smt.Bdd.ite(st,y,0,1);
-    let (u,d)=Smt.Bdd.ite(t,a.get_u64(i),ny,y);
-    let (v,nk)=Smt.Bdd.ite(u,k,0,1);
-    let (w,sum)=Smt.Bdd.ite(v,d,nk,k);
-    let (z,c)=if sub { Smt.Bdd.ite(w,d,y,k) } else { Smt.Bdd.ite(w,d,k,y) };
-    (z,out.push(sum),c)
-  };
-  (done,bits)
-}
+fn Smt.Word.add(s:Smt.Bdd.State,+a:Vec<u64>,+b:Vec<u64>,sub:bool)-> (Smt.Bdd.State,Vec<u64>){let (done,bits,_)=for (st,out,k)=(s,Vec::new(),0);i in 0..64{let y=b.get_u64(i);let (t,ny)=Smt.Bdd.ite(st,y,0,1);let (u,d)=Smt.Bdd.ite(t,a.get_u64(i),ny,y);let (v,nk)=Smt.Bdd.ite(u,k,0,1);let (w,sum)=Smt.Bdd.ite(v,d,nk,k);let (z,c)=if sub{Smt.Bdd.ite(w,d,y,k)} else {Smt.Bdd.ite(w,d,k,y)};(z,out.push(sum),c)};(done,bits)}
 
 fn Smt.Word.binary(s:Smt.Bdd.State,+op:String,+a:Vec<u64>,+b:Vec<u64>) -> (Smt.Bdd.State,Vec<u64>) {
   if op=="+"||op=="-" { Smt.Word.add(s,a,b,op=="-") }
@@ -27,46 +16,9 @@ fn Smt.Word.constant(+op:String,+left:String,+right:String,+expected:String) -> 
     }
 }
 
-fn Smt.Word.predicate(s:Smt.Bdd.State,+op:String,+a:Vec<u64>,+b:Vec<u64>) -> (Smt.Bdd.State,Vec<u64>) {
-if op=="and"||op=="or"||op=="=>" {
-let y=b.get_u64(0);
-let hi=if op=="or" { 1 } else { y };
-let lo=if op=="and" { 0 } else if op=="=>" { 1 } else { y };
-let (t,v)=Smt.Bdd.ite(s,a.get_u64(0),hi,lo);
-(t,Vec::new().push(v))
-} else {
-let eq=op=="=";
-let start=if eq||op=="<="||op==">=" { 1 } else { 0 };
-let (done,bit)=for (st,last)=(s,start); i in 0..a.len() {
-let x=a.get_u64(i);
-let y=b.get_u64(i);
-let (t,ny)=Smt.Bdd.ite(st,y,0,1);
-let (u,d)=Smt.Bdd.ite(t,x,ny,y);
-let value=if eq { 0 } else if op=="distinct" { 1 } else if op==">"||op==">=" { x } else { y };
-Smt.Bdd.ite(u,d,value,last)
-};
-(done,Vec::new().push(bit))
-}
-}
+fn Smt.Word.predicate(s:Smt.Bdd.State,+op:String,+a:Vec<u64>,+b:Vec<u64>)-> (Smt.Bdd.State,Vec<u64>){if op=="and"||op=="or"||op=="=>"{let y=b.get_u64(0);let (t,v)=Smt.Bdd.ite(s,a.get_u64(0),if op=="or"{1} else {y},if op=="and"{0} else if op=="=>"{1} else {y});(t,Vec::new().push(v))} else {let eq=op=="=";let (done,bit)=for (st,last)=(s,if eq||op=="<="||op==">="{1} else {0});i in 0..a.len(){let x=a.get_u64(i);let y=b.get_u64(i);if x==y{(st,last)} else {let (t,ny)=Smt.Bdd.ite(st,y,0,1);let (u,d)=Smt.Bdd.ite(t,x,ny,y);Smt.Bdd.ite(u,d,if eq{0} else if op=="distinct"{1} else if op==">"||op==">="{x} else {y},last)}};(done,Vec::new().push(bit))}}
 
-fn Smt.Word.scale(s:Smt.Bdd.State,+op:String,+a:Vec<u64>,+b:Vec<u64>) -> (Smt.Bdd.State,Vec<u64>){
-let mul=op=="*";
-let six=mul&&b.get_u64(1)==1&&b.get_u64(2)==1;
-let h=for k=0; j in 1..25 {if b.get_u64(j)==1 {break j} else {k}};
-let valid=for ok=true; i in 0..64 {ok&&b.get_u64(i)==(if i==h||(six&&i==2) {1} else {0})};
-if !valid||h==0||(h > 6&&h!=24) {(s,Vec::new())} else{
-let bits=for out=Vec::new(); i in 0..64{
-let v=if mul&&i >= h {a.get_u64(i -% h)}
-else if op=="div"&&i < 64 -% h {a.get_u64(i +% h)}
-else if op=="mod"&&i < h {a.get_u64(i)} else {0};
-out.push(v)
-};
-if six{
-let four=for v=Vec::new(); i in 0..64 {v.push(if i < 2 {0} else {a.get_u64(i -% 2)})};
-Smt.Word.add(s,bits,four,false)
-} else {(s,bits)}
-}
-}
+fn Smt.Word.scale(s:Smt.Bdd.State,+op:String,+a:Vec<u64>,+b:Vec<u64>)-> (Smt.Bdd.State,Vec<u64>){let mul=op=="*";let six=mul&&b.get_u64(1)==1&&b.get_u64(2)==1;let h=for k=0;j in 1..25{if b.get_u64(j)==1{break j} else {k}};let valid=for ok=true;i in 0..64{ok&&b.get_u64(i)==(if i==h||(six&&i==2){1} else {0})};if !valid||h==0||(h>6&&h!=24){(s,Vec::new())} else {let bits=for out=Vec::new();i in 0..64{let v=if mul&&i>=h{a.get_u64(i-%h)} else if op=="div"&&i<64-%h{a.get_u64(i+%h)} else if op=="mod"&&i<h{a.get_u64(i)} else {0};out.push(v)};if six{let four=for v=Vec::new();i in 0..64{v.push(if i<2{0} else {a.get_u64(i-%2)})};Smt.Word.add(s,bits,four,false)} else {(s,bits)}}}
 
 host_test Smt.Word.selftest_edges() {
     let max = "18446744073709551615";

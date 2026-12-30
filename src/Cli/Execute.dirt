@@ -176,13 +176,12 @@ fn Cli.Execute.preflight(+av: Vec<String>, +db: String, +br: String) -> u64 need
     if checked != 0 { checked } else {
         let cov = Cli.Execute.coverage(db, br);
         if cov > 124 { cov } else {
-        let budget = Db.Policy.budget_mode(db, br, false, true);
-        let visibility = Db.Policy.db_check_visibility(db, br);
-        let topology = Db.Topology.db_check_topology(db, br);
-        if cov != 0 { cov } else if budget != 0 { budget } else if visibility != 0 || topology != 0 { 7 } else {
-            let _ok = Io.println("gates: ok");
-            0
-        }
+            let budget = Db.Policy.budget_mode(db, br, false, true);
+            let visibility = Db.Policy.db_check_visibility(db, br);
+            let topology = Db.Topology.db_check_topology(db, br);
+            if cov != 0 { cov } else if budget != 0 { budget } else if visibility != 0 || topology != 0 { 7 } else {
+                Db.AutoMut.preflight_finish(db, br)
+            }
         }
     }
 }
@@ -275,16 +274,22 @@ fn Cli.Execute.typed(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs
     let input = if path == "bench ax" { Cli.AxBench.inputs(call) } else { call };
     let feature = path == "remote push";
     let c = input.context;
-    let rc = if feature {
-        let _start = IoCap.clear();
-        Db.Feature.capture(c.db, c.branch, c.base, c.snapshot, input.operands.get_str(0))
-    } else { 0 };
-    let output = if feature { IoCap.drain().trim() } else { "" };
-    if rc != 0 { Cli.Result.text(rc, Cli.Result.code(rc), output) } else {
-        let reply = dispatch CliCommand(path, input) else Cli.Result.failure("MissingHandler", path);
-        if output.is_empty() { reply } else {
-            let text = Cli.Registry.join(reply.lines, "\n");
-            Cli.Result.text(reply.status, reply.code, output.concat("\n").concat(text))
+    let update = feature && input.options.contains("--expect-head");
+    if Cli.Feature.invalid_head(update, input.options.get_str("--expect-head")) { Cli.Feature.bad_head() }
+    else if update && Env.get("DIRT_EXPECT_SNAPSHOT").is_empty() {
+        Cli.Result.text(9, "SnapshotRequired", "error: set DIRT_EXPECT_SNAPSHOT to the reviewed snapshot before updating a Git branch")
+    } else {
+        let rc = if feature {
+            let _start = IoCap.clear();
+            Db.Feature.capture(c.db, c.branch, c.base, c.snapshot, input.operands.get_str(0))
+        } else { 0 };
+        let output = if feature { IoCap.drain().trim() } else { "" };
+        if rc != 0 { Cli.Result.text(rc, Cli.Result.code(rc), output) } else {
+            let reply = dispatch CliCommand(path, input) else Cli.Result.failure("MissingHandler", path);
+            if output.is_empty() { reply } else {
+                let text = Cli.Registry.join(reply.lines, "\n");
+                Cli.Result.text(reply.status, reply.code, output.concat("\n").concat(text))
+            }
         }
     }
 }

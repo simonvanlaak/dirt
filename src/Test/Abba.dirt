@@ -1,0 +1,175 @@
+host_test Test.Abba.pure_decision_and_toml() {
+    let +toml_on = "[perf_gate] # cfg\nenabled = \"true\"\nmax_rss_kb = \"1048576\"\n";
+    let +toml_off = "[control]\nlevel = \"1\"\n";
+    let +toml_bad_rss = "[perf_gate]\nenabled = \"true\"\nmax_rss_kb = \"1_000\"\n";
+    let +toml_bad_en = "[perf_gate]\nenabled = \"yes\"\n";
+    let +sample = "ok\nmem_stats: allocs=900 frees=400 reuses=10 strs=20 mmaps=2 munmaps=1 peak_rss_kb=32768 rss_kb=12000\nmem_stats: allocs=50 frees=40 reuses=1 strs=2 mmaps=0 munmaps=0 peak_rss_kb=4096 rss_kb=4096\n";
+    let (mok, mrss, mallocs) = Db.Abba.parse_mem_max(sample);
+    assert(Db.Abba.decide(10000, 9000, 10001, 100, 100, 100, 100, false) == "rss_ceiling", "absolute rss ceiling hard fails")
+        .wrap_add(assert(Db.Abba.decide(0, 100000, 113192, 100, 100, 100, 100, false) == "ok", "rss +5% + 8192 KiB boundary passes"))
+        .wrap_add(assert(Db.Abba.decide(0, 100000, 113193, 100, 100, 100, 100, false) == "rss_ratchet", "rss ratchet +1 KiB over fails"))
+        .wrap_add(assert(Db.Abba.decide(0, 100000, 100000, 1000, 1050, 100, 100, false) == "ok", "alloc +5% boundary passes"))
+        .wrap_add(assert(Db.Abba.decide(0, 100000, 100000, 1000, 1051, 100, 100, false) == "alloc_ratchet", "alloc ratchet +1 over fails"))
+        .wrap_add(assert(Db.Abba.decide(0, 100000, 100000, 1000, 1000, 0, 5, false) == "ok", "wall 0ms + 5ms floor passes"))
+        .wrap_add(assert(Db.Abba.decide(0, 100000, 100000, 1000, 1000, 100, 115, false) == "ok", "wall +10% + 5ms boundary passes"))
+        .wrap_add(assert(Db.Abba.decide(0, 100000, 100000, 1000, 1000, 100, 116, false) == "tiebreak", "wall regression requests tiebreak on round 1"))
+        .wrap_add(assert(Db.Abba.decide(0, 100000, 100000, 1000, 1000, 100, 116, true) == "wall_regression", "wall regression hard fails after tiebreak"))
+        .wrap_add(assert(Db.Abba.parse_perf_gate_enabled(toml_on) && Db.Abba.parse_perf_gate_max_rss(toml_on) == 1048576 && Db.Abba.parse_perf_gate_err(toml_on) == "", "perf_gate toml parsed"))
+        .wrap_add(assert(Db.Abba.parse_perf_gate_enabled(toml_off) == false && Db.Abba.parse_perf_gate_max_rss(toml_off) == 0 && Db.Abba.parse_perf_gate_err(toml_off) == "", "missing perf_gate defaults disabled"))
+        .wrap_add(assert(Db.Abba.parse_perf_gate_err(toml_bad_rss).contains("max_rss_kb") && Db.Abba.parse_perf_gate_err(toml_bad_en).contains("enabled"), "invalid perf_gate syntax fails closed"))
+        .wrap_add(assert(mok && mrss == 32768 && mallocs == 900, "parse_mem_max takes max across all mem_stats lines"))
+}
+
+host_test Test.Abba.selftest_bench_abba_and_check_abba() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-abba-XXXXXX", "", "", "");
+        let +dir = Core.Text.first_out_line(mk);
+        if mk.starts_with("0\n") == false || dir == "" {
+            assert(false, f"temp dir: ${mk}")
+        } else {
+            let +db = dir.concat("/dirt.db");
+            let +b0 = Env.get("DIRT_BRANCH_BIN");
+            let +dirt = if b0 != "" { b0 } else { Db.Runner.self_exe_path() };
+            let _i = Db.Store.db_init(db);
+            let _yolo = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_level").set("value", "2"));
+            let _sb = Db.Vcs.db_branch_create(db, "seed_br");
+            let _m1 = Db.Store.db_batch_core(db, "seed_br", "@@tee\nfn double_u64(x: u64) -> u64 { x.wrap_add(x) }\nlaw law_double_ok(x: u64) -> { double_u64(x) == x.wrap_add(x) }\nfn main() -> u64 { double_u64(5) }\n", "seed", false, false);
+            let +mg = Core.Proc.run_out(dirt, "merge", db, "seed_br", "", "");
+            let _br = Db.Vcs.db_branch_create(db, "fast_br");
+            let _grow = Db.Store.db_batch_core(db, "fast_br", "@@tee\nfn extra1(x: u64) -> u64 { x.wrap_add(1) }\nfn extra2(x: u64) -> u64 { x.wrap_add(2) }\nfn extra3(x: u64) -> u64 { x.wrap_add(3) }\nfn extra4(x: u64) -> u64 { x.wrap_add(4) }\nfn extra5(x: u64) -> u64 { x.wrap_add(5) }\n", "grow", false, false);
+            let +b_ok = Core.Proc.run_out(dirt, "test", "bench", db, "fast_br", "double_u64");
+            let +ba_ok = Core.Proc.run_out("sh", "-c", "DIRT_HOST_TESTS= \"$0\" test bench \"$1\" fast_br double_u64 --abba --iters 20", dirt, db, "");
+            let +ba_nb = Core.Proc.run_out("sh", "-c", "DIRT_HOST_TESTS= \"$0\" test bench \"$1\" fast_br extra1 --abba --iters 20", dirt, db, "");
+            let +ba_ceil = Core.Proc.run_out("sh", "-c", "DIRT_HOST_TESTS= \"$0\" test bench \"$1\" fast_br double_u64 --abba --iters 20 --max-rss-kb 1", dirt, db, "");
+            let +ca_ok = Core.Proc.run_out("sh", "-c", "DIRT_HOST_TESTS= \"$0\" check \"$1\" fast_br --no-tests --abba", dirt, db, "");
+            let _pg_bad = Core.Fs.write_ok(dir.concat("/dirt.toml"), "[perf_gate]\nenabled = \"true\"\nmax_rss_kb = \"1_000\"\n");
+            let +ca_bad = Core.Proc.run_out("sh", "-c", "DIRT_HOST_TESTS= \"$0\" check \"$1\" fast_br --no-tests --abba", dirt, db, "");
+            let _pg = Core.Fs.write_ok(dir.concat("/dirt.toml"), "[perf_gate]\nenabled = \"true\"\nmax_rss_kb = \"1\"\n");
+            let +ca_ceil = Core.Proc.run_out("sh", "-c", "DIRT_HOST_TESTS= \"$0\" check \"$1\" fast_br --no-tests --abba", dirt, db, "");
+            let +rows = Core.Sql.run(db, Core.Sql.from("abba_history").select("COUNT(*)").where_eq("branch", "fast_br")).trim();
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(mg.starts_with("0\n"), f"seed merge passes: ${mg}")
+                .wrap_add(assert(b_ok.starts_with("0\n") && ba_ok.starts_with("0\n") && ba_ok.contains("abba: lane=bench"), f"bench --abba passes: ${b_ok} ${ba_ok}"))
+                .wrap_add(assert(ba_nb.starts_with("0\n") && ba_nb.contains("no baseline on main"), f"bench --abba reports no baseline cleanly: ${ba_nb}"))
+                .wrap_add(assert(ba_ceil.starts_with("7\n") && ba_ceil.contains("rss_ceiling"), f"bench --abba enforces max-rss-kb ceiling: ${ba_ceil}"))
+                .wrap_add(assert(ca_ok.starts_with("0\n") && ca_ok.contains("compiler unchanged (skipping relative ratchets)") && ca_ok.contains("abba: lane=check"), f"check --abba skips relative ratchets on unchanged compiler with added fns: ${ca_ok}"))
+                .wrap_add(assert(ca_bad.starts_with("7\n") && ca_bad.contains("InvalidPerfGateConfig"), f"check --abba fails closed on invalid [perf_gate] syntax: ${ca_bad}"))
+                .wrap_add(assert(ca_ceil.starts_with("7\n") && ca_ceil.contains("rss_ceiling"), f"check --abba enforces [perf_gate] ceiling: ${ca_ceil}"))
+                .wrap_add(assert_eq(rows, "5", "five abba_history rows recorded"))
+        }
+    }
+}
+
+host_test Test.Abba.selftest_perf_gate_control_and_errors() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-pgc-XXXXXX", "", "", "");
+        let +dir = Core.Text.first_out_line(mk);
+        if mk.starts_with("0\n") == false || dir == "" {
+            assert(false, f"temp dir: ${mk}")
+        } else {
+            let +db = dir.concat("/dirt.db");
+            let +toml = dir.concat("/dirt.toml");
+            let _i = Db.Store.db_init(db);
+            let _w1 = Core.Fs.write_ok(toml, "[ perf_gate ] # padded\nenabled = \"true\"\nmax_rss_kb = \"777777\"\n");
+            let +rc_ok = Governance.Control.apply_update(db, 2, "");
+            let +after_ok = Core.Fs.read_or(toml, "");
+            let +bad_src = "[control]\nlevel = \"2\"\n\n[perf_gate]\nenabled = \"bogus\"\n";
+            let _w2 = Core.Fs.write_ok(toml, bad_src);
+            let +rc_bad = Governance.Control.apply_update(db, 1, "human");
+            let +after_bad = Core.Fs.read_or(toml, "");
+            let +lvl_after_bad = Db.Control.read_level(db);
+            let _rmt = Core.Fs.rm_quiet(toml);
+            let +bad_db = dir.concat("/not_a_db.db");
+            let _wb = Core.Fs.write_ok(bad_db, "not a sqlite file");
+            let (_se, _sr, serr) = Db.PerfGate.stored(bad_db);
+            let (re_on, re_rss, rerr) = Db.PerfGate.read(bad_db);
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(rc_ok == 0 && after_ok.contains("[control]\nlevel = \"yolo\"") && after_ok.contains("[perf_gate]\nenabled = \"true\"\nmax_rss_kb = \"777777\"\n"), f"control update syncs [ perf_gate ] and preserves it in dirt.toml: rc=${rc_ok.to_string()} toml=${after_ok}")
+                .wrap_add(assert(rc_bad == 7 && after_bad == bad_src && lvl_after_bad == 2, f"malformed [perf_gate] refuses control update without overwriting dirt.toml: rc=${rc_bad.to_string()} lvl=${lvl_after_bad.to_string()} toml=${after_bad}"))
+                .wrap_add(assert(serr.starts_with("ERROR") && re_on == false && re_rss == 0 && rerr.starts_with("ERROR"), f"Db.PerfGate.stored/read fail closed on SQL error: serr=${serr} rerr=${rerr}"))
+        }
+    }
+}
+
+host_test Test.Abba.selftest_perf_gate_persist_round_trip() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-pg-XXXXXX", "", "", "");
+        let +dir = Core.Text.first_out_line(mk);
+        if mk.starts_with("0\n") == false || dir == "" {
+            assert(false, f"temp dir: ${mk}")
+        } else {
+            let +d1 = dir.concat("/r1");
+            let +d2 = dir.concat("/r2");
+            let +bare = dir.concat("/bare.git");
+            let +work = dir.concat("/work");
+            let _mkd = Core.Proc.run_out("mkdir", "-p", d1, d2, work, "");
+            let +db1 = d1.concat("/dirt.db");
+            let +db2 = d2.concat("/dirt.db");
+            let +wdb = work.concat("/dirt.db");
+            let _i1 = Db.Store.db_init(db1);
+            let _i2 = Db.Store.db_init(db2);
+            let +base_toml = Db.Repo.dirt_toml_text(db1);
+            let (en0, rss0, err0) = Db.Abba.read_perf_gate(db1);
+            let +f1 = d1.concat("/dirt.toml");
+            let _w1 = Core.Fs.write_ok(f1, "[perf_gate] # cfg\nenabled = \"true\"\nmax_rss_kb = \"1048576\"\n");
+            let +sy1 = Db.PerfGate.sync(db1);
+            let +m_en1 = Db.Schema.get_meta(db1, "perf_gate_enabled");
+            let +m_rss1 = Db.Schema.get_meta(db1, "perf_gate_max_rss_kb");
+            let +toml1 = Db.Repo.dirt_toml_text(db1);
+            let +f2 = d2.concat("/dirt.toml");
+            let _w2 = Core.Fs.write_ok(f2, toml1);
+            let +ld2 = Db.Repo.load_dirt_toml(db2, d2.concat("/"));
+            let _rmf2 = Core.Fs.rm_quiet(f2);
+            let (en2, rss2, err2) = Db.Abba.read_perf_gate(db2);
+            let +toml2 = Db.Repo.dirt_toml_text(db2);
+            let _w_no = Core.Fs.write_ok(f1, "[control]\nlevel = \"2\"\n");
+            let +sy_no = Db.PerfGate.sync(db1);
+            let (en_no, rss_no, err_no) = Db.Abba.read_perf_gate(db1);
+            let _w_bad = Core.Fs.write_ok(f1, "[perf_gate]\nenabled = \"yes\"\n");
+            let +sy_bad = Db.PerfGate.sync(db1);
+            let (en_bad, rss_bad, err_bad) = Db.Abba.read_perf_gate(db1);
+            let +ld_bad = Db.Repo.load_dirt_toml(db2, d1.concat("/"));
+            let +kept_en = Db.Schema.get_meta(db1, "perf_gate_enabled");
+            let +unk_err = Db.Abba.parse_perf_gate_err("[perf_gate]\nmax_rss = \"100\"\n");
+            let +line_err = Db.Abba.parse_perf_gate_err("[perf_gate]\nnot_a_kv\n");
+            let _w_part = Core.Fs.write_ok(f1, "[perf_gate]\nmax_rss_kb = \"524288\"\n");
+            let +sy_part = Db.PerfGate.sync(db1);
+            let +toml_part = Db.Repo.dirt_toml_text(db1);
+            let _w_empty = Core.Fs.write_ok(f1, "[perf_gate]\n");
+            let +sy_empty = Db.PerfGate.sync(db1);
+            let +toml_empty = Db.Repo.dirt_toml_text(db1);
+            let (en_cl, rss_cl, err_cl) = Db.Abba.read_perf_gate(db1);
+            let +setup = r#"set -eu
+git init -q --bare "$1/bare.git"
+git init -q -b main "$1/work"
+cd "$1/work"
+git config user.email t@t
+git config user.name T
+mkdir -p src
+echo 'dirt.db*' > .gitignore
+echo 'fn Old.x() -> u64 { 1 }' > src/Old.dirt
+git add .
+git commit -qm init
+git push -q "$1/bare.git" main"#;
+            let +made = Core.Proc.run_out("sh", "-c", setup, "_", dir, "");
+            let _i3 = Db.Store.db_init(wdb);
+            let _seed = Core.Sql.run(wdb, Core.Sql.insert_into("defs").set("branch", "main").set("name", "App.id").set("kind", "fn").set("hash", "h1").set_int("ord", "0").set("src", "fn App.id(x: u64) -> u64 { x }"));
+            let _wpg = Core.Fs.write_ok(work.concat("/dirt.toml"), "[perf_gate]\nenabled = \"true\"\nmax_rss_kb = \"262144\"\n");
+            let _rs = Db.Vcs.db_remote_set(wdb, "src/", bare, "main");
+            let +pm = Db.Vcs.db_push_mirror(wdb, "dirt: test perf_gate mirror");
+            let +pushed_toml = Core.Proc.run_out("git", f"--git-dir=${bare}", "show", "main:dirt.toml", "", "");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(base_toml.contains("[perf_gate]") == false && en0 == false && rss0 == 0 && err0 == "", "unset perf_gate omitted from dirt_toml_text")
+                .wrap_add(assert(sy1 == "" && m_en1 == "true" && m_rss1 == "1048576", f"sync stores meta keys: sy=${sy1} en=${m_en1} rss=${m_rss1}"))
+                .wrap_add(assert(toml1.contains("[perf_gate]\nenabled = \"true\"\nmax_rss_kb = \"1048576\"\n"), f"dirt_toml_text emits [perf_gate]: ${toml1}"))
+                .wrap_add(assert(ld2 == 0 && en2 && rss2 == 1048576 && err2 == "" && toml2.contains("[perf_gate]"), f"load_dirt_toml round-trips and meta fallback works without dirt.toml: ld=${ld2.to_string()}"))
+                .wrap_add(assert(sy_no == "" && en_no && rss_no == 1048576 && err_no == "", "missing section keeps stored perf_gate"))
+                .wrap_add(assert(sy_bad.contains("enabled") && en_bad == false && rss_bad == 0 && err_bad.contains("enabled") && ld_bad == 7 && kept_en == "true", f"malformed [perf_gate] fails closed without clobbering meta: sy=${sy_bad} err=${err_bad} ld=${ld_bad.to_string()}"))
+                .wrap_add(assert(unk_err.contains("unknown") && line_err.contains("line="), f"unknown key and non-kv line rejected: ${unk_err} | ${line_err}"))
+                .wrap_add(assert(sy_part == "" && toml_part.contains("[perf_gate]\nmax_rss_kb = \"524288\"\n") && toml_part.contains("enabled =") == false, f"partial section clears omitted key: ${toml_part}"))
+                .wrap_add(assert(sy_empty == "" && toml_empty == base_toml && en_cl == false && rss_cl == 0 && err_cl == "", "empty section clears meta and restores byte-identical dirt_toml_text"))
+                .wrap_add(assert(made.starts_with("0\n") && pm == 0 && pushed_toml.contains("[perf_gate]\nenabled = \"true\"\nmax_rss_kb = \"262144\"\n"), f"db_push_mirror preserves [perf_gate] in dirt.toml: made=${made} pm=${pm.to_string()} out=${pushed_toml}"))
+        }
+    }
+}
+

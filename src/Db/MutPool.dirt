@@ -43,6 +43,10 @@ fn Db.MutPool.collect(rem: u64, idx: u64, +mut_fns: Vec<String>, +pre: String, +
     }
 }
 
+fn Db.MutPool.is_small_slice(slice_bytes: u64) -> bool {
+    slice_bytes < 65536
+}
+
 fn Db.MutPool.jobs(by_mb: u64, idle: u64) -> u64 {
     let want = if idle >= 3 { 4 } else { 2 };
     if by_mb < 2 { 1 } else if by_mb < want { by_mb } else { want }
@@ -55,14 +59,56 @@ fn Db.MutPool.room_mb() -> u64 needs { Fs } {
     Db.MutPool.usable(budget, Db.QueueHost.free_mb())
 }
 
-fn Db.MutPool.run(+mut_fns: Vec<String>, +pre: String, +post: String, +exe: String, +src: String, +name: String) -> (u64, bool) needs { Fs, Process, Sqlite, Arena } {
-    let +room = if mut_fns.len() < 2 || exe == "" || Db.Runner.is_test_bin(exe) { 0 } else { Db.MutPool.room_mb() };
-    let +jobs = Db.MutPool.jobs(room.wrap_div(3072), Db.QueueHost.idle_cpus());
-    Db.MutPool.batch(jobs, room.wrap_div(jobs), mut_fns, pre, post, exe, src, name)
+fn Db.MutPool.run(
+    +mut_fns: Vec<String>,
+    +pre: String,
+    +post: String,
+    +exe: String,
+    +src: String,
+    +name: String,
+) -> (u64, bool) needs { Fs, Process, Sqlite, Arena } {
+    // WHY: Small slices run in-process with Arena.reset; larger slices bound worker RAM instead of reserving 3 GiB each.
+    if Db.MutPool.is_small_slice(src.len()) {
+        Db.MutPool.run_inproc(mut_fns.len().wrap_add(1), 0, mut_fns, pre, post, src, name)
+    } else {
+        let +per_worker = Db.MutPool.worker_mb(src.len());
+        let +room = if mut_fns.len() < 2 || exe == "" || Db.Runner.is_test_bin(exe) { 0 } else { Db.MutPool.room_mb() };
+        let +jobs = Db.MutPool.jobs(room.wrap_div(per_worker), Db.QueueHost.idle_cpus());
+        let +share = Db.QueueBudget.clip(room.wrap_div(jobs), per_worker);
+        Db.MutPool.batch(jobs, share, mut_fns, pre, post, exe, src, name)
+    }
+}
+
+fn Db.MutPool.run_inproc(
+    rem: u64,
+    idx: u64,
+    +mut_fns: Vec<String>,
+    +pre: String,
+    +post: String,
+    +src: String,
+    +name: String,
+) -> (u64, bool) needs { Fs, Process, Sqlite, Arena } {
+    if rem == 0 || idx >= mut_fns.len() {
+        (0, false)
+    } else {
+        let mark = Arena.mark();
+        let +ms = pre.concat(mut_fns.get_str(idx)).concat(post);
+        let verdict = Db.Mut.check_mut_src_inproc(ms);
+        let ok = verdict == 1 || Db.MutProof.equivalent(src, ms, name);
+        let _drop = Arena.reset(mark);
+        let (rest, stopped) = Db.MutPool.run_inproc(rem -| 1, idx +% 1, mut_fns, pre, post, src, name);
+        (if ok { rest +% 1 } else { rest }, stopped)
+    }
 }
 
 fn Db.MutPool.usable(budget: u64, free: u64) -> u64 {
     if free <= 2048 { 0 } else { Db.QueueBudget.clip(budget, free.sat_sub(2048)) }
+}
+
+fn Db.MutPool.worker_mb(slice_bytes: u64) -> u64 {
+    let kb = slice_bytes.wrap_div(1024);
+    let est = kb.wrap_mul(8);
+    if est < 512 { 512 } else if est > 2048 { 2048 } else { est }
 }
 
 fn Db.MutPool.write_exact(+path: String, +text: String) -> bool needs { Fs, Arena } {
@@ -70,6 +116,13 @@ fn Db.MutPool.write_exact(+path: String, +text: String) -> bool needs { Fs, Aren
     let same = Core.Fs.write_ok(path, text) && Core.Fs.read_or(path, "") == text;
     let _drop = Arena.reset(mark);
     same
+}
+
+law Db.MutPool.is_small_slice_spec(a: u64, b: u64) -> {
+    Db.MutPool.is_small_slice(0)
+        && Db.MutPool.is_small_slice(65535)
+        && Db.MutPool.is_small_slice(65536) == false
+        && (a <= b == false || Db.MutPool.is_small_slice(b) == false || Db.MutPool.is_small_slice(a))
 }
 
 law Db.MutPool.jobs_spec(by_mb: u64, idle: u64) -> {
@@ -87,5 +140,12 @@ law Db.MutPool.usable_spec(budget: u64, free: u64) -> {
     got <= budget && got <= free.sat_sub(2048)
         && (free > 2048 || got == 0)
         && (free <= 2048 || got == budget || got == free.sat_sub(2048))
+}
+
+law Db.MutPool.worker_mb_spec(slice_bytes: u64) -> {
+    let got = Db.MutPool.worker_mb(slice_bytes);
+    let est = slice_bytes.wrap_div(1024).wrap_mul(8);
+    got >= 512 && got <= 2048
+        && (if est < 512 { got == 512 } else if est > 2048 { got == 2048 } else { got == est })
 }
 

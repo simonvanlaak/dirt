@@ -1,0 +1,247 @@
+fn Emit.StreamRec.append_fn_records(
+    +buf: StrBuf,
+    +sr: IrLowRes,
+    +syms: SymTables,
+    +fname: String,
+    need_smt: bool,
+) -> StrBuf {
+    let +ds = sr.decls;
+    let +didx = for found = ds.names.len(); i in 0..ds.names.len() {
+        if ds.kinds.get_str(i) == "fn" && ds.names.get_str(i) == fname { i } else { found }
+    };
+    if didx >= ds.names.len() {
+        buf
+    } else {
+        let +fl = ds.flags.get_u64(didx);
+        let +rty = ds.ret_tys.get_str(didx);
+        let +sp = ds.smt_params.get_str(didx);
+        let +im1 = IrMod { arena: sr.arena, decls: ds, used_rt: Core.Util.empty_u64_map(), err: "" };
+        let +root = ds.roots.get_u64(didx);
+        let +want_smt = need_smt && fl.bit_and(16) == 0 && sp != "SKIP" && fname.starts_with("rt_") == false && fname.starts_with("ext__") == false && fname.starts_with("__dirt_") == false;
+        let +smtr = if want_smt { Ir.EmitSmt.expr(sr.arena.op.len().wrap_mul(4).wrap_add(64), im1, root, syms, Core.Str.empty_str_map()) } else { ExprRes { pos: 0, stmts: "", expr: "", ty: "", counter: 0, err: "N" } };
+        let +b1 = if want_smt && smtr.err == "" && smtr.expr != "" {
+            let +b0 = Emit.StreamRec.push_len_field(Emit.StreamRec.push_len_field(Emit.StreamRec.push_len_field(buf.push("F"), fname), rty), sp);
+            Emit.StreamRec.push_len_field(Emit.StreamRec.push_len_field(b0, smtr.expr), fl.to_string())
+        } else if want_smt && rty.starts_with("Tuple<") && rty.ends_with(">") {
+            Emit.StreamRec.push_len_field(Emit.StreamRec.push_len_field(Emit.StreamRec.push_len_field(Emit.StreamRec.push_len_field(buf.push("T"), fname), rty), sp), fl.to_string())
+        } else { buf };
+        let +callee_self = fl.bit_and(16) == 0 && sp != "SKIP" && Ir.LowStream.is_provable_ty(rty, syms) && Ir.LowScalar.node_ok(512, sr.arena, root, syms);
+        if callee_self == false {
+            b1
+        } else {
+            let +ptys_s = syms.struct_fields.get_str("$fn_ptys:".concat(fname));
+            let +sig_ok = ptys_s != "" && Ir.LowStream.all_provable_tys(ptys_s, syms);
+            let +smt_ok = if sig_ok == false { false } else if want_smt { smtr.err == "" } else { Ir.EmitSmt.expr(512, im1, root, syms, Core.Str.empty_str_map()).err == "" };
+            let +hflag = if smt_ok { "2" } else { "1" };
+            let (csb, _cseen) = Emit.StreamRec.collect_root_callees(512, sr.arena, root, syms, StrBuf::new(), Core.Util.empty_u64_map());
+            Emit.StreamRec.push_len_field(Emit.StreamRec.push_len_field(b1.push("H").push(hflag), fname), csb.finish())
+        }
+    }
+}
+
+fn Emit.StreamRec.append_law_record(+buf: StrBuf, +sr: IrLowRes, +syms: SymTables, +lname: String) -> (StrBuf, bool) {
+    let +ds = sr.decls;
+    if ds.names.len() != 1 || ds.kinds.get_str(0) != "law" || ds.names.get_str(0) != lname {
+        (buf, false)
+    } else {
+        let +im1 = IrMod { arena: sr.arena, decls: ds, used_rt: Core.Util.empty_u64_map(), err: "" };
+        let +smtr = Ir.EmitSmt.expr(sr.arena.op.len().wrap_mul(4).wrap_add(64), im1, ds.roots.get_u64(0), syms, Core.Str.empty_str_map());
+        if smtr.err != "" || smtr.expr == "" {
+            (buf, false)
+        } else {
+            let +b0 = Emit.StreamRec.push_len_field(Emit.StreamRec.push_len_field(Emit.StreamRec.push_len_field(buf.push("L"), lname), ds.smt_params.get_str(0)), ds.smt_decls.get_str(0));
+            let +b1 = Emit.StreamRec.push_len_field(Emit.StreamRec.push_len_field(Emit.StreamRec.push_len_field(b0, ds.extra.get_str(0)), smtr.expr), ds.flags.get_u64(0).to_string());
+            (b1, true)
+        }
+    }
+}
+
+fn Emit.StreamRec.append_methods_records(+buf: StrBuf, +ds: IrDecls) -> StrBuf {
+    for b = buf; i in 0..ds.kinds.len() {
+        if ds.kinds.get_str(i) == "methods" {
+            Emit.StreamRec.push_len_field(Emit.StreamRec.push_len_field(b.push("M"), ds.extra.get_str(i)), ds.extra2.get_str(i))
+        } else { b }
+    }
+}
+
+fn Emit.StreamRec.collect_arms_callees(fuel: u64, +ar: IrArena, lhead: u64, +syms: SymTables, +buf: StrBuf, +seen: Map<String, u64>) -> (StrBuf, Map<String, u64>) {
+    if fuel == 0 || lhead == 0 {
+        (buf, seen)
+    } else {
+        let +aid = ar.list_val.get_u64(lhead);
+        let +gid = ar.a.get_u64(aid);
+        let (b0, s0) = if gid == 0 { (buf, seen) } else { Emit.StreamRec.collect_root_callees(fuel.sat_sub(1), ar, gid, syms, buf, seen) };
+        let (b1, s1) = Emit.StreamRec.collect_root_callees(fuel.sat_sub(1), ar, ar.b.get_u64(aid), syms, b0, s0);
+        Emit.StreamRec.collect_arms_callees(fuel.sat_sub(1), ar, ar.list_nxt.get_u64(lhead), syms, b1, s1)
+    }
+}
+
+fn Emit.StreamRec.collect_list_callees(fuel: u64, +ar: IrArena, lhead: u64, +syms: SymTables, +buf: StrBuf, +seen: Map<String, u64>) -> (StrBuf, Map<String, u64>) {
+    if fuel == 0 || lhead == 0 {
+        (buf, seen)
+    } else {
+        let (b1, s1) = Emit.StreamRec.collect_root_callees(fuel.sat_sub(1), ar, ar.list_val.get_u64(lhead), syms, buf, seen);
+        Emit.StreamRec.collect_list_callees(fuel.sat_sub(1), ar, ar.list_nxt.get_u64(lhead), syms, b1, s1)
+    }
+}
+
+fn Emit.StreamRec.collect_root_callees(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, +buf: StrBuf, +seen: Map<String, u64>) -> (StrBuf, Map<String, u64>) {
+    if fuel == 0 || nid == 0 {
+        (buf, seen)
+    } else {
+        let +op = ar.op.get_u64(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        if op == 10 || op == 21 || op == 23 {
+            let (b1, s1) = Emit.StreamRec.collect_root_callees(fuel.sat_sub(1), ar, a, syms, buf, seen);
+            Emit.StreamRec.collect_root_callees(fuel.sat_sub(1), ar, b, syms, b1, s1)
+        } else if op == 14 {
+            let (b1, s1) = Emit.StreamRec.collect_root_callees(fuel.sat_sub(1), ar, a, syms, buf, seen);
+            let (b2, s2) = Emit.StreamRec.collect_root_callees(fuel.sat_sub(1), ar, b, syms, b1, s1);
+            Emit.StreamRec.collect_root_callees(fuel.sat_sub(1), ar, c, syms, b2, s2)
+        } else if op == 15 {
+            let (b1, s1) = Emit.StreamRec.collect_root_callees(fuel.sat_sub(1), ar, a, syms, buf, seen);
+            Emit.StreamRec.collect_arms_callees(fuel.sat_sub(1), ar, b, syms, b1, s1)
+        } else if op == 22 || op == 24 || op == 42 || op == 46 || op == 48 || op == 49 || op == 52 {
+            Emit.StreamRec.collect_root_callees(fuel.sat_sub(1), ar, a, syms, buf, seen)
+        } else if op == 30 {
+            let +cn = ar.s1.get_str(nid);
+            let (b0, s0) = if cn != "" && syms.fn_needs.get_str(cn) == "" && seen.contains(cn) == false {
+                (buf.push(cn).push(","), seen.insert(cn, 1))
+            } else { (buf, seen) };
+            Emit.StreamRec.collect_list_callees(fuel.sat_sub(1), ar, a, syms, b0, s0)
+        } else if op == 31 || op == 40 {
+            Emit.StreamRec.collect_list_callees(fuel.sat_sub(1), ar, a, syms, buf, seen)
+        } else if op == 32 {
+            let (b1, s1) = Emit.StreamRec.collect_root_callees(fuel.sat_sub(1), ar, a, syms, buf, seen);
+            Emit.StreamRec.collect_list_callees(fuel.sat_sub(1), ar, b, syms, b1, s1)
+        } else if op == 55 {
+            let (b1, s1) = Emit.StreamRec.collect_root_callees(fuel.sat_sub(1), ar, a, syms, buf, seen);
+            let (b2, s2) = if b == 0 { (b1, s1) } else { Emit.StreamRec.collect_root_callees(fuel.sat_sub(1), ar, b, syms, b1, s1) };
+            if c == 0 { (b2, s2) } else { Emit.StreamRec.collect_root_callees(fuel.sat_sub(1), ar, c, syms, b2, s2) }
+        } else {
+            (buf, seen)
+        }
+    }
+}
+
+fn Emit.StreamRec.dec_str(+s: String, pos: u64) -> (String, u64, bool) {
+    let (flen, start, ok) = Emit.StreamRec.scan_num(24, s, pos, 58, 0);
+    let +end = start.wrap_add(flen);
+    if ok == false || end < start || end > s.len() { ("", pos, false) } else { (s.slice(start, end), end, true) }
+}
+
+fn Emit.StreamRec.has_mono_decl(+ds: IrDecls) -> bool {
+    for hit = false; i in 0..ds.kinds.len() {
+        if hit { break true } else { ds.kinds.get_str(i) == "mono_fn" }
+    }
+}
+
+fn Emit.StreamRec.push_len_field(+buf: StrBuf, +s: String) -> StrBuf {
+    buf.push(s.len().to_string()).push(":").push(s)
+}
+
+fn Emit.StreamRec.replay_batch_str(
+    rem: u64,
+    +s: String,
+    pos: u64,
+    ds: IrDecls,
+    +hf: Map<String, u64>,
+    +hc: Map<String, String>,
+) -> (IrDecls, Map<String, u64>, Map<String, String>, bool) {
+    if pos >= s.len() {
+        (ds, hf, hc, true)
+    } else if rem == 0 {
+        (ds, hf, hc, false)
+    } else {
+        let +tag = s.byte_at(pos);
+        if tag == 70 {
+            let (ds1, p1, ok) = Emit.StreamRec.replay_fn(s, pos.wrap_add(1), ds);
+            if ok == false { (ds, hf, hc, false) } else { Emit.StreamRec.replay_batch_str(rem.sat_sub(1), s, p1, ds1, hf, hc) }
+        } else if tag == 76 {
+            let (ds1, p1, ok) = Emit.StreamRec.replay_law(s, pos.wrap_add(1), ds);
+            if ok == false { (ds, hf, hc, false) } else { Emit.StreamRec.replay_batch_str(rem.sat_sub(1), s, p1, ds1, hf, hc) }
+        } else if tag == 84 {
+            let (nm, p1, ok1) = Emit.StreamRec.dec_str(s, pos.wrap_add(1));
+            let (rty, p2, ok2) = if ok1 { Emit.StreamRec.dec_str(s, p1) } else { ("", pos, false) };
+            let (sp, p3, ok3) = if ok2 { Emit.StreamRec.dec_str(s, p2) } else { ("", pos, false) };
+            let (fls, p4, ok4) = if ok3 { Emit.StreamRec.dec_str(s, p3) } else { ("", pos, false) };
+            if ok4 == false { (ds, hf, hc, false) } else {
+                let +ds1 = Ir.Arena.decls_push(ds, "fn", nm, rty, "", sp, "", "", "", 0, Core.Str.str_to_u64(fls));
+                Emit.StreamRec.replay_batch_str(rem.sat_sub(1), s, p4, ds1, hf, hc)
+            }
+        } else if tag == 77 {
+            let (used, p1, ok1) = Emit.StreamRec.dec_str(s, pos.wrap_add(1));
+            let (own, p2, ok2) = if ok1 { Emit.StreamRec.dec_str(s, p1) } else { ("", pos, false) };
+            if ok2 == false { (ds, hf, hc, false) } else {
+                let +ds1 = Ir.Arena.decls_push(ds, "methods", "", "", "", "", "", used, own, 0, 0);
+                Emit.StreamRec.replay_batch_str(rem.sat_sub(1), s, p2, ds1, hf, hc)
+            }
+        } else if tag == 72 {
+            if pos.wrap_add(1) >= s.len() {
+                (ds, hf, hc, false)
+            } else {
+                let +fv = s.byte_at(pos.wrap_add(1)).sat_sub(48);
+                let (nm, p1, ok1) = Emit.StreamRec.dec_str(s, pos.wrap_add(2));
+                let (csv, p2, ok2) = if ok1 { Emit.StreamRec.dec_str(s, p1) } else { ("", pos, false) };
+                if ok2 == false { (ds, hf, hc, false) } else {
+                    let +hc1 = if csv != "" { hc.insert(nm, csv) } else { hc };
+                    Emit.StreamRec.replay_batch_str(rem.sat_sub(1), s, p2, ds, hf.insert(nm, fv), hc1)
+                }
+            }
+        } else {
+            (ds, hf, hc, false)
+        }
+    }
+}
+
+fn Emit.StreamRec.replay_file(
+    +bpath: String,
+    wrote: u64,
+    ds: IrDecls,
+    +hf: Map<String, u64>,
+    +hc: Map<String, String>,
+) -> (IrDecls, Map<String, u64>, Map<String, String>, bool) needs { Fs } {
+    if wrote == 0 {
+        (ds, hf, hc, true)
+    } else {
+        let +raw = Core.Fs.read_or(bpath, "");
+        if raw == "" { (ds, hf, hc, false) } else { Emit.StreamRec.replay_batch_str(raw.len().wrap_add(1), raw, 0, ds, hf, hc) }
+    }
+}
+
+fn Emit.StreamRec.replay_fn(+s: String, pos: u64, ds: IrDecls) -> (IrDecls, u64, bool) {
+    let (nm, p1, ok1) = Emit.StreamRec.dec_str(s, pos);
+    let (rty, p2, ok2) = if ok1 { Emit.StreamRec.dec_str(s, p1) } else { ("", pos, false) };
+    let (sp, p3, ok3) = if ok2 { Emit.StreamRec.dec_str(s, p2) } else { ("", pos, false) };
+    let (ex2, p4, ok4) = if ok3 { Emit.StreamRec.dec_str(s, p3) } else { ("", pos, false) };
+    let (fls, p5, ok5) = if ok4 { Emit.StreamRec.dec_str(s, p4) } else { ("", pos, false) };
+    if ok5 == false { (ds, pos, false) } else {
+        (Ir.Arena.decls_push(ds, "cached_fn", nm, rty, "", sp, "", "", ex2, 0, Core.Str.str_to_u64(fls)), p5, true)
+    }
+}
+
+fn Emit.StreamRec.replay_law(+s: String, pos: u64, ds: IrDecls) -> (IrDecls, u64, bool) {
+    let (nm, p1, ok1) = Emit.StreamRec.dec_str(s, pos);
+    let (sp, p2, ok2) = if ok1 { Emit.StreamRec.dec_str(s, p1) } else { ("", pos, false) };
+    let (sd, p3, ok3) = if ok2 { Emit.StreamRec.dec_str(s, p2) } else { ("", pos, false) };
+    let (ex, p4, ok4) = if ok3 { Emit.StreamRec.dec_str(s, p3) } else { ("", pos, false) };
+    let (ex2, p5, ok5) = if ok4 { Emit.StreamRec.dec_str(s, p4) } else { ("", pos, false) };
+    let (fls, p6, ok6) = if ok5 { Emit.StreamRec.dec_str(s, p5) } else { ("", pos, false) };
+    if ok6 == false { (ds, pos, false) } else {
+        (Ir.Arena.decls_push(ds, "cached_law", nm, "bool", "", sp, sd, ex, ex2, 0, Core.Str.str_to_u64(fls)), p6, true)
+    }
+}
+
+fn Emit.StreamRec.scan_num(rem: u64, +s: String, pos: u64, delim: u64, acc: u64) -> (u64, u64, bool) {
+    if rem == 0 || pos >= s.len() {
+        (0, pos, false)
+    } else {
+        let +b = s.byte_at(pos);
+        if b == delim { (acc, pos.wrap_add(1), true) }
+        else if b >= 48 && b <= 57 { Emit.StreamRec.scan_num(rem.sat_sub(1), s, pos.wrap_add(1), delim, acc.wrap_mul(10).wrap_add(b.sat_sub(48))) }
+        else { (0, pos, false) }
+    }
+}
+

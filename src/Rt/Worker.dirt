@@ -1,3 +1,35 @@
+host_test Rt.Worker.selftest_explicit_exports() {
+    provide { RealProcess } {
+        let +src = r#"@export fn edge_fetch(input:String)->String { input }
+@export fn edge_scheduled(input:String)->String { input }
+fn main()->String { "!" }
+fn decorate(s:String)->String { s.concat(main()) }
+@export fn custom_step(input:String)->String { decorate(input) }
+@export fn Report.run(input:String)->String { custom_step(input).concat("?") }
+fn unused(input:String)->String { "dead-worker-marker" }"#;
+        let (im,syms) = Emit.Build.lower_dirt_ir_with_syms(Ir.RtBundle.tier_src(16).concat("\n").concat(src));
+        let +worker = Ir.Compiled.checked(Ir.Worker.slice(im,syms),syms,"wasm");
+        let (hex,err) = if im.err != "" || worker.err != "" { ("",im.err.concat(worker.err)) } else { Ir.Worker.compile(worker,syms) };
+        let +js = r#"const assert=require("node:assert/strict");
+const bytes=Buffer.from(process.argv[1],"hex");
+assert(!bytes.includes("dead-worker-marker"));
+const mod=new WebAssembly.Module(bytes);
+const names=WebAssembly.Module.exports(mod).map(x=>x.name);
+assert(names.includes("dirt_wasm_alloc") && names.includes("dirt_wasm_str_len"));
+assert.deepEqual(names.filter(n=>!n.startsWith("dirt_wasm_")).sort(),["Report__run","custom_step","edge_fetch","edge_scheduled","memory"]);
+const ex=new WebAssembly.Instance(mod,{env:{call:()=>{throw Error()}}}).exports;
+const input=Buffer.from("Dirt ☃"),p=ex.dirt_wasm_alloc(BigInt(input.length+1));
+new Uint8Array(ex.memory.buffer,Number(p),input.length).set(input);
+const read=q=>Buffer.from(ex.memory.buffer,Number(q),Number(ex.dirt_wasm_str_len(q))).toString();
+assert.equal(read(ex.custom_step(p)),"Dirt ☃!");
+assert.equal(read(ex.Report__run(p)),"Dirt ☃!?");"#;
+        if err != "" { assert(false,err) } else {
+            let out = Core.Proc.run_out("node","-e",js,hex,"","");
+            assert(out.starts_with("0\n"),out)
+        }
+    }
+}
+
 host_test Rt.Worker.selftest_exports() {
     provide { RealProcess, RealEnv, RealIo } {
         let +bin = Env.get("DIRT_BRANCH_BIN");
@@ -44,6 +76,7 @@ fn helper(s:String)->String {
  if mapped.get_str(0)==input.concat("!") && mapped.get_str(1)=="b!" && quotient==6 && 1.checked_rem(0).is_none() {helper(indirect())}else{"bad"}
  }}
 @export fn edge_scheduled(input:String)->String {provide {RealCrypto,RealClock}{if input=="delay" {if Clock.sleep_ms(20) {"ok"}else{"bad"}}else{Crypto.blake3(input)}}}
+@export fn Report.extra(input:String)->String {helper(input).concat("!")}
 fn main()->String {provide {RealFs}{if Fs.exists("unreachable-marker") {"yes"}else{"no"}}}'''
  cli('-b','consumer','tee','--msg','worker',src=src)
  cli('-b','consumer','build','--target','cf-worker','edge')
@@ -96,13 +129,41 @@ fn main()->String {provide {RealFs}{if Fs.exists("unreachable-marker") {"yes"}el
  new Uint8Array(ex.memory.buffer,Number(p),3).set([97,98,99]);
  const read=q=>Buffer.from(ex.memory.buffer,Number(q),Number(ex.dirt_wasm_str_len(q))).toString();
  assert.equal(read(ex.edge_fetch(p)),"abc");
+ assert.equal(read(ex.Report__extra(p)),"abc!");
  assert.equal(read(ex.edge_scheduled(p)),"6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85");'''],check=True)
  cli('-b','consumer','tee','--no-check','--msg','unsupported',src='@export fn edge_fetch(input:String)->String {provide {RealFs}{if Fs.exists(input) {"yes"}else{"no"}}}')
  err=cli('-b','consumer','build','bad','--target','cf-worker',fail=True)
  assert 'UnsupportedWorkerEffect: Fs.exists' in err,err
+ cli('-b','consumer','tee','--no-check','--msg','private',src='fn edge_fetch(input:String)->String {input}')
+ err=cli('-b','consumer','build','private','--target','cf-worker',fail=True)
+ assert 'WorkerEntrypoint' in err,err
 "#;
         let +out = Core.Proc.run_out("python3","-c",probe,bin,"","");
         assert(out.starts_with("0\n"),out)
+    }
+}
+
+host_test Rt.Worker.selftest_invalid_exports() {
+    let +bad = [
+        r#"@export fn extra(x:String)->u64 { 1 }"#,
+        r#"@export fn extra(x:u64)->String { "x" }"#,
+        r#"@export fn extra(x:String,y:String)->String { x }"#,
+        r#"effect Read { fn read()->String; } @export fn extra(x:String)->String needs {Read} { Read.read() }"#,
+        r#"@export fn extra()->String { "x" }"#,
+        r#"@export fn dirt_wasm_alloc(x:String)->String { x }"#,
+        r#"@export fn dirt_wasm_custom(x:String)->String { x }"#,
+        r#"fn helper(x:String)->String { x } @export fn fn_u__helper(x:String)->String { x }"#,
+        r#"@export fn memory(x:String)->String { x }"#,
+        r#"@runtime(wasm) fn Rt.Wasm.dirt_wasm_alloc(n:u64)->u64 { n } @export fn dirt_wasm_alloc(x:String)->String { x }"#,
+        r#"@export fn Ops.run(x:String)->String { x } @export fn Ops__run(x:String)->String { x }"#,
+        r#"@export fn fn_u__helper(x:String)->String { x } fn helper(x:String)->String { x }"#
+    ];
+    for failures = 0; i in 0..bad.len() {
+        let +src = bad.get_str(i);
+        let (im,syms) = Emit.Build.lower_dirt_ir_with_syms(src);
+        let +expected = if i < 5 { "WorkerExportSignature" } else { "WorkerExportConflict" };
+        let +err = if im.err != "" { im.err } else { Ir.Worker.slice(im,syms).err };
+        failures +% assert(err.starts_with(expected),f"${src} expected ${expected}, got ${err}")
     }
 }
 

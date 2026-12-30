@@ -1,0 +1,376 @@
+struct Emit.Stream.ColdResult {
+    im: IrMod,
+    syms: SymTables,
+    ht_flags: Map<String, u64>,
+    ht_callees: Map<String, String>,
+    used_summary: bool,
+}
+
+fn Emit.Stream.can_stream_cold(+kw: String, +name: String, +plan: Ir.LowStream.Plan, +syms: SymTables) -> bool {
+    if kw == "fn" {
+        let +kv = plan.keep.get_u64(name);
+        if kv == 2 { false }
+        else if kv == 1 { syms.fn_needs.get_str(name) == "" }
+        else { true }
+    } else {
+        Emit.Stream.can_stream_other(kw, name, plan)
+    }
+}
+
+fn Emit.Stream.can_stream_other(+kw: String, +name: String, +plan: Ir.LowStream.Plan) -> bool {
+    if kw == "host_test" || kw == "impl" {
+        plan.keep.get_u64(name) == 0
+    } else if kw == "law" {
+        plan.keep.get_u64(name) == 1
+    } else {
+        false
+    }
+}
+
+fn Emit.Stream.has_holds_fn(+ts: TokStream) -> bool {
+    let +n = ts.kinds.len();
+    for hit = false; i in 0..n {
+        if hit { break true } else { ts.texts.get_str(i) == "fn" && i.wrap_add(1) < n && ts.texts.get_str(i.wrap_add(1)).ends_with("_holds") }
+    }
+}
+
+fn Emit.Stream.init_syms(+src: String, multi_err: bool, +memo: Map<String, String>) -> SymTables {
+    let +sf0 = if multi_err { memo.insert("$multi_err", "1").insert("$multi_cnt", "0") } else { Core.Str.empty_str_map() };
+    SymTables {
+        eff_ret: Core.Str.empty_str_map(),
+        eff_methods: Core.Str.empty_str_map(),
+        layer_eff: Core.Str.empty_str_map(),
+        layer_extern: Core.Util.empty_u64_map(),
+        fn_ret: Core.Str.empty_str_map(),
+        fn_needs: Core.Str.empty_str_map(),
+        fn_export: Core.Util.empty_u64_map(),
+        struct_fields: sf0.insert("$proof_context", Core.Hash.content_hash(src)),
+        enum_set: Core.Util.empty_u64_map(),
+        c_types: "",
+        c_effs: "",
+        c_fwd: StrBuf::new(),
+        wasm_fwd: StrBuf::new(),
+        smt_sorts: "",
+        smt_ctors: "",
+        main_ret: "",
+        err: "",
+    }
+}
+
+fn Emit.Stream.lower_checked_cold(
+    +src: String,
+    +ts: TokStream,
+    +memo: Map<String, String>,
+    +defs_spill_prefix: String,
+) -> Emit.Stream.ColdResult needs { Fs, Arena } {
+    let +ts_c = Syntax.Names.checked(ts);
+    let +init_syms = Emit.Stream.init_syms(src, true, memo);
+    if ts_c.err != "" {
+        Emit.Stream.ColdResult { im: IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: ts_c.err }, syms: init_syms, ht_flags: Core.Util.empty_u64_map(), ht_callees: Core.Str.empty_str_map(), used_summary: false }
+    } else {
+        let +syms = Ir.Decls.collect_decls_loop(ts_c.kinds.len().wrap_add(2), ts_c, 0, init_syms, 0);
+        let +eff_res_err = if syms.err == "" { Check.Types.check_extern_effect_results(syms) } else { "" };
+        let +d_err0 = if syms.err != "" { syms.err } else { syms.struct_fields.get_str("$multi_errs") };
+        let +d_err = Ir.LowMulti.join_err(d_err0, eff_res_err);
+        let +d_cnt = Core.Str.str_to_u64(syms.struct_fields.get_str("$multi_cnt")).wrap_add(if eff_res_err != "" { 1 } else { 0 });
+        let mk_r = Arena.mark();
+        let +wide0 = Ir.Reach.prune(Ir.Reach.edges(ts_c, syms));
+        let +r_empty = wide0.from.len() == 0;
+        let _rr = if r_empty { Arena.reset(mk_r) } else { false };
+        let +wide = if r_empty { Ir.Reach.Edges { from: Core.Str.empty_strs(), to: Core.Str.empty_strs(), how: Core.Str.empty_strs() } } else { wide0 };
+        let +marked = Ir.Hermetic.noted(ts_c, Ir.Reach.marks(wide, syms.struct_fields));
+        let mk_cg = Arena.mark();
+        let +cg = Ir.Functions.collect_call_graph_loop(ts_c.kinds.len().wrap_add(2), ts_c, 0, marked, Core.Str.empty_str_map());
+        let +mrec0 = Ir.Term.check_rec_measures(ts_c, cg, marked);
+        let +mrec_ok = mrec0 == "";
+        let _rcg = if mrec_ok { Arena.reset(mk_cg) } else { false };
+        let +mrec_err = if mrec_ok { "" } else { mrec0 };
+        let +gt = Check.GenericDecl.collect_generic_typedefs_loop(ts_c.kinds.len().wrap_add(2), ts_c, 0, Emit.Stream.std_seen(), Emit.Stream.std_opt_pre(), "", marked);
+        let +syms2 = SymTables {
+            eff_ret: syms.eff_ret, eff_methods: syms.eff_methods, layer_eff: syms.layer_eff, layer_extern: syms.layer_extern,
+            fn_ret: syms.fn_ret, fn_needs: syms.fn_needs, fn_export: syms.fn_export, struct_fields: gt.struct_fields,
+            enum_set: syms.enum_set, c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd,
+            smt_sorts: syms.smt_sorts, smt_ctors: syms.smt_ctors, main_ret: syms.main_ret, err: "",
+        };
+        let +e2 = Ir.LowMulti.join_err(Ir.LowMulti.join_err(d_err, mrec_err), gt.err);
+        let +c1 = d_cnt.wrap_add(if mrec_err != "" { 1 } else { 0 }).wrap_add(if gt.err != "" { 1 } else { 0 });
+        let (low, hf, hc, used_s) = Emit.Stream.mod_stream_cold(ts_c, syms2, e2, c1, 60, defs_spill_prefix);
+        let +raw = Ir.Hermetic.check(ts_c, syms2, Ir.Reach.settle(ts_c, wide, low, syms));
+        let +fin = Smt.Hole.check(ts, Ir.LawSeen.check(ts, raw));
+        Emit.Stream.ColdResult { im: fin, syms: syms2, ht_flags: hf, ht_callees: hc, used_summary: used_s }
+    }
+}
+
+fn Emit.Stream.lower_selected_arena(
+    +src: String,
+    +ts: TokStream,
+    run_opt: bool,
+    multi_err: bool,
+    +memo: Map<String, String>,
+    cold_mode: bool,
+    check_compiled: bool,
+    check_smt_law: bool,
+) -> Emit.Build.LowerResult needs { Arena } {
+    let +init_syms = Emit.Stream.init_syms(src, multi_err, memo);
+    if ts.err != "" {
+        Emit.Build.LowerResult { im: IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: ts.err }, syms: init_syms }
+    } else {
+        let +syms = Ir.Decls.collect_decls_loop(ts.kinds.len().wrap_add(2), ts, 0, init_syms, 0);
+        let +eff_res_err = if syms.err == "" { Check.Types.check_extern_effect_results(syms) } else { "" };
+        let +d_err0 = if syms.err != "" { syms.err } else { syms.struct_fields.get_str("$multi_errs") };
+        let +d_err = Ir.LowMulti.join_err(d_err0, eff_res_err);
+        let +d_cnt = Core.Str.str_to_u64(syms.struct_fields.get_str("$multi_cnt")).wrap_add(if eff_res_err != "" { 1 } else { 0 });
+        if multi_err == false && d_err != "" {
+            Emit.Build.LowerResult { im: IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: d_err }, syms: syms }
+        } else {
+            let mk_r = Arena.mark();
+            let +wide0 = Ir.Reach.prune(Ir.Reach.edges(ts, syms));
+            let +r_empty = wide0.from.len() == 0;
+            let _rr = if r_empty { Arena.reset(mk_r) } else { false };
+            let +wide = if r_empty { Ir.Reach.Edges { from: Core.Str.empty_strs(), to: Core.Str.empty_strs(), how: Core.Str.empty_strs() } } else { wide0 };
+            let +marked = Ir.Hermetic.noted(ts, Ir.Reach.marks(wide, syms.struct_fields));
+            let mk_cg = Arena.mark();
+            let +cg = Ir.Functions.collect_call_graph_loop(ts.kinds.len().wrap_add(2), ts, 0, marked, Core.Str.empty_str_map());
+            let +mrec0 = Ir.Term.check_rec_measures(ts, cg, marked);
+            let +mrec_ok = mrec0 == "";
+            let _rcg = if mrec_ok { Arena.reset(mk_cg) } else { false };
+            let +mrec_err = if mrec_ok { "" } else { mrec0 };
+            if multi_err == false && mrec_err != "" {
+                Emit.Build.LowerResult { im: IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: mrec_err }, syms: syms }
+            } else {
+                let +gt = Check.GenericDecl.collect_generic_typedefs_loop(ts.kinds.len().wrap_add(2), ts, 0, Emit.Stream.std_seen(), Emit.Stream.std_opt_pre(), "", marked);
+                if multi_err == false && gt.err != "" {
+                    Emit.Build.LowerResult { im: IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: gt.err }, syms: syms }
+                } else {
+                    let +syms2 = SymTables {
+                        eff_ret: syms.eff_ret, eff_methods: syms.eff_methods, layer_eff: syms.layer_eff, layer_extern: syms.layer_extern,
+                        fn_ret: syms.fn_ret, fn_needs: syms.fn_needs, fn_export: syms.fn_export, struct_fields: gt.struct_fields,
+                        enum_set: syms.enum_set, c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd,
+                        smt_sorts: syms.smt_sorts, smt_ctors: syms.smt_ctors, main_ret: syms.main_ret, err: "",
+                    };
+                    let +syms3 = if run_opt { Ir.RtBundle.collect_bundles(src, ts, syms2) } else { syms2 };
+                    let +e2 = Ir.LowMulti.join_err(Ir.LowMulti.join_err(d_err, mrec_err), gt.err);
+                    let +c1 = d_cnt.wrap_add(if mrec_err != "" { 1 } else { 0 }).wrap_add(if gt.err != "" { 1 } else { 0 });
+                    let +low = if multi_err { Ir.LowStream.mod_stream(ts, syms3, e2, c1, 60, cold_mode, check_compiled, check_smt_law) } else { Ir.LowMod.mod(ts, syms3) };
+                    let +raw = Ir.Hermetic.check(ts, syms3, Ir.Reach.settle(ts, wide, low, syms));
+                    if raw.err != "" || run_opt == false { Emit.Build.LowerResult { im: raw, syms: syms3 } } else { Emit.Build.LowerResult { im: Ir.Opt.shared(raw, syms3.struct_fields), syms: syms3 } }
+                }
+            }
+        }
+    }
+}
+
+fn Emit.Stream.mod_loop_cold(
+    rem: u64,
+    +ts: TokStream,
+    pos: u64,
+    +syms: SymTables,
+    +plan: Ir.LowStream.Plan,
+    +bpath: String,
+    ar: IrArena,
+    ds: IrDecls,
+    +hf: Map<String, u64>,
+    +hc: Map<String, String>,
+    +acc_err: String,
+    err_cnt: u64,
+    cap: u64,
+) -> (IrMod, Map<String, u64>, Map<String, String>, bool) needs { Fs, Arena } {
+    let +n = ts.kinds.len();
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 || err_cnt >= cap +| cap || (err_cnt >= cap && syms.struct_fields.contains("$edited") == false) {
+        (IrMod { arena: ar, decls: ds, used_rt: Core.Util.empty_u64_map(), err: acc_err }, hf, hc, true)
+    } else {
+        let +kw = ts.texts.get_str(pos);
+        let +name = ts.texts.get_str(pos +| 1);
+        let +skip = Ir.LowStream.skip_non_lowered(rem, ts, pos, kw);
+        if skip > 0 {
+            Emit.Stream.mod_loop_cold(rem.sat_sub(1), ts, skip, syms, plan, bpath, ar, ds, hf, hc, acc_err, err_cnt, cap)
+        } else if Ir.LowMulti.room(syms.struct_fields, name, err_cnt, cap) == false {
+            Emit.Stream.mod_loop_cold(rem.sat_sub(1), ts, Core.Ast.skip_to_next_decl(rem, ts, pos +| 1, 0), syms, plan, bpath, ar, ds, hf, hc, acc_err, err_cnt, cap)
+        } else if kw == "type" {
+            let +btr = Check.TypeRef.parse_type_ref(ts, pos.wrap_add(3));
+            let +p_semi = Syntax.Token.find_tok_kind(n.wrap_add(1), ts, btr.pos, n, 13);
+            let +tr = Ir.LowMulti.lower_type(ts, pos, btr, p_semi, syms, ar, ds);
+            let +ne = if tr.err != "" { Ir.LowMulti.join_err(acc_err, tr.err) } else { acc_err };
+            let +nc = if tr.err != "" { err_cnt.wrap_add(1) } else { err_cnt };
+            Emit.Stream.mod_loop_cold(rem.sat_sub(1), ts, tr.pos, syms, plan, bpath, tr.arena, tr.decls, hf, hc, ne, nc, cap)
+        } else if Emit.Stream.can_stream_cold(kw, name, plan, syms) {
+            let (np, wrote, rekeep, serr) = Emit.Stream.run_cold_batch(rem, ts, pos, syms, plan, acc_err != "", bpath, err_cnt, cap);
+            if rekeep == 2 {
+                (IrMod { arena: ar, decls: ds, used_rt: Core.Util.empty_u64_map(), err: "" }, hf, hc, false)
+            } else if serr != "" {
+                let +sp = Core.Ast.skip_to_next_decl(rem, ts, np.wrap_add(1), 0);
+                Emit.Stream.mod_loop_cold(rem.sat_sub(1), ts, sp, syms, plan, bpath, ar, ds, hf, hc, Ir.LowMulti.join_err(acc_err, serr), err_cnt.wrap_add(1), cap)
+            } else {
+                let (ds1, hf1, hc1, rok) = Emit.StreamRec.replay_file(bpath, wrote, ds, hf, hc);
+                if rok == false {
+                    (IrMod { arena: ar, decls: ds, used_rt: Core.Util.empty_u64_map(), err: "" }, hf, hc, false)
+                } else if rekeep == 1 {
+                    let +sr = Ir.LowMulti.checked_decl(rem, ts, np, syms, ar, ds1);
+                    Emit.Stream.mod_loop_cold(rem.sat_sub(1), ts, sr.pos, syms, plan, bpath, sr.arena, sr.decls, hf1, hc1, acc_err, err_cnt, cap)
+                } else {
+                    Emit.Stream.mod_loop_cold(rem.sat_sub(1), ts, np, syms, plan, bpath, ar, ds1, hf1, hc1, acc_err, err_cnt, cap)
+                }
+            }
+        } else {
+            let +sr = if kw == "impl" {
+                Ir.LowMod.impl_methods(rem, ts, pos.wrap_add(5), name, ts.texts.get_str(pos.wrap_add(3)), syms, ar, ds)
+            } else {
+                Ir.LowMulti.checked_decl(rem, ts, pos, syms, ar, ds)
+            };
+            if sr.err != "" {
+                Emit.Stream.mod_loop_cold(rem.sat_sub(1), ts, Core.Ast.skip_to_next_decl(rem, ts, pos.wrap_add(1), 0), syms, plan, bpath, sr.arena, sr.decls, hf, hc, Ir.LowMulti.join_err(acc_err, sr.err), err_cnt.wrap_add(1), cap)
+            } else {
+                Emit.Stream.mod_loop_cold(rem.sat_sub(1), ts, sr.pos, syms, plan, bpath, sr.arena, sr.decls, hf, hc, acc_err, err_cnt, cap)
+            }
+        }
+    }
+}
+
+fn Emit.Stream.mod_stream_cold(
+    +ts: TokStream,
+    +syms: SymTables,
+    +init_err: String,
+    init_cnt: u64,
+    cap: u64,
+    +spill_prefix: String,
+) -> (IrMod, Map<String, u64>, Map<String, String>, bool) needs { Fs, Arena } {
+    if Emit.Stream.has_holds_fn(ts) {
+        (Ir.Compiled.checked(Ir.LowMulti.mod_multi(ts, syms, init_err, init_cnt, cap), syms, "x86_64"), Core.Util.empty_u64_map(), Core.Str.empty_str_map(), false)
+    } else if spill_prefix == "" || syms.struct_fields.contains("$noted") || syms.struct_fields.contains("$partial_lower") {
+        (Ir.LowStream.mod_stream(ts, syms, init_err, init_cnt, cap, true, true, false), Core.Util.empty_u64_map(), Core.Str.empty_str_map(), false)
+    } else {
+        let +plan = Ir.LowStream.build_plan(ts, syms, true);
+        if plan.has_gen {
+            (Ir.LowStream.mod_stream(ts, syms, init_err, init_cnt, cap, true, true, false), Core.Util.empty_u64_map(), Core.Str.empty_str_map(), false)
+        } else {
+            let mk_tn = Arena.mark();
+            let +tn0 = Check.TypeNames.check(ts);
+            let +tn_ok = tn0 == "";
+            let _rtn = if tn_ok { Arena.reset(mk_tn) } else { false };
+            let +tn = if tn_ok { "" } else { tn0 };
+            let +bpath = spill_prefix.concat(".b");
+            let (im0, hf, hc, ok_w) = Emit.Stream.mod_loop_cold(
+                ts.kinds.len() +| 2, ts, 0, syms, plan, bpath,
+                Ir.Arena.new(), Ir.Arena.decls_new(), Core.Util.empty_u64_map(), Core.Str.empty_str_map(),
+                Ir.LowMulti.join_err(init_err, tn), init_cnt, cap
+            );
+            let _rm = Core.Fs.rm_quiet(bpath);
+            if ok_w == false {
+                (Ir.LowStream.mod_stream(ts, syms, init_err, init_cnt, cap, true, true, false), Core.Util.empty_u64_map(), Core.Str.empty_str_map(), false)
+            } else {
+                let +im1 = if im0.err != "" { im0 } else {
+                    let +derr = Ir.LowDrop.diag(ts, im0.arena, im0.decls.names, im0.decls.roots);
+                    let +eerr = if derr != "" { derr } else { Ir.Entry.scan(im0.arena.op.len(), ts, im0, plan.entries) };
+                    IrMod { arena: im0.arena, decls: im0.decls, used_rt: im0.used_rt, err: eerr }
+                };
+                let +im2 = Ir.Compiled.checked(im1, syms, "x86_64");
+                if im2.err != "" {
+                    (im2, Core.Util.empty_u64_map(), Core.Str.empty_str_map(), false)
+                } else {
+                    (im2, hf, hc, true)
+                }
+            }
+        }
+    }
+}
+
+fn Emit.Stream.run_cold_batch(
+    rem: u64,
+    +ts: TokStream,
+    pos: u64,
+    +syms: SymTables,
+    +plan: Ir.LowStream.Plan,
+    has_err: bool,
+    +bpath: String,
+    err_cnt: u64,
+    cap: u64,
+) -> (u64, u64, u64, String) needs { Fs, Arena } {
+    let mk = Arena.mark();
+    let (np, payload, err, rekeep) = Emit.Stream.run_cold_batch_loop(rem, ts, pos, syms, plan, has_err, StrBuf::new(), 24, err_cnt, cap);
+    let +has_e = err != "";
+    let +nonempty = payload != "";
+    let +wrote = if has_e || nonempty == false { true } else { Core.Fs.write_ok(bpath, payload) };
+    let +ok = has_e == false && wrote;
+    let _rst = if ok { Arena.reset(mk) } else { false };
+    if has_e {
+        (np, 0, 0, err)
+    } else if wrote == false {
+        let _rm = Core.Fs.rm_quiet(bpath);
+        (pos, 0, 2, "")
+    } else {
+        (np, if nonempty { 1 } else { 0 }, rekeep, "")
+    }
+}
+
+fn Emit.Stream.run_cold_batch_loop(
+    rem: u64,
+    +ts: TokStream,
+    pos: u64,
+    +syms: SymTables,
+    +plan: Ir.LowStream.Plan,
+    has_err: bool,
+    +buf: StrBuf,
+    left: u64,
+    err_cnt: u64,
+    cap: u64,
+) -> (u64, String, String, u64) {
+    if rem == 0 || left == 0 || ts.kinds.get_u64(pos) == 0 {
+        (pos, buf.finish(), "", 0)
+    } else {
+        let +kw = ts.texts.get_str(pos);
+        let +name = ts.texts.get_str(pos +| 1);
+        if Ir.LowMulti.room(syms.struct_fields, name, err_cnt, cap) == false || Emit.Stream.can_stream_cold(kw, name, plan, syms) == false {
+            (pos, buf.finish(), "", 0)
+        } else {
+            let +sr = if kw == "impl" {
+                Ir.LowMod.impl_methods(rem, ts, pos.wrap_add(5), name, ts.texts.get_str(pos.wrap_add(3)), syms, Ir.Arena.new(), Ir.Arena.decls_new())
+            } else {
+                Ir.LowMulti.checked_decl(rem, ts, pos, syms, Ir.Arena.new(), Ir.Arena.decls_new())
+            };
+            let +err = if sr.err != "" {
+                sr.err
+            } else if has_err {
+                ""
+            } else {
+                Ir.LowStream.check_discarded(ts, syms, sr, plan.entries, true, false, kw)
+            };
+            if err != "" {
+                (pos, "", err, 0)
+            } else if Ir.LowStream.has_while_decl(sr.arena, sr.decls) {
+                (pos, buf.finish(), "", 1)
+            } else if kw == "law" {
+                let (nbuf, lok) = Emit.StreamRec.append_law_record(buf, sr, syms, name);
+                if lok == false {
+                    (pos, buf.finish(), "", 1)
+                } else {
+                    Emit.Stream.run_cold_batch_loop(rem.sat_sub(1), ts, sr.pos, syms, plan, has_err, nbuf, left.sat_sub(1), err_cnt, cap)
+                }
+            } else {
+                let +is_pure_fn = kw == "fn" && syms.fn_needs.get_str(name) == "";
+                let +need_smt = is_pure_fn && plan.keep.get_u64(name) == 1;
+                if need_smt && Emit.StreamRec.has_mono_decl(sr.decls) {
+                    // WHY: Mono instantiations inside a kept fn stay in the main arena so ProofGraph emits them.
+                    (pos, buf.finish(), "", 1)
+                } else {
+                    let +b0 = Emit.StreamRec.append_methods_records(buf, sr.decls);
+                    let +nbuf = if is_pure_fn && sr.decls.names.len() > 0 {
+                        Emit.StreamRec.append_fn_records(b0, sr, syms, name, need_smt)
+                    } else { b0 };
+                    Emit.Stream.run_cold_batch_loop(rem.sat_sub(1), ts, sr.pos, syms, plan, has_err, nbuf, left.sat_sub(1), err_cnt, cap)
+                }
+            }
+        }
+    }
+}
+
+fn Emit.Stream.std_opt_pre() -> String {
+    "typedef struct { bool is_some; uint8_t val; } Opt__u8;\ntypedef struct { bool is_some; uint32_t val; } Opt__u32;\ntypedef struct { bool is_some; uint64_t val; } Opt__u64;\ntypedef struct { bool is_some; int64_t val; } Opt__i64;\ntypedef struct { bool is_some; double val; } Opt__f64;\ntypedef struct { bool is_some; const char* val; } Opt__String;\ntypedef struct { uint64_t _0; uint64_t _1; } Tuple__u64__u64;\ntypedef struct { uint64_t _0; const char* _1; } Tuple__u64__String;\ntypedef struct { const char* _0; uint64_t _1; } Tuple__String__u64;\ntypedef struct { const char* _0; const char* _1; } Tuple__String__String;\ntypedef struct { bool _0; uint64_t _1; } Tuple__bool__u64;\ntypedef struct { uint64_t _0; const char* _1; bool _2; } Tuple__u64__String__bool;\ntypedef struct { uint64_t _0; uint64_t _1; uint64_t _2; } Tuple__u64__u64__u64;\ntypedef struct { bool is_some; Tuple__String__String val; } Opt__Tuple_String_String_;\n"
+}
+
+fn Emit.Stream.std_seen() -> Map<String, u64> {
+    Core.Util.empty_u64_map()
+        .insert("Opt__u8", 1).insert("Opt__u32", 1).insert("Opt__u64", 1).insert("Opt__i64", 1).insert("Opt__f64", 1).insert("Opt__String", 1)
+        .insert("Tuple__u64__u64", 1).insert("Tuple__u64__String", 1).insert("Tuple__String__u64", 1).insert("Tuple__String__String", 1)
+        .insert("Tuple__bool__u64", 1).insert("Tuple__u64__String__bool", 1).insert("Tuple__u64__u64__u64", 1).insert("Opt__Tuple_String_String_", 1)
+}
+

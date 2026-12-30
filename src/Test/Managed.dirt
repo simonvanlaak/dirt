@@ -1,3 +1,71 @@
+fn Test.Managed.empty_feature(+dest:Db.Feature.Destination)->bool needs { Fs, Process } {
+    let stage = Db.Managed.stage("src","origin","empty");
+    if stage == "" { false } else {
+        let copy = r#"set -eu
+mkdir "$2/tree"
+git -C "$1" archive HEAD src/_manifest.txt src/Alpha.dirt | tar -xf - -C "$2/tree""#;
+        let prepared = Core.Proc.run_out("sh","-c",copy,"_",dest.repo,stage);
+        let (rc,detail) = Db.Feature.publish(dest,stage,"work","empty","unchanged","");
+        prepared.starts_with("0\n") && rc == 8 && detail.contains("no feature changes") && !Fs.exists(stage)
+    }
+}
+
+fn Test.Managed.feature_fixes(+db: String, +root: String, +remote: String, +main: String) -> bool needs { Fs, Process, Sqlite, Io, Env } {
+    let first = Db.Asset.output(Core.Proc.run_out("git", "-C", remote, "rev-parse", "topic", ""));
+    let peer = r#"set -eu
+cd -- "$1"
+git clone -q -b topic "$2" .git/peer
+cd .git/peer
+git config user.name T
+git config user.email t@t
+echo unrelated > src/NOTES
+mkdir src/Other.dirt
+echo keep > src/Other.dirt/README
+git add src/Other.dirt
+git commit -qam unrelated
+git push -q origin topic
+git rev-parse HEAD"#;
+    let tip = Db.Asset.output(Core.Proc.run_out("sh", "-c", peer, "_", root, remote));
+    let _add = Db.Store.db_tee_src_core(db, "work", "Beta.value", "fn Beta.value() -> u64 { 3 }", "fix");
+    let removed = Db.Vcs.db_rm(db, "work", "Alpha.value");
+    let base = Db.Identity.base(db, "work");
+    let snapshot = Db.Identity.source(db, "work");
+    let invalid = Test.Managed.update_feature(db, "create") == 1 && Test.Managed.update_feature(db, "") == 1;
+    let stale = Test.Managed.update_feature(db, first);
+    let fixed = Test.Managed.update_feature(db, tip);
+    let unchanged = Db.Feature.current(db, "work", base, snapshot);
+    let verify = r#"set -eu
+cd -- "$1"
+[ "$(git diff --cached --name-only)" = staged ]
+[ "$(git rev-parse HEAD)" = "$(git --git-dir=.git/target.git rev-parse main)" ]
+cd .git/peer
+git pull -q --ff-only
+[ "$(git rev-parse HEAD^)" = "$2" ]
+[ "$(git log -1 --format=%s)" = "review fix" ]
+[ "$(cat src/NOTES)" = unrelated ] && [ -f src/example.dirt ] || exit 1
+[ ! -e src/Alpha.dirt ]
+grep -qF '{ 3 }' src/Beta.dirt
+git rev-parse HEAD"#;
+    let published = Db.Asset.output(Core.Proc.run_out("sh", "-c", verify, "_", root, tip));
+    let _extra = Db.Store.db_tee_src_core(db, "work", "Other.value", "fn Other.value() -> u64 { 4 }", "collision");
+    let collision = Test.Managed.update_feature(db, published);
+    let _drop = Db.Vcs.db_rm(db, "work", "Other.value");
+    let edit = r#"set -eu
+cd -- "$1/.git/peer"
+[ "$(cat src/Other.dirt/README)" = keep ]
+echo foreign > src/Beta.dirt
+git commit -qam foreign
+git push -q origin topic
+git rev-parse HEAD"#;
+    let foreign = Db.Asset.output(Core.Proc.run_out("sh", "-c", edit, "_", root, ""));
+    let _next = Db.Store.db_tee_src_core(db, "work", "Beta.value", "fn Beta.value() -> u64 { 4 }", "next");
+    let next = Db.Identity.source(db, "work");
+    let blocked = Test.Managed.update_feature(db, foreign);
+    let last = Db.Asset.output(Core.Proc.run_out("git", "-C", remote, "rev-parse", "topic", ""));
+    removed == 0 && invalid && stale == 8 && fixed == 0 && unchanged && collision == 8 && foreign != "" && blocked == 8 && last == foreign
+        && Db.Feature.current(db, "work", base, next) && Db.Identity.source(db, "main") == main && next != snapshot
+}
+
 fn Test.Managed.legacy_export(+db: String, +dir: String) -> bool needs { Fs, Process, Sqlite } {
     let fixture = r#"set -eu
 cd -- "$1"
@@ -33,6 +101,12 @@ echo standalone > src/example.dirt
 git add -A
 git commit -qm seed"#;
     Core.Proc.run_out("sh", "-c", script, "_", base, "").starts_with("0\n")
+}
+
+fn Test.Managed.update_feature(+db: String, +expected: String) -> u64 needs { Fs, Process, Sqlite, Env } {
+    let c = Cli.Execution.bind(db, "work", "argument", "argument", "workspace", "", "", false);
+    let options = Core.Str.empty_str_map().insert("--expect-head", expected).insert("--msg", "review fix");
+    Cli.Feature.push(Cli.Contract.Call{context:c, db:db, branch:"work", path:"remote push", operands:"topic".split(" "), options:options}).status
 }
 
 host_test Test.Managed.committed_source() {
@@ -99,6 +173,78 @@ ln -s work/src external/nested"#;
     }
 }
 
+host_test Test.Managed.feature_cli() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let root = Test.Managed.scratch();
+        if root == "" { 1 } else {
+            let ready = Test.Managed.seed(root);
+            let bin = Env.get("DIRT_BRANCH_BIN");
+            let script = r#"set -eu
+unset DIRT_BRANCH DIRT_HOST_TESTS DIRT_EXPECT_BASE DIRT_EXPECT_SNAPSHOT DIRT_DB
+export GIT_ALLOW_PROTOCOL=file
+cd "$1"
+remote="$PWD/.git/target.git"
+git init -q --bare -b main "$remote"
+git remote add origin "$remote"
+git push -qu origin main
+head=$(git rev-parse HEAD)
+"$0" -b main status --short
+"$0" -b main branch create work
+hash() { "$0" -b work status --json | sed -n 's/.*"snapshot":"\([0-9a-f]*\)".*/\1/p' | head -1; }
+tip() { git --git-dir="$remote" rev-parse topic; }
+push() { "$0" -b work remote push topic --expect-head "$1"; }
+reject() {
+  expected=$1
+  detail=$2
+  before=$(tip)
+  if msg=$(push "$3" 2>&1); then echo "unexpected success: $detail"; exit 1; else rc=$?; fi
+  [ "$rc" = "$expected" ] && printf '%s\n' "$msg" | grep -qF "$detail" || { echo "$rc $msg"; exit 1; }
+  [ "$(tip)" = "$before" ]
+}
+echo 'fn Alpha.value() -> u64 { 2 }' | "$0" -b work tee - --msg first
+first=$(hash)
+DIRT_EXPECT_SNAPSHOT="${first:?}" "$0" -b work remote push topic
+prior=$(tip)
+echo 'fn Alpha.value() -> u64 { 3 }' | "$0" -b work tee - --msg next
+reject 9 DIRT_EXPECT_SNAPSHOT "$prior"
+export DIRT_EXPECT_SNAPSHOT="$first"
+reject 9 SnapshotChanged "$prior"
+unset DIRT_EXPECT_SNAPSHOT
+current=$(hash)
+export DIRT_EXPECT_SNAPSHOT="${current:?}"
+reject 1 'full lowercase Git' create
+git branch topic
+reject 8 'local feature branch' "$prior"
+git branch -D topic
+git --git-dir="$remote" symbolic-ref HEAD refs/heads/topic
+reject 8 'protected remote HEAD' "$prior"
+git --git-dir="$remote" symbolic-ref HEAD refs/heads/main
+record=$(echo .git/dirt-feature-*)
+mv "$record" .git/record
+reject 8 'no prior Dirt publication' "$prior"
+echo broken > "$record"
+reject 8 'invalid local publication record' "$prior"
+mv .git/record "$record"
+git --git-dir="$remote" update-ref refs/heads/topic "$head" "$prior"
+reject 8 'feature history changed' "$head"
+git --git-dir="$remote" update-ref refs/heads/topic "$prior" "$head"
+git clone -q -b topic "$remote" .git/peer
+(cd .git/peer && mkdir -p .github/scripts && echo 'exit 1' > .github/scripts/ci-gate.sh &&
+ git add .github/scripts && git -c user.name=T -c user.email=t@t commit -qm gate && git push -q origin topic)
+reject 8 'remote mirror or gate changed' "$(tip)"
+git --git-dir="$remote" update-ref refs/heads/topic "$prior" "$(tip)"
+push "$prior"
+[ "$(git --git-dir="$remote" rev-parse topic^)" = "$prior" ]
+[ "$(cat "$record")" = "$(tip)" ]
+reject 8 'no feature changes' "$(tip)"
+[ "$(git rev-parse HEAD)" = "$head" ]"#;
+            let out = Core.Proc.run_out("sh","-c",script,bin,root,"");
+            let _clean = Core.Proc.run_out("rm","-rf","--",root,"","");
+            assert(ready && out.starts_with("0\n"), f"feature CLI guards: ${out}")
+        }
+    }
+}
+
 host_test Test.Managed.feature_handoff() {
     provide { RealProcess, RealFs, RealSqlite, RealIo, RealArena, RealEnv } {
         let root = Test.Managed.scratch();
@@ -135,7 +281,9 @@ git add staged"#;
             let result = reply.status;
             let detail = reply.lines.get_str(0);
             let stage = Db.Managed.stage("src", "origin", "topic");
-            let refused = if stage == "" { 1 } else { Db.Feature.publish(root, stage, head, "src", true, "origin", "topic", "duplicate").0 };
+            let dest = Db.Feature.Destination{repo:root, rel:"src", head:head, base:base, remote:"origin", directory:true};
+            let empty = Test.Managed.empty_feature(dest);
+            let refused = if stage == "" { 1 } else { Db.Feature.publish(dest, stage, "work", "topic", "duplicate", "").0 };
             let clean = !Fs.exists(stage) && !Fs.exists(stage.concat(".err"));
             let verify = r#"set -eu
 cd -- "$1"
@@ -149,12 +297,22 @@ git --git-dir="$2" cat-file -e topic:src/example.dirt
 git --git-dir="$2" show topic:src/Alpha.dirt | grep -F '{ 2 }'"#;
             let checked = Core.Proc.run_out("sh", "-c", verify, "_", root, remote);
             let same = Db.Feature.current(db, "work", base, src) && Db.Identity.source(db, "main") == main && Db.Repo.git_head_sha(root) == head;
+            let fixes = result == 0 && Test.Managed.feature_fixes(db, root, remote, main);
             let _cleanup = Db.Asset.clean(root);
             assert(seeded && made.starts_with("0\n") && hydrated == 0 && missing == 9 && stale == 9 && held, "stale or unapproved source cannot publish")
                 .wrap_add(assert(result == 0 && checked.starts_with("0\n") && same, f"feature handoff preserves source, main, checkout and index (${result}, ${detail}, ${checked})"))
+                .wrap_add(assert(empty, "zero-diff publication cannot create a Git feature branch"))
                 .wrap_add(assert(refused == 8 && clean, "existing Git branch is protected and failure staging removed"))
+                .wrap_add(assert(fixes, "review updates require a known unchanged mirror, retain unrelated commits and prune deleted definitions"))
         }
     }
+}
+
+host_test Test.Managed.feature_ids() {
+    let good = "0123456789abcdef0123456789abcdef01234567";
+    assert(Db.Feature.full_oid(good) && Db.Feature.full_oid(good.concat("0123456789abcdef01234567"))
+        && !Db.Feature.full_oid(good.slice(0,39).concat("A")) && !Db.Feature.full_oid(good.slice(0,39).concat("\n"))
+        && !Db.Feature.full_oid(good.slice(0, 7)) && !Db.Feature.full_oid(good.slice(0, 39).concat("x")), "full lowercase Git SHA-1 and SHA-256 IDs only")
 }
 
 host_test Test.Managed.first_mirror() {

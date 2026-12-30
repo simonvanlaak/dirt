@@ -210,7 +210,11 @@ fn Db.Vcs.db_merge_gates(+db: String, +st: String, +job: String) -> u64 needs { 
             let _e = Io.println("error: BudgetExceeded");
             brc
         } else if Db.Policy.db_check_visibility(db, st) != 0 || Db.Topology.db_check_topology(db, st) != 0 || Db.SqlPolicy.check_no_raw_sql(db, st) != 0 { 7 }
-        else { Db.GatePair.verify(db, st, job) }
+        else {
+            let (mrc, adv) = Db.AutoMut.run_gate(db, st, job);
+            let _ap = if adv != "" { Io.println(adv) } else { true };
+            if mrc != 0 { mrc } else { Db.GatePair.verify(db, st, job) }
+        }
     }
 }
 
@@ -302,8 +306,11 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> u64 needs { Fs, Pr
         let +gm_parts = gm.split("\n");
         let +repo_dir = if gm_parts.len() >= 2 { gm_parts.get_str(0) } else { "" };
         let +mirror_rel = if gm_parts.len() >= 2 { gm_parts.get_str(1) } else { "" };
+        let +pg_err = if is_dir { Db.PerfGate.sync(db) } else { "" };
         if src.starts_with("ERROR") {
             Db.Vcs.mirror_failed(db, 3, "could not read main from the database")
+        } else if pg_err != "" {
+            Db.Vcs.mirror_failed(db, 3, if pg_err.starts_with("ERROR") { f"PerfGateSyncFailed (${pg_err})" } else { f"InvalidPerfGateConfig (${pg_err})" })
         } else if repo_dir.is_empty() || mirror_rel.is_empty() {
             Db.Vcs.mirror_failed(db, 8, f"no Git repository for ${exp_path}")
         } else {
@@ -535,6 +542,8 @@ fn Db.Vcs.status_result(+db: String, +b: String) -> (u64, String) needs { Fs, Sq
     let _p = Io.println(f"db: ${db}\nbranch: ${b}\nchanged_vs_main: ${changed}\nopen_proposals: ${props}\npolicies: laws=on[locked] coverage=advisory budgets=lang_v2[locked] ${ctrl_s}\nguards: self_hosting=${sh_s}[auto] automated_actor=${auto_s} visibility=${vc} topology=${tc}");
     let _sd = if Db.Vcs.seed_is_stale(db) { Io.println("seed: STALE (main changed since the last promote) | hint: run `dirt build --promote` before committing bootstrap/") } else { true };
     let _mg = Db.Query.db_check_mirror_guard(db, false);
+    let +md = Db.MirrorGate.status_mirror_line(db);
+    let _md = if md != "" { Io.println(md) } else { true };
     let rc = if b == "main" {
         0
     } else {

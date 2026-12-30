@@ -1,0 +1,644 @@
+fn Db.CheckSpill.capture_check_compact(+db: String, +branch: String, +tag: String) -> (String, String) needs { Fs, Sqlite, Process, Arena } {
+    if db.is_empty() || db.starts_with("postgres") || tag.is_empty() {
+        Db.Identity.capture_check(db, branch)
+    } else {
+        let +tmp = f"${db}.ident_${tag}_${Db.CheckSpill.self_pid()}.tmp";
+        let mk = Arena.mark();
+        let (m, t) = Db.Identity.capture_check(db, branch);
+        let +m_empty = m.is_empty();
+        let +payload = if m_empty { "" } else { f"${m.len().to_string()}:${m}${t.len().to_string()}:${t}" };
+        let +wrote = m_empty == false && Core.Fs.write_ok(tmp, payload);
+        let _rst = if wrote || m_empty { Arena.reset(mk) } else { false };
+        if wrote {
+            let +raw = Core.Fs.read_or(tmp, "");
+            let _rm = Core.Fs.rm_quiet(tmp);
+            let (m2, p1, ok1) = Db.CheckSpill.decode_field(raw, 0);
+            let (t2, _p2, ok2) = if ok1 { Db.CheckSpill.decode_field(raw, p1) } else { ("", 0, false) };
+            if ok2 { (m2, t2) } else { Db.Identity.capture_check(db, branch) }
+        } else if m_empty {
+            ("", "")
+        } else {
+            let _cl = Core.Fs.rm_quiet(tmp);
+            (m, t)
+        }
+    }
+}
+
+fn Db.CheckSpill.check_gates_summary(
+    +db: String,
+    +st: String,
+    +im: IrMod,
+    +syms: SymTables,
+    +hf: Map<String, u64>,
+    +hc: Map<String, String>,
+    used_summary: bool,
+    only_changed: bool,
+) -> String needs { Sqlite, Arena } {
+    if used_summary == false {
+        Db.LawReq.check_gates_with_ir(db, st, im, syms, true, only_changed)
+    } else {
+        let _marks = Db.Store.ensure_def_attrs(db, st);
+        let +hosts = Db.TestKey.judged(db, st, if only_changed && st != "main" { Db.Strict.changed_hosts(db, st) } else {
+            Core.Sql.run_ro(db, Core.Sql.from("defs").select("name").where_eq("branch", st).where_eq("kind", "host_test").order_by("name", ""))
+        });
+        if Core.Str.no_rows(hosts) { Core.Str.row_error(hosts) } else {
+            let +names = hosts.split("\n");
+            Db.CheckSpill.ht_summary_loop(names.len() +| 1, db, st, im, syms, hf, hc, names, 0, "")
+        }
+    }
+}
+
+fn Db.CheckSpill.cleanup_batches(+prefix: String, count: u64) -> bool needs { Fs } {
+    for ok = true; i in 0..count {
+        let _rm = Core.Fs.rm_quiet(f"${prefix}.${i.to_string()}");
+        ok
+    }
+}
+
+fn Db.CheckSpill.db_check_finish_proved(
+    +db: String,
+    +branch: String,
+    +run: String,
+    +ch: String,
+    +tools: String,
+    as_json: bool,
+    +cr: CompileRes,
+    reuse: bool,
+    +slot: String,
+    +trusted: Map<String, u64>,
+    profile: bool,
+) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let +stage_engine = if reuse == false && branch.starts_with("_m_") && db.starts_with("postgres") == false && db != "" { Db.StageProof.prepare(db, tools) } else { "" };
+    let +started = if stage_engine == "" { 0 } else { Db.QueueRun.elapsed_ms() };
+    let +z3 = Core.Hash.probe_z3_version();
+    let +compiler = Db.Identity.prover_key(db, branch);
+    let +checked = Db.Build.prepare_law_cache(db, branch, cr, stage_engine, z3, compiler, reuse, trusted);
+    let +proved = Db.Build.prove_all(cr, db, branch, z3, compiler, checked, as_json, reuse, stage_engine, started, profile);
+    let +vrc = Db.LawReq.all_verified(db, branch, cr.law_names.len(), proved);
+    if vrc != 0 {
+        let _j = if as_json && proved == 0 { Io.println(Db.LawReq.fmt_gate_err(branch, "LawsUnverified", "the proof run did not finish", "run dirt check without --json", true)) } else { true };
+        vrc
+    } else if Db.CheckDrift.changed(db, branch, run) != "" {
+        9
+    } else {
+        let mk_sql = Arena.mark();
+        let +sql_rc = Db.SqlPolicy.check_no_raw_sql(db, branch);
+        let _r_sql = Arena.reset(mk_sql);
+        if sql_rc != 0 { 7 } else {
+            let +problem = Db.Identity.record_check(db, branch, ch);
+            if problem != "" {
+                let _e = if problem.starts_with("CheckInputsChanged") { true } else { Io.println(Db.LawReq.fmt_gate_err(branch, "CheckRecordFailed", problem, "Check workspace access and retry dirt check.", as_json)) };
+                if problem.starts_with("CheckInputsChanged") { 9 } else { 3 }
+            } else {
+                let mk_pub = Arena.mark();
+                let _issued = Db.Receipt.publish(slot, db, branch, ch, cr, checked, "");
+                let _r_pub = Arena.reset(mk_pub);
+                0
+            }
+        }
+    }
+}
+
+fn Db.CheckSpill.decode_field(+s: String, pos: u64) -> (String, u64, bool) {
+    let (flen, start, ok) = Db.CheckSpill.scan_len_delim(24, s, pos, 58, 0);
+    let +end = start.wrap_add(flen);
+    if ok == false || end < start || end > s.len() {
+        ("", pos, false)
+    } else {
+        (s.slice(start, end), end, true)
+    }
+}
+
+fn Db.CheckSpill.decode_laws_loop(
+    rem: u64,
+    +s: String,
+    pos: u64,
+    left: u64,
+    +names: Vec<String>,
+    +smts: Vec<String>,
+    +labels: Vec<String>,
+) -> CompileRes {
+    if left == 0 {
+        CompileRes { c_code: "", wasm_code: "", law_names: names, law_smts: smts, law_labels: labels, err: "" }
+    } else if rem == 0 {
+        CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: "SpillDecodeError" }
+    } else {
+        let (nm, p1, ok1) = Db.CheckSpill.decode_field(s, pos);
+        let (smt, p2, ok2) = if ok1 { Db.CheckSpill.decode_field(s, p1) } else { ("", pos, false) };
+        let (lbl, p3, ok3) = if ok2 { Db.CheckSpill.decode_field(s, p2) } else { ("", pos, false) };
+        if ok3 == false {
+            CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: "SpillDecodeError" }
+        } else {
+            Db.CheckSpill.decode_laws_loop(rem.sat_sub(1), s, p3, left.sat_sub(1), names.push(nm), smts.push(smt), labels.push(lbl))
+        }
+    }
+}
+
+fn Db.CheckSpill.emit_batch_loop(
+    rem: u64,
+    +m: IrMod,
+    idx: u64,
+    +syms: SymTables,
+    +prep: Ir.ProofGraph.Prepared,
+    +lemmas: Map<String, String>,
+    +em_v: Vec<String>,
+    +names: Vec<String>,
+    +smts: Vec<String>,
+    +labels: Vec<String>,
+    batch_lim: u64,
+) -> (u64, CompileRes) {
+    if rem == 0 || idx >= m.decls.names.len() || names.len() >= batch_lim {
+        (idx, CompileRes { c_code: "", wasm_code: "", law_names: names, law_smts: smts, law_labels: labels, err: "" })
+    } else {
+        let +kd = m.decls.kinds.get_str(idx);
+        let +i1 = idx.wrap_add(1);
+        if kd == "cached_law" || kd == "law" {
+            let +nm = m.decls.names.get_str(idx);
+            let (script, label, err) = Ir.EmitSmtSlice.emit_law(m, idx, syms, prep, em_v, em_v, lemmas);
+            if err != "" {
+                (i1, CompileRes { c_code: "", wasm_code: "", law_names: em_v, law_smts: em_v, law_labels: em_v, err: err })
+            } else {
+                Db.CheckSpill.emit_batch_loop(rem.sat_sub(1), m, i1, syms, prep, lemmas, em_v, names.push(nm), smts.push(script), labels.push(label), batch_lim)
+            }
+        } else {
+            Db.CheckSpill.emit_batch_loop(rem.sat_sub(1), m, i1, syms, prep, lemmas, em_v, names, smts, labels, batch_lim)
+        }
+    }
+}
+
+fn Db.CheckSpill.encode_laws(+cr: CompileRes) -> String {
+    let +n = cr.law_names.len();
+    let +sb0 = StrBuf::new().push(n.to_string()).push("\n");
+    let +sb = for buf = sb0; i in 0..n {
+        let +nm = cr.law_names.get_str(i);
+        let +smt = cr.law_smts.get_str(i);
+        let +lbl = cr.law_labels.get_str(i);
+        buf.push(nm.len().to_string()).push(":").push(nm)
+            .push(smt.len().to_string()).push(":").push(smt)
+            .push(lbl.len().to_string()).push(":").push(lbl)
+    };
+    sb.finish()
+}
+
+fn Db.CheckSpill.finish_check_ir_cold(
+    +db: String,
+    +branch: String,
+    +run: String,
+    +ch: String,
+    +tools: String,
+    as_json: bool,
+    scoped: bool,
+    reuse: bool,
+    +slot: String,
+    +trusted: Map<String, u64>,
+    +im: IrMod,
+    +syms: SymTables,
+    +hf: Map<String, u64>,
+    +hc: Map<String, String>,
+    used_summary: bool,
+    profile: bool,
+    +spill_path: String,
+) -> Db.Build.CheckRunRes needs { Fs, Process, Sqlite, Io, Arena } {
+    if im.err != "" {
+        Db.CheckSpill.report_cr_err(db, branch, as_json, reuse, im, syms, im.err, 0, 0, false)
+    } else {
+        let _emit = if profile { Db.Stats.proof_sample("-", "emit", im.decls.names.len(), im.arena.op.len()) } else { true };
+        let +want_stream = spill_path != "" && Db.CheckDrift.changed(db, branch, run) == "";
+        let +ht_ok = if want_stream {
+            let mk_ht = Arena.mark();
+            let +ok = Db.CheckSpill.check_gates_summary(db, branch, im, syms, hf, hc, used_summary, scoped) == "";
+            let _r_ht = Arena.reset(mk_ht);
+            ok
+        } else { false };
+        let (nb, nlaws, serr) = if ht_ok { Db.CheckSpill.stream_emit_to_spill(im, syms, spill_path, profile) } else { (0, 0, "$FALLBACK") };
+        if ht_ok && serr == "" {
+            let _stage = if profile { Db.Stats.proof_sample("-", "stage", nlaws, nb) } else { true };
+            Db.Build.CheckRunRes { rc: 0, diags: "", cov_enc: nlaws.wrap_add(1), prior_n: 0, keys_n: 0, inc_ok: false, spilled: true, spill_batches: nb }
+        } else if ht_ok && serr != "$FALLBACK" && serr != "$WRITE_FAIL" {
+            Db.CheckSpill.report_cr_err(db, branch, as_json, reuse, im, syms, serr, 0, 0, false)
+        } else {
+            let +cr = Ir.EmitSmt.mod(im, syms);
+            if cr.err != "" {
+                Db.CheckSpill.report_cr_err(db, branch, as_json, reuse, im, syms, cr.err, 0, 0, false)
+            } else {
+                let _stage = if profile { Db.Stats.proof_sample("-", "stage", cr.law_names.len(), 0) } else { true };
+                let +rc = if Db.CheckDrift.changed(db, branch, run) != "" { 9 } else { Db.Build.db_check_finish_ir(db, branch, run, ch, tools, as_json, cr, im, syms, used_summary == false, scoped, reuse, slot, trusted, "", Core.Str.empty_str_map(), profile) };
+                Db.Build.CheckRunRes { rc: rc, diags: "", cov_enc: if rc == 0 { cr.law_names.len().wrap_add(1) } else { 0 }, prior_n: 0, keys_n: 0, inc_ok: false, spilled: false, spill_batches: 0 }
+            }
+        }
+    }
+}
+
+fn Db.CheckSpill.finish_check_ir_spill(
+    +db: String,
+    +branch: String,
+    +run: String,
+    +ch: String,
+    +tools: String,
+    as_json: bool,
+    scoped: bool,
+    reuse: bool,
+    +slot: String,
+    +trusted: Map<String, u64>,
+    +im: IrMod,
+    +syms: SymTables,
+    +headers: String,
+    +keys: Map<String, String>,
+    prior_n: u64,
+    inc_ok: bool,
+    profile: bool,
+    +spill_path: String,
+) -> Db.Build.CheckRunRes needs { Fs, Process, Sqlite, Io, Arena } {
+    if im.err != "" {
+        Db.CheckSpill.report_cr_err(db, branch, as_json, reuse, im, syms, im.err, prior_n, keys.len(), inc_ok)
+    } else {
+        let _emit = if profile { Db.Stats.proof_sample("-", "emit", im.decls.names.len(), im.arena.op.len()) } else { true };
+        let +want_stream = spill_path != "" && headers == "" && prior_n == 0 && inc_ok == false && Db.CheckDrift.changed(db, branch, run) == "";
+        let +ht_ok = if want_stream {
+            let mk_ht = Arena.mark();
+            let +ok = Db.LawReq.check_gates_with_ir(db, branch, im, syms, true, scoped) == "";
+            let _r_ht = Arena.reset(mk_ht);
+            ok
+        } else { false };
+        let (nb, nlaws, serr) = if ht_ok { Db.CheckSpill.stream_emit_to_spill(im, syms, spill_path, profile) } else { (0, 0, "$FALLBACK") };
+        if ht_ok && serr == "" {
+            let _stage = if profile { Db.Stats.proof_sample("-", "stage", nlaws, nb) } else { true };
+            Db.Build.CheckRunRes { rc: 0, diags: "", cov_enc: nlaws.wrap_add(1), prior_n: 0, keys_n: 0, inc_ok: false, spilled: true, spill_batches: nb }
+        } else if ht_ok && serr != "$FALLBACK" && serr != "$WRITE_FAIL" {
+            Db.CheckSpill.report_cr_err(db, branch, as_json, reuse, im, syms, serr, prior_n, keys.len(), inc_ok)
+        } else {
+            let +cr = Ir.EmitSmt.mod(im, syms);
+            if cr.err != "" {
+                Db.CheckSpill.report_cr_err(db, branch, as_json, reuse, im, syms, cr.err, prior_n, keys.len(), inc_ok)
+            } else {
+                let _stage = if profile { Db.Stats.proof_sample("-", "stage", cr.law_names.len(), 0) } else { true };
+                let +rc = if Db.CheckDrift.changed(db, branch, run) != "" { 9 } else { Db.Build.db_check_finish_ir(db, branch, run, ch, tools, as_json, cr, im, syms, true, scoped, reuse, slot, trusted, headers, keys, profile) };
+                // WHY: An incremental run sees one slice. Only a run over the whole source covers every law.
+                Db.Build.CheckRunRes { rc: rc, diags: "", cov_enc: if rc == 0 && inc_ok == false && prior_n == 0 { cr.law_names.len().wrap_add(1) } else { 0 }, prior_n: prior_n, keys_n: keys.len(), inc_ok: inc_ok, spilled: false, spill_batches: 0 }
+            }
+        }
+    }
+}
+
+fn Db.CheckSpill.has_holds_or_while(+m: IrMod) -> bool {
+    let +ds = m.decls;
+    let +ar = m.arena;
+    for hit = false; i in 0..ds.names.len() {
+        if hit { break true } else {
+            let +nm = ds.names.get_str(i);
+            let +kd = ds.kinds.get_str(i);
+            let +root = ds.roots.get_u64(i);
+            let +is_fn = (kd == "fn" || kd == "mono_fn") && ds.flags.get_u64(i).bit_and(16) == 0;
+            let +ex = ds.extra.get_str(i);
+            nm.ends_with("_holds")
+                || (is_fn && (ex == "" || ex == "Diverge") && root < ar.op.len() && ar.op.get_u64(root) == 18 && ar.c.get_u64(root) > 0)
+        }
+    }
+}
+
+fn Db.CheckSpill.ht_summary_loop(
+    rem: u64,
+    +db: String,
+    +st: String,
+    +m: IrMod,
+    +syms: SymTables,
+    +hf: Map<String, u64>,
+    +hc: Map<String, String>,
+    +names: Vec<String>,
+    idx: u64,
+    +acc: String,
+) -> String needs { Sqlite, Arena } {
+    if rem == 0 || idx >= names.len() {
+        acc
+    } else {
+        let +nm = names.get_str(idx);
+        let mk = Arena.mark();
+        let +bad = if nm != "" && nm != "OK" && nm.contains(".") && nm.starts_with("Rt.") == false {
+            let +dot = Core.Str.find_sub_loop(nm.len().wrap_add(1), nm, ".", 0);
+            let +top = nm.slice(0, dot);
+            let +ext_or = Core.Sql.pred().where_eq("name", top).where("name", "LIKE", f"${top}.%");
+            let +has_ext = Core.Sql.run(db, Core.Sql.from("defs").select("1").where_eq("branch", st).where_eq("kind", "extern").where_or(ext_or).limit(1));
+            if has_ext == "1" {
+                false
+            } else {
+                let +deps_s = Core.Sql.run(db, Core.Query.with_join(Core.Sql.from_as("cov", "c"), "CROSS JOIN", "defs", "s", "s.name = c.name").with_recursive("cov", "name", Core.Sql.select_val(nm), Db.Schema.cov_rec(st, "cov")).select("s.name").where_eq("s.branch", st).where_eq("s.kind", "fn"));
+                if deps_s != "OK" && deps_s != "" && deps_s.starts_with("ERROR") == false {
+                    for ok = true; dep in deps_s.split("\n") {
+                        let +pure = dep != "" && dep != "OK" && syms.struct_fields.get_str("$fn_ptys:".concat(dep)) != "" && syms.fn_needs.get_str(dep) == "";
+                        if pure && Db.CheckSpill.summary_fn_provable(m, syms, dep, hf, hc) == false { break false } else { ok }
+                    }
+                } else { true }
+            }
+        } else { false };
+        let _rst = Arena.reset(mk);
+        let +next_acc = if bad { if acc == "" { nm } else { f"${acc}, ${nm}" } } else { acc };
+        Db.CheckSpill.ht_summary_loop(rem.sat_sub(1), db, st, m, syms, hf, hc, names, idx.wrap_add(1), next_acc)
+    }
+}
+
+fn Db.CheckSpill.load_batches_loop(
+    rem: u64,
+    +prefix: String,
+    bi: u64,
+    count: u64,
+    +names: Vec<String>,
+    +smts: Vec<String>,
+    +labels: Vec<String>,
+) -> CompileRes needs { Fs } {
+    if rem == 0 || bi >= count {
+        CompileRes { c_code: "", wasm_code: "", law_names: names, law_smts: smts, law_labels: labels, err: "" }
+    } else {
+        let +bpath = f"${prefix}.${bi.to_string()}";
+        let +raw = Core.Fs.read_or(bpath, "");
+        let _rm = Core.Fs.rm_quiet(bpath);
+        let (cnt, start, ok) = if raw == "" { (0, 0, false) } else { Db.CheckSpill.scan_len_delim(24, raw, 0, 10, 0) };
+        if ok == false {
+            let _cl = Db.CheckSpill.cleanup_batches(prefix, count);
+            CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: "SpillDecodeError" }
+        } else {
+            let +cr = Db.CheckSpill.decode_laws_loop(cnt.wrap_add(1), raw, start, cnt, names, smts, labels);
+            if cr.err != "" {
+                let _cl = Db.CheckSpill.cleanup_batches(prefix, count);
+                cr
+            } else {
+                Db.CheckSpill.load_batches_loop(rem.sat_sub(1), prefix, bi.wrap_add(1), count, cr.law_names, cr.law_smts, cr.law_labels)
+            }
+        }
+    }
+}
+
+fn Db.CheckSpill.load_spilled_batches(+prefix: String, count: u64) -> CompileRes needs { Fs } {
+    if count == 0 {
+        CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: "" }
+    } else {
+        Db.CheckSpill.load_batches_loop(count.wrap_add(1), prefix, 0, count, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs())
+    }
+}
+
+fn Db.CheckSpill.proved_key_compact(+db: String, +branch: String, +manifest: String, +tag: String) -> String needs { Fs, Sqlite, Arena } {
+    if db.is_empty() || db.starts_with("postgres") || tag.is_empty() {
+        Db.ProvedLaws.key(db, branch, manifest)
+    } else {
+        let +tmp = f"${db}.pkey_${tag}_${Db.CheckSpill.self_pid()}.tmp";
+        let mk = Arena.mark();
+        let +k = Db.ProvedLaws.key(db, branch, manifest);
+        let +k_empty = k.is_empty();
+        let +wrote = k_empty == false && Core.Fs.write_ok(tmp, k);
+        let _rst = if wrote || k_empty { Arena.reset(mk) } else { false };
+        if wrote {
+            let +raw = Core.Fs.read_or(tmp, "");
+            let _rm = Core.Fs.rm_quiet(tmp);
+            raw
+        } else if k_empty {
+            ""
+        } else {
+            let _cl = Core.Fs.rm_quiet(tmp);
+            k
+        }
+    }
+}
+
+fn Db.CheckSpill.report_cr_err(+db: String, +branch: String, as_json: bool, reuse: bool, +im: IrMod, +syms: SymTables, +err: String, prior_n: u64, keys_n: u64, inc_ok: bool) -> Db.Build.CheckRunRes needs { Sqlite, Io, Arena } {
+    let +errs = Db.Diag.ordered(db, branch, Ir.Unsupported.explain(im, syms, err));
+    if as_json {
+        let +j = Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new());
+        let _p = Io.println(f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":${errs.len()},\"errors\":[${j}]}");
+        Db.Build.CheckRunRes { rc: 5, diags: j, cov_enc: 0, prior_n: prior_n, keys_n: keys_n, inc_ok: inc_ok, spilled: false, spill_batches: 0 }
+    } else {
+        let _pr = Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "error: ", true, reuse == false);
+        let +fixable = if err.contains("MissingCapability") { Db.Build.count_fixable_missing_caps(db, branch, errs) } else { 0 };
+        let _hf = if fixable > 0 { Io.println(f"hint: ${fixable.to_string()} MissingCapability error(s) can be auto-fixed — run `dirt check --fix`") } else { true };
+        Db.Build.CheckRunRes { rc: 5, diags: Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new()), cov_enc: 0, prior_n: prior_n, keys_n: keys_n, inc_ok: inc_ok, spilled: false, spill_batches: 0 }
+    }
+}
+
+fn Db.CheckSpill.run_full_body(
+    +db: String,
+    +branch: String,
+    +run: String,
+    +ch: String,
+    +tools: String,
+    as_json: bool,
+    reuse: bool,
+    +slot: String,
+    +trusted: Map<String, u64>,
+    profile: bool,
+    +src: String,
+    +spill_path: String,
+    +defs_spill: String,
+) -> Db.Build.CheckRunRes needs { Fs, Process, Sqlite, Io, Arena } {
+    let (input, ts) = Emit.Remote.scoped_input(src);
+    let +eligible = slot != "" && src.len() <= 524288 && ts.err == "" && src.contains("@") == false && src.contains("while") == false && src.contains("\"") == false && src.contains("/*") == false && src.contains("//") == false;
+    let (headers, keys) = if eligible { Db.Lowering.index(input, ts, src.len()) } else { ("", Core.Str.empty_str_map()) };
+    let +prior = Db.Lowering.read(db, branch, headers, keys, trusted);
+    let +prior_n = prior.len();
+    let +memo = if prior_n == 0 { prior } else { prior.insert("$partial_lower", "1") };
+    let _lower = if profile { Db.Stats.proof_sample("-", "lower", ts.kinds.len(), 0) } else { true };
+    let +use_stream = headers == "" && prior_n == 0;
+    let +edited = Db.Diag.edited(db, branch, memo);
+    let +scoped = reuse && branch != "main" && Db.Policy.is_self_hosting(db);
+    if use_stream {
+        let +cout = Emit.Stream.lower_checked_cold(input, ts, edited, defs_spill);
+        Db.CheckSpill.finish_check_ir_cold(db, branch, run, ch, tools, as_json, scoped, reuse, slot, trusted, Ir.LowExplain.check(ts, cout.im), cout.syms, cout.ht_flags, cout.ht_callees, cout.used_summary, profile, spill_path)
+    } else {
+        let +out = Emit.Build.lower_checked(input, ts, false, true, edited);
+        let +im_chk = Ir.Compiled.checked(Ir.LowExplain.check(ts, out.im), out.syms, "x86_64");
+        Db.CheckSpill.finish_check_ir_spill(db, branch, run, ch, tools, as_json, scoped, reuse, slot, trusted, im_chk, out.syms, headers, keys, prior_n, false, profile, spill_path)
+    }
+}
+
+fn Db.CheckSpill.run_spilled(
+    +db: String,
+    +branch: String,
+    +run: String,
+    +ch: String,
+    +tools: String,
+    as_json: bool,
+    reuse: bool,
+    +slot: String,
+    +trusted: Map<String, u64>,
+    profile: bool,
+    +spill_path: String,
+    spill_batches: u64,
+) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let mk_sp = Arena.mark();
+    let +cr_slim = Db.CheckSpill.load_spilled_batches(spill_path, spill_batches);
+    let +r_sp = if cr_slim.err != "" {
+        let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "DbReadFailed", cr_slim.err, "failed to reload spilled laws", as_json));
+        3
+    } else {
+        Db.CheckSpill.db_check_finish_proved(db, branch, run, ch, tools, as_json, cr_slim, reuse, slot, trusted, profile)
+    };
+    let _r_sp_ar = Arena.reset(mk_sp);
+    r_sp
+}
+
+fn Db.CheckSpill.scan_len_delim(rem: u64, +s: String, pos: u64, delim: u64, acc: u64) -> (u64, u64, bool) {
+    if rem == 0 || pos >= s.len() {
+        (0, pos, false)
+    } else {
+        let +b = s.byte_at(pos);
+        if b == delim {
+            (acc, pos.wrap_add(1), true)
+        } else if b >= 48 && b <= 57 {
+            Db.CheckSpill.scan_len_delim(rem.sat_sub(1), s, pos.wrap_add(1), delim, acc.wrap_mul(10).wrap_add(b.sat_sub(48)))
+        } else {
+            (0, pos, false)
+        }
+    }
+}
+
+fn Db.CheckSpill.self_pid() -> String needs { Fs } {
+    let +st = Core.Fs.read_or("/proc/self/status", "");
+    let +p = if st.contains("\nPid:") { st.split("\nPid:").get_str(1).trim().split("\n").get_str(0) } else { "" };
+    if p != "" { p } else { MemStats::alloc_count().to_string() }
+}
+
+fn Db.CheckSpill.stream_batches_loop(
+    rem: u64,
+    +m: IrMod,
+    idx: u64,
+    +syms: SymTables,
+    +prep: Ir.ProofGraph.Prepared,
+    +lemmas: Map<String, String>,
+    +prefix: String,
+    batch_idx: u64,
+    total_laws: u64,
+) -> (u64, u64, String) needs { Fs, Arena } {
+    if rem == 0 || idx >= m.decls.names.len() {
+        (batch_idx, total_laws, "")
+    } else {
+        let +bpath = f"${prefix}.${batch_idx.to_string()}";
+        let mk = Arena.mark();
+        let +em_v = Core.Str.empty_strs();
+        let (next_idx, cr) = Db.CheckSpill.emit_batch_loop(m.decls.names.len().sat_sub(idx).wrap_add(1), m, idx, syms, prep, lemmas, em_v, em_v, em_v, em_v, 32);
+        let +b_cnt = cr.law_names.len();
+        let +has_err = cr.err != "";
+        let +wrote = if has_err || b_cnt == 0 { true } else { Core.Fs.write_ok(bpath, Db.CheckSpill.encode_laws(cr)) };
+        let +ok = has_err == false && wrote;
+        let _rst = if ok { Arena.reset(mk) } else { false };
+        if has_err {
+            let _cl = Db.CheckSpill.cleanup_batches(prefix, batch_idx);
+            (0, 0, cr.err)
+        } else if wrote == false {
+            let _rm = Core.Fs.rm_quiet(bpath);
+            let _cl = Db.CheckSpill.cleanup_batches(prefix, batch_idx);
+            (0, 0, "$WRITE_FAIL")
+        } else if b_cnt == 0 {
+            (batch_idx, total_laws, "")
+        } else {
+            Db.CheckSpill.stream_batches_loop(rem.sat_sub(1), m, next_idx, syms, prep, lemmas, prefix, batch_idx.wrap_add(1), total_laws.wrap_add(b_cnt))
+        }
+    }
+}
+
+fn Db.CheckSpill.stream_emit_to_spill(+m: IrMod, +syms: SymTables, +prefix: String, profile: bool) -> (u64, u64, String) needs { Fs, Process, Io, Arena } {
+    if Db.CheckSpill.has_holds_or_while(m) {
+        (0, 0, "$FALLBACK")
+    } else {
+        let +cited = Ir.Cite.collect(m, syms);
+        if cited.err != "" {
+            (0, 0, cited.err)
+        } else {
+            let +prep = Ir.ProofGraph.prepare(m, syms);
+            let _p = if profile { Db.Stats.proof_sample("-", "prep", m.decls.names.len(), m.arena.op.len()) } else { true };
+            Db.CheckSpill.stream_batches_loop(m.decls.names.len().wrap_add(1), m, 0, syms, prep, cited.text, prefix, 0, 0)
+        }
+    }
+}
+
+fn Db.CheckSpill.summary_callees_ok(
+    depth: u64,
+    +csv: String,
+    +seen: String,
+    +m: IrMod,
+    +syms: SymTables,
+    +hf: Map<String, u64>,
+    +hc: Map<String, String>,
+) -> bool {
+    if csv == "" {
+        true
+    } else if depth == 0 {
+        false
+    } else {
+        for ok = true; c in csv.split(",") {
+            if !ok { break false }
+            else if c == "" { true }
+            else if seen.contains(f"|${c}|") || c.starts_with("rt__") || c.starts_with("rt_") || c.starts_with("ext__") || c.starts_with("__dirt_") {
+                false
+            } else if hf.contains(c) {
+                Db.CheckSpill.summary_callees_ok(depth.sat_sub(1), hc.get_str(c), f"${seen}${c}|", m, syms, hf, hc)
+            } else {
+                let +dch = if depth == 3 { "3" } else if depth == 2 { "2" } else { "1" };
+                Db.LawReq.callee_ok(512, m, c, syms, f"${dch}${seen}")
+            }
+        }
+    }
+}
+
+fn Db.CheckSpill.summary_fn_provable(+m: IrMod, +syms: SymTables, +dep: String, +hf: Map<String, u64>, +hc: Map<String, String>) -> bool {
+    if hf.contains(dep) {
+        hf.get_u64(dep) == 2 && Db.CheckSpill.summary_callees_ok(3, hc.get_str(dep), f"|${dep}|", m, syms, hf, hc)
+    } else {
+        let +ptys_s = syms.struct_fields.get_str("$fn_ptys:".concat(dep));
+        let +rty = syms.fn_ret.get_str(dep);
+        let +didx = Ir.Arena.find_decl_idx(m.decls.names.len().wrap_add(1), m.decls, 0, "fn", dep);
+        if ptys_s == "" || Ir.LowStream.is_provable_ty(rty, syms) == false || Ir.LowStream.all_provable_tys(ptys_s, syms) == false
+            || didx >= m.decls.names.len() || m.decls.flags.get_u64(didx).bit_and(16) != 0 {
+            false
+        } else {
+            let +root = m.decls.roots.get_u64(didx);
+            if Ir.LowScalar.node_ok(512, m.arena, root, syms) == false {
+                false
+            } else {
+                let (csb, _seen) = Emit.StreamRec.collect_root_callees(512, m.arena, root, syms, StrBuf::new(), Core.Util.empty_u64_map());
+                Db.CheckSpill.summary_callees_ok(3, csb.finish(), f"|${dep}|", m, syms, hf, hc)
+                    && Ir.EmitSmt.expr(512, m, root, syms, Core.Str.empty_str_map()).err == ""
+            }
+        }
+    }
+}
+
+law Db.CheckSpill.decode_field_delim(+s: String, pos: u64) -> {
+    if pos < s.len() && pos < 1000000000 && s.byte_at(pos) == 58 {
+        let (v, p, ok) = Db.CheckSpill.decode_field(s, pos);
+        ok && v == s.slice(pos.wrap_add(1), pos.wrap_add(1)) && p == pos.wrap_add(1)
+    } else { true }
+} proof {
+    use Db.CheckSpill.scan_len_delim_hit(24, s, pos, 58, 0);
+    {==}
+}
+
+law Db.CheckSpill.decode_field_empty(pos: u64) -> {
+    Db.CheckSpill.decode_field("", pos).2 == false
+}
+
+law Db.CheckSpill.decode_field_oob(+s: String, pos: u64) -> {
+    if pos >= s.len() {
+        Db.CheckSpill.decode_field(s, pos).2 == false
+    } else { true }
+}
+
+law Db.CheckSpill.scan_len_delim_bad(rem: u64, +s: String, pos: u64, delim: u64, acc: u64) -> {
+    if rem > 0 && pos < s.len() && s.byte_at(pos) != delim && s.byte_at(pos) < 48 {
+        Db.CheckSpill.scan_len_delim(rem, s, pos, delim, acc) == (0, pos, false)
+    } else { true }
+}
+
+law Db.CheckSpill.scan_len_delim_digit(rem: u64, +s: String, pos: u64, delim: u64, acc: u64) -> {
+    if rem > 0 && pos < s.len() && s.byte_at(pos) != delim && s.byte_at(pos) >= 48 && s.byte_at(pos) <= 57 {
+        Db.CheckSpill.scan_len_delim(rem, s, pos, delim, acc) ==
+            Db.CheckSpill.scan_len_delim(rem.sat_sub(1), s, pos.wrap_add(1), delim, acc.wrap_mul(10).wrap_add(s.byte_at(pos).sat_sub(48)))
+    } else { true }
+}
+
+law Db.CheckSpill.scan_len_delim_empty(delim: u64, acc: u64) -> {
+    Db.CheckSpill.scan_len_delim(4, "", 0, delim, acc).2 == false
+}
+
+law Db.CheckSpill.scan_len_delim_hit(rem: u64, +s: String, pos: u64, delim: u64, acc: u64) -> {
+    if rem > 0 && pos < s.len() && s.byte_at(pos) == delim {
+        Db.CheckSpill.scan_len_delim(rem, s, pos, delim, acc) == (acc, pos.wrap_add(1), true)
+    } else { true }
+}
+

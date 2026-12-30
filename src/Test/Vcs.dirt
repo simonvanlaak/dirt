@@ -510,6 +510,51 @@ host_test Test.Vcs.selftest_promote_stage2_reuse() {
     } } } }
 }
 
+host_test Test.Vcs.selftest_status_mirror_dirty() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, CapIo, RealIoCap, RealHttp, RealArena } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-st-XXXXXX", "", "", "");
+        let +dir = Core.Text.first_out_line(mk);
+        if mk.starts_with("0\n") == false || dir == "" {
+            assert(false, f"temp dir: ${mk}")
+        } else {
+            let +db = dir.concat("/dirt.db");
+            let _i = Db.Store.db_init(db);
+            let _em = Db.Schema.ensure_meta(db);
+            let +av = Core.Str.empty_strs().push("dirt").push("status").push(db).push("main");
+            let _d0 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "mirror_dirty_hash").set("value", "h1"));
+            let (rc_norem, out_norem) = Cli.Main.run_cli(av);
+            let _ct = Core.Sql.run(db, Core.Sql.create_table("remotes").col("name", "TEXT", "PRIMARY KEY").col("export_path", "TEXT", "NOT NULL").col("git_remote", "TEXT", "NOT NULL").col("git_branch", "TEXT", "NOT NULL"));
+            let _rm_ins = Core.Sql.run(db, Core.Sql.insert_or_replace("remotes").set("name", "main").set("export_path", "src/").set("git_remote", "origin").set("git_branch", "main"));
+            let _clr = Core.Sql.run(db, Core.Sql.delete_from("meta").where_eq("key", "mirror_dirty_hash"));
+            let (rc_empty, out_empty) = Cli.Main.run_cli(av);
+            let _d1 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "mirror_dirty_hash").set("value", "h1"));
+            let _s1 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "mirror_synced_hash").set("value", "h1"));
+            let (rc_sync, out_sync) = Cli.Main.run_cli(av);
+            let _d2 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "mirror_dirty_hash").set("value", "h2"));
+            let (rc_dirty, out_dirty) = Cli.Main.run_cli(av);
+            let (rc_short, out_short) = Cli.Main.run_cli(av.push("--short"));
+            let (rc_json, out_json) = Cli.Main.run_cli(av.push("--json"));
+            let _ge = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "mirror_gate_error").set("value", "ci blocked\nretry"));
+            let (rc_err, out_err) = Cli.Main.run_cli(av);
+            let _ge2 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "mirror_gate_error").set("value", "PerfGateSyncFailed (ERROR: locked)"));
+            let (rc_pg, out_pg) = Cli.Main.run_cli(av);
+            let _s2 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "mirror_synced_hash").set("value", "h2"));
+            let _ge_clr = Core.Sql.run(db, Core.Sql.delete_from("meta").where_eq("key", "mirror_gate_error"));
+            let (rc_clean, out_clean) = Cli.Main.run_cli(av);
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(rc_norem == 0 && out_norem.contains("mirror: dirty") == false, f"omits mirror: dirty without remote: ${out_norem}")
+                .wrap_add(assert(rc_empty == 0 && out_empty.contains("mirror: dirty") == false, f"omits mirror: dirty when unset: ${out_empty}"))
+                .wrap_add(assert(rc_sync == 0 && out_sync.contains("mirror: dirty") == false, f"omits mirror: dirty when synced: ${out_sync}"))
+                .wrap_add(assert(rc_dirty == 0 && out_dirty.contains("mirror: dirty (run 'dirt merge --mirror-flush')"), f"shows mirror: dirty when dirty != synced: ${out_dirty}"))
+                .wrap_add(assert(rc_short == 0 && out_short.contains("branch: main") && out_short.contains("mirror: dirty") == false, f"status --short unchanged: ${out_short}"))
+                .wrap_add(assert(rc_json == 0 && Test.CliContract.valid(out_json) && out_json.contains("\"changed_vs_main\":0"), f"status --json contract preserved: ${out_json}"))
+                .wrap_add(assert(rc_err == 0 && out_err.contains("mirror: dirty (ci blocked retry; run 'dirt merge --mirror-flush')"), f"surfaces mirror_gate_error: ${out_err}"))
+                .wrap_add(assert(rc_pg == 0 && out_pg.contains("mirror: dirty (PerfGateSyncFailed (ERROR: locked); run 'dirt merge --mirror-flush')"), f"surfaces wrapped PerfGateSyncFailed: ${out_pg}"))
+                .wrap_add(assert(rc_clean == 0 && out_clean.contains("mirror: dirty") == false, f"omits mirror: dirty after sync: ${out_clean}"))
+        }
+    }
+}
+
 host_test Test.Vcs.selftest_tee_stdin_default_and_flag_guard() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
         let +dir = "/tmp/dt_tee_flag_test";

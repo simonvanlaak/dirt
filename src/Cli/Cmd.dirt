@@ -353,7 +353,7 @@ fn Cli.Cmd.dispatch_test_sub(+sav: Vec<String>, +sub: String, sc: u64) -> u64 ne
         Db.Runner.run_diff_test(n, seed)
     } else if sub == "bench" {
         if sc < 5 {
-            let _p = Io.println("usage: dirt test bench [db] [branch] <fn_name> [--iters N] [--max-rss-kb N] [--max-allocs N] [--min-releases N]");
+            let _p = Io.println("usage: dirt test bench [db] [branch] <fn_name> [--iters N] [--max-rss-kb N] [--max-allocs N] [--min-releases N] [--abba]");
             1
         } else {
             Db.Space.bench(sav)
@@ -478,7 +478,7 @@ fn Cli.Cmd.dispatch_verify(+av: Vec<String>, +cmd: String, argc: u64) -> u64 nee
         } else if argc >= 4 && av.get_str(2).starts_with("--full:") {
             Db.Mut.check_full_uncached(av.get_str(2).slice(7, av.get_str(2).len()), av.get_str(3), true)
         } else if argc < 4 {
-            let _p = Io.println("usage: dirt check [db] [branch] [--fix] [--gates] [--budgets] [--json] [--strict] [--no-cache] [--no-laws] [--no-tests] [--stats]");
+            let _p = Io.println("usage: dirt check [db] [branch] [--fix] [--gates] [--budgets] [--json] [--strict] [--no-cache] [--no-laws] [--no-tests] [--stats] [--abba]");
             1
         } else if Core.Args.has_flag(av, "--fix") {
             let +frc = Workspace.Build.check_fix(av.get_str(2), av.get_str(3));
@@ -492,7 +492,7 @@ fn Cli.Cmd.dispatch_verify(+av: Vec<String>, +cmd: String, argc: u64) -> u64 nee
         } else if Core.Args.has_flag(av, "--budgets") {
             Db.Policy.db_check_budgets(av.get_str(2), av.get_str(3), Core.Args.has_flag(av, "--json"))
         } else if Core.Args.has_flag(av, "--no-laws") {
-            Db.Query.db_check_no_laws(av.get_str(2), av.get_str(3), Core.Args.has_flag(av, "--json"))
+            Db.Query.db_check_no_laws_arena(av.get_str(2), av.get_str(3), Core.Args.has_flag(av, "--json"))
         } else if Core.Args.has_flag(av, "--no-gates") {
             Db.Query.check_mode(av.get_str(2), av.get_str(3), Core.Args.has_flag(av, "--json"), Core.Args.has_flag(av, "--no-cache") == false)
         } else {
@@ -512,14 +512,20 @@ fn Cli.Cmd.dispatch_verify(+av: Vec<String>, +cmd: String, argc: u64) -> u64 nee
 }
 
 fn Cli.Cmd.run_check_stats(+av: Vec<String>, +db: String, +br: String) -> (u64, String, String) needs { Fs, Process, Sqlite, Io, Arena } {
-    if Core.Args.has_flag(av, "--stats") {
+    let (rc0, diagnostics, fields0) = if Core.Args.has_flag(av, "--stats") {
         let +s0 = Db.Stats.snap();
-        let (rc, diagnostics, fields) = Cli.Cmd.run_unified_check(av, db, br);
+        let (rc, diag, fields) = Cli.Cmd.run_unified_check(av, db, br);
         let s1 = Db.Stats.snap();
         let _ps = Io.println(Db.Stats.fmt_phase("check", s0, s1));
-        (rc, diagnostics, fields.concat(",").concat(Db.Stats.fmt_phase_json("check", s0, s1)))
+        (rc, diag, fields.concat(",").concat(Db.Stats.fmt_phase_json("check", s0, s1)))
     } else {
         Cli.Cmd.run_unified_check(av, db, br)
+    };
+    if rc0 != 0 || Core.Args.has_flag(av, "--abba") == false {
+        (rc0, diagnostics, fields0)
+    } else {
+        let +arc = Db.Abba.check_cli(db, br);
+        (arc, diagnostics, fields0.concat(f",\"abba_rc\":${arc}"))
     }
 }
 
@@ -561,13 +567,16 @@ fn Cli.Cmd.run_unified_check(+av: Vec<String>, +db: String, +br: String) -> (u64
     let reuse = Core.Args.has_flag(av, "--no-cache") == false;
     let +st = Core.Args.has_flag(av, "--strict");
     let +as_json = false;
+    let mk_pre = Arena.mark();
     let +tcr = Db.Ops.db_toolchain_check(db, st);
     let +mgr = if tcr == 0 { Db.Query.db_check_mirror_guard(db, st) } else { tcr };
+    let +bag_ok = mgr == 0 && Db.BagDeps.ensure(db, br);
+    let _r_pre = Arena.reset(mk_pre);
     // WHY: An edit after any one step, also during the host tests, must not leave a success for the new source.
-    let +run = if mgr == 0 && Db.BagDeps.ensure(db, br) { Db.CheckDrift.start(db, br) } else { "" };
-    let +began = if run == "" { "unavailable" } else { Db.Identity.check_inputs(db, br) };
+    let +run = if bag_ok { Db.CheckDrift.start(db, br) } else { "" };
+    let (began, tools_init) = if run == "" { ("unavailable", "") } else { Db.CheckSpill.capture_check_compact(db, br, run) };
     let mk_chk = Arena.mark();
-    let (crc, diagnostics, cached) = if mgr != 0 { (mgr, "", false) } else if Core.Args.has_flag(av, "--helper") { (Cli.Execute.checked(av, db, br), "", false) } else { Db.Query.check_result(db, br, false, reuse, Core.Args.has_flag(av, "--stats") && !Core.Args.has_flag(av, "--json")) };
+    let (crc, diagnostics, cached) = if mgr != 0 { (mgr, "", false) } else if Core.Args.has_flag(av, "--helper") { (Cli.Execute.checked(av, db, br), "", false) } else { Db.Query.check_result_pre(db, br, false, reuse, Core.Args.has_flag(av, "--stats") && !Core.Args.has_flag(av, "--json"), began, tools_init) };
     let _r_chk = if crc == 0 { Arena.reset(mk_chk) } else { false };
     let +diags = if crc == 0 { "" } else { diagnostics };
     let mk_bud = Arena.mark();

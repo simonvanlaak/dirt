@@ -1,0 +1,591 @@
+struct Db.Abba.Sample {
+    ok: bool,
+    wall: u64,
+    rss_kb: u64,
+    allocs: u64,
+    err: String,
+}
+
+struct Db.Abba.Summary {
+    rounds: u64,
+    base_rss: u64,
+    cand_rss: u64,
+    base_allocs: u64,
+    cand_allocs: u64,
+    max_a_wall: u64,
+    min_b_wall: u64,
+    verdict: String,
+}
+
+fn Db.Abba.alloc_limit(base_allocs: u64) -> u64 {
+    base_allocs.sat_add(base_allocs.wrap_div(20))
+}
+
+fn Db.Abba.barrier_gate(+db: String, +st: String, +job: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    // WHY: Run barrier ABBA only when [perf_gate] is enabled in dirt.toml or meta.
+    let _sy = Db.PerfGate.sync(db);
+    let (enabled, max_rss_kb, cfg_err) = Db.Abba.read_perf_gate(db);
+    if cfg_err != "" {
+        let _e = Io.println(f"error: InvalidPerfGateConfig (${cfg_err})");
+        7
+    } else if enabled == false || Db.Policy.is_self_hosting(db) == false || Db.HostTests.changes_compiler(db, st) == false {
+        0
+    } else {
+        let +exe = Db.Runner.self_exe_path();
+        let +src = Db.Identity.compiler_source(db, st);
+        if exe == "" || Db.Runner.is_test_bin(exe) {
+            let _e = Io.println("error: PerfGateUnavailable (compiler binary unavailable)");
+            3
+        } else if src == "" || src.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed (perf_gate compiler source)");
+            3
+        } else {
+            let +s2 = f"/tmp/dirt_sh2_${Db.Runner.compiler_input(src)}";
+            if Db.Identity.cached(s2) == false {
+                let _e = Io.println(f"error: PerfGateMissingStage2 (${s2})");
+                4
+            } else {
+                let _pub = if job != "" { Db.QueueRun.publish(db, job, "abba") } else { "OK" };
+                Db.Abba.run_compiler_abba(db, st, "barrier", exe, st, s2, st, max_rss_kb)
+            }
+        }
+    }
+}
+
+fn Db.Abba.bench_args(+args: Vec<String>) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let (_en, cfg_rss, cfg_err) = Db.Abba.read_perf_gate(args.get_str(2));
+    let +rss = Db.Space.limit(args, "--max-rss-kb", cfg_rss);
+    let +allocs = Db.Space.limit(args, "--max-allocs", 18446744073709551615);
+    let +drops = Db.Space.limit(args, "--min-releases", 0);
+    if cfg_err != "" {
+        let _e = Io.println(f"error: InvalidPerfGateConfig (${cfg_err})");
+        7
+    } else if rss == "" || allocs == "" || drops == "" {
+        let _e = Io.println("error: InvalidMemoryBudget (expected unsigned decimal limits)");
+        1
+    } else {
+        Db.Abba.bench_cli(args.get_str(2), args.get_str(3), args.get_str(4), Core.Args.flag_value(args, "--iters"), Core.Str.str_to_u64(rss), Core.Str.str_to_u64(allocs), Core.Str.str_to_u64(drops))
+    }
+}
+
+fn Db.Abba.bench_cli(
+    +db: String,
+    +branch: String,
+    +target: String,
+    +iters_s: String,
+    max_rss_kb: u64,
+    max_allocs: u64,
+    min_drops: u64,
+) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let +raw_iters = if iters_s == "" { 1000 } else { Core.Str.str_to_u64(iters_s) };
+    let +it_s = (if raw_iters == 0 { 1 } else { raw_iters }).to_string();
+    let +lp_idx = Core.Str.find_sub_loop(target.len().wrap_add(1), target, "(", 0);
+    let +fn_name = if lp_idx < target.len() { target.slice(0, lp_idx).trim() } else { target.trim() };
+    let (rc_b, bin_b, drops) = Db.Abba.compile_bench_target(db, branch, target, it_s);
+    if rc_b != 0 {
+        let _e = if rc_b == 1 { Io.println(f"error: DefNotFound (${fn_name})") } else { true };
+        rc_b
+    } else {
+        let (rc_a, bin_a, _da) = if branch != "main" {
+            Db.Abba.compile_bench_target(db, "main", target, it_s)
+        } else {
+            (1.to_u64(), "", 0.to_u64())
+        };
+        let +rc = if rc_a == 1 {
+            Db.Abba.bench_no_baseline(db, branch, fn_name, bin_b, max_rss_kb, max_allocs, min_drops, drops)
+        } else if rc_a != 0 {
+            rc_a
+        } else {
+            Db.Abba.run_bench_abba(db, branch, fn_name, bin_a, bin_b, max_rss_kb, max_allocs, min_drops, drops)
+        };
+        let _rm_b = Core.Fs.rm_quiet(bin_b);
+        let _rm_a = bin_a != "" && Core.Fs.rm_quiet(bin_a);
+        rc
+    }
+}
+
+fn Db.Abba.bench_no_baseline(
+    +db: String,
+    +branch: String,
+    +fn_name: String,
+    +bin_b: String,
+    max_rss_kb: u64,
+    max_allocs: u64,
+    min_drops: u64,
+    drops: u64,
+) -> u64 needs { Process, Sqlite, Io } {
+    let _msg = Io.println(f"abba: no baseline on main for ${fn_name} (skipping relative ratchets)");
+    let +s = Db.Abba.sample_bench_bin(bin_b);
+    if s.ok == false {
+        let _e = Io.println(f"error: ${s.err}");
+        4
+    } else {
+        let +v = if max_rss_kb > 0 && s.rss_kb > max_rss_kb { "rss_ceiling" } else { "ok" };
+        let +sum = Db.Abba.Summary { rounds: 1, base_rss: s.rss_kb, cand_rss: s.rss_kb, base_allocs: s.allocs, cand_allocs: s.allocs, max_a_wall: s.wall, min_b_wall: s.wall, verdict: v };
+        let +rc = Db.Abba.record(db, branch, fn_name, "bench", max_rss_kb, sum);
+        if rc != 0 { rc } else if s.allocs > max_allocs || drops < min_drops {
+            let _e = Io.println(f"error: MemoryBudgetExceeded (${fn_name} peak_rss_kb=${s.rss_kb} allocs=${s.allocs} lets_released=${drops})");
+            7
+        } else { 0 }
+    }
+}
+
+fn Db.Abba.check_cli(+db: String, +branch: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let +exe = Db.Runner.self_exe_path();
+    let (_en, max_rss_kb, cfg_err) = Db.Abba.read_perf_gate(db);
+    if cfg_err != "" {
+        let _e = Io.println(f"error: InvalidPerfGateConfig (${cfg_err})");
+        7
+    } else if exe == "" || Db.Runner.is_test_bin(exe) {
+        let _e = Io.println("error: AbbaCompilerUnavailable");
+        3
+    } else if Db.Policy.is_self_hosting(db) && Db.HostTests.changes_compiler(db, branch) {
+        let +src = Db.Identity.compiler_source(db, branch);
+        if src == "" || src.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            3
+        } else {
+            let +h = Db.Runner.compiler_input(src);
+            let +s2 = f"/tmp/dirt_sh2_${h}";
+            let +brc = if Db.Identity.cached(s2) { 0 } else { Db.Stages.build_selfhost(src, h, s2) };
+            if brc != 0 { brc } else { Db.Abba.run_compiler_abba(db, branch, "check", exe, branch, s2, branch, max_rss_kb) }
+        }
+    } else {
+        Db.Abba.check_unchanged_cli(db, branch, exe, max_rss_kb)
+    }
+}
+
+fn Db.Abba.check_kv(+k: String, +v: String) -> String {
+    if k == "enabled" {
+        if v != "true" && v != "false" { f"invalid [perf_gate] enabled=${v}" } else { "" }
+    } else if k == "max_rss_kb" {
+        if v == "" || Core.Str.str_to_u64(v).to_string() != v { f"invalid [perf_gate] max_rss_kb=${v}" } else { "" }
+    } else {
+        f"unknown [perf_gate] key=${k}"
+    }
+}
+
+fn Db.Abba.check_unchanged_cli(+db: String, +branch: String, +exe: String, max_rss_kb: u64) -> u64 needs { Process, Sqlite, Io } {
+    let _msg = Io.println("abba: compiler unchanged (skipping relative ratchets)");
+    let +s = Db.Abba.sample_compiler_bin(exe, db, branch);
+    if s.ok == false {
+        let _e = Io.println(f"error: ${s.err}");
+        4
+    } else {
+        let +v = if max_rss_kb > 0 && s.rss_kb > max_rss_kb { "rss_ceiling" } else { "ok" };
+        let +sum = Db.Abba.Summary { rounds: 1, base_rss: s.rss_kb, cand_rss: s.rss_kb, base_allocs: s.allocs, cand_allocs: s.allocs, max_a_wall: s.wall, min_b_wall: s.wall, verdict: v };
+        Db.Abba.record(db, branch, "compiler:check", "check", max_rss_kb, sum)
+    }
+}
+
+fn Db.Abba.compile_bench_target(+db: String, +branch: String, +target: String, +it_s: String) -> (u64, String, u64) needs { Fs, Process, Sqlite, Io } {
+    let +lp_idx = Core.Str.find_sub_loop(target.len().wrap_add(1), target, "(", 0);
+    let +fn_name = if lp_idx < target.len() { target.slice(0, lp_idx).trim() } else { target.trim() };
+    let +fn_src = Db.Schema.get_def_src(db, branch, fn_name);
+    if fn_src == "" || fn_src == "OK" || fn_src.starts_with("ERROR") {
+        (1, "", 0)
+    } else {
+        let +slice_src = Db.Runner.eval_slice_src(db, branch, target);
+        if slice_src.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            (3, "", 0)
+        } else {
+            let +call_expr = Db.Inspect.bench_build_call(fn_src, target);
+            let +wrap = Db.Stats.bench_wrap(slice_src, call_expr, it_s);
+            let +cr = Emit.Build.compile_dirt_source(wrap);
+            if cr.err != "" {
+                let _e = Io.println(Db.Query.db_explain_err(db, branch, cr.err));
+                (5, "", 0)
+            } else {
+                let +made = Core.Proc.run_out("mktemp", "/tmp/dirt_abba_XXXXXX", "", "", "", "");
+                let +out_bin = if made.starts_with("0\n/tmp/dirt_abba_") { Core.Text.first_out_line(made) } else { "" };
+                if out_bin == "" || Emit.Build.compile_direct_bin(wrap, out_bin) != 0 {
+                    let _rm = out_bin != "" && Core.Fs.rm_quiet(out_bin);
+                    let _e = Io.println("error: BenchCompileFailed");
+                    (4, "", 0)
+                } else {
+                    let (_found, rc) = Db.Space.rc(wrap, fn_name);
+                    (0, out_bin, rc.get_u64(4))
+                }
+            }
+        }
+    }
+}
+
+fn Db.Abba.decide(
+    max_rss_kb: u64,
+    base_rss: u64,
+    cand_rss: u64,
+    base_allocs: u64,
+    cand_allocs: u64,
+    max_a_wall: u64,
+    min_b_wall: u64,
+    tiebreak_done: bool,
+) -> String {
+    // WHY: RAM and alloc ratchets hard-fail immediately; wall-clock regressions run one ABBA tiebreaker round first.
+    if max_rss_kb > 0 && cand_rss > max_rss_kb {
+        "rss_ceiling"
+    } else if cand_rss > Db.Abba.rss_limit(base_rss) {
+        "rss_ratchet"
+    } else if cand_allocs > Db.Abba.alloc_limit(base_allocs) {
+        "alloc_ratchet"
+    } else if min_b_wall > Db.Abba.wall_limit(max_a_wall) {
+        if tiebreak_done { "wall_regression" } else { "tiebreak" }
+    } else {
+        "ok"
+    }
+}
+
+fn Db.Abba.exit_code(+verdict: String) -> u64 {
+    if verdict == "ok" { 0 } else if verdict == "tiebreak" { 2 } else { 7 }
+}
+
+fn Db.Abba.extract_field(+line: String, +key: String) -> String {
+    let +tok = key.concat("=");
+    let +parts = line.split(" ");
+    for found = ""; i in 0..parts.len() {
+        let +p = parts.get_str(i);
+        if p.starts_with(tok) { p.slice(tok.len(), p.len()).trim() } else { found }
+    }
+}
+
+fn Db.Abba.max_u64(a: u64, b: u64) -> u64 {
+    if a >= b { a } else { b }
+}
+
+fn Db.Abba.merge_tiebreak(
+    max_rss_kb: u64,
+    +r1: Db.Abba.Summary,
+    +a3: Db.Abba.Sample,
+    +b3: Db.Abba.Sample,
+    +b4: Db.Abba.Sample,
+    +a4: Db.Abba.Sample,
+) -> Db.Abba.Summary {
+    let base_rss = Db.Abba.max_u64(r1.base_rss, Db.Abba.max_u64(a3.rss_kb, a4.rss_kb));
+    let cand_rss = Db.Abba.max_u64(r1.cand_rss, Db.Abba.max_u64(b3.rss_kb, b4.rss_kb));
+    let base_allocs = Db.Abba.max_u64(r1.base_allocs, Db.Abba.max_u64(a3.allocs, a4.allocs));
+    let cand_allocs = Db.Abba.max_u64(r1.cand_allocs, Db.Abba.max_u64(b3.allocs, b4.allocs));
+    let max_a = Db.Abba.max_u64(r1.max_a_wall, Db.Abba.max_u64(a3.wall, a4.wall));
+    let min_b = Db.Abba.min_u64(r1.min_b_wall, Db.Abba.min_u64(b3.wall, b4.wall));
+    let +v = Db.Abba.decide(max_rss_kb, base_rss, cand_rss, base_allocs, cand_allocs, max_a, min_b, true);
+    Db.Abba.Summary {
+        rounds: 2,
+        base_rss: base_rss,
+        cand_rss: cand_rss,
+        base_allocs: base_allocs,
+        cand_allocs: cand_allocs,
+        max_a_wall: max_a,
+        min_b_wall: min_b,
+        verdict: v,
+    }
+}
+
+fn Db.Abba.min_u64(a: u64, b: u64) -> u64 {
+    if a <= b { a } else { b }
+}
+
+fn Db.Abba.parse_mem_max(+out: String) -> (bool, u64, u64) {
+    let +lines = out.split("\n");
+    for (ok, mrss, mallocs) = (false, 0.to_u64(), 0.to_u64()); i in 0..lines.len() {
+        let +ln = lines.get_str(i).trim();
+        if ln.starts_with("mem_stats: ") {
+            let +rs = Db.Abba.extract_field(ln, "peak_rss_kb");
+            let +as_ = Db.Abba.extract_field(ln, "allocs");
+            if rs != "" && as_ != "" && Core.Str.str_to_u64(rs).to_string() == rs && Core.Str.str_to_u64(as_).to_string() == as_ {
+                (true, Db.Abba.max_u64(mrss, Core.Str.str_to_u64(rs)), Db.Abba.max_u64(mallocs, Core.Str.str_to_u64(as_)))
+            } else {
+                (ok, mrss, mallocs)
+            }
+        } else {
+            (ok, mrss, mallocs)
+        }
+    }
+}
+
+fn Db.Abba.parse_perf_gate_enabled(+raw: String) -> bool {
+    Db.PerfGate.parse(raw).enabled == "true"
+}
+
+fn Db.Abba.parse_perf_gate_err(+raw: String) -> String {
+    Db.PerfGate.parse(raw).err
+}
+
+fn Db.Abba.parse_perf_gate_max_rss(+raw: String) -> u64 {
+    let +r = Db.PerfGate.parse(raw).max_rss_kb;
+    if r == "" { 0 } else { Core.Str.str_to_u64(r) }
+}
+
+fn Db.Abba.read_perf_gate(+db: String) -> (bool, u64, String) needs { Fs, Sqlite } {
+    Db.PerfGate.read(db)
+}
+
+fn Db.Abba.record(
+    +db: String,
+    +branch: String,
+    +target: String,
+    +lane: String,
+    max_rss_kb: u64,
+    +sum: Db.Abba.Summary,
+) -> u64 needs { Sqlite, Io } {
+    let +ok = sum.verdict == "ok";
+    let +sc = Core.Sql.run(db, Db.Abba.schema());
+    let +row = Core.Sql.insert_into("abba_history")
+        .set("branch", branch)
+        .set("target", target)
+        .set("lane", lane)
+        .set_int("rounds", sum.rounds.to_string())
+        .set_int("base_rss_kb", sum.base_rss.to_string())
+        .set_int("cand_rss_kb", sum.cand_rss.to_string())
+        .set_int("base_allocs", sum.base_allocs.to_string())
+        .set_int("cand_allocs", sum.cand_allocs.to_string())
+        .set_int("max_a_wall", sum.max_a_wall.to_string())
+        .set_int("min_b_wall", sum.min_b_wall.to_string())
+        .set_int("max_rss_kb", max_rss_kb.to_string())
+        .set("verdict", sum.verdict)
+        .set_int("passed", if ok { "1" } else { "0" });
+    let _p = Io.println(f"abba: lane=${lane} target=${target} rounds=${sum.rounds} verdict=${sum.verdict} base_rss_kb=${sum.base_rss} cand_rss_kb=${sum.cand_rss} base_allocs=${sum.base_allocs} cand_allocs=${sum.cand_allocs} max_a=${sum.max_a_wall} min_b=${sum.min_b_wall} max_rss_kb=${max_rss_kb}");
+    if sc.starts_with("ERROR") || Core.Sql.run(db, row).starts_with("ERROR") {
+        let _e = Io.println("error: AbbaHistoryWriteFailed");
+        3
+    } else if ok {
+        0
+    } else {
+        let _e = Io.println(f"error: PerfGateFailed (${target} lane=${lane} verdict=${sum.verdict} cand_rss_kb=${sum.cand_rss} cand_allocs=${sum.cand_allocs} min_b=${sum.min_b_wall} max_a=${sum.max_a_wall})");
+        Db.Abba.exit_code(sum.verdict)
+    }
+}
+
+fn Db.Abba.rss_limit(base_rss: u64) -> u64 {
+    base_rss.sat_add(base_rss.wrap_div(20)).sat_add(8192)
+}
+
+fn Db.Abba.run_bench_abba(
+    +db: String,
+    +branch: String,
+    +fn_name: String,
+    +bin_a: String,
+    +bin_b: String,
+    max_rss_kb: u64,
+    max_allocs: u64,
+    min_drops: u64,
+    drops: u64,
+) -> u64 needs { Process, Sqlite, Io } {
+    let +a1 = Db.Abba.sample_bench_bin(bin_a);
+    let +b1 = if a1.ok { Db.Abba.sample_bench_bin(bin_b) } else { a1 };
+    let +b2 = if b1.ok { Db.Abba.sample_bench_bin(bin_b) } else { b1 };
+    let +a2 = if b2.ok { Db.Abba.sample_bench_bin(bin_a) } else { b2 };
+    if a2.ok == false {
+        let _e = Io.println(f"error: ${a2.err}");
+        4
+    } else {
+        let +r1 = Db.Abba.summarize_round(max_rss_kb, a1, b1, b2, a2);
+        let +sum = if r1.verdict != "tiebreak" {
+            r1
+        } else {
+            let +a3 = Db.Abba.sample_bench_bin(bin_a);
+            let +b3 = if a3.ok { Db.Abba.sample_bench_bin(bin_b) } else { a3 };
+            let +b4 = if b3.ok { Db.Abba.sample_bench_bin(bin_b) } else { b3 };
+            let +a4 = if b4.ok { Db.Abba.sample_bench_bin(bin_a) } else { b4 };
+            if a4.ok == false {
+                Db.Abba.Summary { rounds: 0, base_rss: 0, cand_rss: 0, base_allocs: 0, cand_allocs: 0, max_a_wall: 0, min_b_wall: 0, verdict: a4.err }
+            } else {
+                Db.Abba.merge_tiebreak(max_rss_kb, r1, a3, b3, b4, a4)
+            }
+        };
+        if sum.rounds == 0 {
+            let _e = Io.println(f"error: ${sum.verdict}");
+            4
+        } else {
+            let +rc = Db.Abba.record(db, branch, fn_name, "bench", max_rss_kb, sum);
+            if rc != 0 { rc } else if sum.cand_allocs > max_allocs || drops < min_drops {
+                let _e = Io.println(f"error: MemoryBudgetExceeded (${fn_name} peak_rss_kb=${sum.cand_rss} allocs=${sum.cand_allocs} lets_released=${drops})");
+                7
+            } else { 0 }
+        }
+    }
+}
+
+fn Db.Abba.run_compiler_abba(
+    +db: String,
+    +branch: String,
+    +lane: String,
+    +bin_a: String,
+    +br_a: String,
+    +bin_b: String,
+    +br_b: String,
+    max_rss_kb: u64,
+) -> u64 needs { Process, Sqlite, Io } {
+    let +a1 = Db.Abba.sample_compiler_bin(bin_a, db, br_a);
+    let +b1 = if a1.ok { Db.Abba.sample_compiler_bin(bin_b, db, br_b) } else { a1 };
+    let +b2 = if b1.ok { Db.Abba.sample_compiler_bin(bin_b, db, br_b) } else { b1 };
+    let +a2 = if b2.ok { Db.Abba.sample_compiler_bin(bin_a, db, br_a) } else { b2 };
+    if a2.ok == false {
+        let _e = Io.println(f"error: ${a2.err}");
+        4
+    } else {
+        let +r1 = Db.Abba.summarize_round(max_rss_kb, a1, b1, b2, a2);
+        if r1.verdict != "tiebreak" {
+            Db.Abba.record(db, branch, "compiler:check", lane, max_rss_kb, r1)
+        } else {
+            let +a3 = Db.Abba.sample_compiler_bin(bin_a, db, br_a);
+            let +b3 = if a3.ok { Db.Abba.sample_compiler_bin(bin_b, db, br_b) } else { a3 };
+            let +b4 = if b3.ok { Db.Abba.sample_compiler_bin(bin_b, db, br_b) } else { b3 };
+            let +a4 = if b4.ok { Db.Abba.sample_compiler_bin(bin_a, db, br_a) } else { b4 };
+            if a4.ok == false {
+                let _e = Io.println(f"error: ${a4.err}");
+                4
+            } else {
+                Db.Abba.record(db, branch, "compiler:check", lane, max_rss_kb, Db.Abba.merge_tiebreak(max_rss_kb, r1, a3, b3, b4, a4))
+            }
+        }
+    }
+}
+
+fn Db.Abba.sample_bench_bin(+bin: String) -> Db.Abba.Sample needs { Process } {
+    let +res = Core.Proc.run_out(bin, "", "", "", "", "");
+    if res.starts_with("0\n") == false {
+        Db.Abba.Sample { ok: false, wall: 0, rss_kb: 0, allocs: 0, err: f"BenchRunFailed (${res})" }
+    } else {
+        let +line = res.slice(2, res.len()).trim();
+        if Db.Space.valid_sample(line) == false {
+            Db.Abba.Sample { ok: false, wall: 0, rss_kb: 0, allocs: 0, err: "InvalidMemorySample" }
+        } else {
+            Db.Abba.Sample {
+                ok: true,
+                wall: Db.Stats.tab_u64(line, 1),
+                rss_kb: Db.Stats.tab_u64(line, 2),
+                allocs: Db.Stats.tab_u64(line, 4),
+                err: "",
+            }
+        }
+    }
+}
+
+fn Db.Abba.sample_compiler_bin(+comp_bin: String, +db: String, +branch: String) -> Db.Abba.Sample needs { Process } {
+    let +t0 = Db.Stats.now_ms();
+    let +res = Core.Proc.run_out(
+        "sh",
+        "-c",
+        "DIRT_HOST_TESTS= DIRT_MEM_STATS=1 \"$0\" check-only \"$1\" \"$2\" 2>&1",
+        comp_bin,
+        f"--full:${db}",
+        branch,
+    );
+    let +t1 = Db.Stats.now_ms();
+    if res.starts_with("0\n") == false {
+        Db.Abba.Sample { ok: false, wall: 0, rss_kb: 0, allocs: 0, err: f"AbbaCheckFailed (${res})" }
+    } else {
+        let (ok, rss_kb, allocs) = Db.Abba.parse_mem_max(res);
+        if ok == false {
+            Db.Abba.Sample { ok: false, wall: 0, rss_kb: 0, allocs: 0, err: "InvalidMemStatsSample" }
+        } else {
+            Db.Abba.Sample { ok: true, wall: t1.sat_sub(t0), rss_kb: rss_kb, allocs: allocs, err: "" }
+        }
+    }
+}
+
+fn Db.Abba.schema() -> DbQuery {
+    Core.Sql.create_table("abba_history")
+        .col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT")
+        .col("branch", "TEXT", "NOT NULL")
+        .col("target", "TEXT", "NOT NULL")
+        .col("lane", "TEXT", "NOT NULL")
+        .col("rounds", "INTEGER", "NOT NULL")
+        .col("base_rss_kb", "INTEGER", "NOT NULL")
+        .col("cand_rss_kb", "INTEGER", "NOT NULL")
+        .col("base_allocs", "INTEGER", "NOT NULL")
+        .col("cand_allocs", "INTEGER", "NOT NULL")
+        .col("max_a_wall", "INTEGER", "NOT NULL")
+        .col("min_b_wall", "INTEGER", "NOT NULL")
+        .col("max_rss_kb", "INTEGER", "NOT NULL")
+        .col("verdict", "TEXT", "NOT NULL")
+        .col("passed", "INTEGER", "NOT NULL")
+        .col("ts", "TEXT", "NOT NULL DEFAULT CURRENT_TIMESTAMP")
+}
+
+fn Db.Abba.summarize_round(
+    max_rss_kb: u64,
+    +a1: Db.Abba.Sample,
+    +b1: Db.Abba.Sample,
+    +b2: Db.Abba.Sample,
+    +a2: Db.Abba.Sample,
+) -> Db.Abba.Summary {
+    let base_rss = Db.Abba.max_u64(a1.rss_kb, a2.rss_kb);
+    let cand_rss = Db.Abba.max_u64(b1.rss_kb, b2.rss_kb);
+    let base_allocs = Db.Abba.max_u64(a1.allocs, a2.allocs);
+    let cand_allocs = Db.Abba.max_u64(b1.allocs, b2.allocs);
+    let max_a = Db.Abba.max_u64(a1.wall, a2.wall);
+    let min_b = Db.Abba.min_u64(b1.wall, b2.wall);
+    let +v = Db.Abba.decide(max_rss_kb, base_rss, cand_rss, base_allocs, cand_allocs, max_a, min_b, false);
+    Db.Abba.Summary {
+        rounds: 1,
+        base_rss: base_rss,
+        cand_rss: cand_rss,
+        base_allocs: base_allocs,
+        cand_allocs: cand_allocs,
+        max_a_wall: max_a,
+        min_b_wall: min_b,
+        verdict: v,
+    }
+}
+
+fn Db.Abba.wall_limit(max_a: u64) -> u64 {
+    max_a.sat_add(max_a.wrap_div(10)).sat_add(5)
+}
+
+law Db.Abba.alloc_limit_spec(base_allocs: u64) -> {
+    let lim = Db.Abba.alloc_limit(base_allocs);
+    lim >= base_allocs
+        && Db.Abba.alloc_limit(0) == 0
+        && Db.Abba.alloc_limit(100) == 105
+        && lim == base_allocs.sat_add(base_allocs.wrap_div(20))
+}
+
+law Db.Abba.decide_spec(
+    max_rss_kb: u64,
+    base_rss: u64,
+    cand_rss: u64,
+    base_allocs: u64,
+    cand_allocs: u64,
+    max_a_wall: u64,
+    min_b_wall: u64,
+    tiebreak_done: bool,
+) -> {
+    let got = Db.Abba.decide(max_rss_kb, base_rss, cand_rss, base_allocs, cand_allocs, max_a_wall, min_b_wall, tiebreak_done);
+    let ceil_bad = max_rss_kb > 0 && cand_rss > max_rss_kb;
+    let rss_bad = cand_rss > Db.Abba.rss_limit(base_rss);
+    let alloc_bad = cand_allocs > Db.Abba.alloc_limit(base_allocs);
+    let wall_bad = min_b_wall > Db.Abba.wall_limit(max_a_wall);
+    if ceil_bad { got == "rss_ceiling" }
+    else if rss_bad { got == "rss_ratchet" }
+    else if alloc_bad { got == "alloc_ratchet" }
+    else if wall_bad && tiebreak_done { got == "wall_regression" }
+    else if wall_bad { got == "tiebreak" }
+    else { got == "ok" }
+}
+
+law Db.Abba.exit_code_spec(verdict: String) -> {
+    let rc = Db.Abba.exit_code(verdict);
+    (verdict == "ok" && rc == 0)
+        || (verdict == "tiebreak" && rc == 2)
+        || (verdict != "ok" && verdict != "tiebreak" && rc == 7)
+}
+
+law Db.Abba.rss_limit_spec(base_rss: u64) -> {
+    let lim = Db.Abba.rss_limit(base_rss);
+    lim >= base_rss
+        && lim >= 8192
+        && Db.Abba.rss_limit(0) == 8192
+        && Db.Abba.rss_limit(100000) == 113192
+        && lim == base_rss.sat_add(base_rss.wrap_div(20)).sat_add(8192)
+}
+
+law Db.Abba.wall_limit_spec(max_a: u64) -> {
+    let lim = Db.Abba.wall_limit(max_a);
+    lim >= max_a
+        && lim >= 5
+        && Db.Abba.wall_limit(0) == 5
+        && Db.Abba.wall_limit(100) == 115
+        && lim == max_a.sat_add(max_a.wrap_div(10)).sat_add(5)
+}
+

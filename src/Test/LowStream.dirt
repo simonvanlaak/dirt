@@ -1,0 +1,130 @@
+fn Test.LowStream.assert_case(+label: String, ok: bool) -> bool needs { Io } {
+    if ok { true } else {
+        let _p = Io.println("FAIL_CASE: ".concat(label));
+        false
+    }
+}
+
+fn Test.LowStream.check_code(+src: String, check_compiled: bool, +want_code: String) -> bool needs { Fs, Arena } {
+    let (s1, ts) = Emit.Remote.scoped_input(src);
+    let +em = Core.Str.empty_str_map();
+    let +ref_out = Emit.Build.lower_checked(s1, ts, false, true, em);
+    let +ref_im = if check_compiled { Ir.Compiled.checked(ref_out.im, ref_out.syms, "x86_64") } else { ref_out.im };
+    let +nl_out = Emit.Build.lower_checked_arena(s1, ts, false, true, em, false, check_compiled, true);
+    let +cold_out = Emit.Stream.lower_checked_cold(s1, ts, em, "/tmp/dt_exp10_parity_defs");
+    let +ref_err = if ref_im.err != "" { ref_im.err } else { Ir.EmitSmtSlice.check_mod(ref_im, ref_out.syms) };
+    let +nl_err = if nl_out.im.err != "" { nl_out.im.err } else { Ir.EmitSmtSlice.check_mod(nl_out.im, nl_out.syms) };
+    let +cold_err = if cold_out.im.err != "" { cold_out.im.err } else { Ir.EmitSmtSlice.check_mod(cold_out.im, cold_out.syms) };
+    if want_code != "" {
+        ref_err.contains(want_code) && nl_err.contains(want_code) && (check_compiled == false || cold_err.contains(want_code))
+    } else {
+        ref_err == "" && nl_err == "" && cold_err == ""
+            && Test.LowStream.same_smt(Ir.EmitSmt.mod(ref_im, ref_out.syms), Ir.EmitSmt.mod(cold_out.im, cold_out.syms))
+    }
+}
+
+fn Test.LowStream.check_ht_reject(+db: String, +names: Vec<String>, +srcs: Vec<String>) -> bool needs { Fs, Process, Sqlite, Io, Arena } {
+    let _rm = Core.Fs.rm_quiet(db);
+    let _in = Db.Store.db_init(db);
+    let _st = for ok = true; i in 0..names.len() {
+        let _r = Db.Store.db_tee_src_core(db, "dev", names.get_str(i), srcs.get_str(i), "repro");
+        ok
+    };
+    let +src = Db.Store.db_load_branch_src(db, "dev");
+    let (s1, ts) = Emit.Remote.scoped_input(src);
+    let +em = Core.Str.empty_str_map();
+    let +ref_out = Emit.Build.lower_checked(s1, ts, false, true, em);
+    let +ref_ht = Db.LawReq.check_gates_with_ir(db, "dev", ref_out.im, ref_out.syms, true, false);
+    let +cout = Emit.Stream.lower_checked_cold(s1, ts, em, f"${db}.defs");
+    let +sum_ht = Db.CheckSpill.check_gates_summary(db, "dev", cout.im, cout.syms, cout.ht_flags, cout.ht_callees, cout.used_summary, false);
+    let _cl = Core.Fs.rm_quiet(db);
+    ref_ht != "" && sum_ht == ref_ht
+}
+
+fn Test.LowStream.check_mono_while(+src: String) -> bool needs { Fs, Arena } {
+    let (s1, ts) = Emit.Remote.scoped_input(src);
+    let +em = Core.Str.empty_str_map();
+    let +ref_out = Emit.Build.lower_checked(s1, ts, false, true, em);
+    let +cout = Emit.Stream.lower_checked_cold(s1, ts, em, "/tmp/dt_exp10_mw_defs");
+    let +ref_cr = Ir.EmitSmt.mod(ref_out.im, ref_out.syms);
+    let +cold_cr = Ir.EmitSmt.mod(cout.im, cout.syms);
+    ref_cr.err == "" && cold_cr.err == "" && cold_cr.law_names.len() == 2 && Test.LowStream.same_smt(ref_cr, cold_cr)
+}
+
+fn Test.LowStream.check_same_holds(+src: String) -> bool needs { Fs, Arena } {
+    let (s1, ts) = Emit.Remote.scoped_input(src);
+    let +em = Core.Str.empty_str_map();
+    let +ref_out = Emit.Build.lower_checked(s1, ts, false, true, em);
+    let +cold_out = Emit.Stream.lower_checked_cold(s1, ts, em, "/tmp/dt_exp10_holds_defs");
+    let +ref_cr = Ir.EmitSmt.mod(ref_out.im, ref_out.syms);
+    let +cold_cr = Ir.EmitSmt.mod(cold_out.im, cold_out.syms);
+    ref_out.im.err == "" && cold_out.im.err == "" && ref_cr.err == "" && cold_cr.err == ""
+        && Test.LowStream.same_smt(ref_cr, cold_cr)
+        && cold_cr.law_smts.len() == 1
+        && cold_cr.law_smts.get_str(0).contains("|First|restricted")
+}
+
+fn Test.LowStream.same_smt(+a: CompileRes, +b: CompileRes) -> bool {
+    if a.err != b.err || a.law_names.len() != b.law_names.len() || a.law_smts.len() != b.law_smts.len() || a.law_labels.len() != b.law_labels.len() {
+        false
+    } else {
+        for ok = true; i in 0..a.law_names.len() {
+            if !ok { break false } else {
+                a.law_names.get_str(i) == b.law_names.get_str(i)
+                    && a.law_smts.get_str(i) == b.law_smts.get_str(i)
+                    && a.law_labels.get_str(i) == b.law_labels.get_str(i)
+            }
+        }
+    }
+}
+
+host_test Test.LowStream.spill_roundtrip() {
+    provide { RealFs, RealProcess, RealIo, RealArena } {
+        let +src = "fn Demo.inc(x: u64) -> u64 { x.wrap_add(1) }\nlaw Demo.l1(x: u64) -> { Demo.inc(x) == x.wrap_add(1) }\nlaw Demo.l2(x: u64) -> { Demo.inc(Demo.inc(x)) == x.wrap_add(2) }\n";
+        let (s1, ts) = Emit.Remote.scoped_input(src);
+        let +out = Emit.Build.lower_checked(s1, ts, false, true, Core.Str.empty_str_map());
+        let +ref_cr = Ir.EmitSmt.mod(out.im, out.syms);
+        let +pfx = "/tmp/dt_exp10_spill_rt";
+        let (nb, nlaws, serr) = Db.CheckSpill.stream_emit_to_spill(out.im, out.syms, pfx, false);
+        let +dec = Db.CheckSpill.load_spilled_batches(pfx, nb);
+        let +gone = Fs.exists(pfx.concat(".0")) == false;
+        let +ok = serr == "" && nb == 1 && nlaws == 2 && gone && Test.LowStream.same_smt(ref_cr, dec);
+        if ok { 0 } else {
+            let _e = Io.println("FAIL: Test.LowStream.spill_roundtrip");
+            1
+        }
+    }
+}
+
+host_test Test.LowStream.streaming_parity() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo, RealArena } {
+        let +good = "effect Clock { fn now() -> u64; }\nlayer MockClock : Clock { fn now() -> u64 { 7 } }\nconst Demo.K: u64 = 3;\nfn Demo.inc(x: u64) -> u64 { x.wrap_add(Demo.K) }\nfn Demo.read_now() -> u64 needs { Clock } { Clock.now() }\nfn Demo.unused_big(x: u64) -> u64 { for s = 0; i in 0..x { s.wrap_add(i) } }\n@register(DemoGrp, \"a\") fn Demo.reg_a() -> u64 { 42 }\nfn Demo.pick(+k: String) -> u64 { dispatch DemoGrp(k) else 0 }\nlaw Demo.inc_law(x: u64) -> { Demo.inc(x) == x.wrap_add(3) }\nlaw Demo.cite_law(x: u64) -> { Demo.inc(x) == x.wrap_add(3) } proof { use Demo.inc_law(x); }\nlaw Demo.eff_law(x: u64) -> { provide { MockClock } { Demo.read_now().wrap_add(x) } == x.wrap_add(7) }\nlaw Demo.disp_law(+k: String) -> { Demo.pick(k) == if k == \"a\" { 42 } else { 0 } }\nhost_test Demo.ht() { 0 }\n";
+        let +eff_chain = "effect Tick { fn now() -> u64; }\nlayer MockTick : Tick { fn now() -> u64 { 7 } }\nfn App.b(x: u64) -> u64 needs { Tick } { Tick.now().wrap_add(x) }\nfn App.a(x: u64) -> u64 needs { Tick } { App.b(x).wrap_add(1) }\nlaw App.l(x: u64) -> { provide { MockTick } { App.a(x) } == x.wrap_add(8) }\n";
+        let +impl_unsure = "struct Dog { n: u64 }\ntrait Pusher { fn push(self) -> u64; }\ntrait Goer { fn go(self) -> u64; }\nimpl Pusher for Dog { fn push(self) -> u64 { App.relay(self.n) } }\nimpl Goer for Dog { fn go(self) -> u64 { let +v = Vec::new().push(self.n); v.len() } }\nfn App.relay(x: u64) -> u64 { let +d = Dog { n: x }; d.go() }\n";
+        let +mono_while = "fn Demo.spin<T>(x: T, n: u64) -> u64 { while i = 0; i < n invariant i > 5 { i +% 1 } }\nfn Demo.use_spin(n: u64) -> u64 { Demo.spin<bool>(true, n) }\nfn main() -> u64 { Demo.use_spin(3) }\n";
+        let +same_holds = "effect Identity { fn id(x:u64) -> u64; }\nlayer First : Identity { fn id(x:u64) -> u64 { x } }\nfn Identity.same_holds(x:u64,y:u64) -> bool { y == x }\nfn Identity.same(x:u64) -> bool needs { Identity } { Identity.same_holds(x,Identity.id(x)) }\nfn Cl.run(x:u64) -> bool { provide { First } { Identity.same(x) } }\nfn Cl.two(x:u64) -> bool { Cl.run(x) }\nlaw Cl.runs(x:u64) -> { Cl.two(x) && Cl.run(x) }\n";
+        let +htz_n = Core.Str.empty_strs().push("App.k").push("App.f").push("App.ht");
+        let +htz_s = Core.Str.empty_strs().push("fn App.k() -> u64 { 3 }").push("fn App.f(x: u64) -> u64 { App.k() +% x }").push("host_test App.ht() { if App.f(1) == 4 { 0 } else { 1 } }");
+        let +htp_n = Core.Str.empty_strs().push("Tick").push("MockTick").push("App.tick").push("App.run").push("App.ht");
+        let +htp_s = Core.Str.empty_strs().push("effect Tick { fn now() -> u64; }").push("layer MockTick : Tick { fn now() -> u64 { 7 } }").push("fn App.tick(x: u64) -> u64 needs { Tick } { Tick.now() +% x }").push("fn App.run(x: u64) -> u64 { provide { MockTick } { App.tick(x) } }").push("host_test App.ht() { if App.run(1) == 8 { 0 } else { 1 } }");
+        let +bad_ty = "fn Demo.bad(x: u64) -> String { x }\n";
+        let +bad_drop = "error Demo.E { A }\nfn Demo.r() -> Result<u64, Demo.E> { Result::Ok(1) }\nfn Demo.bad() -> u64 { let _ = Demo.r(); 0 }\n";
+        let +bad_entry = "host_test Demo.h() { 0 }\nfn Demo.bad() -> u64 { Demo.h() }\n";
+        let +bad_nat = "fn Demo.bad(x: Nat) -> Nat { x + x }\n";
+        let +bad_vac = "fn Demo.f(x: u64) -> u64 { x }\nlaw Demo.vac(x: u64) -> { Demo.f(x) == Demo.f(x) }\n";
+        let +c1 = Test.LowStream.assert_case("good", Test.LowStream.check_code(good, true, ""));
+        let +c2 = Test.LowStream.assert_case("eff_chain", Test.LowStream.check_code(eff_chain, true, ""));
+        let +c3 = Test.LowStream.assert_case("impl_unsure", Test.LowStream.check_code(impl_unsure, true, ""));
+        let +c4 = Test.LowStream.assert_case("mono_while", Test.LowStream.check_mono_while(mono_while));
+        let +c5 = Test.LowStream.assert_case("bad_ty", Test.LowStream.check_code(bad_ty, true, "TypeMismatch"));
+        let +c6 = Test.LowStream.assert_case("bad_drop", Test.LowStream.check_code(bad_drop, true, "DroppedResult"));
+        let +c7 = Test.LowStream.assert_case("bad_entry", Test.LowStream.check_code(bad_entry, true, "EntrypointCall"));
+        let +c8 = Test.LowStream.assert_case("bad_nat", Test.LowStream.check_code(bad_nat, true, "UnsupportedNat"));
+        let +c9 = Test.LowStream.assert_case("bad_vac", Test.LowStream.check_code(bad_vac, false, "VacuousLaw"));
+        let +c10 = Test.LowStream.assert_case("ht_zero", Test.LowStream.check_ht_reject("/tmp/dt_exp10_htz.db", htz_n, htz_s));
+        let +c11 = Test.LowStream.assert_case("ht_provide", Test.LowStream.check_ht_reject("/tmp/dt_exp10_htp.db", htp_n, htp_s));
+        let +c12 = Test.LowStream.assert_case("same_holds", Test.LowStream.check_same_holds(same_holds));
+        if c1 && c2 && c3 && c4 && c5 && c6 && c7 && c8 && c9 && c10 && c11 && c12 { 0 } else { 1 }
+    }
+}
+

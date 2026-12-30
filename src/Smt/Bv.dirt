@@ -6,22 +6,7 @@ fn Smt.Bv.allowed(+op:String,+rhs:String,n:u64,m:u64,wrapped:bool) -> bool{
  else {op=="<"||op==">"||op=="<="||op==">="||((op=="div"||op=="mod")&&(rhs=="2"||rhs=="4"||rhs=="8"||rhs=="16"||rhs=="32"||rhs=="64"||rhs=="16777216"))}
 }
 
-fn Smt.Bv.atom(s:Smt.Bdd.State,+t:String,+vars:Map<String,u64>) -> (Smt.Bdd.State,Vec<u64>) {
-if t == "true" || t == "false" { (s,Vec::new().push(if t == "true" { 1 } else { 0 })) }
-else if vars.contains(t) {
-let v = vars.get_u64(t);
-for (st,out) = (s,Vec::new()); i in 0..64 {
-let (next,id) = Smt.Bdd.node(st,i *% 16 +% v,0,1);
-(next,out.push(id))
-}
-} else {
-let n = if t.len() <= 20 { Core.Str.str_to_u64(t) } else { 0 };
-if f"${n}" != t { (s,Vec::new()) } else {
-let (left,bits) = for (k,a) = (n,Vec::new()); i in 0..64 { (k.wrap_div(2),a.push(k.wrap_rem(2))) };
-(s,bits)
-}
-}
-}
+fn Smt.Bv.atom(s:Smt.Bdd.State,+t:String,+vars:Map<String,u64>)-> (Smt.Bdd.State,Vec<u64>){if t=="true"||t=="false"{(s,Vec::new().push(if t=="true"{1} else {0}))} else if vars.contains(t){let v=vars.get_u64(t);for (st,out)=(s,Vec::new());i in 0..64{let (next,id)=Smt.Bdd.node(st,(63-%i)*%16+%v,0,1);(next,out.push(id))}} else {let n=if t.len()<=20{Core.Str.str_to_u64(t)} else {0};if f"${n}"!=t{(s,Vec::new())} else {let (left,bits)=for (k,a)=(n,Vec::new());i in 0..64{(k.wrap_div(2),a.push(k.wrap_rem(2)))};(s,bits)}}}
 
 fn Smt.Bv.decode(+t:String,+defs:Map<String,String>) -> (Vec<String>,bool,String){
  let p=Core.Util.sexp_args(t);
@@ -44,33 +29,7 @@ fn Smt.Bv.decode(+t:String,+defs:Map<String,String>) -> (Vec<String>,bool,String
 }
 }
 
-fn Smt.Bv.eval(fuel:u64,s:Smt.Bdd.State,+t:String,+vars:Map<String,u64>,+defs:Map<String,String>) -> (Smt.Bdd.State,Vec<u64>) {
-if fuel == 0 || t == "" || t.len() > 32768 || s.good == false { (s,Vec::new()) }
-else if t.starts_with("(") == false { Smt.Bv.atom(s,t,vars) }
-else {
-let (p,wrap,expand) = Smt.Bv.decode(t,defs);
-let op = p.get_str(0);
-if expand != "" { Smt.Bv.eval(fuel -| 1,s,expand,vars,defs) } else if p.len() < 2 { (s,Vec::new()) } else {
-let (st,a) = Smt.Bv.eval(fuel -| 1,s,p.get_str(1),vars,defs);
-if a.len() == 0 { (st,Vec::new()) }
-else if !wrap && op == "not" && p.len() == 2 && a.len() == 1 {
-let (ns,id) = Smt.Bdd.ite(st,a.get_u64(0),0,1);
-(ns,Vec::new().push(id))
-} else {
-let rhs = p.get_str(2);
-let (u,b) = Smt.Bv.eval(fuel -| 1,st,rhs,vars,defs);
-if !wrap && op == "ite" && p.len() == 4 && a.len() == 1 && b.len() > 0 {
-let (v,c) = Smt.Bv.eval(fuel -| 1,u,p.get_str(3),vars,defs);
-if b.len() == c.len() { for (st,out) = (v,Vec::new()); i in 0..b.len() {
-let (next,id) = Smt.Bdd.ite(st,a.get_u64(0),b.get_u64(i),c.get_u64(i));
-(next,out.push(id))
-} } else { (v,Vec::new()) }
-} else if p.len() == 3 && Smt.Bv.allowed(op,rhs,a.len(),b.len(),wrap) { Smt.Word.binary(u,op,a,b) }
-else { (u,Vec::new()) }
-}
-}
-}
-}
+fn Smt.Bv.eval(fuel:u64,s:Smt.Bdd.State,+t:String,+vars:Map<String,u64>,+defs:Map<String,String>)-> (Smt.Bdd.State,Vec<u64>){if fuel==0||t==""||t.len()>32768||s.good==false{(s,Vec::new())} else if t.starts_with("(")==false{Smt.Bv.atom(s,t,vars)} else {let (p,wrap,expand)=Smt.Bv.decode(t,defs);let op=p.get_str(0);if expand!=""{Smt.Bv.eval(fuel-|1,s,expand,vars,defs)} else if p.len()<2{(s,Vec::new())} else {let (st,a)=Smt.Bv.eval(fuel-|1,s,p.get_str(1),vars,defs);let is_ite=!wrap&&p.len()==4&&a.len()==1&&p.get_str(0)=="ite";if a.len()==0{(st,Vec::new())} else if !wrap&&p.get_str(0)=="not"&&p.len()==2&&a.len()==1{let (ns,id)=Smt.Bdd.ite(st,a.get_u64(0),0,1);(ns,Vec::new().push(id))} else if is_ite&&(a.get_u64(0)==1||a.get_u64(0)==0){Smt.Bv.eval(fuel-|1,st,if a.get_u64(0)==1{p.get_str(2)} else {p.get_str(3)},vars,defs)} else {let rhs=p.get_str(2);let (u,b)=Smt.Bv.eval(fuel-|1,st,rhs,vars,defs);if is_ite&&b.len()>0{let (v,c)=Smt.Bv.eval(fuel-|1,u,p.get_str(3),vars,defs);if b.len()==c.len(){for (st,out)=(v,Vec::new());i in 0..b.len(){let (next,id)=Smt.Bdd.ite(st,a.get_u64(0),b.get_u64(i),c.get_u64(i));(next,out.push(id))}} else {(v,Vec::new())}} else if p.len()==3&&Smt.Bv.allowed(op,rhs,a.len(),b.len(),wrap){Smt.Word.binary(u,op,a,b)} else {(u,Vec::new())}}}}}
 
 fn Smt.Bv.fixture(+term:String) -> String {
     f"(set-logic ALL)\n(declare-const v__x Int)\n(assert (and (>= v__x 0) (< v__x 18446744073709551616)))\n(assert (not ${term}))\n(check-sat)\n"

@@ -544,7 +544,7 @@ fn Db.Mirror.git_mirror_ephemeral(+repo_dir: String, +stage_dir: String, +mirror
             let _rm = Core.Proc.run_out("rm", "-rf", stage_dir, "", "", "");
             2
         } else {
-            let +script = Db.Mirror.GATE.concat(Db.Managed.PATHS).concat(r#"STAGE="$1"
+            let +script = Db.Mirror.GATE.concat(Db.Managed.PATHS).concat(Db.Feature.SCRIPT).concat(r#"STAGE="$1"
 HOST_GATE="$2"
 TREE_DIR="$STAGE/tree"
 MSG_FILE="$STAGE/msg.txt"
@@ -558,7 +558,9 @@ cleanup() { [ -z "$IDX_LOCK" ] || rm -f "$IDX_LOCK"; chmod -R u+w "$STAGE" 2>/de
 trap cleanup EXIT
 BASE=""
 if [ -e "$STAGE/feature" ]; then
-  BASE=$(cat "$STAGE/feature") || exit 2
+  { IFS= read -r BASE && IFS= read -r WORK && IFS= read -r EXPECT; } < "$STAGE/feature" || exit 2
+  [ -n "$WORK" ] && [ -n "$EXPECT" ] || exit 2
+  export GIT_NO_REPLACE_OBJECTS=1
   [ -n "$BASE" ] && git check-ref-format "refs/heads/$BRANCH" || exit 2
 fi
 
@@ -591,19 +593,19 @@ publish() {
   rm -f "$TMP_IDX"
 
   LOCAL="$(git -C "$REPO" rev-parse --verify --quiet "refs/heads/$BRANCH" || true)"
-  TIP="$(git -C "$REPO" ls-remote "$REMOTE" "refs/heads/$BRANCH" 2>"$STAGE/remote.err")" || { tail -n 1 "$STAGE/remote.err"; return 4; }
   if [ -n "$BASE" ]; then
-    [ -z "$TIP" ] && [ -z "$LOCAL" ] || { echo "choose a new Git feature branch"; return 4; }
-    [ "$(git -C "$REPO" rev-parse HEAD)" = "$BASE" ] || { echo "Git HEAD changed"; return 4; }
+    feature_tip || return 4
+  else
+    TIP="$(git -C "$REPO" ls-remote "$REMOTE" "refs/heads/$BRANCH" 2>"$STAGE/remote.err")" || { tail -n 1 "$STAGE/remote.err"; return 4; }
   fi
-  if [ -n "$TIP" ]; then
+  if [ -z "$BASE" ] && [ -n "$TIP" ]; then
     git -C "$REPO" fetch -q --no-tags "$REMOTE" "+refs/heads/$BRANCH:refs/dirt/mirror-tip" >/dev/null 2>"$STAGE/remote.err" || { tail -n 1 "$STAGE/remote.err"; return 4; }
     TIP="$(git -C "$REPO" rev-parse refs/dirt/mirror-tip)" || return 2
   fi
 
   DIVERGED=1
   if [ -n "$BASE" ]; then
-    PARENT="$BASE"
+    PARENT="${TIP:-$BASE}"
   elif [ -z "$LOCAL" ] && [ -z "$TIP" ]; then
     PARENT="$(git -C "$REPO" rev-parse --verify --quiet HEAD || true)"
   elif [ -z "$TIP" ]; then
@@ -646,6 +648,9 @@ publish() {
   GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" update-index --index-info < "$INDEX_INFO" || return 2
   NEW_TREE="$(GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" write-tree)" || return 2
 
+  if [ -n "$BASE" ]; then
+    feature_preserves_unowned || { echo "unmanaged path collides with export"; return 2; }
+  fi
   NEW_COMMIT="$PARENT"
   OLD_TREE=""
   if [ -n "$PARENT" ]; then
@@ -659,11 +664,11 @@ publish() {
       NEW_COMMIT="$(git -C "$REPO" commit-tree "$NEW_TREE" -F "$MSG_FILE")" || return 3
     fi
   fi
+  if [ -n "$BASE" ] && [ "$NEW_COMMIT" = "$PARENT" ]; then echo "no feature changes to publish"; return 4; fi
   [ "$NEW_COMMIT" != "$TIP" ] || return 0
   gate "$NEW_COMMIT" || return 5
   if [ -n "$BASE" ]; then
-    git -C "$REPO" push -q --force-with-lease="refs/heads/$BRANCH:" "$REMOTE" "$NEW_COMMIT:refs/heads/$BRANCH" 2>&1 || return 4
-    echo "$NEW_COMMIT"
+    feature_push || return 4
     return 0
   fi
   PUSH_ERR="$(git -C "$REPO" push "$REMOTE" "$NEW_COMMIT:refs/heads/$BRANCH" 2>&1)" && return 0

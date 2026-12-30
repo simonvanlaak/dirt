@@ -1,7 +1,24 @@
+fn Cli.Feature.bad_head() -> Cli.Contract.Result {
+    Cli.Result.failure("InvalidGitHead", "expected a full lowercase Git commit ID for --expect-head")
+}
+
+fn Cli.Feature.invalid_head(present: bool, +value: String) -> bool {
+    present && !Db.Feature.full_oid(value)
+}
+
 @register(CliCommand, "remote push")
 fn Cli.Feature.push(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Process, Sqlite } {
     let c = call.context;
-    let (rc, output) = Db.Feature.push(c.db, c.branch, c.base, c.snapshot, call.operands.get_str(0), call.options.get_str("--msg"));
-    Cli.Result.text(rc, Cli.Result.code(rc), output)
+    let expected = call.options.get_str("--expect-head");
+    if Cli.Feature.invalid_head(call.options.contains("--expect-head"), expected) {
+        Cli.Feature.bad_head()
+    } else {
+        let (rc, output) = Db.Feature.push(c.db, c.branch, c.base, c.snapshot, call.operands.get_str(0), call.options.get_str("--msg"), expected);
+        Cli.Result.text(rc, Cli.Result.code(rc), output)
+    }
+}
+
+law Cli.Feature.update_opt_in(present: bool, +value: String) -> {
+    !Cli.Feature.invalid_head(present,value) == (!present || Db.Feature.full_oid(value))
 }
 

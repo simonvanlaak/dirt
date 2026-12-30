@@ -3,8 +3,24 @@ law Smt.GuardLaws.assume_guard(yes: bool, v: String) -> {
     facts.get_str("p") == (if yes { "true" } else { "false" }) && facts.get_str("q") == v
 }
 
+law Smt.GuardLaws.assume_ite_inv(+c: String, yes: bool, +defs: Map<String, String>) -> {
+    let p = Core.Util.sexp_args(c);
+    let tg = if yes { "false" } else { "true" };
+    if p.len() == 4 && p.get_str(0) == "ite" && (p.get_str(3) == tg || p.get_str(2) == tg) {
+        let t3 = p.get_str(3) == tg;
+        Smt.Prove.assume(2, c, yes, defs) == Smt.Prove.assume(1, if t3 { p.get_str(2) } else { p.get_str(3) }, yes, Smt.Prove.assume(1, p.get_str(1), t3, defs))
+    } else { true }
+} proof { opaque Core.Util.sexp_args, Smt.Exact.magnitude, Smt.Str.is_lit; {==} }
+
 law Smt.GuardLaws.assume_zero(c: String, yes: bool, v: String) -> {
     Smt.Prove.assume(0, c, yes, Map::new().insert("q", v)).get_str("q") == v
+}
+
+law Smt.GuardLaws.bv_atom_bit_roundtrip(i: u64, v: u64) -> {
+    if i >= 64 || v >= 16 { true } else {
+        let enc = (63 -% i) *% 16 +% v;
+        enc.wrap_rem(16) == v && (63 -| enc.wrap_div(16)) == i && enc < 1024
+    }
 }
 
 law Smt.GuardLaws.cases_decide(v: String) -> {
@@ -17,6 +33,23 @@ law Smt.GuardLaws.cases_unused(v: String) -> {
     Smt.Replay.cases(Vec::new().push("p"), "q").concat(v) == "q".concat(v)
 }
 
+law Smt.GuardLaws.imp_sat_sub(+a: String, +b: String, +h: Map<String, String>, strict: bool) -> {
+    let p = Core.Util.sexp_args(a);
+    let o = p.get_str(0);
+    let l = p.get_str(1);
+    let r = p.get_str(2);
+    let want_op = if strict { "<" } else { "<=" };
+    let ss = f"(ite (> (- ${l} ${r}) 18446744073709551615) 18446744073709551615 (ite (< (- ${l} ${r}) 0) 0 (- ${l} ${r})))";
+    let u = Smt.Replay.use_order_guard(b, a);
+    if a == "false" || a == b || Smt.Native.hyp_implies(a, b) || p.len() != 3 || o != want_op || !u.contains(ss) { true }
+    else {
+        let rep = Smt.Term.replace(u, ss, "0");
+        let nh = Smt.fast_add_hyp(a, h).insert(f"fact:${a}", "1");
+        let exp = if rep.contains("(mod ") { Smt.Native.strip_safe_mod(16, rep, nh) } else { rep };
+        Smt.Replay.imp(a, b, h).1 == exp
+    }
+} proof { opaque Core.Util.sexp_args, Smt.Native.hyp_implies, Smt.fast_add_hyp, Smt.Replay.use_order_guard, Smt.Term.replace, Smt.Native.strip_safe_mod, Core.Sexp.subst_ite_cond, Smt.Exact.magnitude, Smt.Str.is_lit, Smt.Coll.is_bound_term; {==} }
+
 law Smt.GuardLaws.inline_free(yes: bool) -> {
     if yes { Smt.fast_inline_one(1, "p", Smt.Prove.assume(1, "q", true, Map::new())) == "p" }
     else { Smt.fast_inline_one(1, "p", Smt.Prove.assume(1, "q", false, Map::new())) == "p" }
@@ -28,6 +61,28 @@ law Smt.GuardLaws.inline_known(yes: bool) -> {
 }
 
 law Smt.GuardLaws.inline_zero(e: String) -> { Smt.fast_inline_one(0, e, Map::new()) == e }
+
+law Smt.GuardLaws.nonneg_clamp_zero(+e: String, +nonneg: Map<String, String>) -> {
+    let p = Core.Util.sexp_args(e.trim());
+    if p.len() == 4 && p.get_str(0) == "ite" && p.get_str(2) == "0" && p.get_str(1) == f"(< ${p.get_str(3)} 0)" {
+        Smt.Native.fast_is_nonneg(2, e, nonneg)
+    } else { true }
+} proof { opaque Core.Util.sexp_args, Smt.Bounds.declared, Syntax.Ascii.is_uint_str, Smt.Exact.word; {==} }
+
+law Smt.GuardLaws.prefix_base(pf: String, b: String) -> {
+    Smt.fast_inline_prefix(0, pf, b, Map::new()) == ""
+    && Smt.fast_inline_prefix(1, "\"\"", b, Map::new()) == "true"
+}
+
+law Smt.GuardLaws.prefix_concat_mismatch(+pf: String, +b: String, +d: Map<String, String>) -> {
+    let bt = Core.Sexp.trim(b);
+    let q = Core.Util.sexp_args(bt);
+    let s1 = Core.Sexp.trim(q.get_str(1));
+    if pf.is_empty() || pf == "\"\"" || !d.get_str(bt).is_empty() || !Smt.Str.is_lit(pf) || !bt.starts_with("(") || Smt.Str.is_lit(bt) || q.len() != 3 || q.get_str(0) != "str.++" || !Smt.Str.is_lit(s1) || !d.get_str(s1).is_empty() { true }
+    else if !Smt.Str.unquote(s1).starts_with(Smt.Str.unquote(pf)) && !Smt.Str.unquote(pf).starts_with(Smt.Str.unquote(s1)) {
+        Smt.fast_inline_prefix(2, pf, b, d) == "false"
+    } else { true }
+} proof { opaque Core.Sexp.trim, Core.Util.sexp_args, Smt.Str.is_lit, Smt.Str.unquote, Smt.Term.instantiate, Smt.Term.project, Smt.Term.unfold_call; {==} }
 
 law Smt.GuardLaws.start_rejects(shallow: bool) -> { Smt.Replay.start("", shallow).0 == "" }
 

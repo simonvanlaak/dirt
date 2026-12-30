@@ -1,0 +1,204 @@
+struct Db.PerfGate.Config {
+    seen: bool,
+    enabled: String,
+    max_rss_kb: String,
+    err: String,
+}
+
+fn Db.PerfGate.apply_kv(+cfg: Db.PerfGate.Config, +k: String, +v: String, +kv_err: String) -> Db.PerfGate.Config {
+    let +err = if cfg.err != "" { cfg.err } else { kv_err };
+    let +en = if k == "enabled" && kv_err == "" { v } else { cfg.enabled };
+    let +rss = if k == "max_rss_kb" && kv_err == "" { v } else { cfg.max_rss_kb };
+    Db.PerfGate.Config { seen: cfg.seen, enabled: en, max_rss_kb: rss, err: err }
+}
+
+fn Db.PerfGate.decode_stored(+en: String, +rss: String) -> (bool, u64, String) {
+    let +e1 = if en != "" { Db.Abba.check_kv("enabled", en) } else { "" };
+    let +e2 = if e1 != "" { e1 } else if rss != "" { Db.Abba.check_kv("max_rss_kb", rss) } else { "" };
+    if e2 != "" {
+        (false, 0, e2)
+    } else {
+        (en == "true", if rss == "" { 0 } else { Core.Str.str_to_u64(rss) }, "")
+    }
+}
+
+fn Db.PerfGate.format_section(+enabled: String, +max_rss_kb: String) -> String {
+    if enabled != "" {
+        if max_rss_kb != "" {
+            "\n[perf_gate]\nenabled = \"".concat(enabled).concat("\"\nmax_rss_kb = \"").concat(max_rss_kb).concat("\"\n")
+        } else {
+            "\n[perf_gate]\nenabled = \"".concat(enabled).concat("\"\n")
+        }
+    } else if max_rss_kb != "" {
+        "\n[perf_gate]\nmax_rss_kb = \"".concat(max_rss_kb).concat("\"\n")
+    } else {
+        ""
+    }
+}
+
+fn Db.PerfGate.is_header(+row: String) -> bool {
+    row.starts_with("[") && row.ends_with("]") && row.slice(1, row.len().sat_sub(1)).trim() == "perf_gate"
+}
+
+fn Db.PerfGate.parse(+raw: String) -> Db.PerfGate.Config {
+    let init = Db.PerfGate.Config { seen: false, enabled: "", max_rss_kb: "", err: "" };
+    let (_in, cfg) = for (in_sec, cur) = (false, init); line in raw.split("\n") {
+        Db.PerfGate.parse_line(in_sec, cur, line)
+    };
+    cfg
+}
+
+fn Db.PerfGate.parse_kv(+cfg: Db.PerfGate.Config, +row: String) -> Db.PerfGate.Config {
+    if row.contains("=") {
+        let +eq = Core.Str.find_sub_loop(row.len().wrap_add(1), row, "=", 0);
+        let +k = row.slice(0, eq).trim();
+        let +v = Db.Control.unquote_toml_val(row.slice(eq.wrap_add(1), row.len()));
+        Db.PerfGate.apply_kv(cfg, k, v, Db.Abba.check_kv(k, v))
+    } else {
+        let +err = if cfg.err != "" { cfg.err } else { f"invalid [perf_gate] line=${row}" };
+        Db.PerfGate.Config { seen: cfg.seen, enabled: cfg.enabled, max_rss_kb: cfg.max_rss_kb, err: err }
+    }
+}
+
+fn Db.PerfGate.parse_line(in_sec: bool, +cfg: Db.PerfGate.Config, +line: String) -> (bool, Db.PerfGate.Config) {
+    let +row = line.split("#").get_str(0).trim();
+    if row.starts_with("[") {
+        let hit = Db.PerfGate.is_header(row);
+        (hit, Db.PerfGate.Config { seen: cfg.seen || hit, enabled: cfg.enabled, max_rss_kb: cfg.max_rss_kb, err: cfg.err })
+    } else if in_sec && row != "" {
+        (in_sec, Db.PerfGate.parse_kv(cfg, row))
+    } else {
+        (in_sec, cfg)
+    }
+}
+
+fn Db.PerfGate.read(+db: String) -> (bool, u64, String) needs { Fs, Sqlite } {
+    let +raw = Db.PerfGate.read_raw(db);
+    let +cfg = if raw.contains("perf_gate") { Db.PerfGate.parse(raw) } else { Db.PerfGate.Config { seen: false, enabled: "", max_rss_kb: "", err: "" } };
+    if cfg.err != "" {
+        (false, 0, Db.Abba.parse_perf_gate_err(raw))
+    } else if cfg.seen {
+        (Db.Abba.parse_perf_gate_enabled(raw), Db.Abba.parse_perf_gate_max_rss(raw), "")
+    } else {
+        let (en, rss, serr) = Db.PerfGate.stored(db);
+        if serr != "" { (false, 0, serr) } else { Db.PerfGate.decode_stored(en, rss) }
+    }
+}
+
+fn Db.PerfGate.read_raw(+db: String) -> String needs { Fs } {
+    if db == "" || db.starts_with("postgres://") || db.starts_with("postgresql://") {
+        ""
+    } else {
+        Core.Fs.read_or(Db.Repo.repo_root_of(db).concat("dirt.toml"), "")
+    }
+}
+
+fn Db.PerfGate.section(+db: String) -> String needs { Sqlite } {
+    let (en, rss, serr) = Db.PerfGate.stored(db);
+    if serr != "" { "" } else { Db.PerfGate.format_section(en, rss) }
+}
+
+fn Db.PerfGate.shown(+enabled: String, +max_rss_kb: String) -> String {
+    if enabled != "" {
+        if max_rss_kb != "" {
+            "enabled=".concat(enabled).concat(" max_rss_kb=").concat(max_rss_kb)
+        } else {
+            "enabled=".concat(enabled)
+        }
+    } else if max_rss_kb != "" {
+        "max_rss_kb=".concat(max_rss_kb)
+    } else {
+        "(none)"
+    }
+}
+
+fn Db.PerfGate.store_raw(+db: String, +raw: String) -> String needs { Sqlite } {
+    let +cfg = Db.PerfGate.parse(raw);
+    if cfg.seen == false {
+        ""
+    } else if cfg.err != "" {
+        cfg.err
+    } else {
+        let _em = Db.Schema.ensure_meta(db);
+        let +q1 = if cfg.enabled != "" {
+            Core.Sql.insert_or_replace("meta").set("key", "perf_gate_enabled").set("value", cfg.enabled)
+        } else {
+            Core.Sql.delete_from("meta").where_eq("key", "perf_gate_enabled")
+        };
+        let +q2 = if cfg.max_rss_kb != "" {
+            Core.Sql.insert_or_replace("meta").set("key", "perf_gate_max_rss_kb").set("value", cfg.max_rss_kb)
+        } else {
+            Core.Sql.delete_from("meta").where_eq("key", "perf_gate_max_rss_kb")
+        };
+        let +res = Core.Sql.run_tx(db, Core.Sql.tx().push(q1).push(q2));
+        if res.starts_with("ERROR") { res } else { "" }
+    }
+}
+
+fn Db.PerfGate.stored(+db: String) -> (String, String, String) needs { Sqlite } {
+    if db == "" {
+        ("", "", "")
+    } else {
+        let +en0 = Db.Schema.get_meta(db, "perf_gate_enabled");
+        let +rss0 = Db.Schema.get_meta(db, "perf_gate_max_rss_kb");
+        let +e1 = if en0.starts_with("ERROR") && en0.contains("no such table") == false { en0 } else { "" };
+        let +e2 = if e1 != "" { e1 } else if rss0.starts_with("ERROR") && rss0.contains("no such table") == false { rss0 } else { "" };
+        if e2 != "" {
+            ("", "", e2)
+        } else {
+            (if en0 == "OK" || en0.starts_with("ERROR") { "" } else { en0 }, if rss0 == "OK" || rss0.starts_with("ERROR") { "" } else { rss0 }, "")
+        }
+    }
+}
+
+fn Db.PerfGate.sync(+db: String) -> String needs { Fs, Sqlite, Io } {
+    if db == "" || db.starts_with("postgres://") || db.starts_with("postgresql://") {
+        ""
+    } else {
+        let (had_en, had_rss, herr) = Db.PerfGate.stored(db);
+        if herr != "" {
+            herr
+        } else {
+            let +err = Db.PerfGate.store_raw(db, Db.PerfGate.read_raw(db));
+            if err != "" {
+                err
+            } else {
+                let (now_en, now_rss, nerr) = Db.PerfGate.stored(db);
+                let _p = if nerr == "" && (now_en != had_en || now_rss != had_rss) {
+                    Io.println(f"perf_gate: ${Db.PerfGate.shown(had_en, had_rss)} -> ${Db.PerfGate.shown(now_en, now_rss)}")
+                } else {
+                    true
+                };
+                nerr
+            }
+        }
+    }
+}
+
+law Db.PerfGate.apply_kv_spec(seen: bool, en: String, rss: String, err: String, k: String, v: String, kv_err: String) -> {
+    let cfg = Db.PerfGate.Config { seen: seen, enabled: en, max_rss_kb: rss, err: err };
+    let out = Db.PerfGate.apply_kv(cfg, k, v, kv_err);
+    out.seen == seen
+        && (err == "" || out.err == err)
+        && (kv_err == "" || (out.enabled == en && out.max_rss_kb == rss))
+        && (k == "enabled" || out.enabled == en)
+        && (k == "max_rss_kb" || out.max_rss_kb == rss)
+}
+
+law Db.PerfGate.decode_stored_spec(en: String, rss: String) -> {
+    let (on, lim, err) = Db.PerfGate.decode_stored(en, rss);
+    (err == "" || (on == false && lim == 0))
+        && (en != "" || on == false)
+        && (rss != "" || lim == 0)
+        && (err != "" || (en == "true") == on)
+}
+
+law Db.PerfGate.format_section_spec(en: String, rss: String) -> {
+    let +got = Db.PerfGate.format_section(en, rss);
+    ((en == "" && rss == "") == false || got == "")
+        && ((en == "" && rss == "") || got.starts_with("\n[perf_gate]\n"))
+        && (en == "" || rss != "" || got == "\n[perf_gate]\nenabled = \"".concat(en).concat("\"\n"))
+        && (en != "" || rss == "" || got == "\n[perf_gate]\nmax_rss_kb = \"".concat(rss).concat("\"\n"))
+        && (en == "" || rss == "" || got == "\n[perf_gate]\nenabled = \"".concat(en).concat("\"\nmax_rss_kb = \"").concat(rss).concat("\"\n"))
+}
+

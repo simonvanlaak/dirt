@@ -1,3 +1,88 @@
+fn Test.Examples.Syntax.LexLaws.check_case(+src: String, off_base: u64, push_eof: bool) -> bool {
+    let +lim = src.len().wrap_add(4);
+    let +e = Core.Util.empty_u64s();
+    let +es = Core.Str.empty_strs();
+    let +got_exp = Syntax.Lex.lex_raw_loop(lim, src, 0, 1, 1, off_base, push_eof, e, es, e, e, e);
+    let +ref_exp = Test.Examples.Syntax.LexLaws.ref_lex_raw(lim, src, 0, 1, 1, off_base, push_eof, true, e, es, e, e, e);
+    let +ok_exp = got_exp.line == ref_exp.line && got_exp.col == ref_exp.col && Test.Examples.Syntax.LexLaws.ts_exact_eq(got_exp.ts, ref_exp.ts);
+    if off_base != 0 || push_eof == false {
+        ok_exp
+    } else {
+        let +got_plain = Syntax.Scan.lex_loop(lim, src, 0, 1, 1, e, es, e, e, e);
+        let +ref_plain = Test.Examples.Syntax.LexLaws.ref_lex_raw(lim, src, 0, 1, 1, 0, true, false, e, es, e, e, e).ts;
+        ok_exp && Test.Examples.Syntax.LexLaws.ts_exact_eq(got_plain, ref_plain)
+    }
+}
+
+fn Test.Examples.Syntax.LexLaws.ref_lex_raw(
+    rem: u64,
+    +src: String,
+    pos: u64,
+    line: u64,
+    col: u64,
+    off_base: u64,
+    push_eof: bool,
+    expand: bool,
+    +kinds: Vec<u64>,
+    +texts: Vec<String>,
+    +lines: Vec<u64>,
+    +cols: Vec<u64>,
+    +offsets: Vec<u64>,
+) -> Syntax.Lex.RawRes {
+    if rem == 0 || pos >= src.len() {
+        Syntax.Lex.raw_done(push_eof, pos, line, col, off_base, kinds, texts, lines, cols, offsets)
+    } else {
+        let +b = src.byte_at(pos);
+        if Syntax.Ascii.is_ws(b) {
+            let +wr = Core.Ast.scan_ws(src.len().sat_sub(pos).wrap_add(1), src, pos, line, col);
+            Test.Examples.Syntax.LexLaws.ref_lex_raw(rem.sat_sub(1), src, wr.pos, wr.line, wr.col, off_base, push_eof, expand, kinds, texts, lines, cols, offsets)
+        } else if b == 47 && pos.wrap_add(1) < src.len() && (src.byte_at(pos.wrap_add(1)) == 47 || src.byte_at(pos.wrap_add(1)) == 42) {
+            let +cs = Core.Doc.scan_comment_step(src, pos, line, col);
+            if cs.err != "" {
+                Syntax.Lex.raw_err(kinds, texts, lines, cols, offsets, line, col, cs.err)
+            } else {
+                Test.Examples.Syntax.LexLaws.ref_lex_raw(rem.sat_sub(1), src, cs.pos, cs.counter.bit_and(4294967295), cs.counter.shr(32), off_base, push_eof, expand, kinds, texts, lines, cols, offsets)
+            }
+        } else {
+            let +st = Syntax.Scan.step_token(src, pos, line, col);
+            if st.err != "" {
+                Syntax.Lex.raw_err(kinds, texts, lines, cols, offsets, line, col, st.err)
+            } else {
+                let +kd = st.counter.bit_and(255);
+                let +nl = st.counter.shr(8).bit_and(1048575);
+                let +nc = st.counter.shr(28);
+                let +off = off_base.wrap_add(pos);
+                if expand && kd == 36 {
+                    Test.Examples.Syntax.LexLaws.ref_lex_raw(rem.sat_sub(1), src, st.pos, nl, nc, off_base, push_eof, expand, kinds.push(3), texts.push(Core.Fmt.dirt_quote(st.expr)), lines.push(line), cols.push(col), offsets.push(off))
+                } else if expand && kd == 35 {
+                    let +a = Syntax.Lex.lex_raw_fstr(st.expr, kinds, texts, lines, cols, offsets, line, col, off);
+                    if a.err != "" { Syntax.Lex.RawRes { ts: a, line: line, col: col } }
+                    else { Test.Examples.Syntax.LexLaws.ref_lex_raw(rem.sat_sub(1), src, st.pos, nl, nc, off_base, push_eof, expand, a.kinds, a.texts, a.lines, a.cols, a.offsets) }
+                } else {
+                    Test.Examples.Syntax.LexLaws.ref_lex_raw(rem.sat_sub(1), src, st.pos, nl, nc, off_base, push_eof, expand, kinds.push(kd), texts.push(st.expr), lines.push(line), cols.push(col), offsets.push(off))
+                }
+            }
+        }
+    }
+}
+
+fn Test.Examples.Syntax.LexLaws.ts_exact_eq(+a: TokStream, +b: TokStream) -> bool {
+    if a.err != b.err || a.kinds.len() != b.kinds.len() || a.texts.len() != b.texts.len() || a.lines.len() != b.lines.len() || a.cols.len() != b.cols.len() || a.offsets.len() != b.offsets.len() {
+        false
+    } else {
+        for ok = true; i in 0..a.kinds.len() {
+            if !ok { break false }
+            else {
+                a.kinds.get_u64(i) == b.kinds.get_u64(i)
+                    && a.texts.get_str(i) == b.texts.get_str(i)
+                    && a.lines.get_u64(i) == b.lines.get_u64(i)
+                    && a.cols.get_u64(i) == b.cols.get_u64(i)
+                    && a.offsets.get_u64(i) == b.offsets.get_u64(i)
+            }
+        }
+    }
+}
+
 host_test Test.Examples.Syntax.LexLaws.expand_fstrings_spec() {
     provide { RealIo } {
         let +ok = {
@@ -111,6 +196,57 @@ host_test Test.Examples.Syntax.LexLaws.step_token_two_spec() {
         };
         if ok { 0 } else {
             let _err = Io.println(Test.Examples.failure("Syntax.LexLaws.step_token_two_spec"));
+            1
+        }
+    }
+}
+
+host_test Test.Examples.Syntax.LexLaws.zero_struct_parity() {
+    provide { RealIo } {
+        let +s1 = "/// doc\nfn Demo.f(x: u64, r: u64, fr: u64, f: u64) -> f64 {\n  // WHY: ok\n  let +a = 0..10;\n  let +b = 3.14 +| 42 -% 9 *% 12345;\n  let +c = \"\" == \",\" && \"hello\\nworld\" != \"1\";\n  let +d = f\"v=${x}\" != r\"raw\\n\" && fr\"a${x}\";\n  let +e = r#\"q\"# == fr#\"z${x}\"#;\n  let +g = [x, f, r, fr, very_long_identifier_name_123];\n  x != 0 || x <= 1 && x >= 2 => 0.5\n}\n";
+        let +cases = [
+            "let x = \"\\q\";",
+            "let x = \"unterm",
+            "let x = a / b;",
+            "let x = &y;",
+            "/* block */ fn A.b() -> u64 { 0 }",
+            "// bad\nfn A.b() -> u64 { 0 }",
+            "r# 1",
+            "fr# 1",
+            "f",
+            "r",
+            "fr",
+            "f\"",
+            "r\"",
+            "fr\"",
+            "r#",
+            "r#\"",
+            "fr#",
+            "1.",
+            "1.a",
+            "1..2",
+            "1.2.3",
+            "\"line1\nline2\" tok",
+            "r\"raw1\nraw2\" tok",
+            "r#\"raw1\nraw2\"# tok",
+            "\"abc\\",
+            "\"ok\"\n\"\\q\"",
+            "\tlet\tx = 1;",
+            "\rlet\r\nx = 1;",
+            "///",
+            "// WHY:",
+        ];
+        let +base_ok = Test.Examples.Syntax.LexLaws.check_case(s1, 0, true)
+            && Test.Examples.Syntax.LexLaws.check_case(s1, 137, false);
+        let +ok = for acc = base_ok; c in cases {
+            if !acc { break false }
+            else {
+                Test.Examples.Syntax.LexLaws.check_case(c, 0, true)
+                    && Test.Examples.Syntax.LexLaws.check_case(c, 17, false)
+            }
+        };
+        if ok { 0 } else {
+            let _err = Io.println(Test.Examples.failure("Syntax.LexLaws.zero_struct_parity"));
             1
         }
     }

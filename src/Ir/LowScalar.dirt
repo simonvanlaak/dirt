@@ -1,0 +1,104 @@
+fn Ir.LowScalar.arms_ok(fuel: u64, +ar: IrArena, lhead: u64, +syms: SymTables) -> bool {
+    if fuel == 0 { false }
+    else if lhead == 0 { true }
+    else {
+        let +aid = ar.list_val.get_u64(lhead);
+        let +nxt = ar.list_nxt.get_u64(lhead);
+        let +gid = ar.a.get_u64(aid);
+        let +bid = ar.b.get_u64(aid);
+        let +g_ok = if gid == 0 { true } else { Ir.LowScalar.node_ok(fuel.sat_sub(1), ar, gid, syms) };
+        g_ok && Ir.LowScalar.node_ok(fuel.sat_sub(1), ar, bid, syms) && Ir.LowScalar.arms_ok(fuel.sat_sub(1), ar, nxt, syms)
+    }
+}
+
+fn Ir.LowScalar.list_ok(fuel: u64, +ar: IrArena, lhead: u64, +syms: SymTables) -> bool {
+    if fuel == 0 { false }
+    else if lhead == 0 { true }
+    else {
+        let +nid = ar.list_val.get_u64(lhead);
+        let +nxt = ar.list_nxt.get_u64(lhead);
+        Ir.LowScalar.node_ok(fuel.sat_sub(1), ar, nid, syms) && Ir.LowScalar.list_ok(fuel.sat_sub(1), ar, nxt, syms)
+    }
+}
+
+fn Ir.LowScalar.node_ok(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables) -> bool {
+    if fuel == 0 || nid == 0 {
+        false
+    } else {
+        let +op = ar.op.get_u64(nid);
+        let +s1 = ar.s1.get_str(nid);
+        let +a = ar.a.get_u64(nid);
+        let +b = ar.b.get_u64(nid);
+        let +c = ar.c.get_u64(nid);
+        let +d = ar.d.get_u64(nid);
+        if op == 1 || op == 3 || op == 4 || op == 6 || op == 43 || op == 47 || op == 56 {
+            true
+        } else if op == 7 {
+            Ir.LowStream.is_provable_ty(ar.ty.get_str(nid), syms)
+        } else if op == 10 || op == 21 {
+            Ir.LowScalar.node_ok(fuel.sat_sub(1), ar, a, syms) && Ir.LowScalar.node_ok(fuel.sat_sub(1), ar, b, syms)
+        } else if op == 23 {
+            Ir.LowScalar.op_ok(23, s1, d) && Ir.LowScalar.node_ok(fuel.sat_sub(1), ar, a, syms) && Ir.LowScalar.node_ok(fuel.sat_sub(1), ar, b, syms)
+        } else if op == 14 {
+            Ir.LowScalar.node_ok(fuel.sat_sub(1), ar, a, syms) && Ir.LowScalar.node_ok(fuel.sat_sub(1), ar, b, syms) && Ir.LowScalar.node_ok(fuel.sat_sub(1), ar, c, syms)
+        } else if op == 15 {
+            Ir.LowScalar.node_ok(fuel.sat_sub(1), ar, a, syms) && Ir.LowScalar.arms_ok(fuel.sat_sub(1), ar, b, syms)
+        } else if op == 22 || op == 24 || op == 42 || op == 46 || op == 48 || op == 49 || op == 52 {
+            Ir.LowScalar.node_ok(fuel.sat_sub(1), ar, a, syms)
+        } else if op == 30 {
+            let +bad_rt = s1.starts_with("rt__") || s1.starts_with("rt_") || s1.starts_with("ext__") || s1.starts_with("__dirt_");
+            bad_rt == false && Ir.LowScalar.list_ok(fuel.sat_sub(1), ar, a, syms)
+        } else if op == 31 || op == 40 {
+            Ir.LowScalar.list_ok(fuel.sat_sub(1), ar, a, syms)
+        } else if op == 32 {
+            d == 0 && Ir.LowScalar.node_ok(fuel.sat_sub(1), ar, a, syms) && Ir.LowScalar.list_ok(fuel.sat_sub(1), ar, b, syms)
+        } else if op == 55 && s1 == "push" {
+            Ir.LowScalar.node_ok(fuel.sat_sub(1), ar, a, syms)
+        } else if op == 55 && Ir.LowScalar.op_ok(55, s1, d) {
+            Ir.LowScalar.node_ok(fuel.sat_sub(1), ar, a, syms)
+                && (b == 0 || Ir.LowScalar.node_ok(fuel.sat_sub(1), ar, b, syms))
+                && (c == 0 || Ir.LowScalar.node_ok(fuel.sat_sub(1), ar, c, syms))
+        } else {
+            false
+        }
+    }
+}
+
+fn Ir.LowScalar.op_ok(op: u64, +s1: String, d: u64) -> bool {
+    if op == 1 || op == 3 || op == 4 || op == 6 || op == 7 || op == 10 || op == 14 || op == 15 || op == 21 || op == 22 || op == 24 || op == 30 || op == 31 || op == 40 || op == 42 || op == 43 || op == 46 || op == 47 || op == 48 || op == 49 || op == 52 || op == 56 {
+        true
+    } else if op == 23 {
+        s1 != "bit_and" && s1 != "bit_or" && s1 != "bit_xor" && s1 != "shl" && s1 != "shr"
+    } else if op == 32 {
+        d == 0
+    } else if op == 55 {
+        s1 == "push" || s1 == "len" || s1 == "is_empty" || s1 == "concat" || s1 == "starts_with" || s1 == "ends_with" || s1 == "contains" || s1 == "byte_at"
+    } else {
+        false
+    }
+}
+
+law Ir.LowScalar.op_ok_accepts_core(op: u64, d: u64) -> {
+    (op != 1 && op != 3 && op != 4 && op != 6 && op != 10 && op != 14 && op != 15 && op != 30 && op != 40)
+        || Ir.LowScalar.op_ok(op, "", d)
+}
+
+law Ir.LowScalar.op_ok_methods(d: u64) -> {
+    Ir.LowScalar.op_ok(55, "len", d)
+        && Ir.LowScalar.op_ok(55, "concat", d)
+        && Ir.LowScalar.op_ok(55, "push", d)
+        && Ir.LowScalar.op_ok(55, "slice", d) == false
+}
+
+law Ir.LowScalar.op_ok_rejects_bitops(op: u64, d: u64) -> {
+    op != 23 || (Ir.LowScalar.op_ok(op, "bit_and", d) == false
+        && Ir.LowScalar.op_ok(op, "bit_or", d) == false
+        && Ir.LowScalar.op_ok(op, "bit_xor", d) == false
+        && Ir.LowScalar.op_ok(op, "shl", d) == false
+        && Ir.LowScalar.op_ok(op, "shr", d) == false)
+}
+
+law Ir.LowScalar.op_ok_rejects_loops(op: u64, +s1: String, d: u64) -> {
+    (op != 18 && op != 19 && op != 20 && op != 44) || Ir.LowScalar.op_ok(op, s1, d) == false
+}
+
