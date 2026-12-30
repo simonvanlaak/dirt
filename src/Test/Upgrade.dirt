@@ -20,6 +20,18 @@ fn Test.Upgrade.invoke(+job: String, +branch: String, +verb: String, +flag: Stri
     }
 }
 
+fn Test.Upgrade.promote_source(+job: String, +ver: String) -> (String, String) needs { Process, Fs } {
+    // WHY: A source-only promote, as in CI. Returns what the promoted binary prints and its digest.
+    let +file = job.concat("/VERSION");
+    let +ready = if ver == "" { if Fs.exists(file) { Core.Fs.rm_quiet(file) } else { true } } else { Core.Fs.write_ok(file, ver) };
+    let +old = Core.Proc.run_out("rm", "-rf", job.concat("/bin"), "", "", "");
+    let +argv = Vec::new().push("/usr/bin/env").push("-uDIRT_HOST_TESTS").push("-uDIRT_DB").push("-uDIRT_BRANCH").push(f"-C${job}").push("./dirt").push("build").push("--promote");
+    let +log = job.concat("/output");
+    let +rc = if ready && old.starts_with("0\n") { match Process.exec(argv, Vec::new(), false, "", 0, log, log) { Ok(code) => code.to_string(), Err(_e) => "exec failed" } } else { "fixture setup failed" };
+    let +bin = job.concat("/bin/dirt");
+    if rc == "0" { (Core.Proc.run_out(bin, "", "", "", "", "").trim(), Core.Hash.probe_file_hash(bin)) } else { (f"${rc} ${Core.Fs.read_or(log, "")}", "") }
+}
+
 host_test Test.Upgrade.compiler_inputs() {
     provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
         let job = Test.Upgrade.fixture();
@@ -221,6 +233,34 @@ host_test Test.Upgrade.selftest_local_receipts() {
                 .wrap_add(assert(partial.starts_with("0\n") && (available == false || (partial.contains("1/2 reused") && partial.contains("local lowering: 2/3 reused"))), "dependency edit invalidates only the affected proof"))
                 .wrap_add(assert(fixed.starts_with("0\n") && fixed.contains("2/2 reused") == false, "modified certificate cannot reuse receipt"))
                 .wrap_add(assert(incremental.starts_with("6\n") && fresh.starts_with("6\n") && merge_gate == 6, "invalid dependency rejected in both modes and merge"))
+        }
+    }
+}
+
+host_test Test.Upgrade.selftest_source_promote_version() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let _db = Core.Proc.run_out("rm", "-f", job.concat("/dirt.db"), job.concat("/dirt.db-wal"), job.concat("/dirt.db-shm"), "");
+            let _mk = Core.Proc.run_out("mkdir", job.concat("/src"), "", "", "", "");
+            // WHY: This stand-in compiler copies itself, so each stage is one small build. It prints its stamp.
+            let +body = "fn main() -> u64 { provide { RealArgs, RealProcess, RealIo } { if Args.arg_count() < 3 { if Io.println(Core.Identity.build()) { 0 } else { 1 } } else { match Process.run_bin_out(\"cp\", Args.arg(0), Args.arg(2), \"\", \"\", \"\") { Ok(s) => if s.starts_with(\"0\\n\") { 0 } else { 2 }, Err(_e) => 3 } } } }\n";
+            let +src = "fn Core.Identity.build() -> String { \"@DIRT_COMPILER_".concat("BUILD@\" }\n").concat(body);
+            let +path = job.concat("/src/dirt.dirt");
+            let _src = Core.Fs.write_ok(path, src);
+            let +hash = Core.Hash.content_hash(src);
+            let (valid, d1) = Test.Upgrade.promote_source(job, "91.82.73\n");
+            let (_again, d2) = Test.Upgrade.promote_source(job, "91.82.73\n");
+            let (invalid, _d3) = Test.Upgrade.promote_source(job, "unrelated project\n");
+            let (missing, _d4) = Test.Upgrade.promote_source(job, "");
+            let _app = Core.Fs.write_ok(path, "fn Core.Identity.build() -> String { \"app\" }\n".concat(body));
+            let (app, a1) = Test.Upgrade.promote_source(job, "91.82.73\n");
+            let (_app2, a2) = Test.Upgrade.promote_source(job, "");
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(valid == f"0\n91.82.73|${hash}", f"a source-only promote carries VERSION: ${valid}")
+                .wrap_add(assert(d1.len() == 64 && d1 == d2, "the same source and VERSION give the same binary"))
+                .wrap_add(assert(invalid == f"0\nsource-build|${hash}" && missing == invalid, f"no valid VERSION stays source-build: ${invalid} ${missing}"))
+                .wrap_add(assert(app == "0\napp" && a1.len() == 64 && a1 == a2, f"a source without the stamp marker ignores VERSION: ${app}"))
         }
     }
 }
