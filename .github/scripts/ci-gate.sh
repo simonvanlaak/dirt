@@ -4,8 +4,10 @@
 # Run from the repository root of a full-history clone.
 set -euo pipefail
 export DIRT_TEST_TIMEOUT_S="${DIRT_TEST_TIMEOUT_S:-240}"
-# Full compiler verification and host tests exceed the 4 GiB default.
-export DIRT_MAX_MEM_MB="${DIRT_MAX_MEM_MB:-12000}"
+# DIRT_MAX_MEM_MB sets RLIMIT_DATA (VmData). Full uncached proving peaks at
+# ~5.5 GiB VmData (proof workers get half), and the pinned v0.357.0 seed peaks
+# at ~6.33 GiB RSS; 8192 MiB gives headroom while lowering the old 12 GiB cap.
+export DIRT_MAX_MEM_MB="${DIRT_MAX_MEM_MB:-8192}"
 export GIT_AUTHOR_NAME=dirt-ci GIT_AUTHOR_EMAIL=dirt-ci@users.noreply.github.com
 export GIT_COMMITTER_NAME=dirt-ci GIT_COMMITTER_EMAIL=dirt-ci@users.noreply.github.com
 root=$PWD

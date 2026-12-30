@@ -6,8 +6,10 @@
 # topology, so main may use proofs and rules that are newer than the release.
 # Syntax and types must still be ones the release understands.
 set -euo pipefail
-# Compiling the full compiler exceeds the 4 GiB default.
-export DIRT_MAX_MEM_MB="${DIRT_MAX_MEM_MB:-12000}"
+# DIRT_MAX_MEM_MB sets RLIMIT_DATA (VmData). Stage 1 (v0.357.0 seed) peaks at
+# ~6.33 GiB RSS and full uncached proving peaks at ~5.5 GiB VmData (workers get
+# half); 8192 MiB covers both cleanly while staying well below the old 12 GiB cap.
+export DIRT_MAX_MEM_MB="${DIRT_MAX_MEM_MB:-8192}"
 mkdir -p bin
 rm -f dirt.db dirt.db-wal dirt.db-shm
 unset DIRT_DB DIRT_BRANCH
