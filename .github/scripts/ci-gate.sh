@@ -10,6 +10,16 @@ export GIT_AUTHOR_NAME=dirt-ci GIT_AUTHOR_EMAIL=dirt-ci@users.noreply.github.com
 export GIT_COMMITTER_NAME=dirt-ci GIT_COMMITTER_EMAIL=dirt-ci@users.noreply.github.com
 root=$PWD
 step() { printf '\n== %s\n' "$*"; }
+check_budgets() {
+  local bin="$1" log="$2" line checked
+  "$bin" check src/ --budgets 2>&1 | tee "$log"
+  line="$(grep -E '^budgets: checked=[0-9]+ violations=0$' "$log" | tail -n 1 || true)"
+  checked="$(printf '%s\n' "$line" | sed -n 's/^budgets: checked=\([0-9]*\) violations=0$/\1/p')"
+  if [ -z "$checked" ] || [ "$checked" -eq 0 ]; then
+    echo "error: zero-work guard failed: expected 'budgets: checked=N violations=0' (N>0), got '${line}'" >&2
+    exit 1
+  fi
+}
 
 manifest_n=0
 if [ -f src/_manifest.txt ]; then
@@ -18,6 +28,50 @@ fi
 if [ "${manifest_n:-0}" -eq 0 ]; then
   echo "error: zero-work guard failed: src/_manifest.txt is missing or empty" >&2
   exit 1
+fi
+
+if [ "${DIRT_GATE_MODE:-full}" = "fast" ] && [ "${DIRT_CLEAN_ROOM:-0}" != "1" ] && [ -z "${GITHUB_ACTIONS:-}" ]; then
+  step "Fast mirror gate (verified trunk parity + receipt + budgets)"
+  if [ -z "${DIRT_GATE_BIN:-}" ] || [ ! -x "$DIRT_GATE_BIN" ] || [ ! -s "$DIRT_GATE_BIN" ]; then
+    echo "error: fast mirror gate requires executable DIRT_GATE_BIN" >&2
+    exit 1
+  fi
+  if [ -z "${DIRT_GATE_DB:-}" ] || [ ! -f "$DIRT_GATE_DB" ]; then
+    echo "error: fast mirror gate requires readable DIRT_GATE_DB" >&2
+    exit 1
+  fi
+  version="$(tr -d ' \t\r\n' < VERSION)"
+  identity="$("$DIRT_GATE_BIN" --version)"
+  echo "$identity"
+  if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || -z "$identity" ]]; then
+    echo "error: invalid VERSION '$version' or DIRT_GATE_BIN identity '$identity'" >&2
+    exit 1
+  fi
+  work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dirt-gate-fast-XXXXXX")"
+  trap 'rm -rf "$work"' EXIT
+  (cd src && find . -type f -name '*.dirt' | sed 's|^\./||' | LC_ALL=C sort) > "$work/tree_files.txt"
+  LC_ALL=C sort src/_manifest.txt | sed '/^[[:space:]]*$/d' > "$work/manifest_files.txt"
+  diff -u "$work/manifest_files.txt" "$work/tree_files.txt"
+  check_budgets "$DIRT_GATE_BIN" "$work/budgets.log"
+  if [ -f .github/seed ] && [ -f .github/scripts/seed.sh ]; then
+    seed="$(bash .github/scripts/seed.sh .github/seed)"
+    while read -r file || [ -n "$file" ]; do
+      [ -z "$file" ] || { cat "src/$file"; echo; }
+    done < src/_manifest.txt > "$work/head.dirt"
+    "$seed" "$work/head.dirt" "$work/stage1" --no-laws --no-budgets
+  fi
+  "$DIRT_GATE_BIN" guide skill --install "$work/SKILL.md"
+  if [ ! -s "$work/SKILL.md" ]; then
+    echo "error: zero-work guard failed: generated SKILL.md is empty" >&2
+    exit 1
+  fi
+  diff -u .agents/skills/dirt/SKILL.md "$work/SKILL.md"
+  "$DIRT_GATE_BIN" merge "$DIRT_GATE_DB" --verify-mirror-fast "$PWD/src/" 2>&1 | tee "$work/fast.log"
+  grep -Eq '^mirror_fast_gate: ok ' "$work/fast.log" || {
+    echo "error: zero-work guard failed: missing mirror_fast_gate ok line" >&2
+    exit 1
+  }
+  exit 0
 fi
 
 if [ ! -x bin/dirt ]; then
@@ -42,7 +96,7 @@ work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/dirt-gate-XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 step "Structural and dependency budgets (Axiom 5)"
-dirt check src/ --budgets
+check_budgets dirt "$work/budgets.log"
 
 step "Published bags in clean consumers"
 shopt -s nullglob
@@ -126,34 +180,14 @@ if [ -z "$law_total" ] || [ "$law_total" -eq 0 ] || [ "$law_passed" != "$law_tot
   echo "error: zero-work guard failed: expected laws N/N passed (N>0), got '${law_line}'" >&2
   exit 1
 fi
-rc=0
-dirt test --no-cache 2>&1 | tee "$work/tests.log" || rc="${PIPESTATUS[0]}"
+dirt test --no-cache 2>&1 | tee "$work/tests.log"
 planned="$(sed -n 's|^host_tests: running \([0-9]*\)/\([0-9]*\).*|\1|p' "$work/tests.log" | tail -n 1)"
 total_tests="$(sed -n 's|^host_tests: running \([0-9]*\)/\([0-9]*\).*|\2|p' "$work/tests.log" | tail -n 1)"
-if [ "$rc" -ne 0 ] && [ -z "$planned" ]; then
-  exit "$rc"
-fi
 if [ -z "$planned" ] || [ -z "$total_tests" ] || [ "$planned" -eq 0 ] || [ "$planned" != "$total_tests" ]; then
-  echo "error: zero-work guard failed: expected all host tests to run (N/N, N>0), got '${planned}/${total_tests}' (rc=${rc})" >&2
+  echo "error: zero-work guard failed: expected all host tests to run (N/N, N>0), got '${planned}/${total_tests}'" >&2
   exit 1
 fi
-if [ "$rc" -eq 0 ]; then
-  grep -Fxq "host_tests: ${planned}/${planned} passed" "$work/tests.log" || {
-    echo "error: zero-work guard failed: missing 'host_tests: ${planned}/${planned} passed'" >&2
-    exit 1
-  }
-else
-  # Some tests use fixed /tmp paths, so another Dirt run on this host can break
-  # them. Run a few failures again, one at a time. A real failure fails twice.
-  # Only a complete run counts: every planned test reported and every failure named.
-  if grep -q '(fork failed)' "$work/tests.log"; then exit 1; fi
-  sed -n 's/^host_test_fail: \([^ ]*\) .*/\1/p' "$work/tests.log" | sort -u > "$work/failed"
-  count="$(wc -l < "$work/failed")"
-  if [ "$count" -eq 0 ] || [ "$count" -gt 5 ]; then exit 1; fi
-  grep -Fxq "host_tests: $((planned - count))/$planned passed" "$work/tests.log" || exit 1
-  step "Retry $count failed host tests one at a time"
-  while IFS= read -r name; do
-    dirt test --no-cache --only "$name" </dev/null 2>&1 | tee "$work/retry.log"
-    grep -Fxq 'host_tests: 1/1 passed' "$work/retry.log"
-  done < "$work/failed"
-fi
+grep -Fxq "host_tests: ${planned}/${planned} passed" "$work/tests.log" || {
+  echo "error: zero-work guard failed: missing 'host_tests: ${planned}/${planned} passed'" >&2
+  exit 1
+}
