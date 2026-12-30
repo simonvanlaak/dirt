@@ -496,12 +496,49 @@ fn Db.Inspect.print_errs_loop(rem: u64, +db: String, +branch: String, +errs: Vec
 fn Db.Inspect.save_verified_snap(+db: String, +branch: String, +fingerprint: String, +run: String) -> String needs { Sqlite } {
     let +key = f"check-snap:${branch}";
     let +synced = Db.Inspect.sync_ifaces(db, branch).starts_with("ERROR") == false;
+    let +bq = Core.Query.sql_quote(branch);
+    let +meta_sel = Db.TestInputs.unchanged(
+        Core.Sql.from("sqlite_master")
+            .select(f"${Core.Query.sql_quote(key)}, ${Core.Query.sql_quote(if synced { fingerprint } else { "" })}")
+            .where_ne("name", "")
+            .limit(1),
+        db, branch, run
+    );
+    let +meta_up = Core.QueryDdl.with_conflict(
+        Core.Sql.insert_into("meta").from_select("key, value", meta_sel),
+        "key", "value=excluded.value", "meta.value != excluded.value"
+    );
+    let +live = Core.Sql.from_as("defs", "d").select("1").where_eq("d.branch", branch).where_col("d.name", "=", "check_snap.name");
+    let +del_gone = Db.TestInputs.unchanged(
+        Core.Sql.delete_from("check_snap").where_eq("branch", branch).where_not_exists(live),
+        db, branch, run
+    );
+    let +diff = Core.Sql.pred()
+        .where_null("s.name")
+        .where_col("s.kind", "!=", "d.kind")
+        .where_col("s.hash", "!=", "d.hash")
+        .where_col("s.iface_hash", "!=", "COALESCE(i.iface_hash, '')");
+    let +snap_sel = Db.TestInputs.unchanged(
+        Core.Sql.from_as("defs", "d")
+            .select("d.branch, d.name, d.kind, d.hash, COALESCE(i.iface_hash, '')")
+            .left_join("def_iface", "i", "i.branch = d.branch AND i.name = d.name")
+            .left_join("check_snap", "s", f"s.branch = ${bq} AND s.name = d.name")
+            .where_eq("d.branch", branch)
+            .where_or(diff),
+        db, branch, run
+    );
+    let +snap_up = Core.QueryDdl.with_conflict(
+        Core.Sql.insert_into("check_snap").from_select("branch, name, kind, hash, iface_hash", snap_sel),
+        "branch, name",
+        "kind=excluded.kind, hash=excluded.hash, iface_hash=excluded.iface_hash",
+        "check_snap.kind != excluded.kind OR check_snap.hash != excluded.hash OR check_snap.iface_hash != excluded.iface_hash"
+    );
     let +tx = Core.Sql.tx()
         .push(Core.Sql.create_table("check_snap").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
         .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
-        .push(Core.Sql.insert_or_replace("meta").from_select("key, value", Db.TestInputs.unchanged(Core.Sql.from("sqlite_master").select(f"${Core.Query.sql_quote(key)}, ${Core.Query.sql_quote(if synced { fingerprint } else { "" })}").limit(1), db, branch, run)))
-        .push(Db.TestInputs.unchanged(Core.Sql.delete_from("check_snap").where_eq("branch", branch), db, branch, run))
-        .push(Core.Sql.insert_into("check_snap").from_select("branch, name, kind, hash, iface_hash", Db.TestInputs.unchanged(Core.Sql.from_as("defs", "d").select("d.branch, d.name, d.kind, d.hash, COALESCE(i.iface_hash, '')").left_join("def_iface", "i", "i.branch = d.branch AND i.name = d.name").where_eq("d.branch", branch), db, branch, run)));
+        .push(meta_up)
+        .push(del_gone)
+        .push(snap_up);
     Core.Sql.run(db, tx)
 }
 
@@ -509,17 +546,20 @@ fn Db.Inspect.sync_ifaces(+db: String, +branch: String) -> String needs { Sqlite
     let _table = Db.Schema.ensure_def_iface(db);
     // WHY: Writers may leave rows of removed, renamed or replaced definitions. Only a row bound to today's hash counts.
     let +current = Core.Sql.from_as("def_iface", "i").select("i.name").join("defs", "d", "d.branch = i.branch AND d.name = i.name AND d.hash = i.impl_hash").where_eq("i.branch", branch).where_int_eq("length(i.iface_hash)", "64");
+    let +live_fns = Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("kind", "fn").where_ne("hash", "");
     let +stale = Core.Sql.run_ro(db, Core.QueryCompile.where_not_in_sub(Core.Sql.from("def_iface").select("COUNT(*)").where_eq("branch", branch), "AND", "name", current));
-    let +rows = Core.Sql.run_ro(db, Core.QueryCompile.where_not_in_sub(Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("kind", "fn").where_ne("hash", ""), "AND", "name", current));
+    let +rows = Core.Sql.run_ro(db, Core.QueryCompile.where_not_in_sub(live_fns, "AND", "name", current));
     if rows.starts_with("ERROR") || stale.starts_with("ERROR") { "ERROR: interface rows are unreadable" } else {
         let +names = if rows == "" || rows == "OK" { Core.Str.empty_strs() } else { rows.split("\n") };
-        let +prune = Core.Sql.tx().push(Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from("def_iface").where_eq("branch", branch), "AND", "name", current));
+        let +del0 = Core.QueryCompile.where_not_in_sub(Core.Sql.delete_from("def_iface").where_eq("branch", branch), "AND", "name", current);
+        let +del = if names.len() > 0 { del0.where_not_in("name", names) } else { del0 };
+        let +prune = Core.Sql.tx().push(del);
         let (tx, ok) = for (batch, good) = (prune, true); name in names {
             // WHY: One read binds the source to its hash. A failed read must not be hashed as if it were source.
             let +found = Core.Sql.run_ro(db, Core.Sql.from("defs").select("hash || char(10) || src").where_eq("branch", branch).where_eq("name", name));
             let +hash = found.split("\n").get_str(0);
             if hash.is_empty() || found.len() <= hash.len() +% 1 || hash.starts_with("ERROR") { break (batch, false) } else {
-                (batch.push(Core.Sql.insert_or_replace("def_iface").set("branch", branch).set("name", name).set("iface_hash", Db.Store.iface_hash_of(found.slice(hash.len() +% 1, found.len()))).set("impl_hash", hash)), good)
+                (batch.push(Db.Delta.upsert_def_iface(branch, name, Db.Store.iface_hash_of(found.slice(hash.len() +% 1, found.len())), hash)), good)
             }
         };
         if ok == false { "ERROR: a definition is unreadable" } else if names.len() == 0 && stale == "0" { "OK" } else { Core.Sql.run_tx(db, tx) }

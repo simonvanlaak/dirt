@@ -59,10 +59,10 @@ fn Db.Managed.apply_snapshot(+db: String, +repo_root: String, +gh0: String, +sna
                             "OK"
                         };
                         let _tl = Db.Repo.load_dirt_toml(db, repo_root);
-                        let _m1 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "src_hash").set("value", sh));
-                        let _m2 = if gh != "" { Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "git_head").set("value", gh)) } else { "OK" };
+                        let _m1 = Core.Sql.run(db, Db.Delta.upsert_meta("src_hash", sh));
+                        let _m2 = if gh != "" { Core.Sql.run(db, Db.Delta.upsert_meta("git_head", gh)) } else { "OK" };
                         let _m3 = if Db.Policy.is_self_hosting(db) {
-                            Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "seed_hash").set("value", Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "main"))))
+                            Core.Sql.run(db, Db.Delta.upsert_meta("seed_hash", Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "main"))))
                         } else {
                             "OK"
                         };
@@ -100,7 +100,7 @@ fn Db.Managed.materialize(+db: String, +branch: String, +tree: String, +rel: Str
     else if directory {
         let written = Db.Vcs.db_export_dir(db, branch, path) == 0;
         let _meta = if written && branch == "main" {
-            Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "src_hash").set("value", Core.Hash.content_hash(Db.Mirror.read_dirt_dir(path))))
+            Core.Sql.run(db, Db.Delta.upsert_meta("src_hash", Core.Hash.content_hash(Db.Mirror.read_dirt_dir(path))))
         } else { "OK" };
         written
     }
@@ -113,9 +113,14 @@ fn Db.Managed.source(+head: String, +checkout: String, +archive: String) -> Stri
 
 fn Db.Managed.stage(+rel: String, +remote: String, +target: String) -> String needs { Process } {
     let safe = r#"case "$1" in ""|/*|*..*|*[!A-Za-z0-9_./-]*) exit 1;; esac
-git check-ref-format "refs/heads/$2" && mktemp -d /tmp/apparent-dev-dirt-publish-XXXXXX"#;
-    if remote == "" || remote.starts_with("-") || remote.contains("\n") || target == "" || target.starts_with("-") { "" }
-    else { Db.Asset.output(Core.Proc.run_out("sh", "-c", safe, "_", rel, target)) }
+git check-ref-format "refs/heads/$2""#;
+    if remote == "" || remote.starts_with("-") || remote.contains("\n") || target == "" || target.starts_with("-") {
+        ""
+    } else if Core.Proc.run_out("sh", "-c", safe, "_", rel, target).starts_with("0\n") {
+        Core.Scratch.mktemp_dir("dirt-publish")
+    } else {
+        ""
+    }
 }
 
 law Db.Managed.committed_source(head: String, checkout: String, archive: String) -> {

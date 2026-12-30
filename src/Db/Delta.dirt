@@ -1,0 +1,271 @@
+fn Db.Delta.attrs_tx(+tx: DbQuery, +dst: String, +src: String) -> DbQuery {
+    let +dq = Core.Query.sql_quote(dst);
+    let +in_src = Core.Sql.from_as("def_attrs", "s").select("1").where_eq("s.branch", src).where_col("s.def_name", "=", "def_attrs.def_name").where_col("s.attr", "=", "def_attrs.attr").where_col("s.arg", "=", "def_attrs.arg");
+    let +in_dst = Core.Sql.from_as("def_attrs", "d").select("1").where_eq("d.branch", dst).where_col("d.def_name", "=", "s.def_name").where_col("d.attr", "=", "s.attr").where_col("d.arg", "=", "s.arg");
+    let +sel = Core.Sql.from_as("def_attrs", "s").select(f"${dq}, s.def_name, s.attr, s.arg").where_eq("s.branch", src).where_not_exists(in_dst);
+    tx.push(Core.Sql.delete_from("def_attrs").where_eq("branch", dst).where_not_exists(in_src))
+      .push(Core.Sql.insert_or_ignore("def_attrs").from_select("branch, def_name, attr, arg", sel))
+}
+
+fn Db.Delta.chg_deps_attrs_tx(+tx: DbQuery, +src_br: String, +attr_br: String, +dtbl: String, +chg_sub: DbQuery) -> DbQuery {
+    let +sq = Core.Query.sql_quote(src_br);
+    let +dep_in_src = Core.Sql.from_as("def_deps", "s").select("1").where_eq("s.branch", src_br).where_col("s.def_name", "=", "def_deps.def_name").where_col("s.dep_name", "=", "def_deps.dep_name");
+    let +dep_in_m = Core.Sql.from_as("def_deps", "m").select("1").where_eq("m.branch", "main").where_col("m.def_name", "=", "d.def_name").where_col("m.dep_name", "=", "d.dep_name");
+    let +attr_in_st = Core.Sql.from_as("def_attrs", "s").select("1").where_eq("s.branch", attr_br).where_col("s.def_name", "=", "def_attrs.def_name").where_col("s.attr", "=", "def_attrs.attr").where_col("s.arg", "=", "def_attrs.arg");
+    let +attr_in_m = Core.Sql.from_as("def_attrs", "m").select("1").where_eq("m.branch", "main").where_col("m.def_name", "=", "a.def_name").where_col("m.attr", "=", "a.attr").where_col("m.arg", "=", "a.arg");
+    tx.push(Core.Sql.delete_from("def_deps").where_eq("branch", "main").where_in_sub("def_name", chg_sub).where_not_exists(dep_in_src))
+      .push(Core.Sql.insert_or_ignore("def_deps").from_select("branch, def_name, dep_name", Core.Sql.from_as("def_deps", "d").select("'main', d.def_name, d.dep_name").join(dtbl, "s", f"s.branch = ${sq} AND s.name = d.def_name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("d.branch", src_br).where_col("s.hash", "!=", "COALESCE(b.hash, '')").where_not_exists(dep_in_m)))
+      .push(Core.Sql.delete_from("def_attrs").where_eq("branch", "main").where_in_sub("def_name", chg_sub).where_not_exists(attr_in_st))
+      .push(Core.Sql.insert_or_ignore("def_attrs").from_select("branch, def_name, attr, arg", Core.Sql.from_as("def_attrs", "a").select("'main', a.def_name, a.attr, a.arg").join(dtbl, "s", f"s.branch = ${sq} AND s.name = a.def_name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("a.branch", attr_br).where_col("s.hash", "!=", "COALESCE(b.hash, '')").where_not_exists(attr_in_m)))
+}
+
+fn Db.Delta.defs_tx(+tx: DbQuery, +dst: String, +src: String, use_blobs: bool) -> DbQuery {
+    let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
+    let +dq = Core.Query.sql_quote(dst);
+    let +sel_c = if use_blobs { f"${dq}, s.name, s.kind, s.hash, s.ord, s.blob_hash, s.src_inline" } else { f"${dq}, s.name, s.kind, s.hash, s.ord, s.src" };
+    let +in_src = Core.Sql.from_as(dtbl, "s").select("1").where_eq("s.branch", src).where_col("s.name", "=", f"${dtbl}.name");
+    let +diff0 = Core.Sql.pred().where_null("d.name").where_col("d.kind", "!=", "s.kind").where_col("d.hash", "!=", "s.hash").where_col("d.ord", "!=", "s.ord");
+    let +diff = if use_blobs {
+        diff0.where_col("d.blob_hash", "!=", "s.blob_hash").where_col("d.src_inline", "!=", "s.src_inline")
+    } else {
+        diff0.where_col("d.src", "!=", "s.src")
+    };
+    let +sel = Core.Sql.from_as(dtbl, "s")
+        .select(sel_c)
+        .left_join(dtbl, "d", f"d.branch = ${dq} AND d.name = s.name")
+        .where_eq("s.branch", src)
+        .where_or(diff);
+    tx.push(Core.Sql.delete_from(dtbl).where_eq("branch", dst).where_not_exists(in_src))
+      .push(Db.Delta.defs_upsert_q(use_blobs, sel))
+}
+
+fn Db.Delta.defs_upsert_q(ub: bool, +sel: DbQuery) -> DbQuery {
+    let +dtbl = if ub { "defs_rows" } else { "defs" };
+    let +dcols = if ub { "branch, name, kind, hash, ord, blob_hash, src_inline" } else { "branch, name, kind, hash, ord, src" };
+    let +base = Core.Str.empty_strs().push("kind").push("hash").push("ord");
+    let +mcols = if ub { base.push("blob_hash").push("src_inline") } else { base.push("src") };
+    Db.Delta.upsert_on(Core.Sql.insert_into(dtbl).from_select(dcols, sel), dtbl, "branch, name", mcols)
+}
+
+fn Db.Delta.deps_tx(+tx: DbQuery, +dst: String, +src: String) -> DbQuery {
+    let +dq = Core.Query.sql_quote(dst);
+    let +in_src = Core.Sql.from_as("def_deps", "s").select("1").where_eq("s.branch", src).where_col("s.def_name", "=", "def_deps.def_name").where_col("s.dep_name", "=", "def_deps.dep_name");
+    let +in_dst = Core.Sql.from_as("def_deps", "d").select("1").where_eq("d.branch", dst).where_col("d.def_name", "=", "s.def_name").where_col("d.dep_name", "=", "s.dep_name");
+    let +sel = Core.Sql.from_as("def_deps", "s").select(f"${dq}, s.def_name, s.dep_name").where_eq("s.branch", src).where_not_exists(in_dst);
+    tx.push(Core.Sql.delete_from("def_deps").where_eq("branch", dst).where_not_exists(in_src))
+      .push(Core.Sql.insert_or_ignore("def_deps").from_select("branch, def_name, dep_name", sel))
+}
+
+fn Db.Delta.diff_guard(+table: String, +cols: Vec<String>) -> String {
+    for acc = ""; c in cols { Db.Delta.join_guard(acc, table, c) }
+}
+
+fn Db.Delta.ensure_sym_col_q(+expr: String) -> DbQuery {
+    let +sel = Core.Sql.from("sqlite_master")
+        .select(expr)
+        .where_not_exists(Core.Sql.from("cov_syms").select("1").where_col("val", "=", expr))
+        .limit(1);
+    Core.Sql.insert_or_ignore("cov_syms").from_select("val", sel)
+}
+
+fn Db.Delta.ensure_sym_q(+val: String) -> DbQuery {
+    let +exists = Core.Query.with_where(Core.Query.with_select(Core.Query.from("cov_syms"), "1"), "AND", "val", "=", "P", val);
+    let +sel = Core.Query.with_limit(Core.Query.where_exists(Core.Query.with_select(Core.Query.from("sqlite_master"), Core.Query.sql_quote(val)), "AND", true, exists), 1);
+    Core.Query.with_from_select(Core.Query.insert_or_ignore("cov_syms"), "val", sel)
+}
+
+fn Db.Delta.ensure_syms_from_q(+tbl: String, +col: String, +q: DbQuery) -> DbQuery {
+    let +ex = Core.Sql.from("cov_syms").select("1").where_col("val", "=", f"${tbl}.${col}");
+    Core.Sql.insert_or_ignore("cov_syms").from_select("val", q.distinct().select(col).where_not_exists(ex))
+}
+
+fn Db.Delta.ensure_syms_rc_q(+col: String) -> DbQuery {
+    let +sel = Core.Sql.from_as("temp._rc", "r")
+        .distinct()
+        .select(f"r.${col}")
+        .left_join("cov_syms", "s", f"s.val = r.${col}")
+        .where_null("s.id");
+    Core.Sql.insert_or_ignore("cov_syms").from_select("val", sel)
+}
+
+fn Db.Delta.hints_tx(+tx: DbQuery, +dst: String, +src: String) -> DbQuery {
+    let +dq = Core.Query.sql_quote(dst);
+    let +diff = Core.Sql.pred().where_null("d.law_name").where_col("d.goal", "!=", "s.goal").where_col("d.steps", "!=", "s.steps");
+    let +sel = Core.Sql.from_as("proof_hints", "s")
+        .select(f"${dq}, s.law_name, s.goal, s.steps")
+        .left_join("proof_hints", "d", f"d.branch = ${dq} AND d.law_name = s.law_name")
+        .where_eq("s.branch", src)
+        .where_or(diff);
+    tx.push(Db.Delta.upsert_on(Core.Sql.insert_into("proof_hints").from_select("branch, law_name, goal, steps", sel), "proof_hints", "branch, law_name", Core.Str.empty_strs().push("goal").push("steps")))
+}
+
+fn Db.Delta.iface_tx(+tx: DbQuery, +dst: String, +src: String, prune: bool) -> DbQuery {
+    let +dq = Core.Query.sql_quote(dst);
+    let +in_src = Core.Sql.from_as("def_iface", "s").select("1").where_eq("s.branch", src).where_col("s.name", "=", "def_iface.name");
+    let +tx0 = if prune { tx.push(Core.Sql.delete_from("def_iface").where_eq("branch", dst).where_not_exists(in_src)) } else { tx };
+    let +diff = Core.Sql.pred().where_null("d.name").where_col("d.iface_hash", "!=", "s.iface_hash").where_col("d.impl_hash", "!=", "s.impl_hash");
+    let +sel = Core.Sql.from_as("def_iface", "s")
+        .select(f"${dq}, s.name, s.iface_hash, s.impl_hash")
+        .left_join("def_iface", "d", f"d.branch = ${dq} AND d.name = s.name")
+        .where_eq("s.branch", src)
+        .where_or(diff);
+    tx0.push(Db.Delta.upsert_on(Core.Sql.insert_into("def_iface").from_select("branch, name, iface_hash, impl_hash", sel), "def_iface", "branch, name", Core.Str.empty_strs().push("iface_hash").push("impl_hash")))
+}
+
+fn Db.Delta.join_guard(+acc: String, +table: String, +col: String) -> String {
+    let +part = table.concat(".").concat(col).concat(" != excluded.").concat(col);
+    if acc == "" { part } else { acc.concat(" OR ").concat(part) }
+}
+
+fn Db.Delta.join_set(+acc: String, +col: String) -> String {
+    let +part = col.concat("=excluded.").concat(col);
+    if acc == "" { part } else { acc.concat(", ").concat(part) }
+}
+
+fn Db.Delta.rationale_tx(+tx: DbQuery, +dst: String, +src: String) -> DbQuery {
+    let +dq = Core.Query.sql_quote(dst);
+    let +diff = Core.Sql.pred().where_null("d.def_name").where_col("d.msg", "!=", "s.msg");
+    let +sel = Core.Sql.from_as("rationale", "s")
+        .select(f"${dq}, s.def_name, s.msg")
+        .left_join("rationale", "d", f"d.branch = ${dq} AND d.def_name = s.def_name")
+        .where_eq("s.branch", src)
+        .where_or(diff);
+    tx.push(Db.Delta.upsert_on(Core.Sql.insert_into("rationale").from_select("branch, def_name, msg", sel), "rationale", "branch, def_name", Core.Str.empty_strs().push("msg")))
+}
+
+fn Db.Delta.reanchor_rows_tx(+tx: DbQuery, +branch: String, ub: bool, +ok_sub: DbQuery) -> DbQuery {
+    let +dtbl = if ub { "defs_rows" } else { "defs" };
+    let +bq = Core.Query.sql_quote(branch);
+    let +dsel = if ub { f"${bq}, m.name, m.kind, m.hash, m.ord, m.blob_hash, m.src_inline" } else { f"${bq}, m.name, m.kind, m.hash, m.ord, m.src" };
+    let +def_in_m = Core.Sql.from_as(dtbl, "m").select("1").where_eq("m.branch", "main").where_col("m.name", "=", f"${dtbl}.name");
+    let +ddiff0 = Core.Sql.pred().where_null("d.name").where_col("d.kind", "!=", "m.kind").where_col("d.hash", "!=", "m.hash").where_col("d.ord", "!=", "m.ord");
+    let +ddiff = if ub { ddiff0.where_col("d.blob_hash", "!=", "m.blob_hash").where_col("d.src_inline", "!=", "m.src_inline") } else { ddiff0.where_col("d.src", "!=", "m.src") };
+    let +up_defs = Db.Delta.defs_upsert_q(ub, Core.Sql.from_as(dtbl, "m").select(dsel).left_join(dtbl, "d", f"d.branch = ${bq} AND d.name = m.name").where_eq("m.branch", "main").where_or(ddiff).where_exists(ok_sub));
+    let +dep_in_m = Core.Sql.from_as("def_deps", "m").select("1").where_eq("m.branch", "main").where_col("m.def_name", "=", "def_deps.def_name").where_col("m.dep_name", "=", "def_deps.dep_name");
+    let +dep_in_b = Core.Sql.from_as("def_deps", "d").select("1").where_eq("d.branch", branch).where_col("d.def_name", "=", "m.def_name").where_col("d.dep_name", "=", "m.dep_name");
+    let +attr_in_m = Core.Sql.from_as("def_attrs", "m").select("1").where_eq("m.branch", "main").where_col("m.def_name", "=", "def_attrs.def_name").where_col("m.attr", "=", "def_attrs.attr").where_col("m.arg", "=", "def_attrs.arg");
+    let +attr_in_b = Core.Sql.from_as("def_attrs", "d").select("1").where_eq("d.branch", branch).where_col("d.def_name", "=", "m.def_name").where_col("d.attr", "=", "m.attr").where_col("d.arg", "=", "m.arg");
+    let +base_in_m = Core.Sql.from_as(dtbl, "m").select("1").where_eq("m.branch", "main").where_col("m.name", "=", "base_defs.name");
+    let +bdiff = Core.Sql.pred().where_null("b.name").where_col("b.hash", "!=", "m.hash");
+    let +up_base = Core.QueryDdl.with_conflict(
+        Core.Sql.insert_into("base_defs").from_select("branch, name, hash", Core.Sql.from_as(dtbl, "m").select(f"${bq}, m.name, m.hash").left_join("base_defs", "b", f"b.branch = ${bq} AND b.name = m.name").where_eq("m.branch", "main").where_or(bdiff).where_exists(ok_sub)),
+        "branch, name", "hash=excluded.hash", "base_defs.hash != excluded.hash"
+    );
+    tx.push(Core.Sql.delete_from(dtbl).where_eq("branch", branch).where_not_exists(def_in_m).where_exists(ok_sub))
+      .push(Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_not_exists(dep_in_m).where_exists(ok_sub))
+      .push(Core.Sql.delete_from("def_attrs").where_eq("branch", branch).where_not_exists(attr_in_m).where_exists(ok_sub))
+      .push(up_defs)
+      .push(Core.Sql.insert_or_ignore("def_deps").from_select("branch, def_name, dep_name", Core.Sql.from_as("def_deps", "m").select(f"${bq}, m.def_name, m.dep_name").where_eq("m.branch", "main").where_not_exists(dep_in_b).where_exists(ok_sub)))
+      .push(Core.Sql.insert_or_ignore("def_attrs").from_select("branch, def_name, attr, arg", Core.Sql.from_as("def_attrs", "m").select(f"${bq}, m.def_name, m.attr, m.arg").where_eq("m.branch", "main").where_not_exists(attr_in_b).where_exists(ok_sub)))
+      .push(Core.Sql.delete_from("base_defs").where_eq("branch", branch).where_not_exists(base_in_m).where_exists(ok_sub))
+      .push(up_base)
+}
+
+fn Db.Delta.set_clause(+cols: Vec<String>) -> String {
+    for acc = ""; c in cols { Db.Delta.join_set(acc, c) }
+}
+
+fn Db.Delta.sync_edges_tx(+tx: DbQuery, +bval: String, +test: String) -> DbQuery {
+    let +bvq = Core.Query.sql_quote(bval);
+    let +tq = Core.Query.sql_quote(test);
+    let +b_id = Core.Sql.from("cov_syms").select("id").where_eq("val", bval);
+    let +t_id = Core.Sql.from("cov_syms").select("id").where_eq("val", test);
+    let +keep_defs = Core.Sql.from_as("temp._rc", "r").select("d.id").join("cov_syms", "d", "d.val = r.def");
+    let +del_stale = Core.QueryCompile.where_not_in_sub(
+        Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", b_id).where_in_sub("test_id", t_id),
+        "AND", "def_id", keep_defs
+    );
+    let +diff = Core.Sql.pred().where_null("cur.hash_id").where_col("cur.hash_id", "!=", "h.id");
+    let +ins_edges = Core.Sql.from_as("temp._rc", "r")
+        .select("b.id, t.id, d.id, h.id")
+        .join("cov_syms", "b", f"b.val = ${bvq}")
+        .join("cov_syms", "t", f"t.val = ${tq}")
+        .join("cov_syms", "d", "d.val = r.def")
+        .join("cov_syms", "h", "h.val = r.hash")
+        .left_join("cov_edges", "cur", "cur.branch_id = b.id AND cur.test_id = t.id AND cur.def_id = d.id")
+        .where_or(diff);
+    let +upsert = Core.QueryDdl.with_conflict(
+        Core.Sql.insert_into("cov_edges").from_select("branch_id, test_id, def_id, hash_id", ins_edges),
+        "branch_id, test_id, def_id",
+        "hash_id=excluded.hash_id",
+        "cov_edges.hash_id != excluded.hash_id"
+    );
+    tx.push(del_stale).push(upsert)
+}
+
+fn Db.Delta.upsert_def_iface(+branch: String, +name: String, +iface_hash: String, +impl_hash: String) -> DbQuery {
+    let +q0 = Core.Query.with_set(Core.Query.with_set(Core.Query.insert_into("def_iface"), "branch", "P", branch), "name", "P", name);
+    let +q = Core.Query.with_set(Core.Query.with_set(q0, "iface_hash", "P", iface_hash), "impl_hash", "P", impl_hash);
+    Db.Delta.upsert_on(q, "def_iface", "branch, name", Core.Str.empty_strs().push("iface_hash").push("impl_hash"))
+}
+
+fn Db.Delta.upsert_meta(+key: String, +val: String) -> DbQuery {
+    let +q = Core.Query.with_set(Core.Query.with_set(Core.Query.insert_into("meta"), "key", "P", key), "value", "P", val);
+    Db.Delta.upsert_on(q, "meta", "key", Core.Str.empty_strs().push("value"))
+}
+
+fn Db.Delta.upsert_on(+q: DbQuery, +table: String, +pk: String, +cols: Vec<String>) -> DbQuery {
+    Core.QueryDdl.with_conflict(q, pk, Db.Delta.set_clause(cols), Db.Delta.diff_guard(table, cols))
+}
+
+fn Db.Delta.upsert_rationale(+branch: String, +def_name: String, +msg: String) -> DbQuery {
+    let +q0 = Core.Query.with_set(Core.Query.with_set(Core.Query.insert_into("rationale"), "branch", "P", branch), "def_name", "P", def_name);
+    let +q = Core.Query.with_set(q0, "msg", "P", msg);
+    Db.Delta.upsert_on(q, "rationale", "branch, def_name", Core.Str.empty_strs().push("msg"))
+}
+
+fn Db.Delta.upsert_verdict(+branch: String, +law_name: String, +hash: String, +status: String) -> DbQuery {
+    let +q0 = Core.Query.with_set(Core.Query.with_set(Core.Query.insert_into("verdicts"), "branch", "P", branch), "law_name", "P", law_name);
+    let +q = Core.Query.with_set(Core.Query.with_set(q0, "hash", "P", hash), "status", "P", status);
+    Db.Delta.upsert_on(q, "verdicts", "branch, law_name", Core.Str.empty_strs().push("hash").push("status"))
+}
+
+fn Db.Delta.verdicts_tx(+tx: DbQuery, +dst: String, +src: String) -> DbQuery {
+    let +dq = Core.Query.sql_quote(dst);
+    let +diff = Core.Sql.pred().where_null("d.law_name").where_col("d.hash", "!=", "s.hash").where_col("d.status", "!=", "s.status");
+    let +sel = Core.Sql.from_as("verdicts", "s")
+        .select(f"${dq}, s.law_name, s.hash, s.status")
+        .left_join("verdicts", "d", f"d.branch = ${dq} AND d.law_name = s.law_name")
+        .where_eq("s.branch", src)
+        .where_or(diff);
+    tx.push(Db.Delta.upsert_on(Core.Sql.insert_into("verdicts").from_select("branch, law_name, hash, status", sel), "verdicts", "branch, law_name", Core.Str.empty_strs().push("hash").push("status")))
+}
+
+law Db.Delta.ensure_sym_uses_not_exists(v: String) -> {
+    Db.Delta.ensure_sym_q(v) == Core.Query.with_from_select(
+        Core.Query.insert_or_ignore("cov_syms"),
+        "val",
+        Core.Query.with_limit(Core.Query.where_exists(Core.Query.with_select(Core.Query.from("sqlite_master"), Core.Query.sql_quote(v)), "AND", true, Core.Query.with_where(Core.Query.with_select(Core.Query.from("cov_syms"), "1"), "AND", "val", "=", "P", v)), 1)
+    )
+} proof { opaque Core.Query.sql_quote, Core.Query.with_from_select, Core.Query.with_limit, Core.Query.where_exists, Core.Query.with_where, Core.Query.with_select, Core.Query.from, Core.Query.insert_or_ignore; {==} }
+
+law Db.Delta.upsert_col_pair_consistent(acc_s: String, acc_g: String, table: String, col: String) -> {
+    let s = Db.Delta.join_set(acc_s, col);
+    let g = Db.Delta.join_guard(acc_g, table, col);
+    s.contains(col.concat("=excluded.").concat(col))
+        && g.contains(table.concat(".").concat(col).concat(" != excluded.").concat(col))
+        && (acc_s == "" || s.contains(acc_s))
+        && (acc_g == "" || g.contains(acc_g))
+}
+
+law Db.Delta.upsert_def_iface_guards_noop(b: String, n: String, ih: String, im: String) -> {
+    Db.Delta.upsert_def_iface(b, n, ih, im) == Db.Delta.upsert_on(
+        Core.Query.with_set(Core.Query.with_set(Core.Query.with_set(Core.Query.with_set(Core.Query.insert_into("def_iface"), "branch", "P", b), "name", "P", n), "iface_hash", "P", ih), "impl_hash", "P", im),
+        "def_iface", "branch, name", Core.Str.empty_strs().push("iface_hash").push("impl_hash")
+    )
+} proof { opaque Db.Delta.upsert_on, Core.Query.with_set, Core.Query.insert_into, Core.Str.empty_strs; {==} }
+
+law Db.Delta.upsert_meta_guards_noop(k: String, v: String) -> {
+    Db.Delta.upsert_meta(k, v) == Db.Delta.upsert_on(
+        Core.Query.with_set(Core.Query.with_set(Core.Query.insert_into("meta"), "key", "P", k), "value", "P", v),
+        "meta", "key", Core.Str.empty_strs().push("value")
+    )
+} proof { opaque Db.Delta.upsert_on, Core.Query.with_set, Core.Query.insert_into, Core.Str.empty_strs; {==} }
+
+law Db.Delta.upsert_verdict_guards_noop(b: String, n: String, h: String, s: String) -> {
+    Db.Delta.upsert_verdict(b, n, h, s) == Db.Delta.upsert_on(
+        Core.Query.with_set(Core.Query.with_set(Core.Query.with_set(Core.Query.with_set(Core.Query.insert_into("verdicts"), "branch", "P", b), "law_name", "P", n), "hash", "P", h), "status", "P", s),
+        "verdicts", "branch, law_name", Core.Str.empty_strs().push("hash").push("status")
+    )
+} proof { opaque Db.Delta.upsert_on, Core.Query.with_set, Core.Query.insert_into, Core.Str.empty_strs; {==} }
+

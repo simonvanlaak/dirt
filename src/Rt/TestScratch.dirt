@@ -1,0 +1,162 @@
+host_test Rt.TestScratch.selftest_testdir_tmpfs_and_fallback() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +probe = r#"import os, sys, tempfile, subprocess, pathlib
+wrapper = sys.argv[1]
+gate = sys.argv[2]
+
+def gone_or_replaced(path, orig_ino):
+    try:
+        return os.lstat(path).st_ino != orig_ino
+    except FileNotFoundError:
+        return True
+
+def prod_picks_shm():
+    api = {'__name__': 'probe'}
+    saved = {k: os.environ.pop(k, None) for k in ('DIRT_SCRATCH_DIR', 'DIRT_SCRATCH_TMPFS')}
+    try:
+        exec(wrapper, api)
+        return api['pick_scratch']() == '/dev/shm'
+    finally:
+        for k, v in saved.items():
+            if v is not None:
+                os.environ[k] = v
+
+def run_probe(extra_env, clear_keys=(), prefix_code=''):
+    with tempfile.TemporaryDirectory(prefix='dirt-td-test-') as td:
+        prog = pathlib.Path(td) / 'prog'
+        prog.write_text('#!/bin/sh\n'
+                        'run=${DIRT_HOST_TESTS%/.bin/passes|one}\n'
+                        'ino=$(stat -c %i "$TMPDIR")\n'
+                        'printf "TMPDIR=%s\\nINO=%s\\nSCRATCH=%s\\n" "${TMPDIR:-}" "$ino" "${DIRT_SCRATCH_DIR:-}"\n'
+                        'echo one >"$run/.bin/passes"\n'
+                        'echo "host_tests: 1/1 passed"\n')
+        prog.chmod(0o700)
+        env = os.environ.copy()
+        for k in ('TMPDIR', 'DIRT_SCRATCH_DIR', 'DIRT_SCRATCH_TMPFS', 'DIRT_FS_ROOT') + tuple(clear_keys):
+            env.pop(k, None)
+        env.update(extra_env)
+        p = subprocess.run([sys.executable, '-ISc', prefix_code + wrapper, str(prog), 'DIRT_HOST_TESTS=|one'],
+                           env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20)
+        assert p.returncode == 0, (p.returncode, p.stdout)
+        kv = {}
+        for line in p.stdout.splitlines():
+            if '=' in line:
+                k, v = line.split('=', 1)
+                kv[k] = v
+        return kv
+
+use_shm = prod_picks_shm()
+
+# 1. Default follows production predicate (tmpfs when healthy) and cleans up
+kv1 = run_probe({})
+if use_shm:
+    assert kv1['TMPDIR'].startswith('/dev/shm/.dirt-test-'), kv1
+else:
+    assert kv1['TMPDIR'].startswith('/tmp/d'), kv1
+assert gone_or_replaced(kv1['TMPDIR'], int(kv1['INO'])), ('leaked slot', kv1)
+
+# 2. Opt-out falls back to /tmp and cleans up
+kv2 = run_probe({'DIRT_SCRATCH_TMPFS': '0'})
+assert kv2['TMPDIR'].startswith('/tmp/d'), kv2
+assert gone_or_replaced(kv2['TMPDIR'], int(kv2['INO'])), ('leaked /tmp slot', kv2)
+
+# 3. DIRT_SCRATCH_DIR override is honored, re-scoped to the slot, and cleans up
+with tempfile.TemporaryDirectory(prefix='dirt-ov-') as ov:
+    kv3 = run_probe({'DIRT_SCRATCH_DIR': ov})
+    assert kv3['TMPDIR'].startswith(ov + '/d'), kv3
+    assert kv3['SCRATCH'] == kv3['TMPDIR'], kv3
+    assert gone_or_replaced(kv3['TMPDIR'], int(kv3['INO'])), ('leaked override slot', kv3)
+
+# 4. HOST_GATE admits small suite merges on /dev/shm/.dirt-test-<uid>/d<slot>
+if use_shm:
+    with tempfile.TemporaryDirectory(prefix='dirt-hg-') as td:
+        prog = pathlib.Path(td) / 'prog'
+        prog.write_text('#!/bin/sh\n'
+                        'set -eu\n'
+                        'run=${DIRT_HOST_TESTS%/.bin/passes|one}\n'
+                        'touch "$run/x.db"\n'
+                        'DIRT_SLOT_JOB=1 DIRT_SLOT_DB="$run/x.db" timeout 20 sh -c "$TEST_GATE" /tmp/dirt-merge-small-v1 sh -c "test /proc/self/fd/7 -ef \\"$run/.merge-slots-v1.0\\""\n'
+                        'echo one >"$run/.bin/passes"\n'
+                        'echo "host_tests: 1/1 passed"\n')
+        prog.chmod(0o700)
+        env = os.environ.copy()
+        for k in ('TMPDIR', 'DIRT_SCRATCH_DIR', 'DIRT_SCRATCH_TMPFS', 'DIRT_FS_ROOT'):
+            env.pop(k, None)
+        env['TEST_GATE'] = gate
+        p = subprocess.run([sys.executable, '-ISc', wrapper, str(prog), 'DIRT_HOST_TESTS=|one'],
+                           env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20)
+        assert p.returncode == 0, (p.returncode, p.stdout)
+
+    # 5. patch_suite=True keeps /tmp slot for ELF patch AND pairs /dev/shm slot for TMPDIR/DIRT_SCRATCH_DIR (with DIRT_FS_ROOT=/tmp)
+    with tempfile.TemporaryDirectory(prefix='dirt-ps-') as td:
+        prog = pathlib.Path(td) / 'prog'
+        prog.write_text('#!/bin/sh\n'
+                        'set -eu\n'
+                        'run=${DIRT_HOST_TESTS%/.bin/passes|one}\n'
+                        'touch "$TMPDIR/p.db"\n'
+                        'DIRT_SLOT_JOB=1 DIRT_SLOT_DB="$TMPDIR/p.db" timeout 20 sh -c "$TEST_GATE" /tmp/dirt-merge-small-v1 sh -c "test /proc/self/fd/7 -ef \\"$TMPDIR/.merge-slots-v1.0\\""\n'
+                        'printf "RUN=%s\\nRUN_INO=%s\\nTMPDIR=%s\\nTMP_INO=%s\\nSCRATCH=%s\\nFSROOT=%s\\n" "$run" "$(stat -c %i "$run")" "$TMPDIR" "$(stat -c %i "$TMPDIR")" "$DIRT_SCRATCH_DIR" "$DIRT_FS_ROOT"\n'
+                        'echo one >"$run/.bin/passes"\n'
+                        'echo "host_tests: 1/1 passed"\n')
+        prog.chmod(0o700)
+        env = os.environ.copy()
+        for k in ('TMPDIR', 'DIRT_SCRATCH_DIR', 'DIRT_SCRATCH_TMPFS'):
+            env.pop(k, None)
+        env['DIRT_FS_ROOT'] = '/tmp'
+        env['TEST_GATE'] = gate
+        p = subprocess.run([sys.executable, '-ISc', 'patch_suite = True\n' + wrapper, str(prog), 'DIRT_HOST_TESTS=|one'],
+                           env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20)
+        assert p.returncode == 0, (p.returncode, p.stdout)
+        kv5 = dict(line.split('=', 1) for line in p.stdout.splitlines() if '=' in line)
+        assert kv5['RUN'].startswith('/tmp/d'), kv5
+        assert kv5['FSROOT'] == kv5['RUN'], kv5
+        assert kv5['TMPDIR'].startswith('/dev/shm/.dirt-test-'), kv5
+        assert kv5['SCRATCH'] == kv5['TMPDIR'], kv5
+        assert gone_or_replaced(kv5['RUN'], int(kv5['RUN_INO'])), ('leaked /tmp slot', kv5)
+        assert gone_or_replaced(kv5['TMPDIR'], int(kv5['TMP_INO'])), ('leaked shm slot', kv5)
+
+print('ok')
+"#;
+        let +out = Core.Proc.run_out("/usr/bin/env", "python3", "-ISc", probe, Db.TestDir.RUN, Db.QueueRun.HOST_GATE);
+        assert_eq(out.trim(), "0\nok", f"TestDir tmpfs/fallback/HOST_GATE: ${out}")
+    }
+}
+
+host_test Rt.TestScratch.selftest_tmpfs_selection_and_cleanup() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +root = Core.Scratch.root();
+        let +dir = Core.Scratch.mktemp_dir("dirt-scratch-test");
+        if dir == "" {
+            assert(false, "mktemp_dir succeeded")
+        } else {
+            let +mode = Core.Text.first_out_line(Core.Proc.run_out("stat", "-c", "%a", dir, "", "")).trim();
+            let +matches_root = if root == "/dev/shm" { dir.starts_with("/dev/shm/.dirt-scratch-") || dir.starts_with("/tmp/dirt-scratch-test-") } else { dir.starts_with(root.concat("/")) || dir.starts_with("/tmp/dirt-scratch-test-") };
+            let +db = dir.concat("/ephemeral.db");
+            let +init_mp = Core.Scratch.init_ephemeral_db(db, true);
+            let +wal = Core.Sql.run(db, Core.Sql.pragma("journal_mode", "WAL"));
+            let +mk = Core.Sql.run(db, Core.Sql.create_table("items").col("k", "TEXT", "PRIMARY KEY"));
+            let +ins = Core.Sql.run(db, Core.Sql.insert_or_replace("items").set_str_lit("k", "v1"));
+            let +sp_db = dir.concat("/single.db");
+            let +init_sp = Core.Scratch.init_ephemeral_db(sp_db, false);
+            let +mk_sp = Core.Sql.run(sp_db, Core.Sql.create_table("s").col("k", "TEXT", "PRIMARY KEY"));
+            let +jm_sp = Core.Sql.run(sp_db, Core.Sql.pragma("journal_mode", "")).trim();
+            let +outside_refused = Core.Scratch.cleanup_db_dir(dir, "dirt-scratch-test", "/tmp/not-inside-dir.db") == false;
+            let +cl_mp = Core.Scratch.cleanup_db(db);
+            let +cl_sp = Core.Scratch.cleanup_db_dir(dir, "dirt-scratch-test", sp_db);
+            let +sidecars_gone = Fs.exists(db) == false
+                && Fs.exists(db.concat("-wal")) == false
+                && Fs.exists(db.concat("-shm")) == false
+                && Fs.exists(db.concat("-journal")) == false
+                && Fs.exists(sp_db) == false
+                && Fs.exists(dir) == false;
+            let +refused_root = Core.Scratch.cleanup_dir("/dev/shm", "shm") == false
+                && Core.Scratch.cleanup_dir("/tmp", "tmp") == false
+                && Core.Scratch.cleanup_dir("/dev/shm/.dirt-scratch-1000", ".dirt-scratch") == false;
+            assert(mode == "700" && matches_root, f"private 0700 scratch dir matches root: root=${root} dir=${dir} mode=${mode}")
+                .wrap_add(assert(init_mp && wal.starts_with("ERROR") == false && mk.starts_with("ERROR") == false && ins.starts_with("ERROR") == false, "multi-process WAL scratch DB works"))
+                .wrap_add(assert(init_sp && mk_sp.starts_with("ERROR") == false && jm_sp == "memory", f"single-process MEMORY scratch DB works: jm=${jm_sp}"))
+                .wrap_add(assert(outside_refused && cl_mp && cl_sp && sidecars_gone && refused_root, "cleanup removes db, sidecars, and scratch dir safely"))
+        }
+    }
+}
+

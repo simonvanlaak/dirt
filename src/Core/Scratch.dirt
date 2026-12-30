@@ -1,0 +1,231 @@
+fn Core.Scratch.cleanup_db(+db: String) -> bool needs { Fs, Sqlite } {
+    if db == "" {
+        true
+    } else {
+        // WHY: Evict the cached SQLite handle before unlinking so tmpfs pages are released immediately.
+        let _cl = Core.Sql.Internal.close_path(db);
+        let +files = Core.Scratch.db_sidecars(db);
+        for ok = true; p in files {
+            let _rm = Core.Fs.rm_quiet(p);
+            ok && Fs.exists(p) == false
+        }
+    }
+}
+
+fn Core.Scratch.cleanup_db_dir(+dir: String, +prefix: String, +db: String) -> bool needs { Fs, Process, Sqlite } {
+    if Core.Scratch.is_safe_cleanup(dir, prefix) == false {
+        false
+    } else {
+        let +ok_db = if db == "" { true } else if Core.Scratch.db_in_dir(dir, db) { Core.Scratch.cleanup_db(db) } else { false };
+        let +ok_dir = Core.Scratch.cleanup_dir(dir, prefix);
+        ok_db && ok_dir
+    }
+}
+
+fn Core.Scratch.cleanup_dir(+dir: String, +prefix: String) -> bool needs { Process } {
+    if Core.Scratch.is_safe_cleanup(dir, prefix) == false {
+        false
+    } else {
+        Core.Proc.run_out("rm", "-rf", "--", dir, "", "").starts_with("0\n")
+    }
+}
+
+fn Core.Scratch.db_in_dir(+dir: String, +db: String) -> bool {
+    let +base = Core.Scratch.trim_slash(dir);
+    Core.Scratch.is_safe_dir(dir)
+        && Core.Scratch.is_safe_dir(db)
+        && db != dir
+        && db.starts_with(base.concat("/"))
+        && db.len() > base.len().wrap_add(1)
+}
+
+fn Core.Scratch.db_sidecars(+db: String) -> Vec<String> {
+    Core.Str.empty_strs()
+        .push(db)
+        .push(db.concat("-wal"))
+        .push(db.concat("-shm"))
+        .push(db.concat("-journal"))
+}
+
+fn Core.Scratch.init_ephemeral_db(+db: String, multi_process: bool) -> bool needs { Sqlite } {
+    if db == "" {
+        false
+    } else {
+        // WHY: Ephemeral scratch DBs need no power-loss durability; single-process scratch also skips WAL files.
+        let +r1 = Core.Sql.run(db, Core.Sql.pragma("synchronous", "OFF"));
+        let +r2 = if multi_process { "memory" } else { Core.Sql.run(db, Core.Sql.pragma("journal_mode", "MEMORY")).trim() };
+        r1.starts_with("ERROR") == false && r2 == "memory"
+    }
+}
+
+fn Core.Scratch.is_opt_out(+raw: String) -> bool {
+    let +v = raw.trim();
+    v == "0" || v == "false" || v == "FALSE" || v == "False" || v == "off" || v == "OFF" || v == "no" || v == "NO"
+}
+
+fn Core.Scratch.is_safe_cleanup(+dir: String, +prefix: String) -> bool {
+    if prefix == "" || prefix.starts_with(".") || prefix.contains("/") || prefix.contains("..") || Core.Scratch.is_safe_dir(dir) == false {
+        false
+    } else {
+        let +d = Core.Scratch.trim_slash(dir);
+        if d == "/dev/shm" || d == "/tmp" || d == "/var/tmp" {
+            false
+        } else {
+            let +parts = d.split("/");
+            let +n = parts.len();
+            let +leaf = if n > 0 { parts.get_str(n.sat_sub(1)) } else { "" };
+            let +pfx = prefix.concat("-");
+            n >= 2 && leaf.starts_with(pfx) && leaf.len() > pfx.len()
+        }
+    }
+}
+
+fn Core.Scratch.is_safe_dir(+path: String) -> bool {
+    path.len() > 1
+        && path.starts_with("/")
+        && path.contains("..") == false
+        && path.contains("\n") == false
+        && path.contains("\r") == false
+        && path.contains("\t") == false
+        && path.contains("'") == false
+        && path.contains("\"") == false
+}
+
+fn Core.Scratch.is_tmpfs_path(+path: String) -> bool {
+    path == "/dev/shm" || path.starts_with("/dev/shm/")
+}
+
+fn Core.Scratch.min_shm_free_mb() -> u64 { 256 }
+
+fn Core.Scratch.mktemp_dir(+prefix: String) -> String needs { Process } {
+    if prefix == "" || prefix.starts_with(".") || prefix.contains("/") || prefix.contains("..") || prefix.contains("'") || prefix.contains("\"") || prefix.contains("\n") {
+        ""
+    } else {
+        let +root = Core.Scratch.root();
+        let +script = r#"set -eu
+umask 077
+base=$1
+pfx=$2
+mk_shm() {
+  u=$(id -u)
+  sub="/dev/shm/.dirt-scratch-$u"
+  [ -d "$sub" ] || mkdir -m 700 -- "$sub" 2>/dev/null || [ -d "$sub" ]
+  [ ! -L "$sub" ] && [ "$(stat -c '%u:%a' -- "$sub" 2>/dev/null)" = "$u:700" ] || return 1
+  mktemp -d "$sub/${pfx}-p${PPID}-XXXXXX"
+}
+if [ "$base" = /dev/shm ]; then
+  mk_shm || mktemp -d "/tmp/${pfx}-XXXXXX"
+elif [ -d "$base" ] && [ ! -L "$base" ] && [ -w "$base" ]; then
+  mktemp -d "$base/${pfx}-XXXXXX" || mktemp -d "/tmp/${pfx}-XXXXXX"
+else
+  mktemp -d "/tmp/${pfx}-XXXXXX"
+fi"#;
+        let +res = Core.Proc.run_out("sh", "-c", script, "_", root, prefix);
+        let +dir = if res.starts_with("0\n") { Core.Text.first_out_line(res).trim() } else { "" };
+        if Core.Scratch.is_safe_cleanup(dir, prefix) { dir } else { "" }
+    }
+}
+
+fn Core.Scratch.pick_root(
+    +override_dir: String,
+    override_ok: bool,
+    opt_out: bool,
+    shm_ok: bool,
+    shm_free_mb: u64,
+    min_mb: u64,
+    +tmpdir: String,
+    tmpdir_ok: bool,
+) -> String {
+    if override_ok && Core.Scratch.is_safe_dir(override_dir) {
+        override_dir
+    } else if opt_out == false && shm_ok && shm_free_mb >= min_mb {
+        if tmpdir_ok && Core.Scratch.is_safe_dir(tmpdir) && Core.Scratch.is_tmpfs_path(tmpdir) {
+            tmpdir
+        } else {
+            "/dev/shm"
+        }
+    } else if tmpdir_ok && Core.Scratch.is_safe_dir(tmpdir) && Core.Scratch.is_tmpfs_path(tmpdir) == false {
+        tmpdir
+    } else {
+        "/tmp"
+    }
+}
+
+fn Core.Scratch.root() -> String needs { Process } {
+    // WHY: Probe mount writability, symlink safety, exec permission, and RAM/tmpfs headroom in one shell call.
+    let +probe = r#"ov=${DIRT_SCRATCH_DIR:-}
+ov_ok=0
+if [ -n "$ov" ] && [ -d "$ov" ] && [ ! -L "$ov" ] && [ -w "$ov" ]; then ov_ok=1; fi
+opt=${DIRT_SCRATCH_TMPFS:-}
+shm_ok=0
+shm_mb=0
+if [ -d /dev/shm ] && [ ! -L /dev/shm ] && [ -w /dev/shm ]; then
+  noexec=0
+  if [ -r /proc/mounts ]; then
+    awk '$2 == "/dev/shm" && $4 ~ /(^|,)noexec(,|$)/ { exit 1 }' /proc/mounts || noexec=1
+  fi
+  if [ "$noexec" = 0 ]; then
+    if out=$(stat -f -c '%a %S' -- /dev/shm 2>/dev/null); then
+      set -- $out
+      if [ "${2:-0}" -ge 1024 ] 2>/dev/null; then
+        shm_mb=$(( $1 * ($2 / 1024) / 1024 ))
+      else
+        shm_mb=$(( ($1 * ${2:-0}) / 1048576 ))
+      fi
+      shm_ok=1
+    else
+      mb=$(df -Pk -- /dev/shm 2>/dev/null | awk 'NR==2 { printf "%d", int($4 / 1024) }')
+      if [ -n "$mb" ]; then shm_mb=$mb; shm_ok=1; fi
+    fi
+    if [ "$shm_ok" = 1 ] && [ -r /proc/meminfo ]; then
+      mem_mb=$(awk '/^MemAvailable:/ { printf "%d", int($2 / 1024); exit }' /proc/meminfo)
+      if [ -n "$mem_mb" ] && [ "$mem_mb" -lt "$shm_mb" ] 2>/dev/null; then shm_mb=$mem_mb; fi
+    fi
+  fi
+fi
+td=${TMPDIR:-}
+td_ok=0
+if [ -n "$td" ] && [ -d "$td" ] && [ ! -L "$td" ] && [ -w "$td" ]; then td_ok=1; fi
+printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$ov" "$ov_ok" "$opt" "$shm_ok" "$shm_mb" "$td" "$td_ok""#;
+    let +res = Core.Proc.run_out("sh", "-c", probe, "", "", "");
+    if res.starts_with("0\n") == false {
+        "/tmp"
+    } else {
+        let +ls = res.slice(2, res.len()).split("\n");
+        let +ov = Core.Scratch.trim_slash(if ls.len() > 0 { ls.get_str(0) } else { "" });
+        let +ov_ok = ls.len() > 1 && ls.get_str(1) == "1";
+        let +opt = Core.Scratch.is_opt_out(if ls.len() > 2 { ls.get_str(2) } else { "" });
+        let +shm_ok = ls.len() > 3 && ls.get_str(3) == "1";
+        let +shm_mb = if ls.len() > 4 { Core.Str.str_to_u64(ls.get_str(4)) } else { 0 };
+        let +td = Core.Scratch.trim_slash(if ls.len() > 5 { ls.get_str(5) } else { "" });
+        let +td_ok = ls.len() > 6 && ls.get_str(6) == "1";
+        Core.Scratch.pick_root(ov, ov_ok, opt, shm_ok, shm_mb, Core.Scratch.min_shm_free_mb(), td, td_ok)
+    }
+}
+
+fn Core.Scratch.sweep_stale() -> u64 needs { Process } {
+    let +script = r#"u=$(id -u)
+sub="/dev/shm/.dirt-scratch-$u"
+[ -d "$sub" ] && [ ! -L "$sub" ] || { echo 0; exit 0; }
+[ "$(stat -c '%u:%a' -- "$sub" 2>/dev/null)" = "$u:700" ] || { echo 0; exit 0; }
+n=0
+for d in "$sub"/*-p[0-9]*-*; do
+  [ -d "$d" ] && [ ! -L "$d" ] || continue
+  [ "$(stat -c '%u' -- "$d" 2>/dev/null)" = "$u" ] || continue
+  base=${d##*/}
+  rest=${base%-*}
+  pid=${rest##*-p}
+  case "$pid" in ''|*[!0-9]*) continue ;; esac
+  [ "$pid" = "$PPID" ] && continue
+  [ -d "/proc/$pid" ] && continue
+  recent=$(find "$d" -mmin -60 -print -quit 2>/dev/null || echo busy)
+  [ -z "$recent" ] || continue
+  if rm -rf -- "$d" 2>/dev/null; then n=$((n + 1)); fi
+done
+echo "$n""#;
+    let +res = Core.Proc.run_out("sh", "-c", script, "", "", "");
+    if res.starts_with("0\n") { Core.Str.str_to_u64(Core.Text.first_out_line(res).trim()) } else { 0 }
+}
+
+fn Core.Scratch.trim_slash(+path: String) -> String { if path.len() > 1 && path.ends_with("/") { path.slice(0, path.len().sat_sub(1)) } else { path } }
+

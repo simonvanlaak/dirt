@@ -1,0 +1,91 @@
+law Core.ScratchLaws.always_absolute(+ov: String, ov_ok: bool, opt: bool, shm_ok: bool, free_mb: u64, min_mb: u64, +td: String, td_ok: bool) -> {
+    let +r = Core.Scratch.pick_root(ov, ov_ok, opt, shm_ok, free_mb, min_mb, td, td_ok);
+    Core.Scratch.is_safe_dir(r) && r.starts_with("/")
+} proof {
+    opaque Core.Scratch.is_safe_dir, Core.Scratch.pick_root;
+    use Core.ScratchLaws.always_safe_dir(ov, ov_ok, opt, shm_ok, free_mb, min_mb, td, td_ok);
+    use Core.ScratchLaws.safe_dir_is_absolute(Core.Scratch.pick_root(ov, ov_ok, opt, shm_ok, free_mb, min_mb, td, td_ok));
+    {==}
+}
+
+law Core.ScratchLaws.always_safe_dir(+ov: String, ov_ok: bool, opt: bool, shm_ok: bool, free_mb: u64, min_mb: u64, +td: String, td_ok: bool) -> {
+    Core.Scratch.is_safe_dir(Core.Scratch.pick_root(ov, ov_ok, opt, shm_ok, free_mb, min_mb, td, td_ok))
+} proof {
+    opaque Core.Scratch.is_safe_dir;
+    use Core.ScratchLaws.safe_dir_is_absolute(ov);
+    {==}
+}
+
+law Core.ScratchLaws.cleanup_refuses_roots(+d: String, +p: String) -> {
+    Core.Scratch.is_safe_cleanup("/dev/shm", p) == false
+        && Core.Scratch.is_safe_cleanup("/tmp", p) == false
+        && Core.Scratch.is_safe_cleanup("/var/tmp", p) == false
+        && Core.Scratch.is_safe_cleanup("/", p) == false
+        && Core.Scratch.is_safe_cleanup(d, "") == false
+        && Core.Scratch.is_safe_cleanup(d, ".dirt-scratch") == false
+        && Core.Scratch.is_safe_cleanup("/dev/shm/.dirt-scratch-1000", ".dirt-scratch") == false
+}
+
+law Core.ScratchLaws.db_in_dir_requires_prefix(+dir: String, +db: String) -> {
+    Core.Scratch.db_in_dir(dir, db) == false
+        || (db.starts_with(Core.Scratch.trim_slash(dir).concat("/")) && db != dir)
+} proof {
+    opaque Core.Scratch.trim_slash, Core.Scratch.is_safe_dir;
+    {==}
+}
+
+law Core.ScratchLaws.low_headroom_falls_back(+ov: String, opt: bool, shm_ok: bool, free_mb: u64, min_mb: u64, +td: String, td_ok: bool) -> {
+    free_mb >= min_mb
+        || (Core.Scratch.is_tmpfs_path(Core.Scratch.pick_root(ov, false, opt, shm_ok, free_mb, min_mb, td, td_ok)) == false
+            && Core.Scratch.pick_root(ov, false, opt, shm_ok, free_mb, min_mb, td, td_ok)
+                == (if td_ok && Core.Scratch.is_safe_dir(td) && Core.Scratch.is_tmpfs_path(td) == false { td } else { "/tmp" }))
+} proof {
+    opaque Core.Scratch.is_safe_dir;
+    {==}
+}
+
+law Core.ScratchLaws.nested_tmpfs_preserved(+ov: String, free_mb: u64, min_mb: u64, +td: String) -> {
+    free_mb < min_mb
+        || (Core.Scratch.is_safe_dir(td) && Core.Scratch.is_tmpfs_path(td)) == false
+        || Core.Scratch.pick_root(ov, false, false, true, free_mb, min_mb, td, true) == td
+} proof {
+    opaque Core.Scratch.is_safe_dir, Core.Scratch.is_tmpfs_path;
+    {==}
+}
+
+law Core.ScratchLaws.opt_out_never_shm(+ov: String, shm_ok: bool, free_mb: u64, min_mb: u64, +td: String, td_ok: bool) -> {
+    Core.Scratch.is_tmpfs_path(Core.Scratch.pick_root(ov, false, true, shm_ok, free_mb, min_mb, td, td_ok)) == false
+} proof {
+    opaque Core.Scratch.is_safe_dir;
+    {==}
+}
+
+law Core.ScratchLaws.override_wins(+ov: String, opt: bool, shm_ok: bool, free_mb: u64, min_mb: u64, +td: String, td_ok: bool) -> {
+    Core.Scratch.is_safe_dir(ov) == false
+        || Core.Scratch.pick_root(ov, true, opt, shm_ok, free_mb, min_mb, td, td_ok) == ov
+} proof {
+    opaque Core.Scratch.is_safe_dir;
+    {==}
+}
+
+law Core.ScratchLaws.safe_dir_is_absolute(+p: String) -> {
+    (Core.Scratch.is_safe_dir(p) == false || p.starts_with("/"))
+        && Core.Scratch.is_safe_dir("/dev/shm")
+        && Core.Scratch.is_safe_dir("/tmp")
+}
+
+law Core.ScratchLaws.shm_selected_when_healthy(+ov: String, free_mb: u64, min_mb: u64, +td: String, td_ok: bool) -> {
+    free_mb < min_mb
+        || (td_ok && Core.Scratch.is_safe_dir(td) && Core.Scratch.is_tmpfs_path(td))
+        || Core.Scratch.pick_root(ov, false, false, true, free_mb, min_mb, td, td_ok) == "/dev/shm"
+}
+
+law Core.ScratchLaws.sidecars_complete(+db: String) -> {
+    let +xs = Core.Scratch.db_sidecars(db);
+    xs.len() == 4
+        && xs.get_str(0) == db
+        && xs.get_str(1) == db.concat("-wal")
+        && xs.get_str(2) == db.concat("-shm")
+        && xs.get_str(3) == db.concat("-journal")
+}
+

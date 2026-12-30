@@ -39,3 +39,43 @@ host_test Test.Ui.selftest_dirt_ui_api() {
     } } } } }
 }
 
+host_test Test.Ui.selftest_ui_releases_sqlite_between_requests() {
+    provide { RealFs, RealProcess, RealSqlite, RealHttp, RealNet, RealIo } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-uiclose-XXXXXX", "", "", "");
+        let +dir = Core.Text.first_out_line(mk).trim();
+        if mk.starts_with("0\n") == false || dir.starts_with("/tmp/apparent-dev-dirt-uiclose-") == false {
+            assert(false, f"private ui dir: ${mk}")
+        } else {
+            let +db = dir.concat("/ui.db");
+            let _i = Db.Store.db_init(db);
+            let _a = Db.Store.db_tee_src_core(db, "dev", "Alpha.one", "fn Alpha.one() -> u64 { 1 }", "seed");
+            let _set = Core.Sql.run_ro(db, Core.Sql.pragma("cache_size", "-1024"));
+            let +before_cs = Core.Sql.run_ro(db, Core.Sql.pragma("cache_size", ""));
+            let (port, sh) = for acc = (0.to_u64(), 0.to_u64()); p in 19741..19760 {
+                if acc.1 != 0 { acc } else {
+                    match Http.listen(p) { Result::Ok(h) => (p, h), Result::Err(_e) => acc }
+                }
+            };
+            let +ok_req = if sh == 0 {
+                false
+            } else {
+                let +cfd = match Net.tcp_connect("127.0.0.1", port) { Result::Ok(f) => f, Result::Err(_e) => 0 };
+                let +wrote = if cfd != 0 { match Net.tcp_write(cfd, f"GET /api/rev?branch=dev HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n") { Result::Ok(n) => n > 0, Result::Err(_e) => false } } else { false };
+                let +sent = if wrote { match Http.accept(sh) { Result::Ok(ch) => Db.Ui.respond(ch, db, "dev"), Result::Err(_e) => false } } else { false };
+                let +resp = if sent { match Net.tcp_read(cfd, 4096) { Result::Ok(s) => s, Result::Err(_e) => "" } } else { "" };
+                let _c1 = if cfd != 0 { match Net.tcp_close(cfd) { Result::Ok(b) => b, Result::Err(_e) => false } } else { false };
+                let _c2 = match Http.close(sh) { Result::Ok(b) => b, Result::Err(_e) => false };
+                sent && resp.contains("200 OK") && resp.contains("\"branch\":\"dev\"")
+            };
+            let +wal_after = Core.Fs.size_or(f"${db}-wal", 999);
+            let +after_cs = Core.Sql.run_ro(db, Core.Sql.pragma("cache_size", ""));
+            let _cl = Core.Sql.close_all();
+            let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+            assert(ok_req, "Db.Ui.respond served /api/rev over loopback")
+                .wrap_add(assert_eq(before_cs, "-1024", "RO handle was cached before request"))
+                .wrap_add(assert_eq(wal_after, 0, "Db.Ui.respond closed SQLite handles allowing WAL truncation"))
+                .wrap_add(assert_eq(after_cs, "-16384", "next RO query reopened fresh handle with default cache_size"))
+        }
+    }
+}
+

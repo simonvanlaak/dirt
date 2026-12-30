@@ -206,23 +206,29 @@ fn Cli.Execute.run(+s: Cli.Contract.Spec, +av: Vec<String>, +g: Vec<String>) -> 
         let +route = if has_pin && value.is_empty() { "invalid" } else { value };
         let outside = if guard.is_empty() { Cli.Execution.no_workspace(ctx) } else { "" };
         let missing = if guard.is_empty() && outside.is_empty() { Cli.Execution.missing_branch(q) } else { "" };
-        let result = if !outside.is_empty() {
-            Cli.Render.whole(q, Cli.Result.failure("WorkspaceNotFound", outside))
+        let (need_unpin, result) = if !outside.is_empty() {
+            (pinned, Cli.Render.whole(q, Cli.Result.failure("WorkspaceNotFound", outside)))
         } else if missing != "" {
-            Cli.Render.whole(q, Cli.Result.failure("BranchNotFound", missing))
+            (pinned, Cli.Render.whole(q, Cli.Result.failure("BranchNotFound", missing)))
         } else if guard != "" {
-            Cli.Render.whole(q, Cli.Result.text(9, guard.split(" ").get_str(0), f"error: ${guard}"))
+            (pinned, Cli.Render.whole(q, Cli.Result.text(9, guard.split(" ").get_str(0), f"error: ${guard}")))
         } else if route != "" && route != ctx.compiler {
-            Cli.Toolchain.forward(q, av, g, root, route)
+            let unpinned = !pinned || Core.Sql.Internal.read_boundary(q.db, false);
+            let _cl = Core.Sql.close_all();
+            (false, if !unpinned {
+                Cli.Render.whole(q, Cli.Result.failure("DbReadFailed", "Cannot close read snapshot"))
+            } else {
+                Cli.Toolchain.forward(q, av, g, root, route)
+            })
         } else {
             let r = if s.path == "check" && q.call.options.contains("--discoverability") {
                 Cli.Discovery.run()
             } else { Cli.Execute.dispatch(q) };
             let hinted = Cli.Suggest.missing(q, r);
             let (rc, body) = Cli.Render.checked(q, hinted, Cli.Execution.page_identity(q, hinted, lazy));
-            Cli.Render.lookup_output(q, hinted, rc, body)
+            (pinned, Cli.Render.lookup_output(q, hinted, rc, body))
         };
-        if pinned && Core.Sql.Internal.read_boundary(q.db, false) == false {
+        if need_unpin && Core.Sql.Internal.read_boundary(q.db, false) == false {
             Cli.Render.whole(q, Cli.Result.failure("DbReadFailed", "Cannot close read snapshot"))
         } else { result }
     }

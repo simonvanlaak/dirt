@@ -32,7 +32,16 @@ fn Ir.Trace.attach(+cr:CompileRes,+syms:SymTables,+m:IrMod) -> CompileRes {
 }
 
 fn Ir.Trace.attach_scripts(+cr:CompileRes,+syms:SymTables,+m:IrMod) -> Vec<String> {
-    let +any = for hit = false; i in 0..m.decls.names.len() { hit || m.decls.names.get_str(i).ends_with("_holds") };
+    let +any = for hit = false; i in 0..m.decls.names.len() {
+        if hit { break true } else {
+            let +nm = m.decls.names.get_str(i);
+            let +kd = m.decls.kinds.get_str(i);
+            (kd == "fn" || kd == "cached_fn" || kd == "mono_fn")
+                && m.decls.flags.get_u64(i).bit_and(16) == 0
+                && nm.len() > 6 && nm.ends_with("_holds")
+                && Ir.Trace.has_predicate(nm.slice(0,nm.len().sat_sub(6)),syms)
+        }
+    };
     if !any { cr.law_smts } else {
         let (ord,dmap) = Ir.EmitSmtSlice.collect_defs_loop(m.decls.names.len().wrap_add(1),m,0,syms,Core.Str.empty_strs(),Core.Str.empty_str_map());
         let +mod_defs = Ir.TraceIr.Defs { order:ord,defs:dmap };

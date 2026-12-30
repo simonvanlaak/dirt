@@ -157,9 +157,6 @@ fn Db.AutoLand.reanchor_branch(+db: String, +branch: String, +pre_src_h: String)
             2
         } else {
             let +dtbl = if ub { "defs_rows" } else { "defs" };
-            let +dcols = if ub { "branch, name, kind, hash, ord, blob_hash, src_inline" } else { "branch, name, kind, hash, ord, src" };
-            let +bq = Core.Query.sql_quote(branch);
-            let +dsel = if ub { f"${bq}, name, kind, hash, ord, blob_hash, src_inline" } else { f"${bq}, name, kind, hash, ord, src" };
             let +sig_expr = if ub {
                 "name || ':' || hash || ':' || COALESCE(blob_hash, '') || ':' || length(src_inline)"
             } else {
@@ -170,19 +167,10 @@ fn Db.AutoLand.reanchor_branch(+db: String, +branch: String, +pre_src_h: String)
             let +fp_sub = Core.Sql.from_sub(ord_sub).select("COUNT(*) || '|' || COALESCE(GROUP_CONCAT(s, ','), '') AS fp");
             let +match_q = Core.Sql.from_sub(fp_sub).select(f"${Core.Query.sql_quote(flag_k)}, '1'").where_eq("fp", sql_fp);
             let +ok_sub = Core.Sql.from("meta").select("1").where_eq("key", flag_k).where_eq("value", "1");
-            let +same_b = Core.Sql.from_as(dtbl, "m").select("1").where_eq("m.branch", "main").where_col("m.name", "=", "base_defs.name").where_col("m.hash", "=", "base_defs.hash");
-            let +miss_b = Core.Sql.from_as(dtbl, "m").select(f"${bq}, m.name, m.hash").left_join("base_defs", "b", f"b.branch = ${bq} AND b.name = m.name").where_eq("m.branch", "main").where_null("b.name").where_exists(ok_sub);
-            let +tx = Core.Sql.tx()
+            let +tx0 = Core.Sql.tx()
                 .push(Core.Sql.delete_from("meta").where_eq("key", flag_k))
-                .push(Core.Sql.insert_or_replace("meta").from_select("key, value", match_q))
-                .push(Core.Sql.delete_from(dtbl).where_eq("branch", branch).where_exists(ok_sub))
-                .push(Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_exists(ok_sub))
-                .push(Core.Sql.delete_from("def_attrs").where_eq("branch", branch).where_exists(ok_sub))
-                .push(Core.Sql.insert_into(dtbl).from_select(dcols, Core.Sql.from(dtbl).select(dsel).where_eq("branch", "main").where_exists(ok_sub)))
-                .push(Core.Sql.insert_or_ignore("def_deps").from_select("branch, def_name, dep_name", Core.Sql.from("def_deps").select(f"${bq}, def_name, dep_name").where_eq("branch", "main").where_exists(ok_sub)))
-                .push(Core.Sql.insert_or_ignore("def_attrs").from_select("branch, def_name, attr, arg", Core.Sql.from("def_attrs").select(f"${bq}, def_name, attr, arg").where_eq("branch", "main").where_exists(ok_sub)))
-                .push(Core.Sql.delete_from("base_defs").where_eq("branch", branch).where_not_exists(same_b).where_exists(ok_sub))
-                .push(Core.Sql.insert_into("base_defs").from_select("branch, name, hash", miss_b))
+                .push(Core.Sql.insert_or_replace("meta").from_select("key, value", match_q));
+            let +tx = Db.Delta.reanchor_rows_tx(tx0, branch, ub, ok_sub)
                 .push(Core.Sql.from("meta").select("COUNT(*)").where_eq("key", flag_k).where_eq("value", "1"));
             let +res = Core.Sql.run_tx(db, tx);
             let _cl = Core.Sql.run(db, Core.Sql.delete_from("meta").where_eq("key", flag_k));

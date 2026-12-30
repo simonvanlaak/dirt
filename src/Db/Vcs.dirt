@@ -14,7 +14,7 @@ fn Db.Vcs.db_branch_copy(+db: String, +b: String, +from: String) -> u64 needs { 
             let +sh0 = Db.Schema.get_meta(db, "seed_hash");
             let +mh0 = Db.CovCompact.compiler_closure_manifest(db);
             if sh0 != "" && mh0 != "" && sh0 == Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "main")) {
-                Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "seed_manifest").set("value", f"${sh0}:${mh0}"))
+                Core.Sql.run(db, Db.Delta.upsert_meta("seed_manifest", f"${sh0}:${mh0}"))
             } else { "OK" }
         } else { "OK" };
         if r.starts_with("ERROR") {
@@ -345,7 +345,7 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> u64 needs { Fs, Pr
                     if rc == 0 {
                         let _dm = Db.MirrorGate.clear_meta_ok(db, gm_mode, full_marker);
                         let +gh = Db.Repo.git_head_sha(repo_dir);
-                        let _mgh = if gh != "" { Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "git_head").set("value", gh)) } else { "OK" };
+                        let _mgh = if gh != "" { Core.Sql.run(db, Db.Delta.upsert_meta("git_head", gh)) } else { "OK" };
                         let _s = Core.Sql.run(db, Core.Sql.insert_into("snapshots").set("branch", "main").set("action", "git-push").set("detail", f"${grem}/${gbr}"));
                         let _p = Io.println(f"mirrored: ${exp_path} -> ${grem}/${gbr}");
                         let _n = if perr.is_empty() { true } else { Io.println(f"note: ${perr}") };
@@ -451,7 +451,7 @@ fn Db.Vcs.main_manifest_hash(+db: String) -> String needs { Sqlite } {
 
 fn Db.Vcs.mirror_failed(+db: String, rc: u64, +detail: String) -> u64 needs { Sqlite, Io } {
     let +why = if detail.is_empty() { "git push failed" } else { detail };
-    let _g = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "mirror_gate_error").set("value", why));
+    let _g = Core.Sql.run(db, Db.Delta.upsert_meta("mirror_gate_error", why));
     let _e = if rc == 5 {
         Io.println(f"error: CiGateFailed: ${why} | hint: fix main with another dirt merge. The next merge retries the push")
     } else if rc == 3 {
@@ -501,7 +501,7 @@ fn Db.Vcs.ns_of(+name: String) -> String {
 
 fn Db.Vcs.save_worktree_branch(+db: String, +b: String) -> bool needs { Process, Fs, Env, Sqlite } {
     let +key = Db.Session.key(db);
-    key != "" && Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", key).set("value", b)).starts_with("ERROR") == false
+    key != "" && Core.Sql.run(db, Db.Delta.upsert_meta(key, b)).starts_with("ERROR") == false
 }
 
 fn Db.Vcs.seed_is_stale(+db: String) -> bool needs { Sqlite } {

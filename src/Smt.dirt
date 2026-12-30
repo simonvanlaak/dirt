@@ -314,7 +314,12 @@ fn Smt.validate_manual_proof(rem: u64, +ts: TokStream, pos: u64, end_pos: u64, +
 }
 
 fn Smt.verdict_tx(+batch: DbQuery, +branch: String, +name: String, +hash: String, +status: String) -> DbQuery {
-    let +row = Core.Sql.insert_or_replace("verdicts").set("law_name", name).set("hash", hash).set("status", status);
+    let +row = Core.QueryDdl.with_conflict(
+        Core.Sql.insert_into("verdicts").set("law_name", name).set("hash", hash).set("status", status),
+        "branch, law_name",
+        "hash=excluded.hash, status=excluded.status",
+        "verdicts.hash != excluded.hash OR verdicts.status != excluded.status"
+    );
     let +local = batch.push(row.set("branch", branch));
     if status == "pass" && branch != "$shared" {
         local.push(row.set("branch", "$shared"))
@@ -363,7 +368,11 @@ fn Smt.verify_laws_inner(
         } else {
             let (falsified, msg) = provide { Smt.Falsify.RetainedArena } { Smt.Falsify.explain(lname, smt, false) };
             let _u = if db_path != "" {
-                Core.Sql.run(db_path, Core.Sql.insert_or_replace("verdicts").set("branch", branch).set("law_name", lname).set("hash", sh).set_str_lit("status", "fail"))
+                Core.Sql.run(db_path, Core.QueryDdl.with_conflict(
+                    Core.Sql.insert_into("verdicts").set("branch", branch).set("law_name", lname).set("hash", sh).set_str_lit("status", "fail"),
+                    "branch, law_name", "hash=excluded.hash, status=excluded.status",
+                    "verdicts.hash != excluded.hash OR verdicts.status != excluded.status"
+                ))
             } else {
                 "OK"
             };
@@ -419,7 +428,11 @@ fn Smt.verify_laws_quiet_loop(
             Smt.verify_laws_quiet_loop(rem.sat_sub(1), idx.wrap_add(1), law_names, law_smts, tmp_prefix, db_path, branch, compiler_hash)
         } else {
             let _u = if db_path != "" && ro == false {
-                Core.Sql.run(db_path, Core.Sql.insert_or_replace("verdicts").set("branch", branch).set("law_name", lname).set("hash", sh).set_str_lit("status", "fail"))
+                Core.Sql.run(db_path, Core.QueryDdl.with_conflict(
+                    Core.Sql.insert_into("verdicts").set("branch", branch).set("law_name", lname).set("hash", sh).set_str_lit("status", "fail"),
+                    "branch, law_name", "hash=excluded.hash, status=excluded.status",
+                    "verdicts.hash != excluded.hash OR verdicts.status != excluded.status"
+                ))
             } else {
                 "OK"
             };

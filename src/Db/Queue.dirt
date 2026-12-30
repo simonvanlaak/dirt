@@ -349,10 +349,10 @@ fn Db.Queue.load_queued_loop(
 fn Db.Queue.mark_mirror_dirty(+db: String, +main_h: String, +cmsg: String, +old_ver: String, +new_ver: String) -> u64 needs { Sqlite } {
     let _m = Db.Schema.ensure_meta(db);
     let +tx = Core.Sql.tx()
-        .push(Core.Sql.insert_or_replace("meta").set_str_lit("key", "mirror_dirty_hash").set("value", main_h))
-        .push(Core.Sql.insert_or_replace("meta").set_str_lit("key", "mirror_last_msg").set("value", cmsg))
-        .push(Core.Sql.insert_or_replace("meta").set_str_lit("key", "mirror_old_ver").set("value", old_ver))
-        .push(Core.Sql.insert_or_replace("meta").set_str_lit("key", "mirror_new_ver").set("value", new_ver));
+        .push(Db.Delta.upsert_meta("mirror_dirty_hash", main_h))
+        .push(Db.Delta.upsert_meta("mirror_last_msg", cmsg))
+        .push(Db.Delta.upsert_meta("mirror_old_ver", old_ver))
+        .push(Db.Delta.upsert_meta("mirror_new_ver", new_ver));
     let +r = Core.Sql.run_tx(db, tx);
     if r.starts_with("ERROR") { 3 } else { 0 }
 }
@@ -373,7 +373,7 @@ fn Db.Queue.mirror_flush_loop(rem: u64, +db: String) -> u64 needs { Fs, Process,
                 let _ci = Db.Release.follow(db, true, "");
                 pm
             } else {
-                let _s = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set_str_lit("key", "mirror_synced_hash").set("value", dirty));
+                let _s = Core.Sql.run(db, Db.Delta.upsert_meta("mirror_synced_hash", dirty));
                 let _ci = Db.Release.follow(db, false, "");
                 Db.Queue.mirror_flush_loop(rem.sat_sub(1), db)
             }
@@ -554,6 +554,7 @@ fn Db.Queue.wait_job_loop(rem: u64, +exe: String, +db: String, +job_id_s: String
     let +elapsed = now.sat_sub(start).wrap_div(1000);
     let +news = state == 0 && (st.starts_with("retry ") && previous != "retry" || st.starts_with("waiting ") && previous != "waiting" || Db.QueueRun.progress_line(job_id_s, st, elapsed, previous, last) != "");
     let _wait = if state != 0 { "" } else {
+        let _cl = Core.Sql.close_all();
         let +res = if rem.wrap_rem(8) == 0 { Db.Queue.kick(exe, db, sync_mirror, false) } else { "200\n" };
         if res.starts_with("200\n") || res.starts_with("201\n") {
             Core.Proc.run_out("sleep", "0.25", "", "", "", "")

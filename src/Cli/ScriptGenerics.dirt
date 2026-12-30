@@ -1,9 +1,10 @@
 host_test Cli.ScriptGenerics.selftest_calls() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
-        let +dir = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-script-generic-XXXXXX", "", "", "").trim().split("\n").get_str(1);
-        if dir.starts_with("/tmp/apparent-dev-dirt-script-generic-") == false { 1 } else {
+        let +dir = Core.Scratch.mktemp_dir("dirt-script-generic");
+        if dir == "" { 1 } else {
             let +db = dir.concat("/test.db");
             let _i0 = Db.Repo.db_init_quiet(db);
+            let _ep = Core.Scratch.init_ephemeral_db(db, false);
             let +seed = StrBuf::new()
                 .push("struct App.Item { score: u64, tag: String }\n")
                 .push("fn App.pick<T>(a: T, b: T, first: bool) -> T { if first { a } else { b } }\n")
@@ -14,8 +15,7 @@ host_test Cli.ScriptGenerics.selftest_calls() {
             let (rc1, o1) = Cli.Script.run_src(db, "main", "(App.pick<u64>(3, 4, false), App.pick<String>(\"x\", \"y\", true))", "", false, false, 100000);
             let (rc2, o2) = Cli.Script.run_src(db, "main", "(App.swap<u64, String>(7, \"z\"), App.one())", "", false, false, 100000);
             let (rc3, o3) = Cli.Script.run_src(db, "main", "App.pick<App.Item>(App.Item { score: 1, tag: \"a\" }, App.Item { score: 2, tag: \"b\" }, false)", "", false, false, 100000);
-            let _rm1 = Fs.remove_file(db).is_ok();
-            let _clean = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+            let _clean = Core.Scratch.cleanup_db_dir(dir, "dirt-script-generic", db);
             assert_eq(f"${rc1}${rc2}${rc3}|${o1}|${o2}|${o3}", "000|(4, \"x\")|((\"z\", 7), 1)|App.Item { score: 2, tag: \"b\" }", "scripts call generic functions")
         }
     }

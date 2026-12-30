@@ -28,6 +28,21 @@
     if r < 18446744073709547520 { 0 } else if r == 18446744073709551612 && rem > 0 { 0 } else { 1 }
 }
 
+@runtime(sys) fn Rt.Wait.ht_dir_ok(path: u64) -> u64 {
+    if Rt.Core.rt__str_len(path) < 2 || __dirt_ld8(path, 0) != 47 || __dirt_sys6(21, path, 3, 0, 0, 0, 0) != 0 {
+        0
+    } else {
+        // WHY: O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC rejects symlinks.
+        let +fd = __dirt_sys6(257, 18446744073709551516, path, 720896, 0, 0, 0);
+        if fd >= 18446744073709547520 {
+            0
+        } else {
+            let _cl = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
+            1
+        }
+    }
+}
+
 @runtime(sys) fn Rt.Wait.ht_mk_child_tmp(ppid: u64, idx: u64) -> u64 {
     let +p0 = Rt.Core.rt__str_concat(Rt.Wait.ht_tmp_base(), __dirt_str_ptr("/ht_c_"));
     let +p1 = Rt.Core.rt__str_concat(p0, __dirt_u64_to_str(ppid));
@@ -50,10 +65,58 @@
     }
 }
 
+@runtime(sys) fn Rt.Wait.ht_shm_ok() -> u64 {
+    let +opt = Rt.Sys.ext__RealEnv__get(__dirt_str_ptr("DIRT_SCRATCH_TMPFS"));
+    if Rt.Core.rt__str_eq(opt, __dirt_str_ptr("0")) == 1
+        || Rt.Core.rt__str_eq(opt, __dirt_str_ptr("false")) == 1
+        || Rt.Core.rt__str_eq(opt, __dirt_str_ptr("FALSE")) == 1
+        || Rt.Core.rt__str_eq(opt, __dirt_str_ptr("False")) == 1
+        || Rt.Core.rt__str_eq(opt, __dirt_str_ptr("off")) == 1
+        || Rt.Core.rt__str_eq(opt, __dirt_str_ptr("OFF")) == 1
+        || Rt.Core.rt__str_eq(opt, __dirt_str_ptr("no")) == 1
+        || Rt.Core.rt__str_eq(opt, __dirt_str_ptr("NO")) == 1 {
+        0
+    } else {
+        let +shm = __dirt_str_ptr("/dev/shm");
+        if __dirt_sys6(21, shm, 3, 0, 0, 0, 0) != 0 {
+            0
+        } else {
+            let +fd = __dirt_sys6(257, 18446744073709551516, shm, 720896, 0, 0, 0);
+            if fd >= 18446744073709547520 {
+                0
+            } else {
+                let +buf = __dirt_alloc(128);
+                let +rc = __dirt_sys6(138, fd, buf, 0, 0, 0, 0);
+                let _cl = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
+                let +bsize = __dirt_ld64(buf, 8);
+                let +bavail = __dirt_ld64(buf, 32);
+                let +flags = __dirt_ld64(buf, 80);
+                let _fb = __dirt_rc_release(buf);
+                let +need0 = if bsize > 0 { 268435456.wrap_div(bsize) } else { 0 };
+                let +need = if need0 == 0 { 1 } else { need0 };
+                // WHY: Reject read-only or noexec mounts (ST_RDONLY=1 | ST_NOEXEC=8) and require >= 256 MiB free.
+                if rc == 0 && bsize > 0 && flags.bit_and(9) == 0 && bavail >= need { 1 } else { 0 }
+            }
+        }
+    }
+}
+
 @runtime(sys) fn Rt.Wait.ht_tmp_base() -> u64 {
     let +t0 = Rt.Sys.ext__RealEnv__get(__dirt_str_ptr("TMPDIR"));
     let +t1 = if Rt.Core.rt__str_len(t0) > 0 { Rt.Core.rt__str_strip_suffix(t0, __dirt_str_ptr("/")) } else { __dirt_str_ptr("") };
-    if Rt.Core.rt__str_len(t1) > 0 && __dirt_sys6(21, t1, 3, 0, 0, 0, 0) == 0 { t1 } else { __dirt_str_ptr("/tmp") }
+    if Rt.Core.rt__str_len(t1) > 0 && __dirt_sys6(21, t1, 3, 0, 0, 0, 0) == 0 {
+        t1
+    } else {
+        let +s0 = Rt.Sys.ext__RealEnv__get(__dirt_str_ptr("DIRT_SCRATCH_DIR"));
+        let +s1 = if Rt.Core.rt__str_len(s0) > 0 { Rt.Core.rt__str_strip_suffix(s0, __dirt_str_ptr("/")) } else { __dirt_str_ptr("") };
+        if Rt.Wait.ht_dir_ok(s1) == 1 {
+            s1
+        } else if Rt.Wait.ht_shm_ok() == 1 {
+            __dirt_str_ptr("/dev/shm")
+        } else {
+            __dirt_str_ptr("/tmp")
+        }
+    }
 }
 
 @runtime(sys) fn Rt.Wait.reap(rem: u64, pid: u64, st: u64, ru: u64) -> u64 {

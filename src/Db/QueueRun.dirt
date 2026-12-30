@@ -16,9 +16,17 @@ own=$0
 fd=8
 suite_of() {
     run=$(readlink -f -- "$db") || return 1
-    case "$run" in /tmp/d[0-9a-z]/*) ;; *) return 1 ;; esac
-    run=${run#/tmp/}
-    run=/tmp/${run%%/*}
+    case "$run" in
+        /tmp/d[0-9a-z]/*)
+            run=${run#/tmp/}
+            run=/tmp/${run%%/*} ;;
+        /dev/shm/.dirt-test-[0-9]*/d[0-9a-z]/*)
+            rest=${run#/dev/shm/}
+            top=${rest%%/*}
+            rest=${rest#"$top"/}
+            run=/dev/shm/$top/${rest%%/*} ;;
+        *) return 1 ;;
+    esac
     [ ! -L "$run/.dirt-test-dir" ] && [ ! -L "$run/.merge-suite" ] || return 1
     # The marker has no newline at its end, so read reports a failure although it filled every name.
     ino=
@@ -270,7 +278,7 @@ fn Db.QueueRun.post_commit_mirror(
     let +sync_m = Env.get("DIRT_SYNC_MIRROR") == "1";
     let +new_h = Core.Hash.content_hash(new_main_src);
     let _bf = if is_bar {
-        Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set_str_lit("key", "mirror_full_gate_hash").set("value", new_h))
+        Core.Sql.run(db, Db.Delta.upsert_meta("mirror_full_gate_hash", new_h))
     } else {
         "OK"
     };
@@ -327,7 +335,7 @@ fn Db.QueueRun.publish(+db: String, +job: String, +stage: String) -> String need
         let +update = Core.Sql.update("merge_queue").set("output", stage).where_int_eq("id", job).where_eq("status", "verifying");
         let +stamp = Db.QueueRun.stage_time(db, job, stage);
         if stamp == "" { Core.Sql.run(db, update) } else {
-            let +save = Core.Sql.insert_or_replace("meta").set("key", "merge_time:".concat(job)).set("value", stamp);
+            let +save = Db.Delta.upsert_meta("merge_time:".concat(job), stamp);
             let +result = Core.Sql.run_tx(db, Core.Sql.tx().push(update).push(save));
             if result.starts_with("ERROR") { Core.Sql.run(db, update) } else { result }
         }

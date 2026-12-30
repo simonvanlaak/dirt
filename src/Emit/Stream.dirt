@@ -27,10 +27,17 @@ fn Emit.Stream.can_stream_other(+kw: String, +name: String, +plan: Ir.LowStream.
     }
 }
 
-fn Emit.Stream.has_holds_fn(+ts: TokStream) -> bool {
+fn Emit.Stream.has_holds_fn(+ts: TokStream, +syms: SymTables) -> bool {
     let +n = ts.kinds.len();
     for hit = false; i in 0..n {
-        if hit { break true } else { ts.texts.get_str(i) == "fn" && i.wrap_add(1) < n && ts.texts.get_str(i.wrap_add(1)).ends_with("_holds") }
+        if hit { break true } else {
+            let +j = i.wrap_add(1);
+            if ts.kinds.get_u64(i) == 1 && ts.texts.get_str(i) == "fn" && j < n && ts.kinds.get_u64(j) == 1 {
+                let +nm = ts.texts.get_str(j);
+                nm.len() > 6 && nm.ends_with("_holds") && syms.fn_ret.contains(nm)
+                    && Ir.Trace.has_predicate(nm.slice(0, nm.len().sat_sub(6)), syms)
+            } else { false }
+        }
     }
 }
 
@@ -234,7 +241,7 @@ fn Emit.Stream.mod_stream_cold(
     cap: u64,
     +spill_prefix: String,
 ) -> (IrMod, Map<String, u64>, Map<String, String>, bool) needs { Fs, Arena } {
-    if Emit.Stream.has_holds_fn(ts) {
+    if Emit.Stream.has_holds_fn(ts, syms) {
         (Ir.Compiled.checked(Ir.LowMulti.mod_multi(ts, syms, init_err, init_cnt, cap), syms, "x86_64"), Core.Util.empty_u64_map(), Core.Str.empty_str_map(), false)
     } else if spill_prefix == "" || syms.struct_fields.contains("$noted") || syms.struct_fields.contains("$partial_lower") {
         (Ir.LowStream.mod_stream(ts, syms, init_err, init_cnt, cap, true, true, false), Core.Util.empty_u64_map(), Core.Str.empty_str_map(), false)

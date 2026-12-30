@@ -1,6 +1,5 @@
 fn Db.QueueStage.apply_branch_delta_tx(+tx: DbQuery, +st: String, +br: String, use_blobs: bool) -> DbQuery {
     let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
-    let +dcols = if use_blobs { "branch, name, kind, hash, ord, blob_hash, src_inline" } else { "branch, name, kind, hash, ord, src" };
     let +dsel = if use_blobs { "'main', s.name, s.kind, s.hash, s.ord, s.blob_hash, s.src_inline" } else { "'main', s.name, s.kind, s.hash, s.ord, s.src" };
     let +sq = Core.Query.sql_quote(br);
     let +del_sub = Core.Sql.from_as("base_defs", "b").select("b.name").left_join(dtbl, "s", f"s.branch = ${sq} AND s.name = b.name").where_eq("b.branch", br).where_null("s.name");
@@ -11,19 +10,22 @@ fn Db.QueueStage.apply_branch_delta_tx(+tx: DbQuery, +st: String, +br: String, u
     } else {
         cos_base.where_col("s.src", "!=", "m.src")
     };
-    tx.push(Core.Sql.delete_from(dtbl).where_eq("branch", "main").where_in_sub("name", del_sub))
+    let +up_mod = Db.Delta.defs_upsert_q(use_blobs, Core.Sql.from_as(dtbl, "s").select(dsel).left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("s.branch", br).where_col("s.hash", "!=", "COALESCE(b.hash, '')"));
+    let +up_cos = Db.Delta.defs_upsert_q(use_blobs, cos_defs);
+    let +up_if = Db.Delta.upsert_on(
+        Core.Sql.insert_into("def_iface").from_select("branch, name, iface_hash, impl_hash", Core.Sql.from("def_iface").select("'main', name, iface_hash, impl_hash").where_eq("branch", br).where_in_sub("name", chg_sub)),
+        "def_iface", "branch, name", Core.Str.empty_strs().push("iface_hash").push("impl_hash")
+    );
+    let +t0 = tx.push(Core.Sql.delete_from(dtbl).where_eq("branch", "main").where_in_sub("name", del_sub))
         .push(Core.Sql.delete_from("def_deps").where_eq("branch", "main").where_in_sub("def_name", del_sub))
-        .push(Core.Sql.insert_or_replace(dtbl).from_select(dcols, Core.Sql.from_as(dtbl, "s").select(dsel).left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("s.branch", br).where_col("s.hash", "!=", "COALESCE(b.hash, '')")))
-        .push(Core.Sql.insert_or_replace(dtbl).from_select(dcols, cos_defs))
-        .push(Core.Sql.delete_from("def_deps").where_eq("branch", "main").where_in_sub("def_name", chg_sub))
-        .push(Core.Sql.insert_or_replace("def_deps").from_select("branch, def_name, dep_name", Core.Sql.from_as("def_deps", "d").select("'main', d.def_name, d.dep_name").join(dtbl, "s", f"s.branch = ${sq} AND s.name = d.def_name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("d.branch", br).where_col("s.hash", "!=", "COALESCE(b.hash, '')")))
-        .push(Core.Sql.insert_or_replace("rationale").from_select("branch, def_name, msg", Core.Sql.from("rationale").select("'main', def_name, msg").where_eq("branch", br)))
-        .push(Core.Sql.insert_into("snapshots").set_str_lit("branch", "main").set_str_lit("action", "merge").set("detail", br))
         .push(Core.Sql.delete_from("def_attrs").where_eq("branch", "main").where_in_sub("def_name", del_sub))
-        .push(Core.Sql.delete_from("def_attrs").where_eq("branch", "main").where_in_sub("def_name", chg_sub))
-        .push(Core.Sql.insert_or_ignore("def_attrs").from_select("branch, def_name, attr, arg", Core.Sql.from_as("def_attrs", "a").select("'main', a.def_name, a.attr, a.arg").join(dtbl, "s", f"s.branch = ${sq} AND s.name = a.def_name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("a.branch", st).where_col("s.hash", "!=", "COALESCE(b.hash, '')")))
+        .push(up_mod)
+        .push(up_cos);
+    let +t1 = Db.Delta.chg_deps_attrs_tx(t0, br, st, dtbl, chg_sub);
+    Db.Delta.rationale_tx(t1, "main", br)
+        .push(Core.Sql.insert_into("snapshots").set_str_lit("branch", "main").set_str_lit("action", "merge").set("detail", br))
         .push(Core.Sql.delete_from("def_iface").where_eq("branch", "main").where_in_sub("name", del_sub))
-        .push(Core.Sql.insert_or_replace("def_iface").from_select("branch, name, iface_hash, impl_hash", Core.Sql.from("def_iface").select("'main', name, iface_hash, impl_hash").where_eq("branch", br).where_in_sub("name", chg_sub)))
+        .push(up_if)
 }
 
 fn Db.QueueStage.apply_multi_delta_tx(+db: String, +st: String, +branches: Vec<String>, +snap_br: String) -> String needs { Sqlite } {
@@ -36,8 +38,7 @@ fn Db.QueueStage.apply_multi_delta_tx(+db: String, +st: String, +branches: Vec<S
     let +tx1 = for acc = tx0; i in 0..branches.len() {
         Db.QueueStage.apply_branch_delta_tx(acc, st, branches.get_str(i), ub)
     };
-    let +tx2 = tx1
-        .push(Core.Sql.insert_or_replace("verdicts").from_select("branch, law_name, hash, status", Core.Sql.from("verdicts").select("'main', law_name, hash, status").where_eq("branch", st)))
+    let +tx2 = Db.Delta.verdicts_tx(tx1, "main", st)
         .push(Core.Sql.delete_from(dtbl).where_eq("branch", st))
         .push(Core.Sql.delete_from("def_deps").where_eq("branch", st))
         .push(Core.Sql.delete_from("verdicts").where_eq("branch", st))

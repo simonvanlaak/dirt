@@ -5,6 +5,44 @@ uid = os.geteuid()
 marker = '.dirt-test-dir'
 directory = os.O_DIRECTORY | os.O_NOFOLLOW
 rename = ctypes.CDLL(None, use_errno=True).renameat2
+MIN_SHM_BYTES = 256 * 1024 * 1024
+shm_root = shm_stage = shm_fd = shm_slot = shm_base = None
+
+def mem_avail_bytes():
+    try:
+        with open('/proc/meminfo') as f:
+            for line in f:
+                if line.startswith('MemAvailable:'):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+def pick_scratch():
+    if base != '/tmp':
+        return base
+    ov = os.environ.get('DIRT_SCRATCH_DIR', '').rstrip('/')
+    if (ov.startswith('/') and ov != '/' and '..' not in ov
+            and os.path.isdir(ov) and not os.path.islink(ov)
+            and os.access(ov, os.W_OK | os.X_OK)):
+        return ov
+    if os.environ.get('DIRT_SCRATCH_TMPFS', '').strip().lower() in ('0', 'false', 'off', 'no'):
+        return '/tmp'
+    shm = '/dev/shm'
+    try:
+        if os.path.isdir(shm) and not os.path.islink(shm) and os.access(shm, os.W_OK | os.X_OK):
+            st = os.statvfs(shm)
+            noexec = getattr(os, 'ST_NOEXEC', 8)
+            rdonly = getattr(os, 'ST_RDONLY', 1)
+            avail = st.f_bavail * st.f_frsize
+            mem = mem_avail_bytes()
+            if mem is not None and mem < avail:
+                avail = mem
+            if (st.f_flag & (noexec | rdonly)) == 0 and avail >= MIN_SHM_BYTES:
+                return shm
+    except OSError:
+        pass
+    return '/tmp'
 
 def move(src, name, dst, target):
     # RENAME_NOREPLACE, including when a competitor planted an empty directory.
@@ -63,13 +101,13 @@ def clear(fd, dev, mid, keep=()):
         finally:
             os.close(entry)
 
-def reap(parent, name):
+def reap(p_root, p_stage, parent, name):
     try:
-        reclaim(parent, name)
+        reclaim(p_root, p_stage, parent, name)
     except (OSError, RecursionError, StopIteration) as error:
         print('warning: test directory retained:', name, error, file=sys.stderr)
 
-def reclaim(parent, name):
+def reclaim(p_root, p_stage, parent, name):
     try:
         fd = os.open(name, directory, dir_fd=parent)
     except OSError:
@@ -85,10 +123,10 @@ def reclaim(parent, name):
         if not token:
             return
         # Quarantine under the locked private parent before touching any entries.
-        if parent == root:
-            move(root, name, stage, token)
-            if not os.path.samestat(os.fstat(fd), os.stat(token, dir_fd=stage, follow_symlinks=False)):
-                move(stage, token, root, name)
+        if parent == p_root:
+            move(p_root, name, p_stage, token)
+            if not os.path.samestat(os.fstat(fd), os.stat(token, dir_fd=p_stage, follow_symlinks=False)):
+                move(p_stage, token, p_root, name)
                 return
         elif token != name:
             return
@@ -98,14 +136,14 @@ def reclaim(parent, name):
         clear(fd, os.fstat(fd).st_dev, mount(fd), (marker, witness))
         os.unlink(witness, dir_fd=fd)
         os.unlink(marker, dir_fd=fd)
-        os.rmdir(token, dir_fd=stage)
+        os.rmdir(token, dir_fd=p_stage)
     finally:
         os.close(fd)
 
-def claim():
+def claim(p_root, p_stage):
     token = os.urandom(16).hex()
-    os.mkdir(token, 0o700, dir_fd=stage)
-    low = os.open(token, directory, dir_fd=stage)
+    os.mkdir(token, 0o700, dir_fd=p_stage)
+    low = os.open(token, directory, dir_fd=p_stage)
     # Queue children use 3..9. Allocate above them without replacing inherited locks.
     fd = fcntl.fcntl(low, fcntl.F_DUPFD, 10)
     os.close(low)
@@ -115,14 +153,90 @@ def claim():
     os.link(marker, marker + '.' + token, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
     for slot in slots:
         try:
-            move(stage, token, root, slot)
+            move(p_stage, token, p_root, slot)
         except FileExistsError:
             continue
         return fd, slot
     os.close(fd)
-    reap(stage, token)
+    reap(p_root, p_stage, p_stage, token)
     print('error: NoTestDirectory (no free slot from d0 to dz)', file=sys.stderr)
     sys.exit(3)
+
+def reap_shm_pool():
+    # Reclaim dead tmpfs test slots even when free space fell below headroom or tmpfs is opted out.
+    p_root = p_stage = None
+    try:
+        top = os.open('/dev/shm', directory)
+        try:
+            p_root = os.open('.dirt-test-' + str(uid), directory, dir_fd=top)
+        finally:
+            os.close(top)
+        identity(p_root)
+        p_stage = os.open('.dirt-test-stage-' + str(uid), directory, dir_fd=p_root)
+        identity(p_stage)
+        fcntl.flock(p_stage, fcntl.LOCK_EX)
+        for name in os.listdir(p_stage):
+            if re.fullmatch('[0-9a-f]{32}', name):
+                reap(p_root, p_stage, p_stage, name)
+        for slot in slots:
+            reap(p_root, p_stage, p_root, slot)
+        fcntl.flock(p_stage, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    finally:
+        if p_stage is not None:
+            os.close(p_stage)
+        if p_root is not None:
+            os.close(p_root)
+
+def open_pool(parent_path):
+    p_root = p_stage = None
+    try:
+        if parent_path == '/dev/shm':
+            top = os.open(parent_path, directory)
+            sub = '.dirt-test-' + str(uid)
+            try:
+                try:
+                    os.mkdir(sub, 0o700, dir_fd=top)
+                except FileExistsError:
+                    pass
+                p_root = os.open(sub, directory, dir_fd=top)
+            finally:
+                os.close(top)
+            identity(p_root)
+            pool_dir = parent_path + '/' + sub
+        else:
+            p_root = os.open(parent_path, directory)
+            pool_dir = parent_path
+        staging = '.dirt-test-stage-' + str(uid)
+        try:
+            os.mkdir(staging, 0o700, dir_fd=p_root)
+        except FileExistsError:
+            pass
+        p_stage = os.open(staging, directory, dir_fd=p_root)
+        identity(p_stage)
+        fcntl.flock(p_stage, fcntl.LOCK_EX)
+        for name in os.listdir(p_stage):
+            if re.fullmatch('[0-9a-f]{32}', name):
+                reap(p_root, p_stage, p_stage, name)
+        for slot in slots:
+            reap(p_root, p_stage, p_root, slot)
+        fd, slot = claim(p_root, p_stage)
+        fcntl.flock(p_stage, fcntl.LOCK_UN)
+        return pool_dir, p_root, p_stage, fd, slot
+    except BaseException:
+        if p_stage is not None:
+            os.close(p_stage)
+        if p_root is not None:
+            os.close(p_root)
+        raise
+
+def close_pool(p_root, p_stage, fd, slot):
+    os.close(fd)
+    fcntl.flock(p_stage, fcntl.LOCK_EX)
+    reap(p_root, p_stage, p_root, slot)
+    os.close(p_stage)
+    os.close(p_root)
 
 def execute(binary, env):
     child = None
@@ -150,6 +264,7 @@ def execute(binary, env):
 
 def suite(fd, slot, binary, spec, link=''):
     run = base + '/' + slot
+    scratch_run = (shm_base + '/' + shm_slot) if shm_fd is not None else run
     os.mkdir('.bin', 0o700, dir_fd=fd)
     if globals().get('patch_suite', False):
         copy = run + '/.bin/' + os.path.basename(binary)
@@ -173,11 +288,17 @@ def suite(fd, slot, binary, spec, link=''):
     # Small merges of this suite share slots in its folder while this process holds the lock.
     with open(os.open('.merge-suite', os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd), 'w') as live:
         live.write(f'{os.getpid()} {fd}\n')
+    if shm_fd is not None:
+        with open(os.open('.merge-suite', os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=shm_fd), 'w') as live:
+            live.write(f'{os.getpid()} {shm_fd}\n')
+        os.set_inheritable(shm_fd, True)
     log = run + '/.bin/passes'
     if env.get('DIRT_FS_ROOT') == '/tmp':
         env['DIRT_FS_ROOT'] = run
     if env.get('TMPDIR') in (None, '/tmp'):
-        env['TMPDIR'] = run
+        env['TMPDIR'] = scratch_run
+    if shm_fd is not None or base != '/tmp':
+        env['DIRT_SCRATCH_DIR'] = scratch_run
     env['DIRT_HOST_TESTS'] = log + '|' + only
     os.set_inheritable(fd, True)
     code, tail = execute(binary, env)
@@ -214,31 +335,37 @@ def suite(fd, slot, binary, spec, link=''):
     return 0
 
 def start():
-    global root, stage
-    root = os.open(base, directory)
-    staging = '.dirt-test-stage-' + str(uid)
+    global base, root, stage, shm_root, shm_stage, shm_fd, shm_slot, shm_base
+    shm_root = shm_stage = shm_fd = shm_slot = shm_base = None
+    if base == '/tmp':
+        reap_shm_pool()
+    chosen = pick_scratch()
+    if globals().get('patch_suite', False):
+        pool_dir, root, stage, fd, slot = open_pool(base)
+        base = pool_dir
+        if chosen != base:
+            try:
+                shm_base, shm_root, shm_stage, shm_fd, shm_slot = open_pool(chosen)
+            except OSError:
+                shm_root = shm_stage = shm_fd = shm_slot = shm_base = None
+        return fd, slot
     try:
-        os.mkdir(staging, 0o700, dir_fd=root)
-    except FileExistsError:
-        pass
-    stage = os.open(staging, directory, dir_fd=root)
-    identity(stage)
-    fcntl.flock(stage, fcntl.LOCK_EX)
-    for name in os.listdir(stage):
-        if re.fullmatch('[0-9a-f]{32}', name):
-            reap(stage, name)
-    for slot in slots:
-        reap(root, slot)
-    fd, slot = claim()
-    fcntl.flock(stage, fcntl.LOCK_UN)
+        pool_dir, root, stage, fd, slot = open_pool(chosen)
+    except OSError:
+        if chosen == '/tmp' or base != '/tmp':
+            raise
+        pool_dir, root, stage, fd, slot = open_pool('/tmp')
+    base = pool_dir
     return fd, slot
 
 def finish(fd, slot):
-    os.close(fd)
-    fcntl.flock(stage, fcntl.LOCK_EX)
-    reap(root, slot)
-    os.close(stage)
-    os.close(root)
+    global shm_root, shm_stage, shm_fd, shm_slot, shm_base
+    try:
+        if shm_fd is not None:
+            close_pool(shm_root, shm_stage, shm_fd, shm_slot)
+    finally:
+        shm_root = shm_stage = shm_fd = shm_slot = shm_base = None
+        close_pool(root, stage, fd, slot)
 
 if __name__ == '__main__':
     signal.signal(signal.SIGINT, signal.SIG_DFL)

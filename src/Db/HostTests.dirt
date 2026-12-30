@@ -160,11 +160,31 @@ fn Db.HostTests.keep_previous(+test: String, shared: bool) -> DbQuery {
         let +prior = Core.Sql.from("cov_syms").select("id").where_eq("val", "$previous");
         let +current = Core.Sql.from("cov_syms").select("id").where_eq("val", "$shared");
         let +tid = Core.Sql.from("cov_syms").select("id").where_eq("val", test);
-        let +copy = Core.Sql.from_as("cov_edges", "e").select("p.id, e.test_id, e.def_id, e.hash_id").join("cov_syms", "p", "p.val = '$previous'").where_in_sub("e.branch_id", current).where_in_sub("e.test_id", tid);
-        Core.Sql.tx()
-            .push(Core.Sql.insert_or_ignore("cov_syms").set("val", "$previous"))
-            .push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", prior).where_in_sub("test_id", tid))
-            .push(Core.Sql.insert_or_ignore("cov_edges").from_select("branch_id, test_id, def_id, hash_id", copy))
+        let +has_sh = Core.Sql.from("cov_edges").select("1").where_in_sub("branch_id", current).where_in_sub("test_id", tid);
+        let +keep_defs = Core.Sql.from("cov_edges").select("def_id").where_in_sub("branch_id", current).where_in_sub("test_id", tid);
+        let +del_stale = Core.QueryCompile.where_not_in_sub(
+            Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", prior).where_in_sub("test_id", tid),
+            "AND", "def_id", keep_defs
+        );
+        let +diff = Core.Sql.pred().where_null("cur.hash_id").where_col("cur.hash_id", "!=", "e.hash_id");
+        let +copy = Core.Sql.from_as("cov_edges", "e")
+            .select("p.id, e.test_id, e.def_id, e.hash_id")
+            .join("cov_syms", "p", "p.val = '$previous'")
+            .left_join("cov_edges", "cur", "cur.branch_id = p.id AND cur.test_id = e.test_id AND cur.def_id = e.def_id")
+            .where_in_sub("e.branch_id", current)
+            .where_in_sub("e.test_id", tid)
+            .where_or(diff);
+        let +upsert = Core.QueryDdl.with_conflict(
+            Core.Sql.insert_into("cov_edges").from_select("branch_id, test_id, def_id, hash_id", copy),
+            "branch_id, test_id, def_id",
+            "hash_id=excluded.hash_id",
+            "cov_edges.hash_id != excluded.hash_id"
+        );
+        let +ins_sym = Core.Sql.insert_or_ignore("cov_syms").from_select(
+            "val",
+            Core.Sql.from("sqlite_master").select("'$previous'").where_exists(has_sh).where_not_exists(prior).limit(1)
+        );
+        Core.Sql.tx().push(ins_sym).push(del_stale).push(upsert)
     }
 }
 
@@ -200,6 +220,7 @@ fn Db.HostTests.run_affected(+db: String, +branch: String, +ht_total: String, re
         let _v = Db.MergeTests.tell("passed");
         Db.TestKey.tell(db, branch, "", 0)
     } else {
+        let _cl = Core.Sql.close_all();
         let +lrc = Db.Runner.run_test_locked(db, branch, reuse);
         if lrc != 999 { lrc } else {
             let _selection = Io.println(f"verify_selection: selected=${n} reused=${saved} reason=${reason} selection_ms=${ms}");
@@ -220,8 +241,9 @@ fn Db.HostTests.run_branch(+db: String, +branch: String, reuse: bool) -> u64 nee
             let _p = Io.println(f"test_cached: ${branch} (pass)${Core.Verdict.tag(Core.Verdict.Kind::Sampled)}");
             0
         } else {
+            let _cl = Core.Sql.close_all();
             let +rc = Db.Runner.run_test_src(full);
-            let _u = if rc == 0 && hfp != "" { Core.Sql.run(db, Core.Sql.insert_or_replace("verdicts").set("branch", branch).set("law_name", "$branch_test").set("hash", th).set("status", "pass")) } else { "OK" };
+            let _u = if rc == 0 && hfp != "" { Core.Sql.run(db, Db.Delta.upsert_verdict(branch, "$branch_test", th, "pass")) } else { "OK" };
             rc
         }
     }

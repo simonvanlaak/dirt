@@ -28,11 +28,19 @@ fn Smt.Cert.pack(+name: String, +script: String, +code: String) -> String {
 }
 
 fn Smt.Cert.persist(+db: String, +br: String, +name: String, +script: String, +key: String, +goal: String, +code: String, replayed: bool) -> u64 needs { Sqlite } {
-    let cert = Core.Sql.insert_or_replace("proof_certificates")
-        .set("branch", br).set("law_name", name)
-        .set("subject", Smt.Cert.subject(name, script)).set("steps", code);
+    let cert = Core.QueryDdl.with_conflict(
+        Core.Sql.insert_into("proof_certificates")
+            .set("branch", br).set("law_name", name)
+            .set("subject", Smt.Cert.subject(name, script)).set("steps", code),
+        "branch, law_name", "subject=excluded.subject, steps=excluded.steps",
+        "proof_certificates.subject != excluded.subject OR proof_certificates.steps != excluded.steps"
+    );
     let batch = for tx = Core.Sql.tx().push(Smt.Cert.schema()).push(cert).push(Smt.Cert.hint_schema()); place in Smt.Cert.hint_places(br) {
-        tx.push(Core.Sql.insert_or_replace("proof_hints").set("branch", place).set("law_name", name).set("goal", goal).set("steps", code))
+        tx.push(Core.QueryDdl.with_conflict(
+            Core.Sql.insert_into("proof_hints").set("branch", place).set("law_name", name).set("goal", goal).set("steps", code),
+            "branch, law_name", "goal=excluded.goal, steps=excluded.steps",
+            "proof_hints.goal != excluded.goal OR proof_hints.steps != excluded.steps"
+        ))
     };
     let tx = Smt.push_verdict_sql(db, br, name, key, batch);
     if Smt.flush_verdicts(db, tx).starts_with("ERROR") { 3.to_u64() } else if replayed { 1.to_u64() } else { 2.to_u64() }

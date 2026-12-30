@@ -23,6 +23,26 @@ fn Test.LowStream.check_code(+src: String, check_compiled: bool, +want_code: Str
     }
 }
 
+fn Test.LowStream.check_effect_law_guard() -> bool needs { Fs, Process, Io, Arena } {
+    let +src = "effect Id2 {\n    fn id(x: u64) -> u64;\n    law same(x: u64) -> { let observed = Id2.id(x); observed == x }\n}\nlayer First2 : Id2 { fn id(x: u64) -> u64 { x } }\nlaw Id2.use_same(x: u64, observed: u64) -> { if Id2.same_holds(x, observed) { observed == x } else { true } }\nlaw Id2.check_first(x: u64) -> { provide { First2 } { Id2.same(x) } }\n";
+    let (s1, ts) = Emit.Remote.scoped_input(src);
+    let +em = Core.Str.empty_str_map();
+    let +ref_out = Emit.Build.lower_checked(s1, ts, false, true, em);
+    let +cold_out = Emit.Stream.lower_checked_cold(s1, ts, em, "/tmp/dt_exp10_eff_law_defs");
+    let (_nb, _nlaws, serr) = Db.CheckSpill.stream_emit_to_spill(cold_out.im, cold_out.syms, "/tmp/dt_exp10_eff_law_spill", false);
+    let +ref_cr = Ir.EmitSmt.mod(ref_out.im, ref_out.syms);
+    let +cold_cr = Ir.EmitSmt.mod(cold_out.im, cold_out.syms);
+    let +has_abs = cold_cr.law_smts.len() == 2 && cold_cr.law_smts.get_str(0).contains(";GUARANTEE:1|Id2.same|");
+    let +has_first = cold_cr.law_smts.len() == 2 && cold_cr.law_smts.get_str(1).contains("|First2|");
+    ref_out.im.err == "" && cold_out.im.err == "" && ref_cr.err == "" && cold_cr.err == ""
+        && cold_out.used_summary == false
+        && Emit.Stream.has_holds_fn(ts, cold_out.syms)
+        && Db.CheckSpill.has_holds_or_while(cold_out.im, cold_out.syms)
+        && serr == "$FALLBACK"
+        && Test.LowStream.same_smt(ref_cr, cold_cr)
+        && has_abs && has_first
+}
+
 fn Test.LowStream.check_ht_reject(+db: String, +names: Vec<String>, +srcs: Vec<String>) -> bool needs { Fs, Process, Sqlite, Io, Arena } {
     let _rm = Core.Fs.rm_quiet(db);
     let _in = Db.Store.db_init(db);
@@ -51,7 +71,25 @@ fn Test.LowStream.check_mono_while(+src: String) -> bool needs { Fs, Arena } {
     ref_cr.err == "" && cold_cr.err == "" && cold_cr.law_names.len() == 2 && Test.LowStream.same_smt(ref_cr, cold_cr)
 }
 
-fn Test.LowStream.check_same_holds(+src: String) -> bool needs { Fs, Arena } {
+fn Test.LowStream.check_plain_holds_guard() -> bool needs { Fs, Process, Io, Arena } {
+    let +src = "effect Helper { fn ping() -> u64; }\nfn Helper.foo_holds(x: u64, y: u64) -> bool { y == x.wrap_add(1) }\nfn Plain.bar_holds(x: u64, y: u64) -> bool { y == x.wrap_add(2) }\nlaw Helper.foo_law(x: u64) -> { Helper.foo_holds(x, x.wrap_add(1)) && Plain.bar_holds(x, x.wrap_add(2)) }\n";
+    let (s1, ts) = Emit.Remote.scoped_input(src);
+    let +em = Core.Str.empty_str_map();
+    let +ref_out = Emit.Build.lower_checked(s1, ts, false, true, em);
+    let +cold_out = Emit.Stream.lower_checked_cold(s1, ts, em, "/tmp/dt_exp10_plain_holds_defs");
+    let +pfx = "/tmp/dt_exp10_plain_holds_spill";
+    let (nb, nlaws, serr) = Db.CheckSpill.stream_emit_to_spill(cold_out.im, cold_out.syms, pfx, false);
+    let +dec = if serr == "" { Db.CheckSpill.load_spilled_batches(pfx, nb) } else { Ir.EmitSmt.mod(cold_out.im, cold_out.syms) };
+    let +ref_cr = Ir.EmitSmt.mod(ref_out.im, ref_out.syms);
+    ref_out.im.err == "" && cold_out.im.err == "" && ref_cr.err == ""
+        && cold_out.used_summary
+        && Emit.Stream.has_holds_fn(ts, cold_out.syms) == false
+        && Db.CheckSpill.has_holds_or_while(cold_out.im, cold_out.syms) == false
+        && serr == "" && nb == 1 && nlaws == 1
+        && Test.LowStream.same_smt(ref_cr, dec)
+}
+
+fn Test.LowStream.check_same_trace_fn(+src: String) -> bool needs { Fs, Arena } {
     let (s1, ts) = Emit.Remote.scoped_input(src);
     let +em = Core.Str.empty_str_map();
     let +ref_out = Emit.Build.lower_checked(s1, ts, false, true, em);
@@ -123,8 +161,10 @@ host_test Test.LowStream.streaming_parity() {
         let +c9 = Test.LowStream.assert_case("bad_vac", Test.LowStream.check_code(bad_vac, false, "VacuousLaw"));
         let +c10 = Test.LowStream.assert_case("ht_zero", Test.LowStream.check_ht_reject("/tmp/dt_exp10_htz.db", htz_n, htz_s));
         let +c11 = Test.LowStream.assert_case("ht_provide", Test.LowStream.check_ht_reject("/tmp/dt_exp10_htp.db", htp_n, htp_s));
-        let +c12 = Test.LowStream.assert_case("same_holds", Test.LowStream.check_same_holds(same_holds));
-        if c1 && c2 && c3 && c4 && c5 && c6 && c7 && c8 && c9 && c10 && c11 && c12 { 0 } else { 1 }
+        let +c12 = Test.LowStream.assert_case("same_holds", Test.LowStream.check_same_trace_fn(same_holds));
+        let +c13 = Test.LowStream.assert_case("plain_holds_guard", Test.LowStream.check_plain_holds_guard());
+        let +c14 = Test.LowStream.assert_case("effect_law_guard", Test.LowStream.check_effect_law_guard());
+        if c1 && c2 && c3 && c4 && c5 && c6 && c7 && c8 && c9 && c10 && c11 && c12 && c13 && c14 { 0 } else { 1 }
     }
 }
 

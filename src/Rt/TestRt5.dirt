@@ -417,6 +417,71 @@ host_test Rt.TestRt5.selftest_sqlite_nested_arena_reset() {
     }
 }
 
+host_test Rt.TestRt5.selftest_sqlite_pragmas_and_wal_limit() {
+    provide { RealFs, RealProcess, RealSqlite, RealDbPool } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-sqp-XXXXXX", "", "", "");
+        let +dir = Core.Text.first_out_line(mk).trim();
+        if mk.starts_with("0\n") == false || dir.starts_with("/tmp/apparent-dev-dirt-sqp-") == false {
+            assert(false, f"private sqlite pragma dir: ${mk}")
+        } else {
+            let +db = dir.concat("/main.db");
+            let +pdb = dir.concat("/pool.db");
+            let +jm = Core.Sql.run(db, Core.Sql.pragma("journal_mode", "WAL"));
+            let +rw_mmap = Core.Str.str_to_u64(Core.Sql.run(db, Core.Sql.pragma("mmap_size", "")));
+            let +rw_cache = Core.Sql.run(db, Core.Sql.pragma("cache_size", ""));
+            let +rw_limit = Core.Sql.run(db, Core.Sql.pragma("journal_size_limit", ""));
+            let +rw_sync = Core.Sql.run(db, Core.Sql.pragma("synchronous", ""));
+            let +ro_mmap = Core.Str.str_to_u64(Core.Sql.run_ro(db, Core.Sql.pragma("mmap_size", "")));
+            let +ro_cache = Core.Sql.run_ro(db, Core.Sql.pragma("cache_size", ""));
+            let +ro_qo = Core.Sql.run_ro(db, Core.Sql.pragma("query_only", ""));
+            let +pool_ok = match DbPool.open("sqlite:".concat(pdb), 1) {
+                Err(_) => false,
+                Ok(pid) => {
+                    let +pm_raw = Core.Sql.run_pool(pid, Core.Sql.pragma("mmap_size", ""));
+                    let +pm = Core.Str.str_to_u64(pm_raw.split(":").get_str(1).split("}").get_str(0));
+                    let +pc = Core.Sql.run_pool(pid, Core.Sql.pragma("cache_size", ""));
+                    let +pl = Core.Sql.run_pool(pid, Core.Sql.pragma("journal_size_limit", ""));
+                    let +pj = Core.Sql.run_pool(pid, Core.Sql.pragma("journal_mode", ""));
+                    let _cl = match DbPool.close(pid) { Ok(b) => b, Err(_) => false };
+                    pm >= 2147418112 && pc.contains("-16384") && pl.contains("67108864") && pj.contains("wal")
+                },
+            };
+            let _seed = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.create_table("t").col("x", "TEXT", "")).push(Core.Sql.insert_into("t").set("x", "init")));
+            let +wal_live = Core.Fs.size_or(f"${db}-wal", 0);
+            let _cl1 = Core.Sql.close_all();
+            let +wal_kept = Fs.exists(f"${db}-wal");
+            let +wal_zero = Core.Fs.size_or(f"${db}-wal", 999);
+            let _lim = Core.Sql.run(db, Core.Sql.pragma("journal_size_limit", "65536"));
+            let +pad = {
+                let +sb = for acc = StrBuf::new(); i in 0..250 { acc.push("0123456789abcdef") };
+                sb.finish()
+            };
+            let +pinned = Core.Sql.Internal.read_boundary(db, true);
+            let +snap_n = Core.Sql.run_ro(db, Core.Sql.from("t").select("COUNT(*)"));
+            let +big_tx = for tx = Core.Sql.tx(); i in 0..64 { tx.push(Core.Sql.insert_into("t").set("x", pad)) };
+            let _bw = Core.Sql.run_tx(db, big_tx);
+            let +wal_big = Core.Fs.size_or(f"${db}-wal", 0);
+            let +cp1 = Db.Compact.reclaim_space(db, false);
+            let _w1 = Core.Sql.run(db, Core.Sql.insert_into("t").set("x", "while_pinned"));
+            let +wal_pinned = Core.Fs.size_or(f"${db}-wal", 0);
+            let +unpinned = Core.Sql.Internal.read_boundary(db, false);
+            let +cp2 = Db.Compact.reclaim_space(db, false);
+            let _w2 = Core.Sql.run(db, Core.Sql.insert_into("t").set("x", "after_release"));
+            let +wal_shrunk = Core.Fs.size_or(f"${db}-wal", 999999);
+            let _cl2 = Core.Sql.close_all();
+            let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+            assert_eq(jm, "wal", "wal mode")
+                .wrap_add(assert(rw_mmap >= 2147418112 && ro_mmap >= 2147418112, f"mmap_size >= 2GiB cap (rw=${rw_mmap}, ro=${ro_mmap})"))
+                .wrap_add(assert(rw_cache == "-16384" && ro_cache == "-16384", "cache_size=-16384 on rw and ro"))
+                .wrap_add(assert(rw_limit == "67108864" && rw_sync == "1" && ro_qo == "1", "rw journal_size_limit=64MB, sync=NORMAL, ro query_only=ON"))
+                .wrap_add(assert(pool_ok, "DbPool applies consistent mmap/cache/journal_size_limit/wal pragmas"))
+                .wrap_add(assert(wal_live > 0 && wal_kept && wal_zero == 0, f"persisted WAL truncates to 0 on close (live=${wal_live}, zero=${wal_zero})"))
+                .wrap_add(assert(pinned && snap_n == "1" && unpinned && cp1 && cp2, "read boundary pin/unpin and passive checkpoints succeeded"))
+                .wrap_add(assert(wal_big > 65536 && wal_pinned > 65536 && wal_shrunk <= 65536, f"WAL shrinks to journal_size_limit after read-tx release (big=${wal_big}, pinned=${wal_pinned}, shrunk=${wal_shrunk})"))
+        }
+    }
+}
+
 host_test Rt.TestRt5.selftest_stdlib_backend_crypto_jwt_rfc3339_regex() {
     provide { RealFs } { provide { RealProcess } {
         let +src = r#"fn main() -> String {

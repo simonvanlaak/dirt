@@ -67,12 +67,12 @@ fn Cli.Toolchain.pin(+c: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, P
 }
 
 fn Cli.Toolchain.preview(+c: Cli.Contract.Call, +bin: String, +version: String) -> Cli.Contract.Result needs { Fs, Process } {
-    let +dir = Core.Text.first_out_line(Core.Proc.run_out("/usr/bin/mktemp", "-d", "/tmp/apparent-dev-upgrade-XXXXXX", "", "", ""));
-    if dir.starts_with("/tmp/apparent-dev-upgrade-") == false { Cli.Result.text(3, "PreviewFailed", "error: PreviewFailed") } else {
+    let +dir = Core.Scratch.mktemp_dir("dirt-upgrade");
+    if dir == "" { Cli.Result.text(3, "PreviewFailed", "error: PreviewFailed") } else {
         let +db = dir.concat("/fixture.db");
-        let +backup = Core.Proc.run_out("/usr/bin/sqlite3", "-readonly", c.db, f".backup ${db}", "", "");
+        let +backup = Core.Proc.run_out("/usr/bin/sqlite3", "-readonly", c.db, f".backup \"${db}\"", "", "");
         let +out = if backup.starts_with("0\n") { Core.Proc.run_out(bin, "-b", c.branch, "check", db, "--no-tests") } else { "3\nerror: PreviewBackupFailed | hint: install sqlite3 and check database access" };
-        let _clean = Core.Proc.run_out("/bin/rm", "-rf", "--", dir, "", "");
+        let _clean = Core.Scratch.cleanup_dir(dir, "dirt-upgrade");
         let +code = Core.Str.str_to_u64(out.split("\n").get_str(0));
         let +body = out.strip_prefix(f"${code}\n");
         let +text = f"candidate: ${version}\nworkspace pin unchanged\n${body}";

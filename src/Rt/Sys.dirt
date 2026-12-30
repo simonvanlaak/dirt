@@ -494,7 +494,9 @@
     } else {
         let +lib = Rt.Sys.rt_sq_lib();
         let +f_close = if lib != 0 { __dirt_ld64(Rt.Sys.rt_sq_syms(lib), 16) } else { 0 };
-        let +cnt = Rt.Sys.rt_sq_evict_loop(Rt.Core.rt__array_len(arr).wrap_add(1), arr, 0, f_close, path, 0);
+        let +n = Rt.Core.rt__array_len(arr).wrap_add(1);
+        let +c_ro = Rt.Sys.rt_sq_evict_loop(n, arr, 0, f_close, path, 1, 0);
+        let +cnt = Rt.Sys.rt_sq_evict_loop(n, arr, 0, f_close, path, 0, c_ro);
         let _r = if path == 0 { __dirt_gset(663, 0) } else { 0 };
         cnt
     }
@@ -511,20 +513,25 @@
     }
 }
 
-@runtime(sys) fn Rt.Sys.rt_sq_evict_loop(rem: u64, arr: u64, i: u64, f_close: u64, path: u64, acc: u64) -> u64 {
+@runtime(sys) fn Rt.Sys.rt_sq_evict_loop(rem: u64, arr: u64, i: u64, f_close: u64, path: u64, only_ro: u64, acc: u64) -> u64 {
     if rem == 0 || i >= Rt.Core.rt__array_len(arr) {
         acc
     } else {
         let +ent = Rt.Core.rt__array_get_u64(arr, i);
         let +db = __dirt_ld64(ent, 16);
-        let +hit = if db != 0 && (path == 0 || Rt.Core.rt__str_eq(__dirt_ld64(ent, 0), path) == 1) {
-            let _cl = if f_close != 0 { __dirt_ccall(f_close, db, 0, 0, 0, 0, 0) } else { 0 };
-            let _z = __dirt_st64(ent, 16, 0);
-            1
+        let +ok_mode = only_ro == 0 || __dirt_ld64(ent, 8) != 0;
+        let +hit = if db != 0 && ok_mode && (path == 0 || Rt.Core.rt__str_eq(__dirt_ld64(ent, 0), path) == 1) {
+            let +cl = if f_close != 0 { __dirt_ccall(f_close, db, 0, 0, 0, 0, 0).bit_and(4294967295) } else { 0 };
+            if cl == 0 {
+                let _z = __dirt_st64(ent, 16, 0);
+                1
+            } else {
+                0
+            }
         } else {
             0
         };
-        Rt.Sys.rt_sq_evict_loop(rem.sat_sub(1), arr, i.wrap_add(1), f_close, path, acc.wrap_add(hit))
+        Rt.Sys.rt_sq_evict_loop(rem.sat_sub(1), arr, i.wrap_add(1), f_close, path, only_ro, acc.wrap_add(hit))
     }
 }
 
@@ -576,11 +583,11 @@
             0
         } else {
             let _bs = __dirt_ccall(f_busy, db, 30000, 0, 0, 0, 0);
-            let _tp = __dirt_ccall(f_exec, db, __dirt_str_ptr("PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16384; PRAGMA mmap_size = 268435456;"), 0, 0, 0, 0);
+            let _tp = __dirt_ccall(f_exec, db, __dirt_str_ptr("PRAGMA mmap_size = 2147483648; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16384;"), 0, 0, 0, 0);
             let _pr = if is_ro != 0 {
                 __dirt_ccall(f_exec, db, __dirt_str_ptr("PRAGMA query_only = ON;"), 0, 0, 0, 0)
             } else {
-                let _sn = __dirt_ccall(f_exec, db, __dirt_str_ptr("PRAGMA synchronous = NORMAL;"), 0, 0, 0, 0);
+                let _sn = __dirt_ccall(f_exec, db, __dirt_str_ptr("PRAGMA journal_size_limit = 67108864; PRAGMA synchronous = NORMAL;"), 0, 0, 0, 0);
                 let +one_p = __dirt_alloc(8);
                 let _s1 = __dirt_st64(one_p, 0, 1);
                 let +fc_r = if f_fc != 0 { __dirt_ccall(f_fc, db, __dirt_str_ptr("main"), 10, one_p, 0, 0) } else { 0 };

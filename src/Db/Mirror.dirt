@@ -132,10 +132,11 @@ fn Db.Mirror.added_needs_shift(+db: String, +base_br: String, +nm: String, +s1: 
 
 fn Db.Mirror.advance_base(+tx: DbQuery, +branch: String, +dtbl: String) -> DbQuery {
     let +bq = Core.Query.sql_quote(branch);
-    let +same = Core.Sql.from_as(dtbl, "m").select("1").where_eq("m.branch", "main").where_col("m.name", "=", "base_defs.name").where_col("m.hash", "=", "base_defs.hash");
-    let +missing = Core.Sql.from_as(dtbl, "m").select(f"${bq}, m.name, m.hash").left_join("base_defs", "b", f"b.branch = ${bq} AND b.name = m.name").where_eq("m.branch", "main").where_null("b.name");
-    tx.push(Core.Sql.delete_from("base_defs").where_eq("branch", branch).where_not_exists(same))
-      .push(Core.Sql.insert_into("base_defs").from_select("branch, name, hash", missing))
+    let +live = Core.Sql.from_as(dtbl, "m").select("1").where_eq("m.branch", "main").where_col("m.name", "=", "base_defs.name");
+    let +diff = Core.Sql.pred().where_null("b.name").where_col("b.hash", "!=", "m.hash");
+    let +sel = Core.Sql.from_as(dtbl, "m").select(f"${bq}, m.name, m.hash").left_join("base_defs", "b", f"b.branch = ${bq} AND b.name = m.name").where_eq("m.branch", "main").where_or(diff);
+    let +up = Core.QueryDdl.with_conflict(Core.Sql.insert_into("base_defs").from_select("branch, name, hash", sel), "branch, name", "hash=excluded.hash", "base_defs.hash != excluded.hash");
+    tx.push(Core.Sql.delete_from("base_defs").where_eq("branch", branch).where_not_exists(live)).push(up)
 }
 
 fn Db.Mirror.apply_rebase(+db: String, +branch: String) -> u64 needs { Sqlite, Io } {
@@ -782,7 +783,7 @@ fn Db.Mirror.mirror_write_guarded(+db: String, +exp_path: String, +content: Stri
     if ok {
         let _ro = Core.Proc.run_out("chmod", "444", exp_path, "", "", "");
         let _tm = Db.Schema.ensure_meta(db);
-        let _mh = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "mirror_hash").set("value", Core.Hash.content_hash(content)));
+        let _mh = Core.Sql.run(db, Db.Delta.upsert_meta("mirror_hash", Core.Hash.content_hash(content)));
         true
     } else {
         false

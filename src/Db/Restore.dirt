@@ -40,19 +40,41 @@ fn Db.Restore.db_reset_def(+db: String, +branch: String, +name: String) -> u64 n
         let +dtbl = if ub { "defs_rows" } else { "defs" };
         let +dcols = if ub { "branch, name, kind, hash, ord, blob_hash, src_inline" } else { "branch, name, kind, hash, ord, src" };
         let +dsel = if ub { f"${bq}, name, kind, hash, ord, blob_hash, src_inline" } else { f"${bq}, name, kind, hash, ord, src" };
+        let +dsets = if ub {
+            "kind=excluded.kind, hash=excluded.hash, ord=excluded.ord, blob_hash=excluded.blob_hash, src_inline=excluded.src_inline"
+        } else {
+            "kind=excluded.kind, hash=excluded.hash, ord=excluded.ord, src=excluded.src"
+        };
+        let +dcond = if ub {
+            "defs_rows.kind != excluded.kind OR defs_rows.hash != excluded.hash OR defs_rows.ord != excluded.ord OR defs_rows.blob_hash != excluded.blob_hash OR defs_rows.src_inline != excluded.src_inline"
+        } else {
+            "defs.kind != excluded.kind OR defs.hash != excluded.hash OR defs.ord != excluded.ord OR defs.src != excluded.src"
+        };
+        let +in_m_d = Core.Sql.from_as(dtbl, "m").select("1").where_eq("m.branch", "main").where_col("m.name", "=", f"${dtbl}.name");
+        let +in_m_if = Core.Sql.from_as("def_iface", "m").select("1").where_eq("m.branch", "main").where_col("m.name", "=", "def_iface.name");
+        let +in_m_r = Core.Sql.from_as("rationale", "m").select("1").where_eq("m.branch", "main").where_col("m.def_name", "=", "rationale.def_name");
+        let +in_m_b = Core.Sql.from_as(dtbl, "m").select("1").where_eq("m.branch", "main").where_col("m.name", "=", "base_defs.name");
+        let +dep_in_m = Core.Sql.from_as("def_deps", "m").select("1").where_eq("m.branch", "main").where_col("m.def_name", "=", "def_deps.def_name").where_col("m.dep_name", "=", "def_deps.dep_name");
+        let +dep_in_b = Core.Sql.from_as("def_deps", "b").select("1").where_eq("b.branch", branch).where_col("b.def_name", "=", "m.def_name").where_col("b.dep_name", "=", "m.dep_name");
+        let +attr_in_m = Core.Sql.from_as("def_attrs", "m").select("1").where_eq("m.branch", "main").where_col("m.def_name", "=", "def_attrs.def_name").where_col("m.attr", "=", "def_attrs.attr").where_col("m.arg", "=", "def_attrs.arg");
+        let +attr_in_b = Core.Sql.from_as("def_attrs", "b").select("1").where_eq("b.branch", branch).where_col("b.def_name", "=", "m.def_name").where_col("b.attr", "=", "m.attr").where_col("b.arg", "=", "m.arg");
+        let +up_d = Core.QueryDdl.with_conflict(Core.Sql.insert_into(dtbl).from_select(dcols, Core.Sql.from(dtbl).select(dsel).where_eq("branch", "main").where_in("name", names)), "branch, name", dsets, dcond);
+        let +up_if = Core.QueryDdl.with_conflict(Core.Sql.insert_into("def_iface").from_select("branch, name, iface_hash, impl_hash", Core.Sql.from("def_iface").select(f"${bq}, name, iface_hash, impl_hash").where_eq("branch", "main").where_in("name", names)), "branch, name", "iface_hash=excluded.iface_hash, impl_hash=excluded.impl_hash", "def_iface.iface_hash != excluded.iface_hash OR def_iface.impl_hash != excluded.impl_hash");
+        let +up_r = Core.QueryDdl.with_conflict(Core.Sql.insert_into("rationale").from_select("branch, def_name, msg", Core.Sql.from("rationale").select(f"${bq}, def_name, msg").where_eq("branch", "main").where_in("def_name", names)), "branch, def_name", "msg=excluded.msg", "rationale.msg != excluded.msg");
+        let +up_b = Core.QueryDdl.with_conflict(Core.Sql.insert_into("base_defs").from_select("branch, name, hash", Core.Sql.from(dtbl).select(f"${bq}, name, hash").where_eq("branch", "main").where_in("name", names)), "branch, name", "hash=excluded.hash", "base_defs.hash != excluded.hash");
         let +tx = Core.Sql.tx()
-            .push(Core.Sql.delete_from(dtbl).where_eq("branch", branch).where_in("name", names))
-            .push(Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_in("def_name", names))
-            .push(Core.Sql.insert_into(dtbl).from_select(dcols, Core.Sql.from(dtbl).select(dsel).where_eq("branch", "main").where_in("name", names)))
-            .push(Core.Sql.insert_or_ignore("def_deps").from_select("branch, def_name, dep_name", Core.Sql.from("def_deps").select(f"${bq}, def_name, dep_name").where_eq("branch", "main").where_in("def_name", names)))
-            .push(Core.Sql.delete_from("def_iface").where_eq("branch", branch).where_in("name", names))
-            .push(Core.Sql.insert_into("def_iface").from_select("branch, name, iface_hash, impl_hash", Core.Sql.from("def_iface").select(f"${bq}, name, iface_hash, impl_hash").where_eq("branch", "main").where_in("name", names)))
-            .push(Core.Sql.delete_from("def_attrs").where_eq("branch", branch).where_in("def_name", names))
-            .push(Core.Sql.insert_into("def_attrs").from_select("branch, def_name, attr, arg", Core.Sql.from("def_attrs").select(f"${bq}, def_name, attr, arg").where_eq("branch", "main").where_in("def_name", names)))
-            .push(Core.Sql.delete_from("rationale").where_eq("branch", branch).where_in("def_name", names))
-            .push(Core.Sql.insert_into("rationale").from_select("branch, def_name, msg", Core.Sql.from("rationale").select(f"${bq}, def_name, msg").where_eq("branch", "main").where_in("def_name", names)))
-            .push(Core.Sql.delete_from("base_defs").where_eq("branch", branch).where_in("name", names))
-            .push(Core.Sql.insert_or_replace("base_defs").from_select("branch, name, hash", Core.Sql.from(dtbl).select(f"${bq}, name, hash").where_eq("branch", "main").where_in("name", names)));
+            .push(Core.Sql.delete_from(dtbl).where_eq("branch", branch).where_in("name", names).where_not_exists(in_m_d))
+            .push(Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_in("def_name", names).where_not_exists(dep_in_m))
+            .push(up_d)
+            .push(Core.Sql.insert_or_ignore("def_deps").from_select("branch, def_name, dep_name", Core.Sql.from_as("def_deps", "m").select(f"${bq}, m.def_name, m.dep_name").where_eq("m.branch", "main").where_in("m.def_name", names).where_not_exists(dep_in_b)))
+            .push(Core.Sql.delete_from("def_iface").where_eq("branch", branch).where_in("name", names).where_not_exists(in_m_if))
+            .push(up_if)
+            .push(Core.Sql.delete_from("def_attrs").where_eq("branch", branch).where_in("def_name", names).where_not_exists(attr_in_m))
+            .push(Core.Sql.insert_or_ignore("def_attrs").from_select("branch, def_name, attr, arg", Core.Sql.from_as("def_attrs", "m").select(f"${bq}, m.def_name, m.attr, m.arg").where_eq("m.branch", "main").where_in("m.def_name", names).where_not_exists(attr_in_b)))
+            .push(Core.Sql.delete_from("rationale").where_eq("branch", branch).where_in("def_name", names).where_not_exists(in_m_r))
+            .push(up_r)
+            .push(Core.Sql.delete_from("base_defs").where_eq("branch", branch).where_in("name", names).where_not_exists(in_m_b))
+            .push(up_b);
         let +r = Core.Sql.run(db, tx);
         if r.starts_with("ERROR") { let _e = Io.println("error: DbWriteFailed"); 3 } else { let _p = Io.println(f"reset: ${branch}/${name} -> main's version"); 0 }
     }

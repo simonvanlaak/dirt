@@ -1,0 +1,198 @@
+host_test Test.RowidChurn.selftest_legacy_cov_syms_auto_and_migrate() {
+    provide { RealFs, RealArena } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +ldb = "/tmp/dt_zero_cov_churn_legacy.db";
+        let _lrm0 = Core.Fs.rm_quiet(ldb);
+        let _lrm1 = Core.Fs.rm_quiet(f"${ldb}-wal");
+        let _lrm2 = Core.Fs.rm_quiet(f"${ldb}-shm");
+        let _linit = Db.Store.db_init(ldb);
+        let _lb1 = Db.Vcs.db_branch_create(ldb, "dev1");
+        let _lt1 = Db.Store.db_tee_src_core(ldb, "dev1", "App.f1", "fn App.f1() -> u64 { 1 }", "init f1");
+        let _lt2 = Db.Store.db_tee_src_core(ldb, "dev1", "App.t1", "host_test App.t1() { if App.f1() == 1 { 0 } else { 1 } }", "init t1");
+        let _lpm = Core.Sql.run_tx(ldb, Db.Merge.promote_tx_ex("dev1", "dev1", "_m0_dev1", true, true));
+        let +leg_ins = Core.Sql.insert_or_replace("defs_rows").set_lit("branch", "NEW.branch").set_lit("name", "NEW.name").set_lit("kind", "COALESCE(NEW.kind, 'module')").set_lit("hash", "NEW.hash").set_lit("ord", "COALESCE(NEW.ord, 0)").set_str_lit("blob_hash", "").set_lit("src_inline", "NEW.src");
+        let +seed_auto = Core.Sql.tx()
+            .push(Core.Sql.drop_trigger("defs_ins"))
+            .push(Core.Sql.create_trigger("defs_ins", "INSTEAD OF INSERT", "defs", Vec::new().push(leg_ins)))
+            .push(Core.Sql.drop_trigger("test_cov_b_ins"))
+            .push(Core.Sql.drop_trigger("test_cov_b_del"))
+            .push(Core.Sql.drop_trigger("test_cov_ins"))
+            .push(Core.Sql.drop_trigger("test_cov_del"))
+            .push(Core.QueryCompile.drop_view("test_cov_b"))
+            .push(Core.QueryCompile.drop_view("test_cov"))
+            .push(Core.Sql.drop_table("cov_syms"))
+            .push(Core.Sql.create_table("cov_syms").col("id", "INTEGER", "PRIMARY KEY AUTOINCREMENT").col("val", "TEXT", "NOT NULL UNIQUE"));
+        let _sa1 = Core.Sql.run_tx(ldb, seed_auto);
+        let _sa2 = Core.Sql.run_tx(ldb, Db.CovCompact.cov_schema_tx());
+        let +was_auto = Db.Compact.has_cov_syms_auto(ldb);
+        let +was_leg_tr = Db.Compact.has_legacy_ins_triggers(ldb);
+        let _lr0 = Db.Query.record_cov_entry(ldb, "main", "App.t1\tApp.t1,App.f1,", true);
+        let +seq0 = Core.Sql.run_ro(ldb, Core.Sql.from("sqlite_sequence").select("seq").where_eq("name", "cov_syms"));
+        let +ids0 = Core.Sql.run_ro(ldb, Core.Sql.from("cov_syms").select("id || '=' || val").where_ne("val", "main").order_by("id", "ASC"));
+        let +sh0 = Core.Sql.run_ro(ldb, Core.Sql.from("test_cov").select("COUNT(*)").where_eq("test", "App.t1"));
+        let +f1h = Core.Sql.run_ro(ldb, Core.Sql.from("defs_rows").select("hash").where_eq("branch", "main").where_eq("name", "App.f1"));
+        let _lrep = for acc = 0; _i in 0..5 {
+            let _a = Db.Query.record_cov_entry(ldb, "main", "App.t1\tApp.t1,App.f1,", true);
+            let _b = Core.Sql.run(ldb, Core.Sql.insert_into("test_cov_b").set("branch", "main").set("test", "App.t1").set("def", "App.f1").set("hash", f1h));
+            acc
+        };
+        let +seq1 = Core.Sql.run_ro(ldb, Core.Sql.from("sqlite_sequence").select("seq").where_eq("name", "cov_syms"));
+        let +rc_mig = Db.Compact.db_migrate(ldb, false);
+        let +still_auto = Db.Compact.has_cov_syms_auto(ldb);
+        let +still_leg_tr = Db.Compact.has_legacy_ins_triggers(ldb);
+        let +ids1 = Core.Sql.run_ro(ldb, Core.Sql.from("cov_syms").select("id || '=' || val").order_by("id", "ASC"));
+        let +sh1 = Core.Sql.run_ro(ldb, Core.Sql.from("test_cov").select("COUNT(*)").where_eq("test", "App.t1"));
+        let +ic = Core.Sql.run(ldb, Core.Sql.pragma("integrity_check", ""));
+        let _lrm3 = Core.Fs.rm_quiet(ldb);
+        let _lrm4 = Core.Fs.rm_quiet(f"${ldb}-wal");
+        let _lrm5 = Core.Fs.rm_quiet(f"${ldb}-shm");
+        assert(was_auto && was_leg_tr, "legacy fixture has AUTOINCREMENT cov_syms and INSERT OR REPLACE defs_ins")
+            .wrap_add(assert_eq(seq1, seq0, "legacy AUTOINCREMENT cov_syms burns 0 seq on repeat"))
+            .wrap_add(assert_eq(rc_mig, 0, "db_migrate strips AUTOINCREMENT and upgrades triggers"))
+            .wrap_add(assert(still_auto == false && still_leg_tr == false, "AUTOINCREMENT and legacy triggers removed after migrate"))
+            .wrap_add(assert_eq(ids1, ids0, "migrate preserves exact surviving cov_syms ids"))
+            .wrap_add(assert_eq(sh1, sh0, "migrate preserves $shared test_cov edges"))
+            .wrap_add(assert_eq(ic, "ok", "integrity_check ok after atomic rebuild"))
+    } } } } }
+}
+
+host_test Test.RowidChurn.selftest_zero_cov_syms_rowid_churn() {
+    provide { RealFs, RealArena } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +db = "/tmp/dt_zero_cov_churn_fresh.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let _rm1 = Core.Fs.rm_quiet(f"${db}-wal");
+        let _rm2 = Core.Fs.rm_quiet(f"${db}-shm");
+        let +rc_init = Db.Store.db_init(db);
+        let _tr = Db.Ops.trunk_ensure_tables(db);
+        let _pr = Db.Ops.pr_ensure_tables(db);
+        let _hi = Db.History.ensure_tables(db);
+        let +auto_cnt = Core.Sql.run_ro(db, Core.Sql.from("sqlite_master").select("COUNT(*)").where_eq("type", "table").where_contains("sql", "AUTOINCREMENT"));
+        let _b1 = Db.Vcs.db_branch_create(db, "dev1");
+        let _t1 = Db.Store.db_tee_src_core(db, "dev1", "App.f1", "fn App.f1() -> u64 { 1 }", "init f1");
+        let _t2 = Db.Store.db_tee_src_core(db, "dev1", "App.t1", "host_test App.t1() { if App.f1() == 1 { 0 } else { 1 } }", "init t1");
+        let _pm = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("dev1", "dev1", "_m0_dev1", true, true));
+        let _r0 = Db.Query.record_cov_entry(db, "main", "App.t1\tApp.t1,App.f1,", true);
+        let _r1 = Db.Query.record_cov_entry(db, "main", "App.t1", false);
+        let +max0 = Core.Sql.run_ro(db, Core.Sql.from("cov_syms").select("MAX(id)"));
+        let +ec0 = Core.Sql.run_ro(db, Core.Sql.from("cov_edges").select("COUNT(*)"));
+        let +f1h = Core.Sql.run_ro(db, Core.Sql.from("defs_rows").select("hash").where_eq("branch", "main").where_eq("name", "App.f1"));
+        let _rep = for acc = 0; _i in 0..5 {
+            let _a = Db.Query.record_cov_entry(db, "main", "App.t1\tApp.t1,App.f1,", true);
+            let _b = Db.Query.record_cov_entry(db, "main", "App.t1", false);
+            let _c = Core.Sql.run(db, Core.Sql.insert_into("test_cov_b").set("branch", "main").set("test", "App.t1").set("def", "App.f1").set("hash", f1h));
+            acc
+        };
+        let +max1 = Core.Sql.run_ro(db, Core.Sql.from("cov_syms").select("MAX(id)"));
+        let +ec1 = Core.Sql.run_ro(db, Core.Sql.from("cov_edges").select("COUNT(*)"));
+        let +has_seq = Core.Sql.run_ro(db, Core.Sql.from("sqlite_master").select("COUNT(*)").where_eq("name", "sqlite_sequence"));
+        let _rm3 = Core.Fs.rm_quiet(db);
+        let _rm4 = Core.Fs.rm_quiet(f"${db}-wal");
+        let _rm5 = Core.Fs.rm_quiet(f"${db}-shm");
+        assert_eq(rc_init, 0, "fresh init ok")
+            .wrap_add(assert_eq(auto_cnt, "0", "fresh schema has zero AUTOINCREMENT tables"))
+            .wrap_add(assert_eq(has_seq, "0", "fresh schema creates no sqlite_sequence"))
+            .wrap_add(assert_eq(max1, max0, "repeated cov record burns 0 cov_syms rowids"))
+            .wrap_add(assert_eq(ec1, ec0, "repeated cov record keeps cov_edges count stable"))
+    } } } } }
+}
+
+host_test Test.RowidChurn.selftest_zero_rowid_churn_on_check_and_merge() {
+    provide { RealFs, RealArena } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +db = "/tmp/dt_zero_churn_check.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let _rm1 = Core.Fs.rm_quiet(f"${db}-wal");
+        let _rm2 = Core.Fs.rm_quiet(f"${db}-shm");
+        let _init = Db.Store.db_init(db);
+        let _b1 = Db.Vcs.db_branch_create(db, "dev1");
+        let _t1 = Db.Store.db_tee_src_core(db, "dev1", "App.f1", "fn App.f1() -> u64 { 1 }", "init f1");
+        let _t2 = Db.Store.db_tee_src_core(db, "dev1", "App.f2", "fn App.f2() -> u64 { App.f1() }", "init f2");
+        let _pm0 = Core.Sql.run_tx(db, Db.Merge.promote_meta_tx(Core.Sql.tx(), "dev1"));
+        let _pm1 = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("dev1", "dev1", "_m0_dev1", true, true));
+        let _sn0 = Db.Inspect.db_save_check_snap(db, "main");
+        // WHY: Higher-rowid sentinel rows catch full DELETE+INSERT of main rows.
+        let _sent = Core.Sql.run_tx(db, Core.Sql.tx()
+            .push(Core.Sql.insert_into("check_snap").set("branch", "sentinel").set("name", "S").set("kind", "fn").set("hash", "h").set("iface_hash", ""))
+            .push(Core.Sql.insert_into("def_iface").set("branch", "sentinel").set("name", "S").set("iface_hash", "i").set("impl_hash", "h")));
+        let _m0 = Core.Sql.run(db, Db.Delta.upsert_meta("churn_k", "v1"));
+        let _v0 = Core.Sql.run_tx(db, Smt.verdict_tx(Core.Sql.tx(), "main", "App.law1", "h1", "pass"));
+        let +snap_r0 = Core.Sql.run_ro(db, Core.Sql.from("check_snap").select("MAX(rowid)").where_eq("branch", "main"));
+        let +meta_r0 = Core.Sql.run_ro(db, Core.Sql.from("meta").select("rowid").where_eq("key", "churn_k"));
+        let +ver_r0 = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("rowid").where_eq("branch", "main").where_eq("law_name", "App.law1"));
+        let +if_r0 = Core.Sql.run_ro(db, Core.Sql.from("def_iface").select("MAX(rowid)").where_eq("branch", "main"));
+        let _rep = for acc = 0; _i in 0..3 {
+            let _sn = Db.Inspect.db_save_check_snap(db, "main");
+            let _mu = Core.Sql.run(db, Db.Delta.upsert_meta("churn_k", "v1"));
+            let _vu = Core.Sql.run_tx(db, Smt.verdict_tx(Core.Sql.tx(), "main", "App.law1", "h1", "pass"));
+            acc
+        };
+        let _mu2 = Core.Sql.run(db, Db.Delta.upsert_meta("churn_k", "v2"));
+        let _vu2 = Core.Sql.run_tx(db, Smt.verdict_tx(Core.Sql.tx(), "main", "App.law1", "h2", "pass"));
+        let +snap_r1 = Core.Sql.run_ro(db, Core.Sql.from("check_snap").select("MAX(rowid)").where_eq("branch", "main"));
+        let +meta_r1 = Core.Sql.run_ro(db, Core.Sql.from("meta").select("rowid").where_eq("key", "churn_k"));
+        let +meta_v1 = Core.Sql.run_ro(db, Core.Sql.from("meta").select("value").where_eq("key", "churn_k"));
+        let +ver_r1 = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("rowid").where_eq("branch", "main").where_eq("law_name", "App.law1"));
+        let +ver_h1 = Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("hash").where_eq("branch", "main").where_eq("law_name", "App.law1"));
+        let +if_r1 = Core.Sql.run_ro(db, Core.Sql.from("def_iface").select("MAX(rowid)").where_eq("branch", "main"));
+        let _rm3 = Core.Fs.rm_quiet(db);
+        let _rm4 = Core.Fs.rm_quiet(f"${db}-wal");
+        let _rm5 = Core.Fs.rm_quiet(f"${db}-shm");
+        assert_eq(snap_r1, snap_r0, "repeated save_check_snap burns 0 check_snap rowids past sentinel")
+            .wrap_add(assert_eq(meta_r1, meta_r0, "upsert_meta preserves rowid on noop and update"))
+            .wrap_add(assert_eq(meta_v1, "v2", "upsert_meta updates changed value"))
+            .wrap_add(assert_eq(ver_r1, ver_r0, "verdict_tx preserves rowid on noop and update"))
+            .wrap_add(assert_eq(ver_h1, "h2", "verdict_tx updates changed hash"))
+            .wrap_add(assert_eq(if_r1, if_r0, "sync_ifaces burns 0 def_iface rowids past sentinel"))
+    } } } } }
+}
+
+host_test Test.RowidChurn.selftest_zero_rowid_churn_on_merge_and_base() {
+    provide { RealFs, RealArena } { provide { RealProcess } { provide { RealSqlite } { provide { RealEnv } { provide { RealIo } {
+        let +db = "/tmp/dt_zero_churn_merge.db";
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let _rm1 = Core.Fs.rm_quiet(f"${db}-wal");
+        let _rm2 = Core.Fs.rm_quiet(f"${db}-shm");
+        let _init = Db.Store.db_init(db);
+        let _b1 = Db.Vcs.db_branch_create(db, "dev1");
+        let _t1 = Db.Store.db_tee_src_core(db, "dev1", "App.f1", "fn App.f1() -> u64 { 1 }", "init f1");
+        let _t2 = Db.Store.db_tee_src_core(db, "dev1", "App.f2", "fn App.f2() -> u64 { App.f1() }", "init f2");
+        let _t3 = Db.Store.db_tee_src_core(db, "dev1", "App.f3", "fn App.f3() -> u64 { App.f2() }", "init f3");
+        let _pm0 = Core.Sql.run_tx(db, Db.Merge.promote_meta_tx(Core.Sql.tx(), "dev1"));
+        let _pm1 = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("dev1", "dev1", "_m0_dev1", true, true));
+        let _sn0 = Db.Inspect.db_save_check_snap(db, "main");
+        // WHY: Higher-rowid sentinel rows catch full DELETE+INSERT on main.
+        let _sent = Core.Sql.run_tx(db, Core.Sql.tx()
+            .push(Core.Sql.insert_into("check_snap").set("branch", "sentinel").set("name", "S").set("kind", "fn").set("hash", "h").set("iface_hash", ""))
+            .push(Core.Sql.insert_into("def_iface").set("branch", "sentinel").set("name", "S").set("iface_hash", "i").set("impl_hash", "h")));
+        let +snap_r0 = Core.Sql.run_ro(db, Core.Sql.from("check_snap").select("MAX(rowid)").where_eq("branch", "main"));
+        let +f1_def_r0 = Core.Sql.run_ro(db, Core.Sql.from("defs_rows").select("rowid").where_eq("branch", "main").where_eq("name", "App.f1"));
+        let +f2_def_r0 = Core.Sql.run_ro(db, Core.Sql.from("defs_rows").select("rowid").where_eq("branch", "main").where_eq("name", "App.f2"));
+        let +f2_dep_r0 = Core.Sql.run_ro(db, Core.Sql.from("def_deps").select("rowid").where_eq("branch", "main").where_eq("def_name", "App.f2").where_eq("dep_name", "App.f1"));
+        let +f1_if_r0 = Core.Sql.run_ro(db, Core.Sql.from("def_iface").select("rowid").where_eq("branch", "main").where_eq("name", "App.f1"));
+        let _b2 = Db.Vcs.db_branch_create(db, "dev2");
+        let _b3 = Db.Vcs.db_branch_create(db, "dev3");
+        let +base_r0 = Core.Sql.run_ro(db, Core.Sql.from("base_defs").select("rowid").where_eq("branch", "dev3").where_eq("name", "App.f1"));
+        let _ed = Db.Store.db_tee_src_core(db, "dev2", "App.f1", "fn App.f1() -> u64 { 42 }", "edit f1");
+        let _pm2 = Core.Sql.run_tx(db, Db.Merge.promote_meta_tx(Core.Sql.tx(), "dev2"));
+        let _pm3 = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("dev2", "dev2", "_m0_dev2", true, true));
+        let _sn2 = Db.Inspect.db_save_check_snap(db, "main");
+        let _adv = Core.Sql.run_tx(db, Db.Mirror.advance_base(Core.Sql.tx(), "dev3", "defs_rows"));
+        let +f1_def_r1 = Core.Sql.run_ro(db, Core.Sql.from("defs_rows").select("rowid").where_eq("branch", "main").where_eq("name", "App.f1"));
+        let +f2_def_r1 = Core.Sql.run_ro(db, Core.Sql.from("defs_rows").select("rowid").where_eq("branch", "main").where_eq("name", "App.f2"));
+        let +f2_dep_r1 = Core.Sql.run_ro(db, Core.Sql.from("def_deps").select("rowid").where_eq("branch", "main").where_eq("def_name", "App.f2").where_eq("dep_name", "App.f1"));
+        let +f1_if_r1 = Core.Sql.run_ro(db, Core.Sql.from("def_iface").select("rowid").where_eq("branch", "main").where_eq("name", "App.f1"));
+        let +snap_r2 = Core.Sql.run_ro(db, Core.Sql.from("check_snap").select("MAX(rowid)").where_eq("branch", "main"));
+        let +base_r1 = Core.Sql.run_ro(db, Core.Sql.from("base_defs").select("rowid").where_eq("branch", "dev3").where_eq("name", "App.f1"));
+        let +base_h1 = Core.Sql.run_ro(db, Core.Sql.from("base_defs").select("hash").where_eq("branch", "dev3").where_eq("name", "App.f1"));
+        let +main_h1 = Core.Sql.run_ro(db, Core.Sql.from("defs_rows").select("hash").where_eq("branch", "main").where_eq("name", "App.f1"));
+        let _rm3 = Core.Fs.rm_quiet(db);
+        let _rm4 = Core.Fs.rm_quiet(f"${db}-wal");
+        let _rm5 = Core.Fs.rm_quiet(f"${db}-shm");
+        assert_eq(f1_def_r1, f1_def_r0, "promote updates edited def in-place")
+            .wrap_add(assert_eq(f2_def_r1, f2_def_r0, "promote preserves unchanged def rowid"))
+            .wrap_add(assert_eq(f2_dep_r1, f2_dep_r0, "promote preserves unchanged def_deps rowid"))
+            .wrap_add(assert_eq(f1_if_r1, f1_if_r0, "promote updates def_iface in-place"))
+            .wrap_add(assert_eq(snap_r2, snap_r0, "save_check_snap updates edited def in-place past sentinel"))
+            .wrap_add(assert_eq(base_r1, base_r0, "advance_base updates base_defs hash in-place"))
+            .wrap_add(assert_eq(base_h1, main_h1, "advance_base synced new main hash"))
+    } } } } }
+}
+

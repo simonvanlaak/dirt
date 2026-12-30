@@ -280,7 +280,7 @@ fn Db.CheckSpill.finish_check_ir_spill(
     }
 }
 
-fn Db.CheckSpill.has_holds_or_while(+m: IrMod) -> bool {
+fn Db.CheckSpill.has_holds_or_while(+m: IrMod, +syms: SymTables) -> bool {
     let +ds = m.decls;
     let +ar = m.arena;
     for hit = false; i in 0..ds.names.len() {
@@ -288,9 +288,11 @@ fn Db.CheckSpill.has_holds_or_while(+m: IrMod) -> bool {
             let +nm = ds.names.get_str(i);
             let +kd = ds.kinds.get_str(i);
             let +root = ds.roots.get_u64(i);
-            let +is_fn = (kd == "fn" || kd == "mono_fn") && ds.flags.get_u64(i).bit_and(16) == 0;
+            let +is_fn = (kd == "fn" || kd == "cached_fn" || kd == "mono_fn") && ds.flags.get_u64(i).bit_and(16) == 0;
             let +ex = ds.extra.get_str(i);
-            nm.ends_with("_holds")
+            let +is_holds = is_fn && nm.len() > 6 && nm.ends_with("_holds")
+                && Ir.Trace.has_predicate(nm.slice(0, nm.len().sat_sub(6)), syms);
+            is_holds
                 || (is_fn && (ex == "" || ex == "Diverge") && root < ar.op.len() && ar.op.get_u64(root) == 18 && ar.c.get_u64(root) > 0)
         }
     }
@@ -533,7 +535,7 @@ fn Db.CheckSpill.stream_batches_loop(
 }
 
 fn Db.CheckSpill.stream_emit_to_spill(+m: IrMod, +syms: SymTables, +prefix: String, profile: bool) -> (u64, u64, String) needs { Fs, Process, Io, Arena } {
-    if Db.CheckSpill.has_holds_or_while(m) {
+    if Db.CheckSpill.has_holds_or_while(m, syms) {
         (0, 0, "$FALLBACK")
     } else {
         let +cited = Ir.Cite.collect(m, syms);
