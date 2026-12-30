@@ -17,20 +17,23 @@ fn Db.Ops.branch_check_or_cached(+db: String, +branch: String, +label: String) -
             Db.Query.check_mode(db, branch, false, true)
         } else {
             let +av = Core.Str.empty_strs().push("env").push("DIRT_HOST_TESTS=").push(exe).push("check").push(db).push(branch).push("--no-gates");
-            let +ck_key = f"${db}|${branch}|${label}|${Core.Hash.content_hash(src)}";
-            let +out_f = f"/tmp/dirt_chk_${Core.Hash.content_hash(ck_key).slice(0, 16)}.out";
-            let _rm0 = Core.Fs.rm_quiet(out_f);
-            match Process.exec(av, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
-                Result::Ok(code) => {
-                    let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
-                    let _rm1 = Core.Fs.rm_quiet(out_f);
-                    let _p = if body != "" { Io.println(body) } else { true };
-                    if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) }
-                },
-                Result::Err(_e) => {
-                    let _rm1 = Core.Fs.rm_quiet(out_f);
-                    Db.Query.check_mode(db, branch, false, true)
-                },
+            let +mk = Core.Proc.run_out("mktemp", "--tmpdir", "dirt_chk_XXXXXX", "", "", "");
+            let +out_f = if mk.starts_with("0\n") { Core.Text.first_out_line(mk).trim() } else { "" };
+            if out_f == "" {
+                Db.Query.check_mode(db, branch, false, true)
+            } else {
+                match Process.exec(av, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
+                    Result::Ok(code) => {
+                        let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
+                        let _rm1 = Core.Fs.rm_quiet(out_f);
+                        let _p = if body != "" { Io.println(body) } else { true };
+                        if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) }
+                    },
+                    Result::Err(_e) => {
+                        let _rm1 = Core.Fs.rm_quiet(out_f);
+                        Db.Query.check_mode(db, branch, false, true)
+                    },
+                }
             }
         }
     }
@@ -67,41 +70,49 @@ fn Db.Ops.cmd_promote(+db_arg: String) -> u64 needs { Fs, Process, Sqlite, Env, 
         // WHY: Without a database, VERSION is the declared release. One read gives every stage the same stamp.
         let +ver = if from_db { Db.Pkg.db_version_get(db_arg) } else { Core.Fs.read_or("VERSION", "").trim() };
         let +h = Db.Runner.compiler_input(Db.Identity.stamp(src, ver));
-        let +d1 = f"/tmp/dirt_dp_${h}_s1";
-        let +d2 = f"/tmp/dirt_dp_${h}_s2";
-        let +d3 = f"/tmp/dirt_dp_${h}_s3";
-        let _mk = Core.Proc.run_out("mkdir", "-p", d1, d2, d3, "");
-        let +cs2 = f"/tmp/dirt_sh2_${h}";
-        let +csp = f"/tmp/dirt_sh_${h}.dirt";
-        let +rc = if from_db && Db.Identity.cached(cs2) && Core.Fs.read_or(csp, "") == Db.Identity.stamp(src, ver) {
-            Db.Ops.promote_finish(db_arg, from_db, src, cs2, csp, ver, true)
+        let +tbase = Env.get("TMPDIR");
+        let +tmpl = if tbase != "" { f"${tbase}/dirt_dp_XXXXXX" } else { "/tmp/dirt_dp_XXXXXX" };
+        let +mkw = Core.Proc.run_out("mktemp", "-d", tmpl, "", "", "");
+        let +work = if mkw.starts_with("0\n") { Core.Text.first_out_line(mkw).trim() } else { "" };
+        if work == "" {
+            let _e = Io.println("error: IoFailed (mktemp)");
+            3
         } else {
-            
-            let +psrc = Db.Identity.stamp(src, ver);
-            let +src_path = f"${d1}/src_main.dirt";
-            let _ws = Core.Fs.write_ok(src_path, psrc);
-            let +c1_sub = if from_db {
-                let +exe = Db.Runner.self_exe_path();
-                if exe == "" || Db.Runner.is_test_bin(exe) { 999 } else {
-                    let +r1 = Core.Proc.run_out("env", "-uDIRT_HOST_TESTS", exe, src_path, f"${d1}/dirt", "--no-laws");
-                    if r1.starts_with("0\n") { 0 } else { Db.Runner.run_self_cmd(src_path, f"${d1}/dirt", "") }
-                }
+            let +d1 = f"${work}/s1";
+            let +d2 = f"${work}/s2";
+            let +d3 = f"${work}/s3";
+            let _mk = Core.Proc.run_out("mkdir", "-p", d1, d2, d3, "");
+            let +cs2 = f"/tmp/dirt_sh2_${h}";
+            let +csp = f"/tmp/dirt_sh_${h}.dirt";
+            let +rc = if from_db && Db.Identity.cached(cs2) && Core.Fs.read_or(csp, "") == Db.Identity.stamp(src, ver) {
+                Db.Ops.promote_finish(db_arg, from_db, src, cs2, csp, ver, true, d3)
             } else {
-                Db.Runner.run_self_cmd(src_path, f"${d1}/dirt", "")
-            };
-            let +c1 = if c1_sub == 999 { Db.Build.compile_file(psrc, f"${d1}/dirt") } else { c1_sub };
-            if c1 != 0 { c1 } else {
-                let +r2 = Core.Proc.run_out(f"${d1}/dirt", src_path, f"${d2}/dirt", "--no-laws", "--no-budgets", "");
-                if r2.starts_with("0\n") == false {
-                    let _e = Io.println(f"error: Stage2Failed => ${r2}");
-                    4
+                let +psrc = Db.Identity.stamp(src, ver);
+                let +src_path = f"${d1}/src_main.dirt";
+                let _ws = Core.Fs.write_ok(src_path, psrc);
+                let +c1_sub = if from_db {
+                    let +exe = Db.Runner.self_exe_path();
+                    if exe == "" || Db.Runner.is_test_bin(exe) { 999 } else {
+                        let +r1 = Core.Proc.run_out("env", "-uDIRT_HOST_TESTS", exe, src_path, f"${d1}/dirt", "--no-laws");
+                        if r1.starts_with("0\n") { 0 } else { Db.Runner.run_self_cmd(src_path, f"${d1}/dirt", "") }
+                    }
                 } else {
-                    Db.Ops.promote_finish(db_arg, from_db, src, f"${d2}/dirt", src_path, ver, false)
+                    Db.Runner.run_self_cmd(src_path, f"${d1}/dirt", "")
+                };
+                let +c1 = if c1_sub == 999 { Db.Build.compile_file(psrc, f"${d1}/dirt") } else { c1_sub };
+                if c1 != 0 { c1 } else {
+                    let +r2 = Core.Proc.run_out(f"${d1}/dirt", src_path, f"${d2}/dirt", "--no-laws", "--no-budgets", "");
+                    if r2.starts_with("0\n") == false {
+                        let _e = Io.println(f"error: Stage2Failed => ${r2}");
+                        4
+                    } else {
+                        Db.Ops.promote_finish(db_arg, from_db, src, f"${d2}/dirt", src_path, ver, false, d3)
+                    }
                 }
-            }
-        };
-        let _cld = Core.Proc.run_out("rm", "-rf", d1, d2, d3, "");
-        rc
+            };
+            let _cld = Core.Proc.run_out("rm", "-rf", work, "", "", "");
+            rc
+        }
     }
 }
 
@@ -517,9 +528,8 @@ fn Db.Ops.probe_target_triple() -> String needs { Process } {
     if m == "aarch64" || m == "arm64" { "aarch64-linux-gnu" } else { "x86_64-linux-gnu" }
 }
 
-fn Db.Ops.promote_finish(+db_arg: String, from_db: bool, +src: String, +s2: String, +src_path: String, +ver: String, reused: bool) -> u64 needs { Fs, Process, Sqlite, Io } {
-    let +h = Db.Runner.compiler_input(Db.Identity.stamp(src, ver));
-    let +s3 = f"/tmp/dirt_dp_${h}_s3/dirt";
+fn Db.Ops.promote_finish(+db_arg: String, from_db: bool, +src: String, +s2: String, +src_path: String, +ver: String, reused: bool, +s3_dir: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let +s3 = f"${s3_dir}/dirt";
     let +r3 = Core.Proc.run_out(s2, src_path, s3, "--no-laws", "--no-budgets", "");
     if r3.starts_with("0\n") == false {
         let _e = Io.println(f"error: Stage3Failed => ${r3}");

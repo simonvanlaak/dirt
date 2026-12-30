@@ -150,26 +150,39 @@ fn Db.Merge.finish_commit(+db: String, +src_branch: String, +old_main_src: Strin
 }
 
 fn Db.Merge.is_commutative(+db: String, +src_branch: String, +snap_br: String) -> bool needs { Sqlite } {
-    let +my_mod = Core.Sql.from_as("defs", "s").select("s.name").left_join_on("base_defs", "b", Core.Sql.pred().where_eq("b.branch", src_branch).where_col("b.name", "=", "s.name")).where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')")
-        .union(Core.Sql.from_as("base_defs", "b").select("b.name").left_join_on("defs", "s", Core.Sql.pred().where_eq("s.branch", src_branch).where_col("s.name", "=", "b.name")).where_eq("b.branch", src_branch).where_null("s.name"));
-    let +dn_step = Core.QueryDdl.join_on(Core.Sql.from_as("dn", "c").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", Core.Sql.pred().where_eq("d.branch", src_branch).where_col("d.def_name", "=", "c.name"));
-    let +dn = Core.Sql.from("my_mod").select("name").union(dn_step);
-    let +up_step = Core.QueryDdl.join_on(Core.Sql.from_as("up", "c").select("d.def_name"), "CROSS JOIN", "def_deps", "d", Core.Sql.pred().where_eq("d.branch", "main").where_col("d.dep_name", "=", "c.name"));
-    let +up = Core.Sql.from("my_mod").select("name").union(up_step);
-    let +cone = Core.Sql.from("dn").select("name").union(Core.Sql.from("up").select("name"));
-    let +main_chg = Core.Sql.from_as("defs", "m").select("m.name").left_join_on("base_defs", "p", Core.Sql.pred().where_eq("p.branch", snap_br).where_col("p.name", "=", "m.name")).where_eq("m.branch", "main").where_col("m.hash", "!=", "COALESCE(p.hash, '')")
-        .union(Core.Sql.from_as("base_defs", "p").select("p.name").left_join_on("defs", "m", Core.Sql.pred().where_eq("m.branch", "main").where_col("m.name", "=", "p.name")).where_eq("p.branch", snap_br).where_null("m.name"));
-    let +ov = Core.Sql.run_ro(
-        db,
-        Core.Sql.from_as("cone", "c")
-            .with_cte("my_mod", "name", my_mod)
-            .with_cte("dn", "name", dn)
-            .with_cte("up", "name", up)
-            .with_cte("cone", "name", cone)
-            .with_cte("main_chg", "name", main_chg)
-            .select("c.name").join("main_chg", "m", "m.name = c.name").limit(1)
-    );
-    (ov == "" || ov == "OK") && Db.QueueRun.reg_keys_disjoint(db, src_branch, snap_br)
+    if Db.Store.ensure_def_attrs(db, src_branch) != 0
+        || Db.Store.ensure_def_attrs(db, "main") != 0
+        || Db.DepEdges.ensure_reg_deps(db, src_branch) != 0
+        || Db.DepEdges.ensure_reg_deps(db, "main") != 0 {
+        false
+    } else {
+        let +brs = Core.Str.empty_strs().push(src_branch).push("main");
+        let +my_mod = Core.Sql.from_as("defs", "s").select("s.name").left_join_on("base_defs", "b", Core.Sql.pred().where_eq("b.branch", src_branch).where_col("b.name", "=", "s.name")).where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')")
+            .union(Core.Sql.from_as("base_defs", "b").select("b.name").left_join_on("defs", "s", Core.Sql.pred().where_eq("s.branch", src_branch).where_col("s.name", "=", "b.name")).where_eq("b.branch", src_branch).where_null("s.name"));
+        let +dn = Core.Sql.from("my_mod").select("name").union(Db.DepEdges.down_steps("dn", src_branch));
+        let +up = Core.Sql.from("my_mod").select("name").union(Db.DepEdges.up_steps("up", "main"));
+        let +cone = Core.Sql.from("dn").select("name").union(Core.Sql.from("up").select("name"));
+        let +main_chg = Core.Sql.from_as("defs", "m").select("m.name").left_join_on("base_defs", "p", Core.Sql.pred().where_eq("p.branch", snap_br).where_col("p.name", "=", "m.name")).where_eq("m.branch", "main").where_col("m.hash", "!=", "COALESCE(p.hash, '')")
+            .union(Core.Sql.from_as("base_defs", "p").select("p.name").left_join_on("defs", "m", Core.Sql.pred().where_eq("m.branch", "main").where_col("m.name", "=", "p.name")).where_eq("p.branch", snap_br).where_null("m.name"));
+        let +main_up = Core.Sql.from("main_chg").select("name").union(Db.DepEdges.up_steps("main_up", "main"));
+        let +hit = Core.Sql.from_as("cone", "c").select("c.name").join("main_chg", "m", "m.name = c.name")
+            .union(Db.DepEdges.prim_impls_in("up", brs, "i.name"))
+            .union(Db.DepEdges.prim_impls_in("main_up", brs, "i.name"));
+        let +ov = Core.Sql.run_ro(
+            db,
+            Core.Sql.from_sub(hit)
+                .with_cte("impls", "name", Db.DepEdges.impls_cte(brs))
+                .with_cte("regs", "def_name, reg_key", Db.DepEdges.regs_cte(brs))
+                .with_cte("my_mod", "name", my_mod)
+                .with_cte("dn", "name", dn)
+                .with_cte("up", "name", up)
+                .with_cte("cone", "name", cone)
+                .with_cte("main_chg", "name", main_chg)
+                .with_cte("main_up", "name", main_up)
+                .select("name").limit(1)
+        );
+        (ov == "" || ov == "OK") && Db.QueueRun.reg_keys_disjoint(db, src_branch, snap_br)
+    }
 }
 
 fn Db.Merge.merge_cli(+av: Vec<String>, +db: String, +target: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {

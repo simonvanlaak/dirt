@@ -1,3 +1,13 @@
+fn Rt.TestDir.iso_fixture(+job: String) -> String {
+    let +cmd = "let +sh = \"mkdir -p '\".concat(d).concat(\"/sub/deep' && printf leaf > '\").concat(d).concat(\"/sub/deep/f.txt' && ln -s '\").concat(\""
+        .concat(job)
+        .concat("/sentinel' '\").concat(d).concat(\"/escape'\");");
+    let +mk_child = "let +d = Env.get(\"TMPDIR\"); let +p = d.concat(\"/probe.txt\"); let +fresh = Fs.exists(p) == false; let +ok_w = match Fs.write_file(p, \"x\") { Result::Ok(_) => true, Result::Err(_) => false }; "
+        .concat(cmd)
+        .concat(" let +av = Vec::new().push(\"sh\").push(\"-c\").push(sh); let +ok_s = match Process.exec(av, Vec::new(), false, \"\", 0, \"\", \"\") { Result::Ok(c) => c == 0, Result::Err(_) => false };");
+    f"host_test Child.a() {\n    provide { RealFs, RealProcess, RealEnv } {\n        ${mk_child}\n        let _m = match Fs.write_file(\"${job}/dir_a\", d) { Result::Ok(_) => true, Result::Err(_) => false };\n        if fresh && ok_w && ok_s { 0 } else { 1 }\n    }\n}\nhost_test Child.b() {\n    provide { RealFs, RealProcess, RealEnv } {\n        ${mk_child}\n        let _m = match Fs.write_file(\"${job}/dir_b\", d) { Result::Ok(_) => true, Result::Err(_) => false };\n        if fresh && ok_w && ok_s { 0 } else { 1 }\n    }\n}\n"
+}
+
 host_test Rt.TestDir.parallel_runs() {
     provide { RealProcess, RealIo } {
         let +drive = r#"import os, sys, time, subprocess, pathlib, signal
@@ -177,6 +187,54 @@ print('ok')
 "#;
         let +out = Core.Proc.run_out("/usr/bin/env", "python3", "-ISc", drive, Db.TestDir.RUN, "");
         assert_eq(out.trim(), "0\nok", "private test folders")
+    }
+}
+
+host_test Rt.TestDir.per_child_tmp_isolation() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +td = Env.get("TMPDIR");
+        let +parent = if td == "" { "/tmp" } else { td };
+        let +mk = Core.Proc.run_out("mktemp", "-d", f"${parent}/ht_iso_XXXXXX", "", "", "");
+        let +job = if mk.starts_with("0\n") { Core.Text.first_out_line(mk).trim() } else { "" };
+        if job == "" {
+            1
+        } else {
+            let +bin = f"${job}/iso_suite";
+            let _smk = Core.Proc.run_out("mkdir", "-p", f"${job}/sentinel", "", "", "");
+            let _sw = Core.Fs.write_ok(f"${job}/sentinel/keep.txt", "safe");
+            let +brc = Emit.Build.compile_direct_bin(Rt.TestDir.iso_fixture(job), bin);
+            let +run1 = if brc == 0 {
+                Core.Proc.run_out("sh", "-c", f"env -u DIRT_HT_DEPTH -u _DIRT_HT_CLEARED DIRT_HOST_TESTS=1 DIRT_TEST_JOBS=2 TMPDIR='${job}' '${bin}'", "", "", "")
+            } else { "1\n" };
+            let +da1 = Core.Fs.read_or(f"${job}/dir_a", "").trim();
+            let +db1 = Core.Fs.read_or(f"${job}/dir_b", "").trim();
+            let +gone1 = Fs.exists(da1) == false && Fs.exists(db1) == false;
+            let +sent1 = Core.Fs.read_or(f"${job}/sentinel/keep.txt", "") == "safe";
+            let _rm1 = Core.Proc.run_out("rm", "-f", f"${job}/dir_a", f"${job}/dir_b", "", "");
+            let +col_cmd = f"mkdir -p '${job}/ht_c_'\"$$\"'_0_0' '${job}/ht_c_'\"$$\"'_1_0' && printf keep > '${job}/ht_c_'\"$$\"'_0_0/pre' && printf %s \"$$\" > '${job}/col_pid' && exec env -u DIRT_HT_DEPTH -u _DIRT_HT_CLEARED DIRT_HOST_TESTS=1 DIRT_TEST_JOBS=2 TMPDIR='${job}' '${bin}'";
+            let +run2 = if brc == 0 { Core.Proc.run_out("sh", "-c", col_cmd, "", "", "") } else { "1\n" };
+            let +cpid = Core.Fs.read_or(f"${job}/col_pid", "").trim();
+            let +da2 = Core.Fs.read_or(f"${job}/dir_a", "").trim();
+            let +db2 = Core.Fs.read_or(f"${job}/dir_b", "").trim();
+            let +want_a2 = f"${job}/ht_c_${cpid}_0_1";
+            let +want_b2 = f"${job}/ht_c_${cpid}_1_1";
+            let +gone2 = Fs.exists(da2) == false && Fs.exists(db2) == false;
+            let +pre_ok = Core.Fs.read_or(f"${job}/ht_c_${cpid}_0_0/pre", "") == "keep";
+            let _rm2 = Core.Proc.run_out("rm", "-f", f"${job}/dir_a", f"${job}/dir_b", "", "");
+            let +fail_cmd = f"k=0; while [ \"$k\" -lt 64 ]; do mkdir '${job}/ht_c_'\"$$\"'_0_'\"$k\"; k=$((k+1)); done; exec env -u DIRT_HT_DEPTH -u _DIRT_HT_CLEARED DIRT_HOST_TESTS=Child.a DIRT_TEST_JOBS=1 TMPDIR='${job}' '${bin}'";
+            let +run3 = if brc == 0 { Core.Proc.run_out("sh", "-c", fail_cmd, "", "", "") } else { "0\n" };
+            let +no_run3 = Fs.exists(f"${job}/dir_a") == false;
+            let +pfx = f"${job}/ht_c_";
+            let _cl = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert_eq(brc, 0, "isolation fixture compiled")
+                .wrap_add(assert(run1.starts_with("0\n") && run1.contains("host_tests: 2/2 passed"), f"both isolated children passed: ${run1}"))
+                .wrap_add(assert(da1 != "" && db1 != "" && da1 != db1 && da1.starts_with(pfx) && db1.starts_with(pfx), f"distinct child TMPDIRs: ${da1} vs ${db1}"))
+                .wrap_add(assert(gone1, f"non-empty child dirs recursively cleaned: ${da1} / ${db1}"))
+                .wrap_add(assert(sent1, "recursive cleanup did not follow symlink"))
+                .wrap_add(assert(run2.starts_with("0\n") && run2.contains("host_tests: 2/2 passed"), f"collision run passed: ${run2}"))
+                .wrap_add(assert(da2 == want_a2 && db2 == want_b2 && gone2 && pre_ok, f"collision retry owned _1 and preserved _0: ${da2} ${db2}"))
+                .wrap_add(assert(run3.starts_with("1\n") && run3.contains("child tmpdir failed") && no_run3, f"exhausted retries fail closed: ${run3}"))
+        }
     }
 }
 

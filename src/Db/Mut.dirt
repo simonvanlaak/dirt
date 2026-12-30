@@ -356,19 +356,36 @@ fn Db.Mut.selfcheck_candidate_bin(+bin_path: String, +db: String, +branch: Strin
     }
 }
 
+fn Db.Mut.stage2_reuses_seed(+db: String, +st: String) -> bool needs { Process, Sqlite } {
+    if Db.Policy.is_self_hosting(db) == false || Db.Vcs.seed_is_stale(db) || Db.Identity.engine_installed(db, st) == false {
+        false
+    } else {
+        Db.Mut.stage2_skip_decision(true, false, true, Db.Runner.executable_manifest(db, "main"), Db.Runner.executable_manifest(db, st))
+    }
+}
+
 fn Db.Mut.stage2_selfcheck(+db: String, +st: String) -> u64 needs { Fs, Process, Sqlite, Io } {
-    let +src = Db.Identity.compiler_source(db, st);
-    if src == "" || src.starts_with("ERROR") {
-        let _e = Io.println("error: DbReadFailed (stage-2 self-check could not read the merged source)");
-        3
-    } else if Db.Policy.is_self_hosting(db) == false && src.contains("fn Emit.Build.compile_dirt_source(") == false {
+    if Db.Mut.stage2_reuses_seed(db, st) {
+        let _ok = Io.println("selfcheck: executable unchanged (reused installed seed)");
         0
     } else {
-        let +h = Db.Runner.compiler_input(src);
-        let +s2 = f"/tmp/dirt_sh2_${h}";
-        let +rc = if Db.Identity.cached(s2) { 0 } else { Db.Stages.build_selfhost(src, h, s2) };
-        if rc != 0 { rc } else { Db.Mut.selfcheck_candidate_bin(s2, db, st) }
+        let +src = Db.Identity.compiler_source(db, st);
+        if src == "" || src.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed (stage-2 self-check could not read the merged source)");
+            3
+        } else if Db.Policy.is_self_hosting(db) == false && src.contains("fn Emit.Build.compile_dirt_source(") == false {
+            0
+        } else {
+            let +h = Db.Runner.compiler_input(src);
+            let +s2 = f"/tmp/dirt_sh2_${h}";
+            let +rc = if Db.Identity.cached(s2) { 0 } else { Db.Stages.build_selfhost(src, h, s2) };
+            if rc != 0 { rc } else { Db.Mut.selfcheck_candidate_bin(s2, db, st) }
+        }
     }
+}
+
+fn Db.Mut.stage2_skip_decision(is_sh: bool, stale: bool, engine_ok: bool, +main_exe: String, +st_exe: String) -> bool {
+    is_sh && stale == false && engine_ok && main_exe.len() == 64 && st_exe == main_exe
 }
 
 fn Db.Mut.unaccounted(total: u64, accounted: u64) -> u64 {
@@ -387,5 +404,17 @@ fn Db.Mut.verify_scoped(+names: Vec<String>, +scripts: Vec<String>) -> u64 needs
 
 law Db.Mut.complete_accounting(total: u64, accounted: u64) -> {
     Db.Mut.unaccounted(total, accounted) == (if accounted > total { 1 } else { total -| accounted })
+}
+
+law Db.Mut.stage2_skip_decision_spec(is_sh: bool, stale: bool, engine_ok: bool, main_exe: String, st_exe: String) -> {
+    let got = Db.Mut.stage2_skip_decision(is_sh, stale, engine_ok, main_exe, st_exe);
+    let non_sh_closed = Db.Mut.stage2_skip_decision(false, stale, engine_ok, main_exe, st_exe) == false;
+    let stale_closed = Db.Mut.stage2_skip_decision(is_sh, true, engine_ok, main_exe, st_exe) == false;
+    let engine_closed = Db.Mut.stage2_skip_decision(is_sh, stale, false, main_exe, st_exe) == false;
+    let empty_closed = Db.Mut.stage2_skip_decision(is_sh, stale, engine_ok, "", st_exe) == false;
+    let mismatch_closed = st_exe == main_exe || got == false;
+    let len_closed = main_exe.len() == 64 || got == false;
+    let ok_allows = (is_sh && stale == false && engine_ok && main_exe.len() == 64 && st_exe == main_exe) == false || got;
+    non_sh_closed && stale_closed && engine_closed && empty_closed && mismatch_closed && len_closed && ok_allows
 }
 

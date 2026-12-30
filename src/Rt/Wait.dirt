@@ -4,6 +4,7 @@
 
 @runtime(sys) fn Rt.Wait.drop_tests(rem: u64, st_buf: u64, i: u64) -> u64 {
     let +pids = __dirt_ld64(st_buf, 32);
+    let +dirs = __dirt_ld64(st_buf, 64);
     if rem == 0 || i >= __dirt_ld64(st_buf, 24) {
         0
     } else {
@@ -12,6 +13,9 @@
             let +msg = Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(__dirt_str_ptr("host_test_fail: "), nm), __dirt_str_ptr(" (exit status lost)"));
             let _p = __dirt_print_str(msg);
             let _z = __dirt_st64(pids, i.wrap_mul(8), 0);
+            let +cd = __dirt_ld64(dirs, i.wrap_mul(8));
+            let _zd = __dirt_st64(dirs, i.wrap_mul(8), 0);
+            let _rm = Rt.Wait.rm_tree(cd);
             let _a = __dirt_st64(st_buf, 96, __dirt_ld64(st_buf, 96).sat_sub(1));
             __dirt_st64(st_buf, 112, __dirt_ld64(st_buf, 112).wrap_add(1))
         } else { 0 };
@@ -24,6 +28,34 @@
     if r < 18446744073709547520 { 0 } else if r == 18446744073709551612 && rem > 0 { 0 } else { 1 }
 }
 
+@runtime(sys) fn Rt.Wait.ht_mk_child_tmp(ppid: u64, idx: u64) -> u64 {
+    let +p0 = Rt.Core.rt__str_concat(Rt.Wait.ht_tmp_base(), __dirt_str_ptr("/ht_c_"));
+    let +p1 = Rt.Core.rt__str_concat(p0, __dirt_u64_to_str(ppid));
+    let +p2 = Rt.Core.rt__str_concat(p1, __dirt_str_ptr("_"));
+    let +p3 = Rt.Core.rt__str_concat(p2, __dirt_u64_to_str(idx));
+    let +pfx = Rt.Core.rt__str_concat(p3, __dirt_str_ptr("_"));
+    Rt.Wait.ht_mk_child_tmp_loop(64, pfx, 0)
+}
+
+@runtime(sys) fn Rt.Wait.ht_mk_child_tmp_loop(rem: u64, pfx: u64, k: u64) -> u64 {
+    if rem == 0 {
+        0
+    } else {
+        let +cand = Rt.Core.rt__str_concat(pfx, __dirt_u64_to_str(k));
+        if __dirt_sys6(83, cand, 448, 0, 0, 0, 0) == 0 {
+            cand
+        } else {
+            Rt.Wait.ht_mk_child_tmp_loop(rem.sat_sub(1), pfx, k.wrap_add(1))
+        }
+    }
+}
+
+@runtime(sys) fn Rt.Wait.ht_tmp_base() -> u64 {
+    let +t0 = Rt.Sys.ext__RealEnv__get(__dirt_str_ptr("TMPDIR"));
+    let +t1 = if Rt.Core.rt__str_len(t0) > 0 { Rt.Core.rt__str_strip_suffix(t0, __dirt_str_ptr("/")) } else { __dirt_str_ptr("") };
+    if Rt.Core.rt__str_len(t1) > 0 && __dirt_sys6(21, t1, 3, 0, 0, 0, 0) == 0 { t1 } else { __dirt_str_ptr("/tmp") }
+}
+
 @runtime(sys) fn Rt.Wait.reap(rem: u64, pid: u64, st: u64, ru: u64) -> u64 {
     let +r = __dirt_sys6(61, pid, st, 0, ru, 0, 0);
     if r == pid { Rt.Wait.code(__dirt_ld64(st, 0)) }
@@ -32,6 +64,77 @@
         let _s = __dirt_st64(st, 0, 32000);
         125
     } else { Rt.Wait.reap(rem.sat_sub(1), pid, st, ru) }
+}
+
+@runtime(sys) fn Rt.Wait.rm_dir_entries(rem: u64, dfd: u64, buf: u64, pos: u64, nread: u64, depth: u64, removed: u64) -> u64 {
+    if rem == 0 || pos >= nread {
+        removed
+    } else {
+        let +reclen = __dirt_ld8(buf, pos.wrap_add(16)).wrap_add(__dirt_ld8(buf, pos.wrap_add(17)).shl(8));
+        if reclen == 0 {
+            removed
+        } else {
+            let +nm = buf.wrap_add(pos).wrap_add(19);
+            let +skip = if Rt.Core.rt__str_eq(nm, __dirt_str_ptr(".")) == 1 || Rt.Core.rt__str_eq(nm, __dirt_str_ptr("..")) == 1 { 1 } else { 0 };
+            let +did = if skip == 1 {
+                0
+            } else if __dirt_sys6(263, dfd, nm, 0, 0, 0, 0) == 0 {
+                1
+            } else if depth > 0 {
+                let +cfd = __dirt_sys6(257, dfd, nm, 720896, 0, 0, 0);
+                if cfd < 18446744073709547520 {
+                    let _ch = __dirt_sys6(91, cfd, 448, 0, 0, 0, 0);
+                    let _sub = Rt.Wait.rm_dir_fd(rem.sat_sub(1), cfd, depth.sat_sub(1));
+                    let _cl = __dirt_sys6(3, cfd, 0, 0, 0, 0, 0);
+                    if __dirt_sys6(263, dfd, nm, 512, 0, 0, 0) == 0 { 1 } else { 0 }
+                } else { 0 }
+            } else { 0 };
+            let +rem1 = if did == 1 { 1 } else { removed };
+            Rt.Wait.rm_dir_entries(rem.sat_sub(1), dfd, buf, pos.wrap_add(reclen), nread, depth, rem1)
+        }
+    }
+}
+
+@runtime(sys) fn Rt.Wait.rm_dir_fd(rem: u64, dfd: u64, depth: u64) -> u64 {
+    if rem == 0 {
+        0
+    } else {
+        let +buf = __dirt_alloc(4096);
+        let _r = Rt.Wait.rm_dir_fd_loop(rem.sat_sub(1), dfd, buf, depth);
+        let _fr = __dirt_rc_release(buf);
+        0
+    }
+}
+
+@runtime(sys) fn Rt.Wait.rm_dir_fd_loop(rem: u64, dfd: u64, buf: u64, depth: u64) -> u64 {
+    if rem == 0 {
+        0
+    } else {
+        let +n = __dirt_sys6(217, dfd, buf, 4096, 0, 0, 0);
+        if n == 0 || n >= 9223372036854775808 {
+            0
+        } else {
+            let +did = Rt.Wait.rm_dir_entries(rem.sat_sub(1), dfd, buf, 0, n, depth, 0);
+            let _sk = if did == 1 { __dirt_sys6(8, dfd, 0, 0, 0, 0, 0) } else { 0 };
+            Rt.Wait.rm_dir_fd_loop(rem.sat_sub(1), dfd, buf, depth)
+        }
+    }
+}
+
+@runtime(sys) fn Rt.Wait.rm_tree(path: u64) -> u64 {
+    if path == 0 {
+        0
+    } else {
+        let +dfd = __dirt_sys6(257, 18446744073709551516, path, 720896, 0, 0, 0);
+        if dfd >= 18446744073709547520 {
+            0
+        } else {
+            let _ch = __dirt_sys6(91, dfd, 448, 0, 0, 0, 0);
+            let _sub = Rt.Wait.rm_dir_fd(65536, dfd, 32);
+            let _cl = __dirt_sys6(3, dfd, 0, 0, 0, 0, 0);
+            __dirt_sys6(263, 18446744073709551516, path, 512, 0, 0, 0)
+        }
+    }
 }
 
 @runtime(sys) fn Rt.Wait.spawn(bound: u64) -> u64 {

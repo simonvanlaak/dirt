@@ -112,6 +112,8 @@ fn Db.QueueRun.dispatch_merge_cli(+av: Vec<String>, +db: String, +target: String
         let +keep = Core.Args.has_flag(av, "--keep");
         let +do_push = Core.Args.has_flag(av, "--no-push-commit") == false;
         Db.Merge.commit_staged_direct(db, target, "_m_".concat(target), "_m0_".concat(target), h0, do_push, keep)
+    } else if Core.Args.has_flag(av, "--verify-mirror-fast") {
+        Db.MirrorGate.verify_fast(db, Core.Args.flag_value(av, "--verify-mirror-fast"))
     } else if target == "--drain" || Core.Args.has_flag(av, "--drain") {
         Db.Queue.drain_entry(Db.Runner.self_exe_path(), db)
     } else if Core.Args.has_flag(av, "--queue-worker") {
@@ -266,6 +268,12 @@ fn Db.QueueRun.post_commit_mirror(
     let _progress = Db.QueueRun.publish(db, Db.QueueRun.worker_job(db), "mirror");
     let +is_bar = Env.get("DIRT_MERGE_BARRIER") == "1";
     let +sync_m = Env.get("DIRT_SYNC_MIRROR") == "1";
+    let +new_h = Core.Hash.content_hash(new_main_src);
+    let _bf = if is_bar {
+        Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set_str_lit("key", "mirror_full_gate_hash").set("value", new_h))
+    } else {
+        "OK"
+    };
     let +pr = if (is_bar || sync_m) && Db.Vcs.seed_is_stale(db) { Db.Ops.cmd_promote(db) } else { 0 };
     if pr != 0 {
         pr
@@ -278,7 +286,6 @@ fn Db.QueueRun.post_commit_mirror(
         } else {
             let +exp_raw = Core.Sql.run(db, Core.Sql.from("remotes").select("export_path").where_eq("name", "main"));
             if exp_raw != "" && exp_raw != "OK" && exp_raw.starts_with("ERROR") == false {
-                let +new_h = Core.Hash.content_hash(new_main_src);
                 let _md = Db.Queue.mark_mirror_dirty(db, new_h, cmsg, old_ver, new_ver);
                 Db.Queue.spawn_mirror_flush(Db.Runner.self_exe_path(), db)
             } else {
@@ -328,25 +335,27 @@ fn Db.QueueRun.publish(+db: String, +job: String, +stage: String) -> String need
 }
 
 fn Db.QueueRun.reg_keys_disjoint(+db: String, +src_branch: String, +snap_br: String) -> bool needs { Sqlite } {
-    let _ea1 = Db.Store.ensure_def_attrs(db, src_branch);
-    let _ea2 = Db.Store.ensure_def_attrs(db, "main");
-    let +my_mod = Core.Sql.from_as("defs", "s").select("s.name").left_join_on("base_defs", "b", Core.Sql.pred().where_eq("b.branch", src_branch).where_col("b.name", "=", "s.name")).where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')")
-        .union(Core.Sql.from_as("base_defs", "b").select("b.name").left_join_on("defs", "s", Core.Sql.pred().where_eq("s.branch", src_branch).where_col("s.name", "=", "b.name")).where_eq("b.branch", src_branch).where_null("s.name"));
-    let +main_chg = Core.Sql.from_as("defs", "m").select("m.name").left_join_on("base_defs", "p", Core.Sql.pred().where_eq("p.branch", snap_br).where_col("p.name", "=", "m.name")).where_eq("m.branch", "main").where_col("m.hash", "!=", "COALESCE(p.hash, '')")
-        .union(Core.Sql.from_as("base_defs", "p").select("p.name").left_join_on("defs", "m", Core.Sql.pred().where_eq("m.branch", "main").where_col("m.name", "=", "p.name")).where_eq("p.branch", snap_br).where_null("m.name"));
-    let +my_reg = Core.Sql.from_as("def_attrs", "a").select("a.arg").join("my_mod", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_eq("a.branch", src_branch)
-        .union(Core.Sql.from_as("def_attrs", "a").select("a.arg").join("my_mod", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_eq("a.branch", "main"));
-    let +main_reg = Core.Sql.from_as("def_attrs", "a").select("a.arg").join("main_chg", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_eq("a.branch", "main");
-    let +rov = Core.Sql.run(
-        db,
-        Core.Sql.from_as("my_reg", "r")
-            .with_cte("my_mod", "name", my_mod)
-            .with_cte("main_chg", "name", main_chg)
-            .with_cte("my_reg", "arg", my_reg)
-            .with_cte("main_reg", "arg", main_reg)
-            .select("r.arg").join("main_reg", "m", "m.arg = r.arg").limit(1)
-    );
-    rov == "" || rov == "OK"
+    if Db.Store.ensure_def_attrs(db, src_branch) != 0 || Db.Store.ensure_def_attrs(db, "main") != 0 {
+        false
+    } else {
+        let +brs = Core.Str.empty_strs().push(src_branch).push("main");
+        let +my_mod = Core.Sql.from_as("defs", "s").select("s.name").left_join_on("base_defs", "b", Core.Sql.pred().where_eq("b.branch", src_branch).where_col("b.name", "=", "s.name")).where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')")
+            .union(Core.Sql.from_as("base_defs", "b").select("b.name").left_join_on("defs", "s", Core.Sql.pred().where_eq("s.branch", src_branch).where_col("s.name", "=", "b.name")).where_eq("b.branch", src_branch).where_null("s.name"));
+        let +main_chg = Core.Sql.from_as("defs", "m").select("m.name").left_join_on("base_defs", "p", Core.Sql.pred().where_eq("p.branch", snap_br).where_col("p.name", "=", "m.name")).where_eq("m.branch", "main").where_col("m.hash", "!=", "COALESCE(p.hash, '')")
+            .union(Core.Sql.from_as("base_defs", "p").select("p.name").left_join_on("defs", "m", Core.Sql.pred().where_eq("m.branch", "main").where_col("m.name", "=", "p.name")).where_eq("p.branch", snap_br).where_null("m.name"));
+        let +my_reg = Core.Sql.from_as("def_attrs", "a").select("a.arg").join("my_mod", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_in("a.branch", brs);
+        let +main_reg = Core.Sql.from_as("def_attrs", "a").select("a.arg").join("main_chg", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_in("a.branch", brs);
+        let +rov = Core.Sql.run(
+            db,
+            Core.Sql.from_as("my_reg", "r")
+                .with_cte("my_mod", "name", my_mod)
+                .with_cte("main_chg", "name", main_chg)
+                .with_cte("my_reg", "arg", my_reg)
+                .with_cte("main_reg", "arg", main_reg)
+                .select("r.arg").join("main_reg", "m", "m.arg = r.arg").limit(1)
+        );
+        rov == "" || rov == "OK"
+    }
 }
 
 fn Db.QueueRun.report(+db: String, +job: String, elapsed: u64, +previous: String, last: u64) -> (String, u64) needs { Sqlite, Process, Io } {

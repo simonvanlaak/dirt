@@ -7,11 +7,12 @@ fn Ir.Reach.add(+edges: Ir.Reach.Edges, +owner: String, +target: String, +mark: 
 fn Ir.Reach.aliases(+ts: TokStream, +fields: Map<String, String>, +layer_eff: Map<String, String>) -> Map<String, String> {
     let (all, _g) = for (out, group) = (Core.Str.empty_str_map(), ""); i in 0..ts.kinds.len() {
         let +kind = ts.kinds.get_u64(i);
-        let +owner = if kind == 1 || kind == 26 { fields.get_str(f"$at:${i}") } else { "" };
+        let +text = if kind == 1 { ts.texts.get_str(i) } else { "" };
+        let +owner = if Ir.Reach.Util.starts_decl(kind, text) { fields.get_str(f"$at:${i}") } else { "" };
         if owner == "" { (out, group) }
         else if kind == 26 { (out, if ts.texts.get_str(i +| 1) == "register" { f"#${ts.texts.get_str(i +| 3)}" } else { group }) }
         else {
-            let +key = Ir.Reach.place(ts.texts.get_str(i), owner, ts.texts.get_str(i +| 1));
+            let +key = Ir.Reach.place(text, owner, ts.texts.get_str(i +| 1));
             let +named = Ir.Reach.also(out, key, owner);
             let +effect = if owner.starts_with("layer ") { layer_eff.get_str(owner.slice(6, owner.len())).concat(".") } else { "" };
             (Ir.Reach.also(Ir.Reach.also(named, effect, owner), group, owner), "")
@@ -25,25 +26,24 @@ fn Ir.Reach.also(+places: Map<String, String>, +key: String, +owner: String) -> 
 }
 
 fn Ir.Reach.edges(+ts: TokStream, +syms: SymTables) -> Ir.Reach.Edges {
-    let +owners = Ir.Reach.owners(ts, syms.struct_fields);
-    let +places = Ir.Reach.aliases(ts, syms.struct_fields, syms.layer_eff);
-    let +none = Ir.Reach.Edges { from: Core.Str.empty_strs(), to: Core.Str.empty_strs(), how: Core.Str.empty_strs() };
-    let (told, _l) = for (all, level) = (none, 0); i in 0..ts.kinds.len() {
-        let +kind = ts.kinds.get_u64(i);
-        let +now = Ir.Reach.listed(kind, i != 0 && ts.texts.get_str(i -| 1) == "provide", level);
-        let +key = if kind == 1 { Ir.Reach.key(ts, i) } else { "" };
-        let +found = if kind == 1 { Ir.Reach.found(places, key, ts.texts.get_str(i), now != 0) } else { "" };
-        if found == "" || Ir.Reach.skips(owners.get_str(i), i, found, syms) { (all, now) }
-        else {
-            let +mark = if key.starts_with(".") || Ir.Cycle.waits(ts, i, found, syms) { "." } else { "" };
-            let +targets = found.split(",");
-            (Ir.Reach.tie(targets.len(), all, owners.get_str(i), targets, mark), now)
+    let +places = Ir.Reach.Util.scan_places(ts, syms.struct_fields, syms.layer_eff);
+    let (f0, t0, h0) = Ir.Reach.Util.edges_loop(ts.kinds.len(), ts, syms, places, "", 0, Core.Util.empty_u64_map(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs());
+    let (f1, t1, h1) = for (f, t, h) = (f0, t0, h0); name in places.lnames {
+        let +needs = syms.struct_fields.get_str("$layer_needs:".concat(name));
+        if needs == "" || f",${needs},".contains(",Diverge,") {
+            (f, t, h)
+        } else {
+            let +lowner = "layer ".concat(name);
+            for (fa, ta, ha) = (f, t, h); eff in needs.split(",") {
+                let +tr = eff.trim();
+                let +tgts = if tr == "" { "" } else { places.effs.get_str(tr) };
+                if tgts == "" { (fa, ta, ha) }
+                else if tgts.contains(",") == false { (fa.push(lowner), ta.push(tgts), ha.push("")) }
+                else { Ir.Reach.Util.push_multi(tgts.split(","), lowner, "", fa, ta, ha) }
+            }
         }
     };
-    for all = told; name in Ir.Reach.layers(ts, syms.struct_fields) {
-        let +needs = syms.struct_fields.get_str("$layer_needs:".concat(name));
-        if needs == "" || f",${needs},".contains(",Diverge,") { all } else { let +effects = needs.split(","); Ir.Reach.needed(effects.len(), all, "layer ".concat(name), effects, places) }
-    }
+    Ir.Reach.Edges { from: f1, to: t1, how: h1 }
 }
 
 fn Ir.Reach.found(+places: Map<String, String>, +key: String, +name: String, listed: bool) -> String {
@@ -51,14 +51,20 @@ fn Ir.Reach.found(+places: Map<String, String>, +key: String, +name: String, lis
 }
 
 fn Ir.Reach.groups(+edges: Ir.Reach.Edges) -> Map<String, String> {
-    let +ahead = Ir.Reach.links(edges.from, edges.to);
-    let +behind = Ir.Reach.links(edges.to, edges.from);
-    for out = Core.Str.empty_str_map(); start in edges.from {
-        if out.contains(start) { out }
-        else {
-            let +after = Ir.Reach.spread(ahead, start, out);
-            let +before = Ir.Reach.spread(behind, start, out);
-            for all = out; name in edges.from { if after.contains(name) && before.contains(name) { all.insert(name, start) } else { all } }
+    let +e = edges.from.len();
+    if e == 0 {
+        Core.Str.empty_str_map()
+    } else {
+        let (ids1, names1, eu) = Ir.Reach.Util.scc_index_loop(e, edges.from, Core.Util.empty_u64_map(), Core.Str.empty_strs(), Core.Util.empty_u64s());
+        let (_ids2, names, ev) = Ir.Reach.Util.scc_index_loop(e, edges.to, ids1, names1, Core.Util.empty_u64s());
+        let +v = names.len();
+        let (f_head, f_next) = Ir.Reach.Util.scc_adj_loop(e, eu, Ir.Reach.Util.scc_zeros(v), Core.Util.empty_u64s());
+        let (r_head, r_next) = Ir.Reach.Util.scc_adj_loop(e, ev, Ir.Reach.Util.scc_zeros(v), Core.Util.empty_u64s());
+        let +fuel = v.wrap_mul(2).wrap_add(e).wrap_add(4);
+        let +order = Ir.Reach.Util.scc_pass1(fuel, 0, 0, f_head, f_next, ev, Ir.Reach.Util.scc_zeros(v), Ir.Reach.Util.scc_zeros(v), Ir.Reach.Util.scc_zeros(v), Core.Util.empty_u64s());
+        let +comp = Ir.Reach.Util.scc_pass2(fuel, 0, 0, order, r_head, r_next, eu, Ir.Reach.Util.scc_zeros(v), Ir.Reach.Util.scc_zeros(v), Ir.Reach.Util.scc_zeros(v));
+        for out = Core.Str.empty_str_map(); u in 0..v {
+            out.insert(names.get_str(u), names.get_str(comp.get_u64(u) -| 1))
         }
     }
 }
@@ -98,24 +104,14 @@ fn Ir.Reach.lost(+ts: TokStream, at: u64, +noted: String) -> String {
 
 fn Ir.Reach.mark(+edges: Ir.Reach.Edges, +prefix: String, +fields: Map<String, String>) -> Map<String, String> {
     // WHY: PREFIX plus NAME lists what NAME mentions on its own cycle. A name on no cycle has no entry.
-    let +left = Ir.Reach.prune(edges);
-    let +groups = Ir.Reach.groups(left);
-    for out = fields; i in 0..left.from.len() {
-        let +x = left.from.get_str(i);
-        let +y = left.to.get_str(i);
-        if groups.get_str(x) != groups.get_str(y) { out }
-        else {
-            let +key = prefix.concat(x);
-            let +old = out.get_str(key);
-            if f",${old},".contains(f",${y},") { out } else { out.insert(key, if old == "" { y } else { f"${old},${y}" }) }
-        }
-    }
+    Ir.Reach.Util.mark_scc(edges, prefix, fields)
 }
 
 fn Ir.Reach.marks(+wide: Ir.Reach.Edges, +fields: Map<String, String>) -> Map<String, String> {
     // WHY: Tokens cannot tell whose method .push is, so cycles that need a method wait for the lowered calls.
     let +rows = for out = Core.Util.empty_u64s(); i in 0..wide.how.len() { if wide.how.get_str(i) == "" { out.push(i) } else { out } };
-    Ir.Reach.mark(Ir.Reach.pick(wide, rows), "$peers:", Ir.Reach.mark(wide, "$around:", fields))
+    let +direct = if rows.len() == wide.how.len() { wide } else { Ir.Reach.pick(wide, rows) };
+    Ir.Reach.mark(direct, "$peers:", Ir.Reach.mark(wide, "$around:", fields))
 }
 
 fn Ir.Reach.needed(+rem: u64, +edges: Ir.Reach.Edges, +owner: String, +effects: Vec<String>, +places: Map<String, String>) -> Ir.Reach.Edges {
@@ -165,7 +161,7 @@ fn Ir.Reach.owner(+ts: TokStream, at: u64, +block: String) -> String {
 fn Ir.Reach.owners(+ts: TokStream, +fields: Map<String, String>) -> Vec<String> {
     let (all, _o) = for (out, owner) = (Core.Str.empty_strs(), ""); i in 0..ts.kinds.len() {
         let +kind = ts.kinds.get_u64(i);
-        let +noted = if kind == 1 || kind == 26 { fields.get_str(f"$at:${i}") } else { "" };
+        let +noted = if Ir.Reach.Util.starts_decl(kind, if kind == 1 { ts.texts.get_str(i) } else { "" }) { fields.get_str(f"$at:${i}") } else { "" };
         let +now = if noted == "" { owner } else { noted };
         (out.push(now), now)
     };
@@ -173,8 +169,7 @@ fn Ir.Reach.owners(+ts: TokStream, +fields: Map<String, String>) -> Vec<String> 
 }
 
 fn Ir.Reach.pick(+edges: Ir.Reach.Edges, +rows: Vec<u64>) -> Ir.Reach.Edges {
-    let (from, to, how) = for (a, b, c) = (Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs()); i in rows { (a.push(edges.from.get_str(i)), b.push(edges.to.get_str(i)), c.push(edges.how.get_str(i))) };
-    Ir.Reach.Edges { from: from, to: to, how: how }
+    Ir.Reach.Util.pick_loop(rows.len(), edges, rows, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs())
 }
 
 fn Ir.Reach.place(+kind: String, +owner: String, +name: String) -> String {
@@ -186,11 +181,27 @@ fn Ir.Reach.place(+kind: String, +owner: String, +name: String) -> String {
 }
 
 fn Ir.Reach.prune(+edges: Ir.Reach.Edges) -> Ir.Reach.Edges {
-    for left = edges; _round in 0..edges.from.len() {
-        let +starts = for out = Core.Util.empty_u64_map(); name in left.from { out.insert(name, 1) };
-        let +ends = for out = Core.Util.empty_u64_map(); name in left.to { out.insert(name, 1) };
-        let +keep = for out = Core.Util.empty_u64s(); i in 0..left.from.len() { if starts.contains(left.to.get_str(i)) && ends.contains(left.from.get_str(i)) { out.push(i) } else { out } };
-        if keep.len() == left.from.len() { break left } else { Ir.Reach.pick(left, keep) }
+    let +e = edges.from.len();
+    if e == 0 {
+        edges
+    } else {
+        let (ids1, names1, eu) = Ir.Reach.Util.scc_index_loop(e, edges.from, Core.Util.empty_u64_map(), Core.Str.empty_strs(), Core.Util.empty_u64s());
+        let (_ids2, names, ev) = Ir.Reach.Util.scc_index_loop(e, edges.to, ids1, names1, Core.Util.empty_u64s());
+        let +v = names.len();
+        let (f_head, f_next, out_deg) = Ir.Reach.Util.scc_adj_deg_loop(e, eu, Ir.Reach.Util.scc_zeros(v), Core.Util.empty_u64s(), Ir.Reach.Util.scc_zeros(v));
+        let (r_head, r_next, in_deg) = Ir.Reach.Util.scc_adj_deg_loop(e, ev, Ir.Reach.Util.scc_zeros(v), Core.Util.empty_u64s(), Ir.Reach.Util.scc_zeros(v));
+        let (qt, dead0, q0) = Ir.Reach.Util.kahn_init(v, v, 0, in_deg, out_deg, Ir.Reach.Util.scc_zeros(v), Ir.Reach.Util.scc_zeros(v));
+        if qt == 0 {
+            edges
+        } else {
+            let +g = Ir.Reach.Util.Graph { v: v, e: e, eu: eu, ev: ev, f_head: f_head, f_next: f_next, r_head: r_head, r_next: r_next };
+            let +fuel = v.wrap_mul(3).wrap_add(e.wrap_mul(2)).wrap_add(4);
+            let +dead = Ir.Reach.Util.kahn_peel(fuel, qt.shl(32), 0, g, in_deg, out_deg, dead0, q0);
+            let +keep = for out = Core.Util.empty_u64s(); i in 0..e {
+                if dead.get_u64(eu.get_u64(i)) == 0 && dead.get_u64(ev.get_u64(i)) == 0 { out.push(i) } else { out }
+            };
+            if keep.len() == e { edges } else { Ir.Reach.pick(edges, keep) }
+        }
     }
 }
 
@@ -209,15 +220,18 @@ fn Ir.Reach.settle(+ts: TokStream, +wide: Ir.Reach.Edges, +im: IrMod, +syms: Sym
     else {
         let +used = for out = Core.Str.empty_str_map(); i in 0..im.decls.kinds.len() { if im.decls.kinds.get_str(i) == "methods" { out.insert(im.decls.extra2.get_str(i), im.decls.extra.get_str(i)) } else { out } };
         let +rows = for out = Core.Util.empty_u64s(); i in 0..wide.how.len() {
-            let +from = wide.from.get_str(i);
-            if Ir.Cycle.keeps(wide.how.get_str(i), used, from, wide.to.get_str(i), Ir.Functions.cname(syms, wide.to.get_str(i))) { out.push(i) } else { out }
+            let +how = wide.how.get_str(i);
+            if how == "" || Ir.Cycle.keeps(how, used, wide.from.get_str(i), wide.to.get_str(i), Ir.Functions.cname(syms, wide.to.get_str(i))) { out.push(i) } else { out }
         };
         let +left = Ir.Reach.pick(wide, rows);
         let +cycles = Ir.Reach.mark(left, "", Core.Str.empty_str_map());
         let +found = for out = ""; i in 0..left.how.len() { if out == "" && left.how.get_str(i) != "" && f",${cycles.get_str(left.from.get_str(i))},".contains(f",${left.to.get_str(i)},") { left.to.get_str(i) } else { out } };
         if found == "" { im } else {
-            let +owners = Ir.Reach.owners(ts, syms.struct_fields);
-            let +at = for out = 0; i in 0..ts.kinds.len() { if owners.get_str(i) == found { break i } else { out } };
+            let +at = for out = 0; i in 0..ts.kinds.len() {
+                let +kind = ts.kinds.get_u64(i);
+                let +noted = if Ir.Reach.Util.starts_decl(kind, if kind == 1 { ts.texts.get_str(i) } else { "" }) { syms.struct_fields.get_str(f"$at:${i}") } else { "" };
+                if noted == found { break i } else { out }
+            };
             IrMod { arena: im.arena, decls: im.decls, used_rt: im.used_rt, err: Core.Fmt.fmt_diag("NonTerminatingRecursion", ts, at +| 1, f"'${found}' reaches itself${Ir.Cycle.path(cycles, "", found, "")}", "break the cycle, a method or a function passed by name has no measure that shrinks") }
         }
     }

@@ -1,37 +1,44 @@
 fn Db.Queue.branch_footprint(+db: String, +src_branch: String) -> String needs { Sqlite } {
     let _tb = Db.Schema.ensure_base_defs(db);
-    let _ea1 = Db.Store.ensure_def_attrs(db, src_branch);
-    let _ea2 = Db.Store.ensure_def_attrs(db, "main");
-    let +my_mod = Core.Sql.from_as("defs", "s").select("s.name").left_join_on("base_defs", "b", Core.Sql.pred().where_eq("b.branch", src_branch).where_col("b.name", "=", "s.name")).where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')")
-        .union(Core.Sql.from_as("base_defs", "b").select("b.name").left_join_on("defs", "s", Core.Sql.pred().where_eq("s.branch", src_branch).where_col("s.name", "=", "b.name")).where_eq("b.branch", src_branch).where_null("s.name"));
-    let +w_step = Core.QueryDdl.join_on(Core.Sql.from_as("w_cl", "c").select("d.def_name"), "CROSS JOIN", "def_deps", "d", Core.Sql.pred().where_eq("d.branch", "main").where_col("d.dep_name", "=", "c.name"));
-    let +w_cl = Core.Sql.from("my_mod").select("name").union(w_step);
-    let +r_step = Core.QueryDdl.join_on(Core.Sql.from_as("r_cl", "c").select("d.dep_name"), "CROSS JOIN", "def_deps", "d", Core.Sql.pred().where_eq("d.branch", src_branch).where_col("d.def_name", "=", "c.name"));
-    let +r_cl = Core.Sql.from("my_mod").select("name").union(r_step);
-    let +reg_keys = Core.Sql.from_as("def_attrs", "a").select("'@reg:' || a.arg AS name").join("my_mod", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_eq("a.branch", src_branch)
-        .union(Core.Sql.from_as("def_attrs", "a").select("'@reg:' || a.arg AS name").join("my_mod", "m", "a.def_name = m.name").where_eq("a.attr", "register").where_eq("a.branch", "main"));
-    let +w_toks = Core.Sql.from("my_mod").select("'W:' || name AS name");
-    let +r_toks = Core.Sql.from("r_cl").select("'R:' || name AS name");
-    let +comp_or = Core.Sql.pred()
-        .where("name", "LIKE", "Lex.%").where("name", "LIKE", "Syntax.%").where("name", "LIKE", "Compiler.%").where("name", "LIKE", "Proof.%")
-        .where("name", "LIKE", "Parse.%")
-        .where("name", "LIKE", "Ir.%")
-        .where("name", "LIKE", "Type.%")
-        .where("name", "LIKE", "Check.%")
-        .where("name", "LIKE", "Smt.%")
-        .where("name", "LIKE", "Emit.%")
-        .where("name", "LIKE", "Boot.%").where("name", "LIKE", "Cli.Build.%")
-        .where("name", "LIKE", "Rt.%");
-    let +bar_tok = Core.Sql.from("w_cl").select("'@barrier' AS name").where_or(comp_or).where("name", "NOT LIKE", "Rt.Test%");
-    let +raw = Core.Sql.run_ro(
-        db,
-        Core.Sql.from_sub(w_toks.union(r_toks).union(reg_keys).union(bar_tok))
-            .with_cte("my_mod", "name", my_mod)
-            .with_cte("w_cl", "name", w_cl)
-            .with_cte("r_cl", "name", r_cl)
-            .select("name").order_by("name", "ASC")
-    );
-    if raw == "OK" || raw.starts_with("ERROR") { "" } else { raw }
+    if Db.Store.ensure_def_attrs(db, src_branch) != 0
+        || Db.Store.ensure_def_attrs(db, "main") != 0
+        || Db.DepEdges.ensure_reg_deps(db, src_branch) != 0
+        || Db.DepEdges.ensure_reg_deps(db, "main") != 0 {
+        ""
+    } else {
+        let +brs = Core.Str.empty_strs().push(src_branch).push("main");
+        let +my_mod = Core.Sql.from_as("defs", "s").select("s.name").left_join_on("base_defs", "b", Core.Sql.pred().where_eq("b.branch", src_branch).where_col("b.name", "=", "s.name")).where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')")
+            .union(Core.Sql.from_as("base_defs", "b").select("b.name").left_join_on("defs", "s", Core.Sql.pred().where_eq("s.branch", src_branch).where_col("s.name", "=", "b.name")).where_eq("b.branch", src_branch).where_null("s.name"));
+        let +w_cl = Core.Sql.from("my_mod").select("name").union(Db.DepEdges.up_steps("w_cl", "main"));
+        let +r_cl = Core.Sql.from("my_mod").select("name").union(Db.DepEdges.down_steps("r_cl", src_branch));
+        let +reg_keys = Core.Sql.from_as("regs", "r").select("r.reg_key AS name").join("my_mod", "m", "r.def_name = m.name");
+        let +impl_w = Core.Sql.from_as("my_mod", "m").select("'W:' || substr(i.name, 1, instr(i.name, '__') - 1) AS name").join("impls", "i", "i.name = m.name");
+        let +w_toks = Core.Sql.from("my_mod").select("'W:' || name AS name").union(impl_w);
+        let +r_toks = Core.Sql.from("r_cl").select("'R:' || name AS name");
+        let +comp_or = Core.Sql.pred()
+            .where("name", "LIKE", "Lex.%").where("name", "LIKE", "Syntax.%").where("name", "LIKE", "Compiler.%").where("name", "LIKE", "Proof.%")
+            .where("name", "LIKE", "Parse.%")
+            .where("name", "LIKE", "Ir.%")
+            .where("name", "LIKE", "Type.%")
+            .where("name", "LIKE", "Check.%")
+            .where("name", "LIKE", "Smt.%")
+            .where("name", "LIKE", "Emit.%")
+            .where("name", "LIKE", "Boot.%").where("name", "LIKE", "Cli.Build.%")
+            .where("name", "LIKE", "Rt.%");
+        let +bar_tok = Core.Sql.from("w_cl").select("'@barrier' AS name").where_or(comp_or).where("name", "NOT LIKE", "Rt.Test%")
+            .union(Db.DepEdges.prim_impls_in("w_cl", brs, "'@barrier' AS name"));
+        let +raw = Core.Sql.run_ro(
+            db,
+            Core.Sql.from_sub(w_toks.union(r_toks).union(reg_keys).union(bar_tok))
+                .with_cte("impls", "name", Db.DepEdges.impls_cte(brs))
+                .with_cte("regs", "def_name, reg_key", Db.DepEdges.regs_cte(brs))
+                .with_cte("my_mod", "name", my_mod)
+                .with_cte("w_cl", "name", w_cl)
+                .with_cte("r_cl", "name", r_cl)
+                .select("name").order_by("name", "ASC")
+        );
+        if raw == "OK" || raw.starts_with("ERROR") { "" } else { raw }
+    }
 }
 
 fn Db.Queue.build_wave_cmd_loop(rem: u64, +exe: String, +db: String, +ids: Vec<String>, +wave: Vec<u64>, idx: u64, +acc: String) -> String {
@@ -48,7 +55,7 @@ fn Db.Queue.drain_entry(+exe: String, +db: String) -> u64 needs { Fs, Process, S
     let _t = Db.Queue.ensure_tables(db);
     let _meta = Db.Schema.ensure_meta(db);
     let _clear = Core.Sql.run(db, Core.Sql.delete_from("meta").where_eq("key", "merge_queue_oom"));
-    let _reset = Core.Sql.run(db, Core.Sql.update("merge_queue").set_str_lit("status", "queued").set("output", "").where_eq("status", "verifying"));
+    let _reset = Core.Sql.run(db, Core.Sql.update("merge_queue").set_str_lit("status", "queued").set_int("batch_id", "0").set("output", "").where_eq("status", "verifying"));
     Db.Queue.drain_loop(256, exe, db)
 }
 
@@ -56,37 +63,75 @@ fn Db.Queue.drain_loop(rem: u64, +exe: String, +db: String) -> u64 needs { Fs, P
     if rem == 0 {
         0
     } else {
+        let _bc = Db.QueueBatch.ensure_batch_col(db);
         let +seen = Db.QueueRun.front_mark(db);
-        let +raw = Core.Sql.run(db, Core.Sql.from("merge_queue").select("id || '\t' || is_barrier").where_eq("status", "queued").order_by("front", "DESC").order_by("id", "ASC"));
+        let +raw = Core.Sql.run(
+            db,
+            Core.Sql.from("merge_queue")
+                .select("id || '\t' || is_barrier || '\t' || front || '\t' || branch || '\t' || mode")
+                .where_eq("status", "queued")
+                .order_by("front", "DESC")
+                .order_by("id", "ASC")
+        );
         if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
             0
         } else {
             let +rows = raw.split("\n");
-            let (ids, fps, bars) = Db.Queue.load_queued_loop(rows.len().wrap_add(1), db, rows, 0, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s());
+            let +cands = Db.QueueBatch.load_batch_candidates(db, rows);
+            let +ids = cands.ids;
+            let +fps = cands.fps;
+            let +bars = cands.bars;
+            let +fronts = cands.fronts;
+            let +elig = cands.elig;
             let +oom = Db.Schema.get_meta(db, "merge_queue_oom");
-            let +slots = if bars.get_u64(0) != 0 || Core.Str.str_to_u64(oom) != 0 { 1 } else { 2 };
+            let +oom_active = Core.Str.str_to_u64(oom) != 0;
+            let +head_bar = bars.len() > 0 && bars.get_u64(0) != 0;
+            let +slots = if head_bar || oom_active { 1 } else { 2 };
             let +worker = Db.Queue.fresh_exe(exe, db);
-            let +wave = Db.Queue.pick_wave_indices(fps, bars, 1);
-            let +head = if wave.len() == 0 { "" } else { ids.get_str(wave.get_u64(0)) };
-            if wave.len() == 0 {
+            let +max_b = Db.QueueBatch.effective_batch_cap(3, head_bar, oom_active);
+            let +batch = Db.QueueBatch.pick_batch_indices(fps, bars, fronts, elig, max_b);
+            if batch.len() == 0 {
                 0
-            } else if Db.QueueRun.claim(db, head, seen, false) == false {
-                Db.Queue.drain_loop(rem.sat_sub(1), exe, db)
-            } else {
-                let _run = if (slots > 1 || worker != exe) && exe != "" && Db.Runner.is_test_bin(exe) == false {
-                    let +start = f"pids=; slots=${slots.to_string()}; ";
-                    let +launch = Db.Queue.build_wave_cmd_loop(wave.len().wrap_add(1), exe, db, ids, wave, 0, start);
-                    let +track = "while [ -n \"$pids\" ]; do live=; n=0; for p in $pids; do if kill -0 \"$p\" 2>/dev/null; then live=\"$live $p\"; n=$((n+1)); else wait \"$p\"; if [ $? -eq 137 ]; then wait; exit 137; fi; fi; done; pids=$live; [ \"$n\" -gt 0 ] || break; ";
-                    let +refill = "if [ \"$n\" -ge \"$slots\" ]; then sleep 0.1; continue; fi; next=$(flock \"$2.queue.claim\" env -u DIRT_HOST_TESTS \"$1\" merge \"$2\" --queue-worker refill) || break; case \"$next\" in ''|*[!0-9]*) sleep 0.4; continue;; esac; ";
-                    let +run = "env -u DIRT_HOST_TESTS \"$1\" merge \"$2\" --queue-worker \"$next\" </dev/null >/dev/null 2>&1 & pids=\"$pids $!\"; done; wait";
-                    let +cmd = launch.strip_suffix("wait").concat(track).concat(refill).concat(run);
-                    let _out = Core.Proc.run_out("sh", "-c", cmd, "queue", worker, db);
-                    0
+            } else if batch.len() >= 2 {
+                let +bids = for acc = Core.Str.empty_strs(); i in 0..batch.len() { acc.push(ids.get_str(batch.get_u64(i))) };
+                let +bid = Db.QueueBatch.claim_batch(db, bids, seen);
+                if bid == 0 {
+                    Db.Queue.drain_loop(rem.sat_sub(1), exe, db)
                 } else {
-                    Db.Queue.run_wave_seq_loop(wave.len().wrap_add(1), db, ids, wave, 0)
-                };
-                let _calm = Core.Sql.run(db, Core.Sql.delete_from("meta").where_eq("key", "merge_queue_oom").where_eq("value", oom));
-                Db.Queue.drain_loop(rem.sat_sub(1), exe, db)
+                    let +bid_s = bid.to_string();
+                    let +brc = if exe != "" && Db.Runner.is_test_bin(exe) == false {
+                        Db.QueueStage.exec_batch_worker(worker, db, bid_s, bids)
+                    } else {
+                        Db.QueueBatch.run_batch(db, bid_s)
+                    };
+                    let _calm = if brc != 137 && oom.is_empty() == false {
+                        Core.Sql.run(db, Core.Sql.delete_from("meta").where_eq("key", "merge_queue_oom").where_eq("value", oom))
+                    } else {
+                        "OK"
+                    };
+                    Db.Queue.drain_loop(rem.sat_sub(1), exe, db)
+                }
+            } else {
+                let +head = ids.get_str(batch.get_u64(0));
+                if Db.QueueRun.claim(db, head, seen, false) == false {
+                    Db.Queue.drain_loop(rem.sat_sub(1), exe, db)
+                } else {
+                    let +wave = Core.Util.empty_u64s().push(batch.get_u64(0));
+                    let _run = if (slots > 1 || worker != exe) && exe != "" && Db.Runner.is_test_bin(exe) == false {
+                        let +start = f"pids=; slots=${slots.to_string()}; ";
+                        let +launch = Db.Queue.build_wave_cmd_loop(wave.len().wrap_add(1), exe, db, ids, wave, 0, start);
+                        let +track = "while [ -n \"$pids\" ]; do live=; n=0; for p in $pids; do if kill -0 \"$p\" 2>/dev/null; then live=\"$live $p\"; n=$((n+1)); else wait \"$p\"; if [ $? -eq 137 ]; then wait; exit 137; fi; fi; done; pids=$live; [ \"$n\" -gt 0 ] || break; ";
+                        let +refill = "if [ \"$n\" -ge \"$slots\" ]; then sleep 0.1; continue; fi; next=$(flock \"$2.queue.claim\" env -u DIRT_HOST_TESTS \"$1\" merge \"$2\" --queue-worker refill) || break; case \"$next\" in ''|*[!0-9]*) sleep 0.4; continue;; esac; ";
+                        let +run = "env -u DIRT_HOST_TESTS \"$1\" merge \"$2\" --queue-worker \"$next\" </dev/null >/dev/null 2>&1 & pids=\"$pids $!\"; done; wait";
+                        let +cmd = launch.strip_suffix("wait").concat(track).concat(refill).concat(run);
+                        let _out = Core.Proc.run_out("sh", "-c", cmd, "queue", worker, db);
+                        0
+                    } else {
+                        Db.Queue.run_wave_seq_loop(wave.len().wrap_add(1), db, ids, wave, 0)
+                    };
+                    let _calm = Core.Sql.run(db, Core.Sql.delete_from("meta").where_eq("key", "merge_queue_oom").where_eq("value", oom));
+                    Db.Queue.drain_loop(rem.sat_sub(1), exe, db)
+                }
             }
         }
     }
@@ -136,6 +181,7 @@ fn Db.Queue.ensure_tables(+db: String) -> String needs { Sqlite } {
             .col("output", "TEXT", "NOT NULL DEFAULT ''")
     );
     let _f = Db.QueueRun.ensure_front(db);
+    let _b = Db.QueueBatch.ensure_batch_col(db);
     _q
 }
 
@@ -421,50 +467,18 @@ fn Db.Queue.run_wave_seq_loop(rem: u64, +db: String, +ids: Vec<String>, +wave: V
 }
 
 fn Db.Queue.run_worker(+db: String, +job_id_s: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
-    let +claim = job_id_s == "refill";
-    let +row = if claim || job_id_s.starts_with("wait ") || job_id_s.starts_with("gate ") { "" } else { Core.Sql.run(
-        db,
-        Core.Sql.from("merge_queue")
-            .select("branch || '\t' || mode || '\t' || keep || '\t' || do_push || '\t' || is_barrier")
-            .where_int_eq("id", job_id_s).where_eq("status", "verifying")
-            .limit(1)
-    ) };
-    let +ps = row.split("\t");
-    if job_id_s.starts_with("wait ") { Db.QueueRun.note_wait(db, job_id_s.strip_prefix("wait ")) } else if job_id_s.starts_with("gate ") { Db.GatePair.side(job_id_s.split(" ").get_str(1), job_id_s.split(" ").get_str(2)) } else if claim { Db.Queue.refill(db, Db.Queue.lanes(), Db.QueueHost.free_mb()) } else if ps.len() < 5 {
-        1
+    if job_id_s.starts_with("wait ") {
+        Db.QueueRun.note_wait(db, job_id_s.strip_prefix("wait "))
+    } else if job_id_s.starts_with("gate ") {
+        Db.GatePair.side(job_id_s.split(" ").get_str(1), job_id_s.split(" ").get_str(2))
+    } else if job_id_s.starts_with("batch ") {
+        Db.QueueBatch.run_batch(db, job_id_s.strip_prefix("batch "))
+    } else if job_id_s.starts_with("commit-batch ") {
+        Db.QueueBatch.commit_batch_direct(db, job_id_s.strip_prefix("commit-batch "))
+    } else if job_id_s == "refill" {
+        Db.Queue.refill(db, Db.Queue.lanes(), Db.QueueHost.free_mb())
     } else {
-        let +br = ps.get_str(0);
-        let +mode = ps.get_str(1);
-        let +keep = ps.get_str(2) == "1";
-        let +do_push = ps.get_str(3) == "1";
-        let +bar = ps.get_str(4);
-        let +exe = Db.Runner.self_exe_path();
-        let +resolved = Db.Queue.resolve_branch_name(db, br);
-        if Db.Store.branch_exists(db, resolved) && Db.QueueRun.matches_source(db, job_id_s, resolved, Db.Identity.source(db, resolved)) == false {
-            Db.QueueRun.finish_worker(db, job_id_s, 9, "error: MergeSourceChanged (branch changed after submission)")
-        } else if exe != "" && Db.Runner.is_test_bin(exe) == false {
-            let +small = Db.QueueBudget.small(db, job_id_s, resolved);
-            // WHY: Nested fixture queues inherit the lock to avoid deadlock when both slots are busy.
-            let +av0 = Core.Str.empty_strs()
-                .push(f"DIRT_SLOT_JOB=${job_id_s}").push(f"DIRT_SLOT_DB=${db}").push(f"DIRT_SLOT_EXE=${exe}")
-                .push("sh").push("-c").push(Db.QueueRun.HOST_GATE).push(Db.QueueHost.slots(small))
-                .push("env")
-                .push("-u").push("DIRT_HOST_TESTS")
-                .push(f"DIRT_QUEUE_WORKER=${db}")
-                .push(f"DIRT_MERGE_JOB=${job_id_s}")
-                .push(f"DIRT_MERGE_BARRIER=${bar}")
-                .push(exe).push("merge").push(db).push(br);
-            let +av1 = if keep { av0.push("--keep") } else { av0 };
-            let +av2 = if mode == "ours" { av1.push("--ours") } else if mode == "theirs" { av1.push("--theirs") } else { av1 };
-            Db.QueueBudget.run_job(2, db, job_id_s, av2, Db.QueueBudget.plan(db, job_id_s, bar, small), "")
-        } else {
-            let +rc = if mode != "" {
-                Db.Merge.merge_with_retries(2, db, br, do_push, keep, mode)
-            } else {
-                Db.Vcs.db_merge_entry(db, br, do_push, keep)
-            };
-            Db.QueueRun.finish_worker(db, job_id_s, rc, "")
-        }
+        Db.QueueStage.run_single_job(db, job_id_s)
     }
 }
 
@@ -510,7 +524,7 @@ fn Db.Queue.submit(+db: String, +target: String, +mode: String, keep: bool, do_p
     let +source = Db.Identity.source(db, rbr);
     let +fp = Db.Queue.branch_footprint(db, rbr);
     let +compiler = Db.Queue.footprint_is_barrier(fp, Db.Policy.is_self_hosting(db));
-    let +bar = if mode != "" || fp == "" || compiler && (fp.contains("@reg:") || Db.Incremental.evidence_only(db, rbr) == false) { "1" } else { "0" };
+    let +bar = if mode != "" || fp == "" || compiler && (Db.DepEdges.has_reg_write(fp) || Db.Incremental.evidence_only(db, rbr) == false) { "1" } else { "0" };
     let +ks = if keep { "1" } else { "0" };
     let +ps = if do_push { "1" } else { "0" };
     let +row = Core.Sql.insert_into("merge_queue")

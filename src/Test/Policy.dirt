@@ -22,6 +22,20 @@ fn Test.Policy.tcb_check_branch(+db: String, +br: String, +nm: String, +src: Str
         .wrap_add(assert((pr == "open") == expect_shift, f"${br}: proposal status=${pr}"))
 }
 
+host_test Test.Policy.budget_summary_and_zero_work() {
+    let (_v0, _b0, n0) = Db.Budget.src_scan("", false);
+    let (_v1, _b1, n1) = Db.Budget.src_scan("   \n\t\n", false);
+    let (_vt, _bt, nt) = Db.Budget.src_scan("topology Core = platform;\n", false);
+    let (_v2, b2, n2) = Db.Budget.src_scan("fn Demo.a() -> u64 { 1 }\nfn Demo.b() -> u64 { Demo.a() }\n", false);
+    assert_eq(Db.Budget.summary(42, 0), "budgets: checked=42 violations=0", "summary pass format")
+        .wrap_add(assert_eq(Db.Budget.summary(0, 1), "budgets: checked=0 violations=1", "summary fail format"))
+        .wrap_add(assert_eq(n0, 0, "empty src checks 0 defs"))
+        .wrap_add(assert_eq(n1, 0, "whitespace src checks 0 defs"))
+        .wrap_add(assert_eq(nt, 0, "topology-only src checks 0 defs"))
+        .wrap_add(assert(n2 == 2 && b2 == false, "2-def src checks 2 defs cleanly"))
+        .wrap_add(assert(Db.Budget.exit_code(0, false, false) == 7 && Db.Budget.exit_code(2, true, false) == 7 && Db.Budget.exit_code(2, false, true) == 7 && Db.Budget.exit_code(2, false, false) == 0, "exit_code contract"))
+}
+
 host_test Test.Policy.retired_ddl() {
     provide { RealProcess, RealFs, RealSqlite, RealIo } {
         let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-ddl-XXXXXX", "", "", ""));
@@ -43,6 +57,55 @@ host_test Test.Policy.retired_ddl() {
             let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
             assert(init && src.starts_with("stored") && copied.starts_with("ERROR") == false && set == 0 && deny == 7 && broad == 7 && ok == 0 && reverse == 7 && actual == exact, f"migration: ${src} ${copied} ${deny} ${broad} ${ok} ${reverse} ${actual}")
         }
+    }
+}
+
+host_test Test.Policy.selftest_budget_zero_work_guard() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +b0 = Env.get("DIRT_BRANCH_BIN");
+        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+        let +dirt = if b1 != "" { b1 } else { Db.Runner.self_exe_path() };
+        let +td = Env.get("TMPDIR");
+        let +root = if td == "" { "/tmp" } else { td };
+        let +ok_f = f"${root}/budget_zw_ok.dirt";
+        let +blank_f = f"${root}/budget_zw_blank.dirt";
+        let +topo_f = f"${root}/budget_zw_topo.dirt";
+        let +db = f"${root}/budget_zw.db";
+        let _w1 = Core.Fs.write_ok(ok_f, "fn Demo.a() -> u64 { 1 }\nfn Demo.b() -> u64 { Demo.a() }\n");
+        let _w2 = Core.Fs.write_ok(blank_f, "   \n");
+        let _w3 = Core.Fs.write_ok(topo_f, "topology Core = platform;\n");
+        let _rm0 = Core.Fs.rm_quiet(db);
+        let _init = Db.Store.db_init(db);
+        let _tb = Db.Store.db_tee_batch(db, "dev", ok_f, "seed");
+        let _pt = Db.Pkg.pkg_ensure_table(db);
+        let _pk = Core.Sql.run(db, Core.Sql.insert_or_replace("packages").set("pkg_name", "@acme/p").set("root_hash", "abc").set("namespace", "Pkg").set("version", "0.1.0").set("needs_csv", "").set("ffi_libs", ""));
+        let _pb = Core.Sql.run(db, Core.Sql.insert_or_replace("defs").set("branch", "dev").set("name", "Pkg.bundle").set("kind", "fn").set("hash", "hb").set_int("ord", "9").set("src", "fn Pkg.bundle() -> u64 { 0 }"));
+        let +r_ok = Core.Proc.run_out(dirt, "check", ok_f, "--budgets", "", "");
+        let +r_ok_j = Core.Proc.run_out(dirt, "check", ok_f, "--budgets", "--json", "");
+        let +r_blank = Core.Proc.run_out(dirt, "check", blank_f, "--budgets", "", "");
+        let +r_blank_j = Core.Proc.run_out(dirt, "check", blank_f, "--budgets", "--json", "");
+        let +r_topo = Core.Proc.run_out(dirt, "check", topo_f, "--budgets", "", "");
+        let +r_db_cold = Core.Proc.run_out(dirt, "check", db, "dev", "--budgets", "");
+        let +r_db_warm = Core.Proc.run_out(dirt, "check", db, "dev", "--budgets", "");
+        let +r_db_j = Core.Proc.run_out(dirt, "check", db, "dev", "--budgets", "--json");
+        let +rc_empty = Db.Policy.src_check_budgets("", false);
+        let +rc_empty_j = Db.Policy.src_check_budgets("", true);
+        let +rc_val_empty = Db.Build.validate_input("");
+        let +rc_val_topo = Db.Build.validate_input("topology Core = platform;\n");
+        let +rc_val_ok = Db.Build.validate_input("fn Demo.a() -> u64 { 1 }\n");
+        let +rc_topo_bad_j = Db.Policy.src_check_budgets("topology Core = platform;\n@export fn Core.api() -> u64 { 0 }\n", true);
+        let _cl = Core.Proc.run_out("rm", "-f", ok_f, blank_f, topo_f, db);
+        assert(r_ok.starts_with("0\n") && r_ok.contains("budgets: checked=2 violations=0"), f"src budgets pass: ${r_ok}")
+            .wrap_add(assert(r_ok_j.starts_with("0\n") && r_ok_j.contains("\"ok\":true") && r_ok_j.contains("budgets: checked=2 violations=0"), f"src budgets json pass: ${r_ok_j}"))
+            .wrap_add(assert(r_blank.starts_with("7\n") && r_blank.contains("budgets: checked=0 violations=1") && r_blank.contains("min_defs"), f"blank src fails closed: ${r_blank}"))
+            .wrap_add(assert(r_blank_j.starts_with("7\n") && r_blank_j.contains("\"ok\":false") && r_blank_j.contains("\"exit_code\":7") && r_blank_j.contains("budgets: checked=0 violations=1") && r_blank_j.contains("min_defs"), f"blank src json fails closed: ${r_blank_j}"))
+            .wrap_add(assert(r_topo.starts_with("7\n") && r_topo.contains("budgets: checked=0 violations=1") && r_topo.contains("min_defs"), f"topology-only fails closed: ${r_topo}"))
+            .wrap_add(assert(r_db_cold.starts_with("0\n") && r_db_cold.contains("budgets: checked=2 violations=0"), f"db cold budgets excludes bundle: ${r_db_cold}"))
+            .wrap_add(assert(r_db_warm.starts_with("0\n") && r_db_warm.contains("budgets: checked=2 violations=0"), f"db warm budgets matches cold: ${r_db_warm}"))
+            .wrap_add(assert(r_db_j.starts_with("0\n") && r_db_j.contains("\"ok\":true") && r_db_j.contains("budgets: checked=2 violations=0"), f"db budgets json pass: ${r_db_j}"))
+            .wrap_add(assert_eq(rc_empty, 7, "in-process empty src fails closed"))
+            .wrap_add(assert_eq(rc_empty_j, 7, "in-process empty src json fails closed"))
+            .wrap_add(assert(rc_val_empty == 7 && rc_val_topo == 7 && rc_val_ok == 0 && rc_topo_bad_j == 7, "validate_input fails closed on blank/topo and topo json fails closed"))
     }
 }
 

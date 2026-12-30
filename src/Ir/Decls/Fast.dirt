@@ -1,0 +1,261 @@
+struct Ir.Decls.Fast.LawHeader { next_pos: u64, pp_brace: u64, dname: String, has_proof: bool, err: String }
+
+struct Ir.Decls.Fast.AttrStep { next_pos: u64, pflags: u64, k1: String, v1: String, k2: String, v2: String, err: String }
+
+struct Ir.Decls.Fast.ConstStep { next_pos: u64, cname: String, bty: String, err: String }
+
+fn Ir.Decls.Fast.append_err_sf(+sf: Map<String, String>, +new_err: String) -> Map<String, String> {
+    let +prev = sf.get_str("$multi_errs");
+    let +next = if new_err == "" { prev } else if prev == "" { new_err } else { f"${prev}\n@@ERR@@\n${new_err}" };
+    let +cnt = Core.Str.str_to_u64(sf.get_str("$multi_cnt")).wrap_add(if new_err == "" { 0 } else { 1 });
+    sf.insert("$multi_errs", next).insert("$multi_cnt", cnt.to_string())
+}
+
+fn Ir.Decls.Fast.apply_attr_sf(+sf: Map<String, String>, +k1: String, +v1: String, +k2: String, +v2: String) -> Map<String, String> {
+    let +sf1 = if k1 != "" { sf.insert(k1, v1) } else { sf };
+    if k2 != "" { sf1.insert(k2, v2) } else { sf1 }
+}
+
+fn Ir.Decls.Fast.apply_fn_sf(+sf_n: Map<String, String>, +fh: Ir.Functions.FnHeader, pflags: u64) -> Map<String, String> {
+    let +sf0 = sf_n.insert("$fn_ptys:".concat(fh.fname), fh.ptys).insert("$fn_bpos:".concat(fh.fname), fh.b_start.to_string());
+    if pflags.bit_and(14) == 0 { sf0 } else { Ir.Functions.decl_fn_pending(sf0, fh.fname, fh.next_pos, pflags) }
+}
+
+fn Ir.Decls.Fast.apply_gfn_sf(+sf_n: Map<String, String>, +gh: Ir.Functions.GfnHeader) -> Map<String, String> {
+    sf_n.insert("$gfn_pos:".concat(gh.fname), gh.ar_pos.to_string())
+        .insert("$gfn_tparams:".concat(gh.fname), gh.tparams)
+        .insert("$gfn_ret:".concat(gh.fname), gh.bty)
+}
+
+fn Ir.Decls.Fast.apply_law_sf(+sf_n: Map<String, String>, +ts: TokStream, +lh: Ir.Decls.Fast.LawHeader) -> Map<String, String> {
+    if lh.has_proof {
+        let +psrc = Syntax.Token.join_proof_tokens(lh.next_pos.sat_sub(lh.pp_brace).wrap_add(1), ts, lh.pp_brace, lh.next_pos.sat_sub(1), StrBuf::new());
+        sf_n.insert("$proof_pos:".concat(lh.dname), lh.pp_brace.to_string())
+            .insert("$proof_end:".concat(lh.dname), lh.next_pos.to_string())
+            .insert("$proof_src:".concat(lh.dname), psrc)
+    } else {
+        sf_n
+    }
+}
+
+fn Ir.Decls.Fast.collect_inner(rem: u64, +ts: TokStream, pos: u64, +sf: Map<String, String>, +fn_ret: Map<String, String>, +fn_needs: Map<String, String>, +ht: StrBuf, +rest: SymTables, pflags: u64) -> SymTables {
+    if rem == 0 || ts.kinds.get_u64(pos) == 0 {
+        Check.Cli.finish(ts, Ir.Decls.Fast.pack_syms(Ir.Decls.Fast.flush_ht(sf, ht), fn_ret, fn_needs, rest, rest.err))
+    } else {
+        let +kw = ts.texts.get_str(pos);
+        let +owner = Ir.Reach.owner(ts, pos, "");
+        let +checks_dup = kw != "type" && Ir.Reach.place(kw, owner, ts.texts.get_str(pos.wrap_add(1))) != "";
+        let +twice = checks_dup && sf.contains("$owner:".concat(owner));
+        let +sf_at = sf.insert(f"$at:${pos}", owner);
+        let +sf_n = if checks_dup { sf_at.insert("$owner:".concat(owner), "1") } else { sf_at };
+        let +tag = Ir.Decls.Fast.kw_tag(kw);
+        if twice && rest.err == "" {
+            let +err = Core.Fmt.fmt_diag("DuplicateDeclaration", ts, pos.wrap_add(1), f"'${owner}' is declared twice", "rename or remove one of them");
+            Ir.Decls.Fast.err_step(rem, ts, pos, sf_n, fn_ret, fn_needs, ht, rest, err)
+        } else if tag == 1 {
+            if kw == "fn" && ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
+                let +gh = Ir.Functions.parse_gfn_header(rem, ts, pos);
+                Ir.Decls.Fast.collect_inner(rem.sat_sub(1), ts, gh.next_pos, Ir.Decls.Fast.apply_gfn_sf(sf_n, gh), fn_ret, fn_needs, ht, rest, 0)
+            } else {
+                let +fh = Ir.Functions.parse_fn_header(rem, ts, pos);
+                let +err = if pflags.bit_and(10) != 0 {
+                    Ir.Functions.decl_fn_check_err(ts, pos, sf_n, fh.fname, fh.bty, fh.ptys, fh.needs_expr, fh.b_start, fh.next_pos, pflags)
+                } else { "" };
+                if err != "" {
+                    let +sf_e = if pflags.bit_and(8) != 0 { sf_n.insert("$pending_reg_group", "").insert("$pending_reg_key", "") } else { sf_n };
+                    Ir.Decls.Fast.err_step(rem, ts, pos, sf_e, fn_ret, fn_needs, ht, rest, err)
+                } else {
+                    let +sf1 = Ir.Decls.Fast.apply_fn_sf(sf_n, fh, pflags);
+                    let +ht1 = Ir.Decls.Fast.push_ht(ht, kw, fh.fname);
+                    let +fn_needs1 = if fh.needs_expr != "" { fn_needs.insert(fh.fname, fh.needs_expr) } else { fn_needs };
+                    let +rest1 = Ir.Functions.update_rest_fn(rest, fh.fname, fh.bty, pflags.bit_and(1));
+                    Ir.Decls.Fast.collect_inner(rem.sat_sub(1), ts, fh.next_pos, sf1, fn_ret.insert(fh.fname, fh.bty), fn_needs1, ht1, rest1, 0)
+                }
+            }
+        } else if tag == 2 {
+            let +as = Ir.Decls.Fast.parse_attr(ts, pos, pflags);
+            if as.err != "" { Ir.Decls.Fast.pack_syms(Ir.Decls.Fast.flush_ht(sf_n, ht), fn_ret, fn_needs, rest, as.err) }
+            else { Ir.Decls.Fast.collect_inner(rem.sat_sub(1), ts, as.next_pos, Ir.Decls.Fast.apply_attr_sf(sf_n, as.k1, as.v1, as.k2, as.v2), fn_ret, fn_needs, ht, rest, as.pflags) }
+        } else if tag == 3 {
+            let +lh = Ir.Decls.Fast.parse_law_header(rem, ts, pos);
+            if lh.err != "" { Ir.Decls.Fast.pack_syms(Ir.Decls.Fast.flush_ht(sf_n, ht), fn_ret, fn_needs, rest, lh.err) }
+            else { Ir.Decls.Fast.collect_inner(rem.sat_sub(1), ts, lh.next_pos, Ir.Decls.Fast.apply_law_sf(sf_n, ts, lh), fn_ret, fn_needs, ht, rest, 0) }
+        } else if tag >= 4 {
+            let (np, sfn, serr) = Ir.Decls.Fast.sf_only_step(rem, ts, pos, sf_n, rest.enum_set, tag);
+            if serr != "" { Ir.Decls.Fast.pack_syms(Ir.Decls.Fast.flush_ht(sfn, ht), fn_ret, fn_needs, rest, serr) }
+            else { Ir.Decls.Fast.collect_inner(rem.sat_sub(1), ts, np, sfn, fn_ret, fn_needs, ht, rest, 0) }
+        } else {
+            Ir.Decls.decl_header(rem, ts, pos, Ir.Decls.Fast.pack_syms(Ir.Decls.Fast.flush_ht(sf_n, ht), fn_ret, fn_needs, rest, rest.err), pflags.bit_and(1))
+        }
+    }
+}
+
+fn Ir.Decls.Fast.err_step(rem: u64, +ts: TokStream, pos: u64, +sf: Map<String, String>, +fn_ret: Map<String, String>, +fn_needs: Map<String, String>, +ht: StrBuf, +rest: SymTables, +err: String) -> SymTables {
+    if sf.contains("$multi_err") {
+        let +keep = Ir.LowMulti.room(sf, ts.texts.get_str(pos.wrap_add(1)), Core.Str.str_to_u64(sf.get_str("$multi_cnt")), 60);
+        Ir.Decls.Fast.collect_inner(rem.sat_sub(1), ts, Core.Ast.skip_to_next_decl(rem, ts, pos.wrap_add(1), 0), Ir.Decls.Fast.append_err_sf(sf, if keep { err } else { "" }), fn_ret, fn_needs, ht, rest, 0)
+    } else {
+        Ir.Decls.Fast.pack_syms(Ir.Decls.Fast.flush_ht(sf, ht), fn_ret, fn_needs, rest, err)
+    }
+}
+
+fn Ir.Decls.Fast.flush_ht(+sf: Map<String, String>, +ht: StrBuf) -> Map<String, String> {
+    let +s = ht.finish();
+    if s == "" {
+        sf
+    } else {
+        let +prev = sf.get_str("$host_tests");
+        sf.insert("$host_tests", if prev == "" { s } else { f"${prev},${s}" })
+    }
+}
+
+fn Ir.Decls.Fast.kw_tag(+kw: String) -> u64 {
+    if kw == "fn" || kw == "host_test" { 1 }
+    else if kw == "@" { 2 }
+    else if kw == "law" || kw == "proof" { 3 }
+    else { Ir.Decls.Fast.kw_tag_more(kw) }
+}
+
+fn Ir.Decls.Fast.kw_tag_more(+kw: String) -> u64 {
+    if kw == "const" { 4 }
+    else if kw == "topology" { 5 }
+    else if kw == "struct" { 6 }
+    else { 0 }
+}
+
+fn Ir.Decls.Fast.pack_syms(+sf: Map<String, String>, +fn_ret: Map<String, String>, +fn_needs: Map<String, String>, +rest: SymTables, +err: String) -> SymTables {
+    SymTables {
+        eff_ret: rest.eff_ret,
+        eff_methods: rest.eff_methods,
+        layer_eff: rest.layer_eff,
+        layer_extern: rest.layer_extern,
+        fn_ret: fn_ret,
+        fn_needs: fn_needs,
+        fn_export: rest.fn_export,
+        struct_fields: sf,
+        enum_set: rest.enum_set,
+        c_types: rest.c_types,
+        c_effs: rest.c_effs,
+        c_fwd: rest.c_fwd,
+        wasm_fwd: rest.wasm_fwd,
+        smt_sorts: rest.smt_sorts,
+        smt_ctors: rest.smt_ctors,
+        main_ret: rest.main_ret,
+        err: err,
+    }
+}
+
+fn Ir.Decls.Fast.parse_attr(+ts: TokStream, pos: u64, pflags: u64) -> Ir.Decls.Fast.AttrStep {
+    let +aname = ts.texts.get_str(pos.wrap_add(1));
+    let +p1 = pos.wrap_add(2);
+    let +p2 = Syntax.Token.skip_attr(ts, pos);
+    let +wrong = Ir.Decls.attr_error(ts, pos, aname);
+    if wrong != "" {
+        Ir.Decls.Fast.AttrStep { next_pos: p2, pflags: pflags, k1: "", v1: "", k2: "", v2: "", err: wrong }
+    } else if aname == "export" {
+        Ir.Decls.Fast.AttrStep { next_pos: p2, pflags: pflags.bit_or(1), k1: "", v1: "", k2: "", v2: "", err: "" }
+    } else if aname == "budget" && ts.kinds.get_u64(p1) == 4 {
+        Ir.Decls.Fast.AttrStep { next_pos: p2, pflags: pflags.bit_or(2), k1: "$pending_budget", v1: ts.texts.get_str(p1.wrap_add(1)), k2: "", v2: "", err: "" }
+    } else if aname == "ffi" && ts.kinds.get_u64(p1) == 4 {
+        Ir.Decls.Fast.AttrStep { next_pos: p2, pflags: pflags, k1: "$pending_ffi", v1: ts.texts.get_str(p1.wrap_add(1)), k2: "", v2: "", err: "" }
+    } else {
+        Ir.Decls.Fast.parse_attr_more(ts, pos, aname, p1, p2, pflags)
+    }
+}
+
+fn Ir.Decls.Fast.parse_attr_more(+ts: TokStream, pos: u64, +aname: String, p1: u64, p2: u64, pflags: u64) -> Ir.Decls.Fast.AttrStep {
+    if aname == "runtime" {
+        let +tier = if ts.kinds.get_u64(p1) == 4 { ts.texts.get_str(p1.wrap_add(1)) } else { "core" };
+        Ir.Decls.Fast.AttrStep { next_pos: p2, pflags: pflags.bit_or(4), k1: "$pending_rt", v1: tier, k2: "$pending_rt_pos", v2: pos.to_string(), err: "" }
+    } else if aname == "register" {
+        Ir.Decls.Fast.AttrStep { next_pos: p2, pflags: pflags.bit_or(8), k1: "$pending_reg_group", v1: ts.texts.get_str(p1.wrap_add(1)), k2: "$pending_reg_key", v2: ts.texts.get_str(p1.wrap_add(3)), err: "" }
+    } else {
+        Ir.Decls.Fast.AttrStep { next_pos: p2, pflags: pflags, k1: "", v1: "", k2: "", v2: "", err: "" }
+    }
+}
+
+fn Ir.Decls.Fast.parse_const(+ts: TokStream, pos: u64) -> Ir.Decls.Fast.ConstStep {
+    let +cname = ts.texts.get_str(pos.wrap_add(1));
+    let +cparts = cname.split(".");
+    let +cleaf = cparts.get_str(cparts.len().sat_sub(1));
+    if Syntax.Names.is_screaming_snake(cleaf) == false {
+        Ir.Decls.Fast.ConstStep { next_pos: pos, cname: cname, bty: "", err: Core.Fmt.fmt_diag("NamingViolation", ts, pos.wrap_add(1), f"const '${cname}' must be SCREAMING_SNAKE_CASE", "") }
+    } else {
+        let +tr = Check.TypeRef.parse_type_ref(ts, pos.wrap_add(3));
+        let +p_semi = Ir.Decls.const_end(ts, tr.pos);
+        let +next_pos = if p_semi == 0 { tr.pos.wrap_add(2) } else { p_semi.wrap_add(1) };
+        Ir.Decls.Fast.ConstStep { next_pos: next_pos, cname: cname, bty: tr.bty, err: "" }
+    }
+}
+
+fn Ir.Decls.Fast.parse_law_header(rem: u64, +ts: TokStream, pos: u64) -> Ir.Decls.Fast.LawHeader {
+    let +kw = ts.texts.get_str(pos);
+    let +dname = ts.texts.get_str(pos.wrap_add(1));
+    let (pr_pos, has_p) = Ir.Parameters.skip_params(ts, pos.wrap_add(2));
+    let +is_law = kw == "law";
+    if is_law && has_p == false {
+        Ir.Decls.Fast.LawHeader { next_pos: pos, pp_brace: 0, dname: dname, has_proof: false, err: Core.Fmt.fmt_diag("ClosedLaw", ts, pos, "law must quantify at least one parameter", "add (x: T)") }
+    } else {
+        let +p_brace = if ts.kinds.get_u64(pr_pos) == 15 { pr_pos.wrap_add(2) } else { pr_pos.wrap_add(1) };
+        let +end1 = Core.Ast.skip_braced(rem, ts, p_brace, 1);
+        let +has_inline = is_law && end1 > 0 && ts.texts.get_str(end1) == "proof" && ts.kinds.get_u64(end1.wrap_add(1)) == 6;
+        let +pp_brace = if has_inline { end1.wrap_add(2) } else { p_brace };
+        let +next_pos = if has_inline { Core.Ast.skip_braced(rem, ts, pp_brace, 1) } else { end1 };
+        Ir.Decls.Fast.LawHeader { next_pos: next_pos, pp_brace: pp_brace, dname: dname, has_proof: kw == "proof" || has_inline, err: "" }
+    }
+}
+
+fn Ir.Decls.Fast.parse_topology(rem: u64, +ts: TokStream, pos: u64) -> (u64, String) {
+    let +eq = Syntax.Topology.equals_position(rem, ts, pos.wrap_add(1));
+    let +next_pos = Syntax.Topology.end_position(rem, ts, pos);
+    let +role = if eq > 0 && eq.wrap_add(1) < ts.kinds.len() { ts.texts.get_str(eq.wrap_add(1)) } else { "" };
+    if next_pos == 0 || Syntax.Topology.valid_role(role) == false {
+        (pos, Core.Fmt.fmt_diag("SyntaxError", ts, pos, "invalid topology declaration", "expected: topology <Ns> = stream | platform | subsystem | enabling"))
+    } else {
+        (next_pos, "")
+    }
+}
+
+fn Ir.Decls.Fast.push_ht(+ht: StrBuf, +kw: String, +fname: String) -> StrBuf {
+    if kw == "host_test" {
+        if ht.len() == 0 { ht.push(fname) } else { ht.push(",").push(fname) }
+    } else { ht }
+}
+
+fn Ir.Decls.Fast.sf_only_step(rem: u64, +ts: TokStream, pos: u64, +sf: Map<String, String>, +enum_set: Map<String, u64>, tag: u64) -> (u64, Map<String, String>, String) {
+    if tag == 4 {
+        let +cs = Ir.Decls.Fast.parse_const(ts, pos);
+        if cs.err != "" { (pos, sf, cs.err) } else { (cs.next_pos, sf.insert("$const:".concat(cs.cname), cs.bty), "") }
+    } else if tag == 5 {
+        let (np, terr) = Ir.Decls.Fast.parse_topology(rem, ts, pos);
+        (np, sf, terr)
+    } else {
+        Ir.Decls.Fast.struct_step(rem, ts, pos, sf, enum_set)
+    }
+}
+
+fn Ir.Decls.Fast.struct_step(rem: u64, +ts: TokStream, pos: u64, +sf: Map<String, String>, +enum_set: Map<String, u64>) -> (u64, Map<String, String>, String) {
+    let +sname = ts.texts.get_str(pos.wrap_add(1));
+    if Syntax.Ascii.is_upper(sname.byte_at(0)) == false {
+        (pos, sf, Core.Fmt.fmt_diag("NamingViolation", ts, pos.wrap_add(1), f"struct '${sname}' must be PascalCase", ""))
+    } else if ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
+        let +ar = Syntax.Token.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<");
+        let +tparams = ar.expr.slice(1, ar.expr.len().sat_sub(1));
+        let +b_start = ar.pos.wrap_add(1);
+        let +next_pos = Core.Ast.skip_braced(rem, ts, b_start, 1);
+        let +sr = Check.DeclTypes.collect_struct_fields(rem, ts, b_start, sname, "", sf);
+        (next_pos, sr.struct_fields.insert("$gstruct_pos:".concat(sname), b_start.to_string()).insert("$gstruct_tparams:".concat(sname), tparams), "")
+    } else {
+        let +sr = Check.DeclTypes.collect_struct_fields(rem, ts, pos.wrap_add(3), sname, "", sf);
+        let +next_pos = Core.Str.str_to_u64(sr.main_ret);
+        let +fl_csv = sr.struct_fields.get_str("$fields:".concat(sname));
+        let +flds = fl_csv.split(",");
+        let +can_json = fl_csv != "" && Check.DeclTypes.struct_fields_json_decodable(flds.len().wrap_add(1), flds, 0);
+        let +eq_body = Check.DeclTypes.emit_struct_eq_body(fl_csv.len().wrap_add(2), fl_csv, 0, sr.struct_fields, enum_set, "");
+        let +has_eq = eq_body != "$SKIP";
+        let +nsf0 = if can_json { sr.struct_fields.insert("$has_from_json:".concat(sname), "1") } else { sr.struct_fields };
+        let +nsf = if has_eq { nsf0.insert("$has_eq:".concat(sname), "1") } else { nsf0 };
+        (next_pos, nsf, "")
+    }
+}
+

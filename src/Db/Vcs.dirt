@@ -317,7 +317,8 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> u64 needs { Fs, Pr
                     let _rm = Core.Proc.run_out("rm", "-rf", stage, "", "", "");
                     Db.Vcs.mirror_failed(db, 3, "could not export main to files")
                 } else {
-                    let _pr = if Db.Vcs.seed_is_stale(db) { Db.Ops.cmd_promote(db) } else { 0 };
+                    let +was_stale = Db.Vcs.seed_is_stale(db);
+                    let _pr = if was_stale { Db.Ops.cmd_promote(db) } else { 0 };
                     let _aux = if is_dir {
                         let _mk2 = Core.Proc.run_out("mkdir", "-p", f"${tree_dir}/.agents/skills/dirt", "", "", "");
                         let _ws = Core.Fs.write_ok(f"${tree_dir}/.agents/skills/dirt/SKILL.md", Core.Docs.dirt_skill_md().concat("\n"));
@@ -328,12 +329,14 @@ fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> u64 needs { Fs, Pr
                     } else {
                         0
                     };
+                    let +full_marker = Db.Schema.get_meta(db, "mirror_full_gate_hash");
+                    let +gm_mode = Db.MirrorGate.prepare_gate_meta(db, stage, is_dir, commit_msg, f"${tree_dir}/${mirror_rel}/", was_stale);
                     let +rc = Db.Mirror.git_mirror_ephemeral(repo_dir, stage, mirror_rel, is_dir, commit_msg, grem, gbr);
                     let _clean = Db.Asset.clean(stage);
                     let +perr = Core.Fs.read_or(f"${stage}.err", "").trim();
                     let _rm_err = Core.Fs.rm_quiet(f"${stage}.err");
                     if rc == 0 {
-                        let _dm = Core.Sql.run(db, Core.Sql.delete_from("meta").where_in("key", Core.Str.empty_strs().push("mirror_hash").push("mirror_gate_error")));
+                        let _dm = Db.MirrorGate.clear_meta_ok(db, gm_mode, full_marker);
                         let +gh = Db.Repo.git_head_sha(repo_dir);
                         let _mgh = if gh != "" { Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "git_head").set("value", gh)) } else { "OK" };
                         let _s = Core.Sql.run(db, Core.Sql.insert_into("snapshots").set("branch", "main").set("action", "git-push").set("detail", f"${grem}/${gbr}"));

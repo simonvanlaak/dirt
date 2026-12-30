@@ -1,0 +1,279 @@
+fn Db.DepEdges.down_steps(+cte: String, +dep_br: String) -> DbQuery {
+    let +dep_dn = Core.QueryDdl.join_on(
+        Core.Sql.from_as(cte, "c").select("d.dep_name"),
+        "CROSS JOIN",
+        "def_deps",
+        "d",
+        Core.Sql.pred().where_eq("d.branch", dep_br).where_col("d.def_name", "=", "c.name")
+    );
+    let +reg_dn = Core.QueryDdl.join_on(
+        Core.Sql.from_as(cte, "c").select("r.def_name"),
+        "CROSS JOIN",
+        "regs",
+        "r",
+        Core.Sql.pred().where_col("r.reg_key", "=", "c.name")
+    );
+    let +impl_dn = Core.QueryDdl.join_on(
+        Core.Sql.from_as(cte, "c").select("i.name"),
+        "CROSS JOIN",
+        "impls",
+        "i",
+        Core.Sql.pred().where_col("substr(i.name, 1, instr(i.name, '__') - 1)", "=", "c.name")
+    );
+    dep_dn.union(reg_dn).union(impl_dn)
+}
+
+fn Db.DepEdges.ensure_reg_deps(+db: String, +branch: String) -> u64 needs { Sqlite } {
+    if Db.DepEdges.sync_reg_deps(6, db, branch, false).starts_with("ERROR") { 1 } else { 0 }
+}
+
+fn Db.DepEdges.has_prim_impl_reach(+db: String, +branch: String, +snap_br: String, +changed: String) -> bool needs { Sqlite } {
+    let +brs = if snap_br == branch { Core.Str.empty_strs().push(branch) } else { Core.Str.empty_strs().push(branch).push(snap_br) };
+    let +ch = Core.Query.with_where(Core.Sql.from("defs").select("name").where_eq("branch", branch), "AND", "',' || name || ','", "", "INSTR", f",${changed},");
+    let +rev_l = Core.Sql.from("ch").select("name").union(Db.DepEdges.up_steps("rev_laws", branch));
+    let +hit = Core.Sql.run_ro(
+        db,
+        Db.DepEdges.prim_impls_in("rev_laws", brs, "1")
+            .with_cte("impls", "name", Db.DepEdges.impls_cte(brs))
+            .with_cte("regs", "def_name, reg_key", Db.DepEdges.regs_cte(brs))
+            .with_cte("ch", "name", ch)
+            .with_cte("rev_laws", "name", rev_l)
+            .limit(1)
+    );
+    hit == "1" || hit.starts_with("ERROR")
+}
+
+fn Db.DepEdges.has_reg_write(+fp: String) -> bool {
+    fp.starts_with("@reg:") || fp.contains("\n@reg:")
+}
+
+fn Db.DepEdges.impls_cte(+brs: Vec<String>) -> DbQuery {
+    // WHY: Materializing impl names once avoids rescanning defs at every recursive CTE step.
+    Core.Sql.from("defs")
+        .distinct()
+        .select("name")
+        .where_in("branch", brs)
+        .where_eq("kind", "impl")
+        .where_col("instr(name, '__')", ">", "1")
+        .limit(9223372036854775807)
+}
+
+fn Db.DepEdges.incr_slice_query(+branch: String, +snap_br: String, +changed: String) -> DbQuery {
+    let +bq = Core.Query.sql_quote(branch);
+    let +brs = if snap_br == branch { Core.Str.empty_strs().push(branch) } else { Core.Str.empty_strs().push(branch).push(snap_br) };
+    let +ch = Core.Query.with_where(Core.Sql.from("defs").select("name").where_eq("branch", branch), "AND", "',' || name || ','", "", "INSTR", f",${changed},");
+    let +rev_l = Core.Sql.from("ch").select("name").union(Db.DepEdges.up_steps("rev_laws", branch));
+    let +check_ks = Core.Str.empty_strs().push("law").push("host_test");
+    let +ch_regs = Core.Sql.from_as("regs", "r").select("r.reg_key").join("ch", "c", "r.def_name = c.name");
+    let +reg_callers = Core.Sql.from_as("def_deps", "d").select("d.def_name").join("regs", "r", "d.dep_name = r.reg_key").join("ch", "c", "r.def_name = c.name").where_eq("d.branch", branch);
+    let +seeds = Core.Sql.from("ch").select("name")
+        .union(Core.Sql.from_as("def_deps", "d").select("d.def_name").join("ch", "c", "d.dep_name = c.name").where_eq("d.branch", branch))
+        .union(ch_regs)
+        .union(reg_callers)
+        .union(Core.Sql.from_as("rev_laws", "r").select("r.name").join("defs", "x", f"x.branch = ${bq} AND x.name = r.name").where_in("x.kind", check_ks));
+    let +need = Core.Sql.from("seeds").select("name")
+        .union(Core.Sql.from("defs").select("name").where_eq("branch", branch).where_eq("kind", "impl"))
+        .union(Db.DepEdges.down_steps("need", branch));
+    let +keep = Core.Sql.pred().where_in("kind", Core.Query.decl_kinds()).where_in_sub("name", Core.Sql.from("need").select("name"));
+    Core.Sql.from("defs")
+        .with_cte("impls", "name", Db.DepEdges.impls_cte(brs))
+        .with_cte("regs", "def_name, reg_key", Db.DepEdges.regs_cte(brs))
+        .with_cte("ch", "name", ch)
+        .with_cte("rev_laws", "name", rev_l)
+        .with_cte("seeds", "name", seeds)
+        .with_cte("need", "name", need)
+        .select("src || char(10)").where_eq("branch", branch).where_or(keep)
+        .order_by(Core.Query.decl_kind_order(), "").order_by("ord", "").order_by("name", "")
+}
+
+fn Db.DepEdges.is_reg_dep(+name: String) -> bool {
+    name.starts_with("@reg:") && name.len() >= 6
+}
+
+fn Db.DepEdges.prim_impls_in(+cte: String, +brs: Vec<String>, +sel: String) -> DbQuery {
+    let +known = Core.Sql.from_as("defs", "d")
+        .select("1")
+        .where_in("d.branch", brs)
+        .where_col("d.name", "=", "substr(i.name, 1, instr(i.name, '__') - 1)");
+    Core.Sql.from_as(cte, "c")
+        .select(sel)
+        .join("impls", "i", "i.name = c.name")
+        .where_not_exists(known)
+}
+
+fn Db.DepEdges.reg_attrs_synced(+db: String, +branch: String) -> bool needs { Sqlite } {
+    // WHY: Read-only check keeps changes_compiler safe under GatePair workers and fails closed on legacy branches.
+    let +flat = "replace(replace(d.src, char(13), ' '), char(10), char(13))";
+    let +first = Core.Str.empty_strs().push("@").push("/");
+    let +text = "ltrim(d.src, char(9, 10, 13, 32))";
+    let +held = Core.Sql.from_as("defs", "d").select("1").where_eq("d.branch", branch).where_ne("d.kind", "module")
+        .where_col("instr(d.src, '@register')", ">", "0").where_in(f"substr(${text}, 1, 1)", first);
+    let +all = held
+        .select(f"d.name || char(9) || COALESCE(GROUP_CONCAT(a.arg, char(13)), '') || char(9) || ${flat}")
+        .left_join("def_attrs", "a", "a.branch = d.branch AND a.def_name = d.name AND a.attr = 'register'")
+        .group_by("d.name");
+    let +raw = Core.Sql.run_ro(db, all);
+    let +stray = Core.Sql.run_ro(db, Core.Sql.from("def_attrs").select("1").where_eq("branch", branch).where_eq("attr", "register")
+        .where_not_exists(held.where_col("d.name", "=", "def_attrs.def_name")).limit(1));
+    if raw.starts_with("ERROR") || stray.starts_with("ERROR") || stray == "1" {
+        false
+    } else {
+        for ok = true; item in Db.Attrs.cells(raw, "\n") {
+            if ok == false { false } else {
+                let +c1 = Core.Str.find_sub_loop(item.len().wrap_add(1), item, "\t", 0);
+                let +c2 = Core.Str.find_sub_loop(item.len().wrap_add(1), item, "\t", c1.wrap_add(1));
+                let +have = Db.Attrs.cells(item.slice(c1.wrap_add(1), c2), "\r");
+                let +ts = Db.Attrs.tokens(item.slice(c2.wrap_add(1), item.len()).replace("\r", "\n"));
+                let (want, known) = for (out, seen) = (Core.Str.empty_strs(), Core.Util.empty_u64_map()); mark in Db.Attrs.read(ts.texts.len(), ts, 0, Core.Str.empty_strs()) {
+                    if mark.starts_with("register ") == false { (out, seen) } else {
+                        let +arg = mark.slice(9, mark.len());
+                        if seen.contains(arg) { (out, seen) } else { (out.push(arg), seen.insert(arg, 1)) }
+                    }
+                };
+                for eq = have.len() == want.len(); g in have { eq && known.contains(g) }
+            }
+        }
+    }
+}
+
+fn Db.DepEdges.reg_key(+word: String, +group: String, next_kind: u64, lparen_kind: u64) -> String {
+    if (word == "dispatch" || word == "collect") && next_kind == 1 && lparen_kind == 4 && group.len() >= 1 {
+        "@reg:".concat(group)
+    } else {
+        ""
+    }
+}
+
+fn Db.DepEdges.reg_target(+ts: TokStream, pos: u64, end_pos: u64) -> String {
+    if pos.sat_add(2) >= end_pos || ts.kinds.get_u64(pos) != 1 {
+        ""
+    } else {
+        Db.DepEdges.reg_key(
+            ts.texts.get_str(pos),
+            ts.texts.get_str(pos.wrap_add(1)),
+            ts.kinds.get_u64(pos.wrap_add(1)),
+            ts.kinds.get_u64(pos.wrap_add(2))
+        )
+    }
+}
+
+fn Db.DepEdges.regs_cte(+brs: Vec<String>) -> DbQuery {
+    // WHY: Materializing @register pairs once lets both upward and downward CTE hops cross registry groups cheaply.
+    Core.Sql.from("def_attrs")
+        .distinct()
+        .select("def_name, '@reg:' || arg")
+        .where_in("branch", brs)
+        .where_eq("attr", "register")
+        .limit(9223372036854775807)
+}
+
+fn Db.DepEdges.sync_reg_deps(rem: u64, +db: String, +branch: String, dry_run: bool) -> String needs { Sqlite } {
+    // WHY: One read compares all dispatch/collect defs to @reg: rows; each write holds only while that source stands.
+    let +flat = "replace(replace(d.src, char(13), ' '), char(10), char(13))";
+    let +pred = Core.Sql.pred().where_contains("d.src", "dispatch").where_contains("d.src", "collect");
+    let +held = Core.Sql.from_as("defs", "d").select("1").where_eq("d.branch", branch).where_ne("d.kind", "module").where_or(pred);
+    let +all = held
+        .select(f"d.name || char(9) || COALESCE(GROUP_CONCAT(a.dep_name, char(13)), '') || char(9) || ${flat}")
+        .left_join("def_deps", "a", "a.branch = d.branch AND a.def_name = d.name AND substr(a.dep_name, 1, 5) = '@reg:'")
+        .group_by("d.name");
+    let +raw = Core.Sql.run_ro(db, all);
+    let +stray_q = Core.Sql.from("def_deps").select("1").where_eq("branch", branch).where("dep_name", "LIKE", "@reg:%")
+        .where_not_exists(held.where_col("d.name", "=", "def_deps.def_name"));
+    let +stray = Core.Sql.run_ro(db, stray_q.limit(1));
+    if rem == 0 || raw.starts_with("ERROR") || stray.starts_with("ERROR") {
+        "ERROR: reg_deps are unreadable"
+    } else {
+        let (tx, fixes) = for (q, n) = (Core.Sql.tx(), 0.to_u64()); item in Db.Attrs.cells(raw, "\n") {
+            let +c1 = Core.Str.find_sub_loop(item.len().wrap_add(1), item, "\t", 0);
+            let +c2 = Core.Str.find_sub_loop(item.len().wrap_add(1), item, "\t", c1.wrap_add(1));
+            let +name = item.slice(0, c1);
+            let +line = item.slice(c2.wrap_add(1), item.len());
+            let +have = Db.Attrs.cells(item.slice(c1.wrap_add(1), c2), "\r");
+            let +ts = Syntax.Lex.lex_source(line.replace("\r", "\n"));
+            let +end = ts.kinds.len();
+            let (want, known) = for (out, seen) = (Core.Str.empty_strs(), Core.Util.empty_u64_map()); i in 0..end {
+                let +reg = Db.DepEdges.reg_target(ts, i, end);
+                if reg == "" || seen.contains(reg) { (out, seen) } else { (out.push(reg), seen.insert(reg, 1)) }
+            };
+            if (for ok = have.len() == want.len(); r in have { ok && known.contains(r) }) { (q, n) } else {
+                let +still = Core.Sql.from_as("defs", "d").select("1").where_eq("d.branch", branch).where_eq("d.name", name).where_eq(flat, line);
+                let +clear = q.push(Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_eq("def_name", name).where("dep_name", "LIKE", "@reg:%").where_exists(still));
+                let +next = for t = clear; reg in want {
+                    let +vals = f"${Core.Query.sql_quote(branch)}, ${Core.Query.sql_quote(name)}, ${Core.Query.sql_quote(reg)}";
+                    t.push(Core.Sql.insert_or_ignore("def_deps").from_select("branch, def_name, dep_name", still.select(vals)))
+                };
+                (next, n.wrap_add(1))
+            }
+        };
+        if fixes == 0 && stray != "1" {
+            "OK"
+        } else if dry_run {
+            "STALE"
+        } else {
+            let +mine = Core.Sql.delete_from("def_deps").where_eq("branch", branch).where("dep_name", "LIKE", "@reg:%")
+                .where_not_exists(held.where_col("d.name", "=", "def_deps.def_name"));
+            let _w = Core.Sql.run_tx(db, tx.push(mine));
+            Db.DepEdges.sync_reg_deps(rem.sat_sub(1), db, branch, false)
+        }
+    }
+}
+
+fn Db.DepEdges.up_steps(+cte: String, +dep_br: String) -> DbQuery {
+    let +dep_up = Core.QueryDdl.join_on(
+        Core.Sql.from_as(cte, "c").select("d.def_name"),
+        "CROSS JOIN",
+        "def_deps",
+        "d",
+        Core.Sql.pred().where_eq("d.branch", dep_br).where_col("d.dep_name", "=", "c.name")
+    );
+    let +reg_up = Core.QueryDdl.join_on(
+        Core.Sql.from_as(cte, "c").select("r.reg_key"),
+        "CROSS JOIN",
+        "regs",
+        "r",
+        Core.Sql.pred().where_col("r.def_name", "=", "c.name")
+    );
+    let +impl_up = Core.QueryDdl.join_on(
+        Core.Sql.from_as(cte, "c").select("substr(i.name, 1, instr(i.name, '__') - 1)"),
+        "CROSS JOIN",
+        "impls",
+        "i",
+        Core.Sql.pred().where_col("i.name", "=", "c.name")
+    );
+    dep_up.union(reg_up).union(impl_up)
+}
+
+law Db.DepEdges.has_reg_write_spec(fp: String, group: String) -> {
+    let head_write = Db.DepEdges.has_reg_write("@reg:".concat(group));
+    let body_write = Db.DepEdges.has_reg_write(fp.concat("\n@reg:").concat(group));
+    let read_only = Db.DepEdges.has_reg_write("R:@reg:Ops") == false
+        && Db.DepEdges.has_reg_write("W:App.f\nR:@reg:Ops") == false
+        && Db.DepEdges.has_reg_write("") == false;
+    head_write && body_write && read_only
+}
+
+law Db.DepEdges.is_reg_dep_spec(name: String, group: String) -> {
+    let pref = if group.len() >= 1 { Db.DepEdges.is_reg_dep("@reg:".concat(group)) } else { Db.DepEdges.is_reg_dep("@reg:".concat(group)) == false };
+    let bound = if Db.DepEdges.is_reg_dep(name) { name.starts_with("@reg:") && name.len() >= 6 } else { true };
+    let rejects = Db.DepEdges.is_reg_dep("") == false
+        && Db.DepEdges.is_reg_dep("@reg:") == false
+        && Db.DepEdges.is_reg_dep("R:@reg:Ops") == false;
+    pref && bound && rejects
+}
+
+law Db.DepEdges.reg_key_is_reg_dep(word: String, group: String, next_kind: u64, lparen_kind: u64) -> {
+    let got = Db.DepEdges.reg_key(word, group, next_kind, lparen_kind);
+    got == "" || Db.DepEdges.is_reg_dep(got)
+} proof {
+    opaque Db.DepEdges.reg_key;
+    use Db.DepEdges.reg_key_spec(word, group, next_kind, lparen_kind);
+    use Db.DepEdges.is_reg_dep_spec(Db.DepEdges.reg_key(word, group, next_kind, lparen_kind), group);
+    {==}
+}
+
+law Db.DepEdges.reg_key_spec(word: String, group: String, next_kind: u64, lparen_kind: u64) -> {
+    let got = Db.DepEdges.reg_key(word, group, next_kind, lparen_kind);
+    let ok = (word == "dispatch" || word == "collect") && next_kind == 1 && lparen_kind == 4 && group.len() >= 1;
+    if ok { got == "@reg:".concat(group) && got.starts_with("@reg:") } else { got == "" }
+}
+

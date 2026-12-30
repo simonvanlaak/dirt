@@ -5,16 +5,70 @@ GATE_REL=.github/scripts/ci-gate.sh
 gate() {
   git -C "$REPO" cat-file -e "$1:$GATE_REL" 2>/dev/null || return 0
   GATE_TREE="$(git -C "$REPO" rev-parse "$1^{tree}")" || return 1
-  [ "$(cat "$COMMON/dirt-gate.ok" 2>/dev/null)" != "$GATE_TREE" ] || return 0
+  GATE_MODE="full"
+  GATE_DB=""
+  GATE_MAIN_H=""
+  GATE_EXP_H=""
+  GATE_CHK_KEY=""
+  if [ -f "$STAGE/gate_meta.txt" ]; then
+    GATE_MODE="$(sed -n '1p' "$STAGE/gate_meta.txt")"
+    GATE_DB="$(sed -n '2p' "$STAGE/gate_meta.txt")"
+    GATE_MAIN_H="$(sed -n '3p' "$STAGE/gate_meta.txt")"
+    GATE_EXP_H="$(sed -n '4p' "$STAGE/gate_meta.txt")"
+    GATE_CHK_KEY="$(sed -n '5p' "$STAGE/gate_meta.txt")"
+  fi
+  if [ "$GATE_MODE" = "fast" ]; then
+    if [ "${DIVERGED:-1}" != "0" ] || [ -z "${TIP:-}" ] || [ -z "$GATE_DB" ] || [ -z "$GATE_MAIN_H" ] || [ -z "$GATE_EXP_H" ] || [ -z "$GATE_CHK_KEY" ]; then
+      GATE_MODE="full"
+    else
+      DIFF_FILES="$(git -C "$REPO" diff --no-renames --name-only "$TIP" "$1" 2>/dev/null || printf '__ERR__\n')"
+      if [ -z "$DIFF_FILES" ]; then
+        GATE_MODE="full"
+      else
+        while IFS= read -r df; do
+          case "$df" in
+            "$REL"/Lex.dirt|"$REL"/Lex/*|"$REL"/Syntax.dirt|"$REL"/Syntax/*|"$REL"/Compiler.dirt|"$REL"/Compiler/*|"$REL"/Proof.dirt|"$REL"/Proof/*|"$REL"/Parse.dirt|"$REL"/Parse/*|"$REL"/Ir.dirt|"$REL"/Ir/*|"$REL"/Type.dirt|"$REL"/Type/*|"$REL"/Check.dirt|"$REL"/Check/*|"$REL"/Smt.dirt|"$REL"/Smt/*|"$REL"/Emit.dirt|"$REL"/Emit/*|"$REL"/Boot.dirt|"$REL"/Boot/*|"$REL"/Cli/Build.dirt|"$REL"/Cli/Build/*)
+              GATE_MODE="full"; break ;;
+            "$REL"/Rt/Test*.dirt|"$REL"/Rt/Test*/*)
+              ;;
+            "$REL"/Rt.dirt|"$REL"/Rt/*)
+              GATE_MODE="full"; break ;;
+            "$REL"/*|VERSION|.agents/skills/dirt/SKILL.md|dirt.toml)
+              ;;
+            *)
+              GATE_MODE="full"; break ;;
+          esac
+        done <<EOF_DIFF
+$DIFF_FILES
+EOF_DIFF
+      fi
+    fi
+  fi
+  OK_STAMP="$(cat "$COMMON/dirt-gate.ok" 2>/dev/null || true)"
+  if [ "$OK_STAMP" = "full:$GATE_TREE" ] || { [ "$GATE_MODE" = "fast" ] && [ "$OK_STAMP" = "fast:$GATE_TREE" ]; }; then
+    return 0
+  fi
   GATE_LOG="$COMMON/dirt-gate.log"
   rm -rf "$STAGE/gate"
   if git clone -q --shared --no-checkout "$COMMON" "$STAGE/gate" >"$GATE_LOG" 2>&1 \
     && git -C "$STAGE/gate" checkout -q --detach "$1" >>"$GATE_LOG" 2>&1 \
     && git -C "$STAGE/gate" remote remove origin >>"$GATE_LOG" 2>&1 \
-    && (cd "$STAGE/gate" && ulimit -S -d "$(ulimit -H -d)" && DIRT_SLOT_DB="$REPO" sh -c "$HOST_GATE" /tmp/dirt-merge-v1 env -i HOME="$HOME" PATH="$PATH" bash "$GATE_REL") </dev/null >>"$GATE_LOG" 2>&1; then
+    && (cd "$STAGE/gate" && ulimit -S -d "$(ulimit -H -d)" && DIRT_SLOT_DB="$REPO" sh -c "$HOST_GATE" /tmp/dirt-merge-v1 env -i HOME="$HOME" PATH="$PATH" DIRT_GATE_MODE="$GATE_MODE" DIRT_GATE_DB="$GATE_DB" DIRT_GATE_MAIN_HASH="$GATE_MAIN_H" DIRT_GATE_EXPORT_HASH="$GATE_EXP_H" DIRT_GATE_CHECK_KEY="$GATE_CHK_KEY" DIRT_GATE_BIN="$REPO/bin/dirt" bash "$GATE_REL") </dev/null >>"$GATE_LOG" 2>&1; then
     rm -rf "$STAGE/gate"
-    printf '%s\n' "$GATE_TREE" > "$COMMON/dirt-gate.ok"
+    printf '%s:%s\n' "$GATE_MODE" "$GATE_TREE" > "$COMMON/dirt-gate.ok"
     return 0
+  fi
+  if [ "$GATE_MODE" = "fast" ] && grep -q 'MirrorFastGateStale' "$GATE_LOG" 2>/dev/null; then
+    GATE_MODE="full"
+    rm -rf "$STAGE/gate"
+    if git clone -q --shared --no-checkout "$COMMON" "$STAGE/gate" >"$GATE_LOG" 2>&1 \
+      && git -C "$STAGE/gate" checkout -q --detach "$1" >>"$GATE_LOG" 2>&1 \
+      && git -C "$STAGE/gate" remote remove origin >>"$GATE_LOG" 2>&1 \
+      && (cd "$STAGE/gate" && ulimit -S -d "$(ulimit -H -d)" && DIRT_SLOT_DB="$REPO" sh -c "$HOST_GATE" /tmp/dirt-merge-v1 env -i HOME="$HOME" PATH="$PATH" DIRT_GATE_MODE="full" DIRT_GATE_DB="$GATE_DB" DIRT_GATE_MAIN_HASH="$GATE_MAIN_H" DIRT_GATE_EXPORT_HASH="$GATE_EXP_H" DIRT_GATE_CHECK_KEY="$GATE_CHK_KEY" DIRT_GATE_BIN="$REPO/bin/dirt" bash "$GATE_REL") </dev/null >>"$GATE_LOG" 2>&1; then
+      rm -rf "$STAGE/gate"
+      printf 'full:%s\n' "$GATE_TREE" > "$COMMON/dirt-gate.ok"
+      return 0
+    fi
   fi
   printf 'CI gate failed, nothing was pushed. Log: %s\n' "$GATE_LOG"
   grep -aE 'error|FAIL' "$GATE_LOG" | tail -n 2 | cut -c1-100
@@ -547,12 +601,16 @@ publish() {
     TIP="$(git -C "$REPO" rev-parse refs/dirt/mirror-tip)" || return 2
   fi
 
+  DIVERGED=1
   if [ -n "$BASE" ]; then
     PARENT="$BASE"
   elif [ -z "$LOCAL" ] && [ -z "$TIP" ]; then
     PARENT="$(git -C "$REPO" rev-parse --verify --quiet HEAD || true)"
-  elif [ -z "$TIP" ] || { [ -n "$LOCAL" ] && git -C "$REPO" merge-base --is-ancestor "$TIP" "$LOCAL"; }; then
+  elif [ -z "$TIP" ]; then
     PARENT="$LOCAL"
+  elif [ -n "$LOCAL" ] && git -C "$REPO" merge-base --is-ancestor "$TIP" "$LOCAL"; then
+    PARENT="$LOCAL"
+    DIVERGED=0
   elif [ -z "$LOCAL" ] || git -C "$REPO" merge-base --is-ancestor "$LOCAL" "$TIP"; then
     PARENT="$TIP"
   elif JOINED="$(git -C "$REPO" merge-tree --write-tree "$LOCAL" "$TIP" 2>/dev/null)"; then

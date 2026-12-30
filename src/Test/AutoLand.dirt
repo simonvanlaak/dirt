@@ -1,0 +1,41 @@
+host_test Test.AutoLand.selftest_auto_land_body_vs_shift() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dt_autoland_XXXXXX", "", "", "")).trim();
+        let +db = dir.concat("/dirt.db");
+        let _init = Db.Store.db_init(db);
+        let _tp = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "App.$topology").set("kind", "topology").set("hash", "t0").set_int("ord", "0").set("src", "topology App = stream;"));
+        let _f0 = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "App.inc").set("kind", "fn").set("hash", "f0").set_int("ord", "1").set("src", "fn App.inc(x: u64) -> u64 { x.wrap_add(1) }"));
+        let _m = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "main").set("kind", "fn").set("hash", "m0").set_int("ord", "2").set("src", "fn main() -> u64 { App.inc(0) }"));
+        let _b1 = Db.Vcs.db_branch_create(db, "dev");
+        let _e1 = Db.Store.db_tee_src_core(db, "dev", "App.inc", "fn App.inc(x: u64) -> u64 { x.wrap_add(2) }", "body tweak");
+        let +av_land = Core.Str.empty_strs().push("dirt").push("tee").push(db).push("dev").push("--land");
+        let +rc1 = Db.AutoLand.maybe_land(db, "dev", av_land, 0);
+        let +m_after1 = Core.Sql.run_ro(db, Core.Sql.from("defs").select("src").where_eq("branch", "main").where_eq("name", "App.inc"));
+        let +still_exists = Db.Store.branch_exists(db, "dev");
+        let +unlanded1 = Db.AutoLand.unlanded_count(db, "dev");
+        let _e2 = Db.Store.db_tee_src_core(db, "dev", "App.inc", "fn App.inc(x: u64, y: u64) -> u64 { x.wrap_add(y) }", "signature shift");
+        let +rc2 = Db.AutoLand.maybe_land(db, "dev", av_land, 0);
+        let +m_after2 = Core.Sql.run_ro(db, Core.Sql.from("defs").select("src").where_eq("branch", "main").where_eq("name", "App.inc"));
+        let _toml = Core.Fs.write_ok(dir.concat("/dirt.toml"), "[control]\nlevel = \"1\"\nauto_land = true\n");
+        let +av_noland = Core.Str.empty_strs().push("dirt").push("tee").push(db).push("dev").push("--no-land");
+        let +cfg_on = Db.AutoLand.read_auto_land(db);
+        let +skip_ok = Db.AutoLand.should_attempt(av_noland, db) == 0;
+        let +conflict_ok = Db.AutoLand.should_attempt(av_land.push("--no-land"), db) == 2;
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert_eq(rc1, 0, "body-only --land succeeds")
+            .wrap_add(assert(m_after1.contains("wrap_add(2)"), f"body edit landed to main: ${m_after1}"))
+            .wrap_add(assert(still_exists && unlanded1 == 0, f"dev kept and re-anchored: unlanded=${unlanded1.to_string()}"))
+            .wrap_add(assert_eq(rc2, 0, "contract shift pauses cleanly without failing edit"))
+            .wrap_add(assert(m_after2.contains("wrap_add(2)"), f"contract shift did NOT auto-land: ${m_after2}"))
+            .wrap_add(assert(cfg_on && skip_ok && conflict_ok, "toml auto_land, --no-land override, and conflict detection work"))
+    }
+}
+
+host_test Test.AutoLand.selftest_toml_parse_unit() {
+    assert(Db.AutoLand.parse_toml_auto_land("[control]\nlevel = \"1\"\nauto_land = true\n"), "unquoted true")
+        .wrap_add(assert(Db.AutoLand.parse_toml_auto_land("[control]\nauto_land = \"true\"\n"), "quoted true"))
+        .wrap_add(assert(Db.AutoLand.parse_toml_auto_land("[control]\nauto_land = false\n") == false, "false"))
+        .wrap_add(assert(Db.AutoLand.parse_toml_auto_land("[other]\nauto_land = true\n") == false, "other section ignored"))
+        .wrap_add(assert(Db.AutoLand.parse_toml_auto_land("") == false, "empty toml is false"))
+}
+

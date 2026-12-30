@@ -1,3 +1,7 @@
+struct Ir.Functions.FnHeader { next_pos: u64, b_start: u64, fname: String, bty: String, ptys: String, needs_expr: String }
+
+struct Ir.Functions.GfnHeader { next_pos: u64, ar_pos: u64, fname: String, tparams: String, bty: String }
+
 fn Ir.Functions.apply_reg_attr(+sf: Map<String, String>, +reg_g: String, +reg_k: String, +fname: String, +prt: String, +prt_pos: String, next_pos: u64) -> Map<String, String> {
     let +sf_rt = if prt != "" {
         let +sp_key = "$rt_spans:".concat(prt);
@@ -55,8 +59,8 @@ fn Ir.Functions.collect_call_graph_loop(
             } else {
                 pos.wrap_add(2)
             };
-            let +pr = Ir.Parameters.parse_params(ts, p_par, Core.Util.empty_u64_map());
-            let +tr = if ts.kinds.get_u64(pr.pos) == 15 { Check.TypeRef.parse_type_ref(ts, pr.pos.wrap_add(1)) } else { TypeRes { pos: pr.pos, bty: "u64", cty: "uint64_t" } };
+            let (pr_pos, _hp) = Ir.Parameters.skip_params(ts, p_par);
+            let +tr = if ts.kinds.get_u64(pr_pos) == 15 { Check.TypeRef.parse_type_ref(ts, pr_pos.wrap_add(1)) } else { TypeRes { pos: pr_pos, bty: "u64", cty: "uint64_t" } };
             let +nr = Ir.Functions.parse_needs(rem, ts, tr.pos);
             let +b_start = nr.pos.wrap_add(1);
             let +b_end = Core.Ast.skip_braced(rem, ts, b_start, 1);
@@ -104,12 +108,11 @@ fn Ir.Functions.decl_fn(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pe
         if kw == "fn" && ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
             Ir.Functions.decl_generic_fn(rem, ts, pos, syms, pending_exp, fname)
         } else {
-            let +es = syms.enum_set;
-            let +pr = Ir.Parameters.parse_params(ts, pos.wrap_add(2), es);
-            let +tr = if ts.kinds.get_u64(pr.pos) == 15 {
-                Check.TypeRef.parse_type_ref(ts, pr.pos.wrap_add(1))
+            let (pr_pos, ptys) = Ir.Parameters.parse_decl_params(ts, pos.wrap_add(2));
+            let +tr = if ts.kinds.get_u64(pr_pos) == 15 {
+                Check.TypeRef.parse_type_ref(ts, pr_pos.wrap_add(1))
             } else {
-                TypeRes { pos: pr.pos, bty: "u64", cty: "uint64_t" }
+                TypeRes { pos: pr_pos, bty: "u64", cty: "uint64_t" }
             };
             let +nr = Ir.Functions.parse_needs(rem, ts, tr.pos);
             let +b_start = nr.pos.wrap_add(1);
@@ -120,12 +123,10 @@ fn Ir.Functions.decl_fn(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pe
             if pbud > 0 && btoks > pbud {
                 Check.Cli.cli_verb_err(ts, pos, syms, "BudgetExceeded", f"fn '${fname}' uses ${btoks.to_string()} AST tokens, exceeding @budget(${pbud_s})", "simplify or split into smaller helpers")
             } else {
-                let +vis = if pending_exp == 1 { "DIRT_EXPORT " } else { "static " };
-                let +cname = if pending_exp == 1 { Core.Fmt.c_ident(fname) } else { "fn_u__".concat(Core.Fmt.c_ident(fname)) };
                 let +reg_g = syms.struct_fields.get_str("$pending_reg_group");
-                let +reg_k = syms.struct_fields.get_str("$pending_reg_key");
+                let +reg_k = if reg_g != "" { syms.struct_fields.get_str("$pending_reg_key") } else { "" };
                 let is_verb = reg_g == "CliVerb";
-                let cli_error = Check.Cli.guard(reg_g, reg_k.slice(1, reg_k.len().sat_sub(1)), fname, tr.bty, pr.vtypes.get_str("$ptys"), nr.expr, ts, b_start, next_pos);
+                let cli_error = if reg_g != "" { Check.Cli.guard(reg_g, reg_k.slice(1, reg_k.len().sat_sub(1)), fname, tr.bty, ptys, nr.expr, ts, b_start, next_pos) } else { "" };
                 if reg_g != "" && syms.struct_fields.contains(f"$reg_fn:${reg_g}:${reg_k}") {
                     Ir.Functions.reg_dup_err(ts, pos, syms, reg_g, reg_k, fname)
                 } else if is_verb && Check.Cli.needs_has_eff(nr.expr, "Io") {
@@ -135,46 +136,72 @@ fn Ir.Functions.decl_fn(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pe
                 } else if cli_error != "" {
                     Check.Cli.cli_verb_err(ts, pos, syms, cli_error, f"invalid command registration ${reg_g}/${reg_k}", "declare a Core.Commands spec and register a CliCommand returning Cli.Contract.Result without output effects")
                 } else {
-                    let +fwd = f"${vis}${tr.cty} ${cname}(${pr.c_params});\n";
-                    let +wfwd = if Ir.Functions.wasm_forward(kw, nr.expr) { syms.wasm_fwd.push(fwd) } else { syms.wasm_fwd };
                     let +mret = if fname == "main" { tr.bty } else { syms.main_ret };
-                    let +next_ht = Ir.Functions.host_names(kw, fname, syms.struct_fields.get_str("$host_tests"));
                     let +prt = syms.struct_fields.get_str("$pending_rt");
-                    let +prt_pos = syms.struct_fields.get_str("$pending_rt_pos");
+                    let +prt_pos = if prt != "" { syms.struct_fields.get_str("$pending_rt_pos") } else { "" };
+                    let +next_ht = Ir.Functions.host_names(kw, fname, syms.struct_fields.get_str("$host_tests"));
                     let +sf0 = syms.struct_fields
-                        .insert("$fn_ptys:".concat(fname), pr.vtypes.get_str("$ptys"))
+                        .insert("$fn_ptys:".concat(fname), ptys)
                         .insert("$fn_bpos:".concat(fname), b_start.to_string())
                         .insert("$host_tests", next_ht)
-                        .insert("$pending_budget", "")
-                        .insert("$pending_rt", "")
-                        .insert("$pending_rt_pos", "")
-                        .insert("$pending_reg_group", "")
-                        .insert("$pending_reg_key", "")
                         .insert("$decl_next", next_pos.to_string());
-                    let +sf1 = Ir.Functions.apply_reg_attr(sf0, reg_g, reg_k, fname, prt, prt_pos, next_pos);
+                    let +sf_b = if pbud_s != "" { sf0.insert("$pending_budget", "") } else { sf0 };
+                    let +sf_r = if prt != "" { sf_b.insert("$pending_rt", "").insert("$pending_rt_pos", "") } else { sf_b };
+                    let +sf_g = if reg_g != "" { sf_r.insert("$pending_reg_group", "").insert("$pending_reg_key", "") } else { sf_r };
+                    let +sf1 = Ir.Functions.apply_reg_attr(sf_g, reg_g, reg_k, fname, prt, prt_pos, next_pos);
                     SymTables {
-                        eff_ret: syms.eff_ret,
-                        eff_methods: syms.eff_methods,
-                        layer_eff: syms.layer_eff,
-                        layer_extern: syms.layer_extern,
+                        eff_ret: syms.eff_ret, eff_methods: syms.eff_methods, layer_eff: syms.layer_eff, layer_extern: syms.layer_extern,
                         fn_ret: syms.fn_ret.insert(fname, tr.bty),
-                        fn_needs: syms.fn_needs.insert(fname, nr.expr),
-                        fn_export: syms.fn_export.insert(fname, pending_exp),
-                        struct_fields: sf1,
-                        enum_set: syms.enum_set,
-                        c_types: syms.c_types,
-                        c_effs: syms.c_effs,
-                        c_fwd: syms.c_fwd.push(fwd),
-                        wasm_fwd: wfwd,
-                        smt_sorts: syms.smt_sorts,
-                        smt_ctors: syms.smt_ctors,
-                        main_ret: mret,
-                        err: "",
+                        fn_needs: if nr.expr != "" { syms.fn_needs.insert(fname, nr.expr) } else { syms.fn_needs },
+                        fn_export: if pending_exp != 0 { syms.fn_export.insert(fname, pending_exp) } else { syms.fn_export },
+                        struct_fields: sf1, enum_set: syms.enum_set,
+                        c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd,
+                        smt_sorts: syms.smt_sorts, smt_ctors: syms.smt_ctors,
+                        main_ret: mret, err: "",
                     }
                 }
             }
         }
     }
+}
+
+fn Ir.Functions.decl_fn_check_err(+ts: TokStream, pos: u64, +sf: Map<String, String>, +fname: String, +bty: String, +ptys: String, +needs_expr: String, b_start: u64, next_pos: u64, pflags: u64) -> String {
+    let +pbud_s = if pflags.bit_and(2) != 0 { sf.get_str("$pending_budget") } else { "" };
+    let +pbud = Ir.Functions.pending_budget(pbud_s);
+    let +btoks = next_pos.sat_sub(b_start).sat_sub(1);
+    if pbud > 0 && btoks > pbud {
+        Core.Fmt.fmt_diag("BudgetExceeded", ts, pos, f"fn '${fname}' uses ${btoks.to_string()} AST tokens, exceeding @budget(${pbud_s})", "simplify or split into smaller helpers")
+    } else if pflags.bit_and(8) == 0 {
+        ""
+    } else {
+        let +reg_g = sf.get_str("$pending_reg_group");
+        let +reg_k = sf.get_str("$pending_reg_key");
+        let +is_verb = reg_g == "CliVerb";
+        if reg_g != "" && sf.contains(f"$reg_fn:${reg_g}:${reg_k}") {
+            let +prev_fn = sf.get_str(f"$reg_fn:${reg_g}:${reg_k}");
+            Core.Fmt.fmt_diag("DuplicateRegistryKey", ts, pos, f"duplicate @register(${reg_g}, ${reg_k}) on fn '${fname}' (already registered to '${prev_fn}')", "use a unique key or remove the duplicate registration")
+        } else if is_verb && Check.Cli.needs_has_eff(needs_expr, "Io") {
+            Core.Fmt.fmt_diag("CliVerbIoForbidden", ts, pos, f"@register(CliVerb, ${reg_k}) fn '${fname}' cannot declare 'needs { Io }'", "remove Io from needs and return (u64, String) via Cli.Out")
+        } else if is_verb && bty != "Tuple<u64,String>" {
+            Core.Fmt.fmt_diag("CliVerbReturnType", ts, pos, f"@register(CliVerb, ${reg_k}) fn '${fname}' must return (u64, String), got '${bty}'", "change return type to (u64, String)")
+        } else {
+            let +cli_error = if reg_g != "" { Check.Cli.guard(reg_g, reg_k.slice(1, reg_k.len().sat_sub(1)), fname, bty, ptys, needs_expr, ts, b_start, next_pos) } else { "" };
+            if cli_error != "" {
+                Core.Fmt.fmt_diag(cli_error, ts, pos, f"invalid command registration ${reg_g}/${reg_k}", "declare a Core.Commands spec and register a CliCommand returning Cli.Contract.Result without output effects")
+            } else { "" }
+        }
+    }
+}
+
+fn Ir.Functions.decl_fn_pending(+sf0: Map<String, String>, +fname: String, next_pos: u64, pflags: u64) -> Map<String, String> {
+    let +reg_g = if pflags.bit_and(8) != 0 { sf0.get_str("$pending_reg_group") } else { "" };
+    let +reg_k = if reg_g != "" { sf0.get_str("$pending_reg_key") } else { "" };
+    let +prt = if pflags.bit_and(4) != 0 { sf0.get_str("$pending_rt") } else { "" };
+    let +prt_pos = if prt != "" { sf0.get_str("$pending_rt_pos") } else { "" };
+    let +sfa = if pflags.bit_and(2) != 0 { sf0.insert("$pending_budget", "") } else { sf0 };
+    let +sfb = if pflags.bit_and(4) != 0 { sfa.insert("$pending_rt", "").insert("$pending_rt_pos", "") } else { sfa };
+    let +sfc = if pflags.bit_and(8) != 0 { sfb.insert("$pending_reg_group", "").insert("$pending_reg_key", "") } else { sfb };
+    Ir.Functions.apply_reg_attr(sfc, reg_g, reg_k, fname, prt, prt_pos, next_pos)
 }
 
 fn Ir.Functions.decl_generic_fn(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pending_exp: u64, +fname: String) -> SymTables {
@@ -183,14 +210,14 @@ fn Ir.Functions.decl_generic_fn(rem: u64, +ts: TokStream, pos: u64, +syms: SymTa
     } else {
         let +ar = Syntax.Token.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<");
         let +tparams = ar.expr.slice(1, ar.expr.len().sat_sub(1));
-        let +pr = Ir.Parameters.parse_params(ts, ar.pos, syms.enum_set);
-        let +tr = Check.TypeRef.parse_type_ref(ts, pr.pos.wrap_add(1));
+        let (pr_pos, _hp) = Ir.Parameters.skip_params(ts, ar.pos);
+        let +tr = Check.TypeRef.parse_type_ref(ts, pr_pos.wrap_add(1));
         let +next_pos = Core.Ast.skip_braced(rem, ts, tr.pos.wrap_add(1), 1);
         let +nsf = syms.struct_fields
             .insert("$gfn_pos:".concat(fname), ar.pos.to_string())
             .insert("$gfn_tparams:".concat(fname), tparams)
             .insert("$gfn_ret:".concat(fname), tr.bty);
-        let +nsyms = SymTables {
+        SymTables {
             eff_ret: syms.eff_ret,
             eff_methods: syms.eff_methods,
             layer_eff: syms.layer_eff,
@@ -208,8 +235,7 @@ fn Ir.Functions.decl_generic_fn(rem: u64, +ts: TokStream, pos: u64, +syms: SymTa
             smt_ctors: syms.smt_ctors,
             main_ret: syms.main_ret,
             err: "",
-        };
-        nsyms
+        }
     }
 }
 
@@ -223,6 +249,30 @@ fn Ir.Functions.next_non_function(rem: u64, +ts: TokStream, pos: u64, +kw: Strin
     if kw == "trait" { Core.Ast.skip_braced(rem, ts, pos.wrap_add(3), 1) }
     else if kw == "impl" { Core.Ast.skip_braced(rem, ts, pos.wrap_add(5), 1) }
     else { pos.wrap_add(1) }
+}
+
+fn Ir.Functions.parse_fn_header(rem: u64, +ts: TokStream, pos: u64) -> Ir.Functions.FnHeader {
+    let +fname = ts.texts.get_str(pos.wrap_add(1));
+    let (pr_pos, ptys) = Ir.Parameters.parse_decl_params(ts, pos.wrap_add(2));
+    let +tr = if ts.kinds.get_u64(pr_pos) == 15 {
+        Check.TypeRef.parse_type_ref(ts, pr_pos.wrap_add(1))
+    } else {
+        TypeRes { pos: pr_pos, bty: "u64", cty: "uint64_t" }
+    };
+    let +nr = Ir.Functions.parse_needs(rem, ts, tr.pos);
+    let +b_start = nr.pos.wrap_add(1);
+    let +next_pos = Core.Ast.skip_braced(rem, ts, b_start, 1);
+    Ir.Functions.FnHeader { next_pos: next_pos, b_start: b_start, fname: fname, bty: tr.bty, ptys: ptys, needs_expr: nr.expr }
+}
+
+fn Ir.Functions.parse_gfn_header(rem: u64, +ts: TokStream, pos: u64) -> Ir.Functions.GfnHeader {
+    let +fname = ts.texts.get_str(pos.wrap_add(1));
+    let +ar = Syntax.Token.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<");
+    let +tparams = ar.expr.slice(1, ar.expr.len().sat_sub(1));
+    let (pr_pos, _hp) = Ir.Parameters.skip_params(ts, ar.pos);
+    let +tr = Check.TypeRef.parse_type_ref(ts, pr_pos.wrap_add(1));
+    let +next_pos = Core.Ast.skip_braced(rem, ts, tr.pos.wrap_add(1), 1);
+    Ir.Functions.GfnHeader { next_pos: next_pos, ar_pos: ar.pos, fname: fname, tparams: tparams, bty: tr.bty }
 }
 
 fn Ir.Functions.parse_needs(rem: u64, +ts: TokStream, pos: u64) -> ExprRes {
@@ -257,6 +307,23 @@ fn Ir.Functions.reg_dup_err(+ts: TokStream, pos: u64, +syms: SymTables, +reg_g: 
         smt_ctors: syms.smt_ctors,
         main_ret: syms.main_ret,
         err: Core.Fmt.fmt_diag("DuplicateRegistryKey", ts, pos, f"duplicate @register(${reg_g}, ${reg_k}) on fn '${fname}' (already registered to '${prev_fn}')", "use a unique key or remove the duplicate registration"),
+    }
+}
+
+fn Ir.Functions.update_rest_fn(+rest: SymTables, +fname: String, +bty: String, pexp: u64) -> SymTables {
+    let +is_main = fname == "main";
+    if is_main || pexp != 0 {
+        SymTables {
+            eff_ret: rest.eff_ret, eff_methods: rest.eff_methods, layer_eff: rest.layer_eff, layer_extern: rest.layer_extern,
+            fn_ret: rest.fn_ret, fn_needs: rest.fn_needs,
+            fn_export: if pexp != 0 { rest.fn_export.insert(fname, pexp) } else { rest.fn_export },
+            struct_fields: rest.struct_fields, enum_set: rest.enum_set,
+            c_types: rest.c_types, c_effs: rest.c_effs, c_fwd: rest.c_fwd, wasm_fwd: rest.wasm_fwd,
+            smt_sorts: rest.smt_sorts, smt_ctors: rest.smt_ctors,
+            main_ret: if is_main { bty } else { rest.main_ret }, err: rest.err,
+        }
+    } else {
+        rest
     }
 }
 

@@ -1,116 +1,116 @@
 fn Smt.Native.expr_ub(fuel:u64, +e:String, +h:Map<String,String>) -> String {
-    if fuel == 0 { "" } else {
-    let t = e.trim();
-    if Smt.Exact.word(t) { t }
-    else if h.contains(f"ub:${t}") { h.get_str(f"ub:${t}") }
-    else {
-        let p = Core.Util.sexp_args(t);
-        let n = p.len();
-        if n == 2 && (p.get_str(0) == "arr.len" || p.get_str(0) == "map.len") { "4611686018427387903" }
-        else if n == 3 && p.get_str(0) == "str.at_byte" { "255" }
-        else if (n == 3 && p.get_str(0) == "+") || (n == 4 && p.get_str(0) == "ite") {
-            let a = Smt.Native.expr_ub(fuel -| 1,p.get_str(n -| 2),h);
-            let b = Smt.Native.expr_ub(fuel -| 1,p.get_str(n -| 1),h);
-            if a == "" || b == "" { "" } else {
-                let x = Core.Str.str_to_u64(a);
-                let y = Core.Str.str_to_u64(b);
-                if n == 4 { if x >= y { a } else { b } }
-                else if x <= 9223372036854775807 && y <= 9223372036854775807 { (x +% y).to_string() }
-                else { "" }
-            }
-        } else if n == 3 && p.get_str(0) == "-" && Smt.Native.fast_is_nonneg(fuel -| 1,p.get_str(2),h) {
-            Smt.Native.expr_ub(fuel -| 1,p.get_str(1),h)
-        } else if n == 3 && p.get_str(0) == "mod" {
-            let m = p.get_str(2).trim();
-            if m == "18446744073709551616" { "18446744073709551615" }
-            else if Smt.Exact.word(m) && Core.Str.str_to_u64(m) > 0 { (Core.Str.str_to_u64(m) -| 1).to_string() }
-            else { "" }
-        } else { Smt.Bounds.product(fuel,p,h) }
-    }
-    }
+if fuel == 0 { "" } else {
+let t = e.trim();
+if Smt.Exact.word(t) { t }
+else if h.contains(f"ub:${t}") { h.get_str(f"ub:${t}") }
+else {
+let p = Core.Util.sexp_args(t);
+let n = p.len();
+if n == 2 && (p.get_str(0) == "arr.len" || p.get_str(0) == "map.len") { "4611686018427387903" }
+else if n == 3 && p.get_str(0) == "str.at_byte" { "255" }
+else if (n == 3 && p.get_str(0) == "+") || (n == 4 && p.get_str(0) == "ite") {
+let a = Smt.Native.expr_ub(fuel -| 1,p.get_str(n -| 2),h);
+let b = Smt.Native.expr_ub(fuel -| 1,p.get_str(n -| 1),h);
+if a == "" || b == "" { "" } else {
+let x = Core.Str.str_to_u64(a);
+let y = Core.Str.str_to_u64(b);
+if n == 4 { if x >= y { a } else { b } }
+else if x <= 9223372036854775807 && y <= 9223372036854775807 { (x +% y).to_string() }
+else { "" }
+}
+} else if n == 3 && p.get_str(0) == "-" && Smt.Native.fast_is_nonneg(fuel -| 1,p.get_str(2),h) {
+Smt.Native.expr_ub(fuel -| 1,p.get_str(1),h)
+} else if n == 3 && p.get_str(0) == "mod" {
+let m = p.get_str(2).trim();
+if m == "18446744073709551616" { "18446744073709551615" }
+else if Smt.Exact.word(m) && Core.Str.str_to_u64(m) > 0 { (Core.Str.str_to_u64(m) -| 1).to_string() }
+else { "" }
+} else { Smt.Bounds.product(fuel,p,h) }
+}
+}
 }
 
 fn Smt.Native.extract_bools_loop(rem: u64, +lines: Vec<String>, idx: u64, +acc: Vec<String>) -> Vec<String> {
-    if rem == 0 || idx >= lines.len() || acc.len() >= 3 {
-        acc
-    } else {
-        let +ln = lines.get_str(idx).trim();
-        let +next = if ln.len() > 21 && ln.starts_with("(declare-const ") && ln.slice(ln.len().sat_sub(6), ln.len()) == " Bool)" {
-            let +v = ln.slice(15, ln.len().sat_sub(6)).trim();
-            if v != "" && v.contains(" ") == false { acc.push(v) } else { acc }
-        } else {
-            acc
-        };
-        Smt.Native.extract_bools_loop(rem.sat_sub(1), lines, idx.wrap_add(1), next)
-    }
+if rem == 0 || idx >= lines.len() || acc.len() >= 3 {
+acc
+} else {
+let +ln = lines.get_str(idx).trim();
+let +next = if ln.len() > 21 && ln.starts_with("(declare-const ") && ln.slice(ln.len().sat_sub(6), ln.len()) == " Bool)" {
+let +v = ln.slice(15, ln.len().sat_sub(6)).trim();
+if v != "" && v.contains(" ") == false { acc.push(v) } else { acc }
+} else {
+acc
+};
+Smt.Native.extract_bools_loop(rem.sat_sub(1), lines, idx.wrap_add(1), next)
+}
 }
 
 fn Smt.Native.fast_extract_nonneg_loop(rem:u64,+lines:Vec<String>,idx:u64,+acc:Map<String,String>) -> Map<String,String> {
-    for m = acc; i in idx..lines.len() {
-        let line = lines.get_str(i).trim();
-        if i -| idx >= rem { break m }
-        else if line.starts_with(";RANGE:") {
-            let p = line.slice(7,line.len()).split("|");
-            let k = p.get_str(0);
-            let u = p.get_str(1);
-            let r = m.insert(f"range:${k}",u);
-            if k.starts_with("fn__") { r.insert(k,"1").insert(f"ub:${k}",u) } else { r }
-        }
-        else if !line.starts_with("(assert (") || !line.ends_with("))") { m } else {
-            let p = Core.Util.sexp_args(line.slice(8,line.len() -| 1));
-            let x = p.get_str(1);
-            let y = p.get_str(2);
-            if p.len()!=3 { m }
-            else if p.get_str(0)=="and" {
-                let a = Core.Util.sexp_args(x);
-                let b = Core.Util.sexp_args(y);
-                let v = a.get_str(1);
-                let lo = a.get_str(2);
-                let u = if a.len()!=3 || a.get_str(0)!=">=" { m }
-                    else if lo=="0" { m.insert(v,"1") }
-                    else if Syntax.Ascii.is_uint_str(lo) { m.insert(v,"1").insert(f"lb:${v}",lo) }
-                    else if lo=="(- 9223372036854775808)" { m.insert(f"signed:${v}","1") }
-                    else { m };
-                let k = b.get_str(2);
-                let key = f"ub:${b.get_str(1)}";
-                if b.len()!=3 || !Syntax.Ascii.is_uint_str(k) { u }
-                else if b.get_str(0)=="<=" { u.insert(key,k) }
-                else if b.get_str(0)!="<" { u }
-                else if b.get_str(2)=="18446744073709551616" { u.insert(key,"18446744073709551615") }
-                else if Smt.Exact.word(k) && k!="0" { u.insert(key,(Core.Str.str_to_u64(k) -| 1).to_string()) }
-                else { u }
-            } else if x.is_empty() || x.contains(" ") { m }
-            else if p.get_str(0)==">=" && y=="0" { m.insert(x,"1") }
-            else if p.get_str(0)=="<=" && Syntax.Ascii.is_uint_str(y) { m.insert(f"ub:${x}",y) }
-            else { m }
-        }
-    }
+for m = acc; i in idx..lines.len() {
+let line = lines.get_str(i).trim();
+if i -| idx >= rem { break m }
+else if line.starts_with(";RANGE:") {
+let p = line.slice(7,line.len()).split("|");
+let k = p.get_str(0);
+let u = p.get_str(1);
+let r = m.insert(f"range:${k}",u);
+if k.starts_with("fn__") { r.insert(k,"1").insert(f"ub:${k}",u) } else { r }
+}
+else if !line.starts_with("(assert (") || !line.ends_with("))") { m } else {
+let p = Core.Util.sexp_args(line.slice(8,line.len() -| 1));
+let x = p.get_str(1);
+let y = p.get_str(2);
+if p.len()!=3 { m }
+else if p.get_str(0)=="and" {
+let a = Core.Util.sexp_args(x);
+let b = Core.Util.sexp_args(y);
+let v = a.get_str(1);
+let lo = a.get_str(2);
+let u = if a.len()!=3 || a.get_str(0)!=">=" { m }
+else if lo=="0" { m.insert(v,"1") }
+else if Syntax.Ascii.is_uint_str(lo) { m.insert(v,"1").insert(f"lb:${v}",lo) }
+else if lo=="(- 9223372036854775808)" { m.insert(f"signed:${v}","1") }
+else { m };
+let k = b.get_str(2);
+let key = f"ub:${b.get_str(1)}";
+if b.len()!=3 || !Syntax.Ascii.is_uint_str(k) { u }
+else if b.get_str(0)=="<=" { u.insert(key,k) }
+else if b.get_str(0)!="<" { u }
+else if b.get_str(2)=="18446744073709551616" { u.insert(key,"18446744073709551615") }
+else if Smt.Exact.word(k) && k!="0" { u.insert(key,(Core.Str.str_to_u64(k) -| 1).to_string()) }
+else { u }
+} else if x.is_empty() || x.contains(" ") { m }
+else if p.get_str(0)==">=" && y=="0" { m.insert(x,"1") }
+else if p.get_str(0)=="<=" && Syntax.Ascii.is_uint_str(y) { m.insert(f"ub:${x}",y) }
+else { m }
+}
+}
 }
 
 fn Smt.Native.fast_is_nonneg(fuel:u64, +e:String, +nonneg:Map<String,String>) -> bool {
-    let t = e.trim();
-    if fuel == 0 { false } else if Syntax.Ascii.is_uint_str(t) || nonneg.contains(t) { true }
-    else {
-        let p = Core.Util.sexp_args(t);
-        let n = p.len();
-        if Smt.Bounds.declared(p,nonneg) != "" { true }
-        else if n == 2 { p.get_str(0) == "str.len" || p.get_str(0) == "arr.len" || p.get_str(0) == "map.len" }
-        else if (n == 4 && p.get_str(0) == "ite") || (n == 3 && (p.get_str(0) == "+" || p.get_str(0) == "*")) {
-            Smt.Native.fast_is_nonneg(fuel -| 1,p.get_str(n -| 2),nonneg) &&
-            Smt.Native.fast_is_nonneg(fuel -| 1,p.get_str(n -| 1),nonneg)
-        } else if n != 3 { false }
-        else {
-            let a = p.get_str(1);
-            let b = p.get_str(2);
-            if p.get_str(0) == "-" {
-                nonneg.contains(f"le:${b.trim()}|${a.trim()}") || nonneg.contains(f"lt:${b.trim()}|${a.trim()}")
-            } else if p.get_str(0) == "mod" || p.get_str(0) == "div" {
-                let positive = Smt.Exact.word(b) && Core.Str.str_to_u64(b) > 0;
-                if p.get_str(0) == "mod" { b.trim() == "18446744073709551616" || positive }
-                else { positive && Smt.Native.fast_is_nonneg(fuel -| 1,a,nonneg) }
-            } else { p.get_str(0) == "str.at_byte" }
-        }
-    }
+let t = e.trim();
+if fuel == 0 { false } else if Syntax.Ascii.is_uint_str(t) || nonneg.contains(t) { true }
+else {
+let p = Core.Util.sexp_args(t);
+let n = p.len();
+if Smt.Bounds.declared(p,nonneg) != "" { true }
+else if n == 2 { p.get_str(0) == "str.len" || p.get_str(0) == "arr.len" || p.get_str(0) == "map.len" }
+else if (n == 4 && p.get_str(0) == "ite") || (n == 3 && (p.get_str(0) == "+" || p.get_str(0) == "*")) {
+Smt.Native.fast_is_nonneg(fuel -| 1,p.get_str(n -| 2),nonneg) &&
+Smt.Native.fast_is_nonneg(fuel -| 1,p.get_str(n -| 1),nonneg)
+} else if n != 3 { false }
+else {
+let a = p.get_str(1);
+let b = p.get_str(2);
+if p.get_str(0) == "-" {
+nonneg.contains(f"le:${b.trim()}|${a.trim()}") || nonneg.contains(f"lt:${b.trim()}|${a.trim()}")
+} else if p.get_str(0) == "mod" || p.get_str(0) == "div" {
+let positive = Smt.Exact.word(b) && Core.Str.str_to_u64(b) > 0;
+if p.get_str(0) == "mod" { b.trim() == "18446744073709551616" || positive }
+else { positive && Smt.Native.fast_is_nonneg(fuel -| 1,a,nonneg) }
+} else { p.get_str(0) == "str.at_byte" }
+}
+}
 }
 
 fn Smt.Native.fast_norm_binop(fuel:u64,+op:String,+a:String,+b:String) -> String {
@@ -129,45 +129,44 @@ else if op=="=" {Smt.Native.norm_equal(a,b)}
 else {let v=Smt.Exact.fold(op,a,b);if v!="" {v} else if a==b&&(op=="<"||op==">") {"false"} else if a==b&&(op=="<="||op==">=") {"true"} else {f"(${op} ${a} ${b})"}}
 }
 
-fn Smt.Native.fast_norm_expr(fuel:u64, +e:String) -> String {
-    if fuel == 0 || !e.contains("(") { Core.Sexp.trim(e) } else {
-        let tr = Core.Sexp.trim(e);
-        let p = Core.Util.sexp_args(tr);
-        if p.len() == 2 { Smt.Native.norm_unary(fuel,p,tr) }
-        else if p.len() == 3 {
-            let a = Smt.Native.fast_norm_expr(fuel -| 1,p.get_str(1));
-            let b = Smt.Native.fast_norm_expr(fuel -| 1,p.get_str(2));
-            Smt.Native.fast_norm_binop(fuel -| 1,p.get_str(0),a,b)
-        } else if p.len() == 4 && p.get_str(0) == "ite" {
-            let c = Smt.Native.fast_norm_expr(fuel -| 1,p.get_str(1));
-            let t = if c == "false" { "" } else { Smt.Native.fast_norm_expr(fuel -| 1,Core.Sexp.subst_ite_cond(8,p.get_str(2),c,true)) };
-            let f = if c == "true" { "" } else { Smt.Native.fast_norm_expr(fuel -| 1,Core.Sexp.subst_ite_cond(8,p.get_str(3),c,false)) };
-            Smt.Native.norm_branches(c,t,f)
-        } else if p.len() == 4 && (p.get_str(0).starts_with("map.") || p.get_str(0) == "str.slice" || p.get_str(0) == "str.replace") {
-            let a = Smt.Native.fast_norm_expr(fuel -| 1,p.get_str(1));
-            let b = Smt.Native.fast_norm_expr(fuel -| 1,p.get_str(2));
-            let c = Smt.Native.fast_norm_expr(fuel -| 1,p.get_str(3));
-            if p.get_str(0).starts_with("map.") { f"(${p.get_str(0)} ${a} ${b} ${c})" } else { Smt.Str.norm_ternary(p.get_str(0),a,b,c) }
-        } else { tr }
-    }
+fn Smt.Native.fast_norm_expr(fuel:u64,+e:String) -> String {
+if fuel==0 {Core.Sexp.trim(e)} else {
+let tr=Core.Sexp.trim(e);
+if !tr.starts_with("(") {tr} else {
+let p=Core.Util.sexp_args(tr);let n=p.len();
+if n>=2&&p.get_str(0).starts_with("fn__") {
+(for s=StrBuf::new().push("(").push(p.get_str(0)); i in 1..n {s.push(" ").push(Smt.Native.fast_norm_expr(fuel-|1,p.get_str(i)))}).push(")").finish()
+} else if n==2 {Smt.Native.norm_unary(fuel,p,tr)}
+else if n==3 {Smt.Native.fast_norm_binop(fuel-|1,p.get_str(0),Smt.Native.fast_norm_expr(fuel-|1,p.get_str(1)),Smt.Native.fast_norm_expr(fuel-|1,p.get_str(2)))}
+else if n==4&&p.get_str(0)=="ite" {
+let c=Smt.Native.fast_norm_expr(fuel-|1,p.get_str(1));
+let t=if c=="false" {""} else {Smt.Native.fast_norm_expr(fuel-|1,Core.Sexp.subst_ite_cond(8,p.get_str(2),c,true))};
+let f=if c=="true" {""} else {Smt.Native.fast_norm_expr(fuel-|1,Core.Sexp.subst_ite_cond(8,p.get_str(3),c,false))};
+Smt.Native.norm_branches(c,t,f)
+} else if n==4&&(p.get_str(0).starts_with("map.")||p.get_str(0)=="str.slice"||p.get_str(0)=="str.replace") {
+let a=Smt.Native.fast_norm_expr(fuel-|1,p.get_str(1));let b=Smt.Native.fast_norm_expr(fuel-|1,p.get_str(2));let c=Smt.Native.fast_norm_expr(fuel-|1,p.get_str(3));
+if p.get_str(0).starts_with("map.") {f"(${p.get_str(0)} ${a} ${b} ${c})"} else {Smt.Str.norm_ternary(p.get_str(0),a,b,c)}
+} else {tr}
+}
+}
 }
 
 fn Smt.Native.find_ite_cond(fuel: u64, +e: String) -> String {
-    if fuel == 0 {
-        ""
-    } else {
-        let +ps = Core.Util.sexp_args(e.trim());
-        if ps.len() == 4 && ps.get_str(0) == "ite" {
-            ps.get_str(1).trim()
-        } else if ps.len() == 3 {
-            let +c1 = Smt.Native.find_ite_cond(fuel.sat_sub(1), ps.get_str(1));
-            if c1 != "" { c1 } else { Smt.Native.find_ite_cond(fuel.sat_sub(1), ps.get_str(2)) }
-        } else if ps.len() == 2 {
-            Smt.Native.find_ite_cond(fuel.sat_sub(1), ps.get_str(1))
-        } else {
-            ""
-        }
-    }
+if fuel == 0 {
+""
+} else {
+let +ps = Core.Util.sexp_args(e.trim());
+if ps.len() == 4 && ps.get_str(0) == "ite" {
+ps.get_str(1).trim()
+} else if ps.len() == 3 {
+let +c1 = Smt.Native.find_ite_cond(fuel.sat_sub(1), ps.get_str(1));
+if c1 != "" { c1 } else { Smt.Native.find_ite_cond(fuel.sat_sub(1), ps.get_str(2)) }
+} else if ps.len() == 2 {
+Smt.Native.find_ite_cond(fuel.sat_sub(1), ps.get_str(1))
+} else {
+""
+}
+}
 }
 
 fn Smt.Native.hyp_implies(+hyp:String,+concl:String) -> bool {
@@ -180,56 +179,56 @@ fn Smt.Native.is_ctor_atom(+s: String) -> bool {
 }
 
 fn Smt.Native.lin_collect(fuel:u64, +e:String, sign:i64, +m:Map<String,String>, +keys:Vec<String>) -> (Map<String,String>,Vec<String>) {
-    let t = e.trim();
-    let p = Core.Util.sexp_args(t);
-    let op = p.get_str(0);
-    if fuel > 0 && p.len() == 3 && (op == "+" || op == "-") {
-        let (terms,ks) = Smt.Native.lin_collect(fuel -| 1,p.get_str(1),sign,m,keys);
-        let right = if op == "-" { 0.to_i64().wrap_sub(sign) } else { sign };
-        Smt.Native.lin_collect(fuel -| 1,p.get_str(2),right,terms,ks)
-    } else {
-        let literal = fuel > 0 && Smt.Exact.small(t);
-        let k = if literal { "$const" } else { t };
-        let delta = if literal { sign.wrap_mul(Core.Str.str_to_u64(t).to_i64()) } else { sign };
-        let cur = if m.contains(k) { Smt.Native.str_to_i64(m.get_str(k)) } else { 0 };
-        let sum = cur.wrap_add(delta);
-        let next = if (delta > 0 && sum < cur) || (delta < 0 && sum > cur) {
-            m.insert("$overflow","1")
-        } else { m.insert(k,sum.to_string()) };
-        (next,keys.push(k))
-    }
+let t = e.trim();
+let p = Core.Util.sexp_args(t);
+let op = p.get_str(0);
+if fuel > 0 && p.len() == 3 && (op == "+" || op == "-") {
+let (terms,ks) = Smt.Native.lin_collect(fuel -| 1,p.get_str(1),sign,m,keys);
+let right = if op == "-" { 0.to_i64().wrap_sub(sign) } else { sign };
+Smt.Native.lin_collect(fuel -| 1,p.get_str(2),right,terms,ks)
+} else {
+let literal = fuel > 0 && Smt.Exact.small(t);
+let k = if literal { "$const" } else { t };
+let delta = if literal { sign.wrap_mul(Core.Str.str_to_u64(t).to_i64()) } else { sign };
+let cur = if m.contains(k) { Smt.Native.str_to_i64(m.get_str(k)) } else { 0 };
+let sum = cur.wrap_add(delta);
+let next = if (delta > 0 && sum < cur) || (delta < 0 && sum > cur) {
+m.insert("$overflow","1")
+} else { m.insert(k,sum.to_string()) };
+(next,keys.push(k))
+}
 }
 
 fn Smt.Native.lin_eq(+a:String, +b:String, +bounds:Map<String,String>) -> bool {
-    let x = Smt.Native.strip_safe_mod(12,a,bounds);
-    let y = Smt.Native.strip_safe_mod(12,b,bounds);
-    if x == y || Smt.Native.var_eq_const(x,y,bounds) || Smt.Native.var_eq_const(y,x,bounds) { true }
-    else {
-        let p = Core.Util.sexp_args(x);
-        let q = Core.Util.sexp_args(y);
-        let same = p.len() == 3 && q.len() == 3 && p.get_str(0) == "mod" && q.get_str(0) == "mod" && p.get_str(2).trim() == q.get_str(2).trim();
-        let (m,k) = Smt.Native.lin_collect(16,if same { p.get_str(1) } else { x },1,Map::new(),Vec::new());
-        let (terms,keys) = Smt.Native.lin_collect(16,if same { q.get_str(1) } else { y },0.to_i64().wrap_sub(1),m,k);
-        Smt.Native.lin_keys_zero(keys.len() +% 1,keys,0,terms)
-    }
+let x = Smt.Native.strip_safe_mod(12,a,bounds);
+let y = Smt.Native.strip_safe_mod(12,b,bounds);
+if x == y || Smt.Native.var_eq_const(x,y,bounds) || Smt.Native.var_eq_const(y,x,bounds) { true }
+else {
+let p = Core.Util.sexp_args(x);
+let q = Core.Util.sexp_args(y);
+let same = p.len() == 3 && q.len() == 3 && p.get_str(0) == "mod" && q.get_str(0) == "mod" && p.get_str(2).trim() == q.get_str(2).trim();
+let (m,k) = Smt.Native.lin_collect(16,if same { p.get_str(1) } else { x },1,Map::new(),Vec::new());
+let (terms,keys) = Smt.Native.lin_collect(16,if same { q.get_str(1) } else { y },0.to_i64().wrap_sub(1),m,k);
+Smt.Native.lin_keys_zero(keys.len() +% 1,keys,0,terms)
+}
 }
 
 fn Smt.Native.lin_ge(+a:String, +b:String, +bounds:Map<String,String>) -> bool {
-    let x = Smt.Native.strip_safe_mod(12,a,bounds);
-    let y = Smt.Native.strip_safe_mod(12,b,bounds);
-    let p = Core.Util.sexp_args(x);
-    if x == y || bounds.contains(f"le:${y}|${x}") || bounds.contains(f"lt:${y}|${x}") ||
-        bounds.contains(f"eq:${x}|${y}") || bounds.contains(f"eq:${y}|${x}") { true }
-    else if y == "0" && p.len() == 3 && p.get_str(0) == "-" &&
-        (bounds.contains(f"le:${p.get_str(2).trim()}|${p.get_str(1).trim()}") || bounds.contains(f"lt:${p.get_str(2).trim()}|${p.get_str(1).trim()}")) { true }
-    else {
-        let (m,k) = Smt.Native.lin_collect(16,x,1,Map::new(),Vec::new());
-        let (terms,keys) = Smt.Native.lin_collect(16,y,0.to_i64().wrap_sub(1),m,k);
-        for ok = !terms.contains("$overflow"); key in keys {
-            let c = Smt.Native.str_to_i64(terms.get_str(key));
-            ok && (c == 0 || (c > 0 && (key == "$const" || Smt.Native.fast_is_nonneg(8,key,bounds))))
-        }
-    }
+let x = Smt.Native.strip_safe_mod(12,a,bounds);
+let y = Smt.Native.strip_safe_mod(12,b,bounds);
+let p = Core.Util.sexp_args(x);
+if x == y || bounds.contains(f"le:${y}|${x}") || bounds.contains(f"lt:${y}|${x}") ||
+bounds.contains(f"eq:${x}|${y}") || bounds.contains(f"eq:${y}|${x}") { true }
+else if y == "0" && p.len() == 3 && p.get_str(0) == "-" &&
+(bounds.contains(f"le:${p.get_str(2).trim()}|${p.get_str(1).trim()}") || bounds.contains(f"lt:${p.get_str(2).trim()}|${p.get_str(1).trim()}")) { true }
+else {
+let (m,k) = Smt.Native.lin_collect(16,x,1,Map::new(),Vec::new());
+let (terms,keys) = Smt.Native.lin_collect(16,y,0.to_i64().wrap_sub(1),m,k);
+for ok = !terms.contains("$overflow"); key in keys {
+let c = Smt.Native.str_to_i64(terms.get_str(key));
+ok && (c == 0 || (c > 0 && (key == "$const" || Smt.Native.fast_is_nonneg(8,key,bounds))))
+}
+}
 }
 
 fn Smt.Native.lin_keys_zero(r:u64,+ks:Vec<String>,i:u64,+m:Map<String,String>) -> bool {
@@ -241,69 +240,86 @@ fn Smt.Native.neg_cond(+c: String) -> String {
 }
 
 fn Smt.Native.neg_cond_rec(fuel: u64, +c: String) -> String {
-    if fuel == 0 {
-        f"(not ${c.trim()})"
-    } else {
-        let +tr = c.trim();
-        let +ps = Core.Util.sexp_args(tr);
-        if ps.len() == 2 && ps.get_str(0) == "not" {
-            ps.get_str(1).trim()
-        } else if ps.len() == 3 {
-            let +op = ps.get_str(0);
-            let +a = ps.get_str(1).trim();
-            let +b = ps.get_str(2).trim();
-            if op == ">" { f"(<= ${a} ${b})" }
-            else if op == ">=" { f"(< ${a} ${b})" }
-            else if op == "<" { f"(>= ${a} ${b})" }
-            else if op == "<=" { f"(> ${a} ${b})" }
-            else if op == "=" && b == "false" { a }
-            else if op == "=" && a == "false" { b }
-            else if op == "and" { f"(or ${Smt.Native.neg_cond_rec(fuel.sat_sub(1), a)} ${Smt.Native.neg_cond_rec(fuel.sat_sub(1), b)})" }
-            else if op == "or" { f"(and ${Smt.Native.neg_cond_rec(fuel.sat_sub(1), a)} ${Smt.Native.neg_cond_rec(fuel.sat_sub(1), b)})" }
-            else { f"(not ${tr})" }
-        } else {
-            f"(not ${tr})"
-        }
-    }
+if fuel == 0 {
+f"(not ${c.trim()})"
+} else {
+let +tr = c.trim();
+let +ps = Core.Util.sexp_args(tr);
+if ps.len() == 2 && ps.get_str(0) == "not" {
+ps.get_str(1).trim()
+} else if ps.len() == 3 {
+let +op = ps.get_str(0);
+let +a = ps.get_str(1).trim();
+let +b = ps.get_str(2).trim();
+if op == ">" { f"(<= ${a} ${b})" }
+else if op == ">=" { f"(< ${a} ${b})" }
+else if op == "<" { f"(>= ${a} ${b})" }
+else if op == "<=" { f"(> ${a} ${b})" }
+else if op == "=" && b == "false" { a }
+else if op == "=" && a == "false" { b }
+else if op == "and" { f"(or ${Smt.Native.neg_cond_rec(fuel.sat_sub(1), a)} ${Smt.Native.neg_cond_rec(fuel.sat_sub(1), b)})" }
+else if op == "or" { f"(and ${Smt.Native.neg_cond_rec(fuel.sat_sub(1), a)} ${Smt.Native.neg_cond_rec(fuel.sat_sub(1), b)})" }
+else { f"(not ${tr})" }
+} else {
+f"(not ${tr})"
+}
+}
+}
+
+fn Smt.Native.nn_cmp(op:String,a:String,b:String,defs:Map<String,String>) -> String {
+let tv="true";let fv="false";
+if op=="str.prefixof" {
+let u0=if b.starts_with("(fn__") {Smt.Term.unfold_call(b,defs)} else {b};
+let u1=if u0.starts_with("(ite ") {let q=Core.Util.sexp_args(u0);let rc=if q.len()==4 {Smt.Native.resolve_cond(q.get_str(1),defs)} else {""};if rc==tv {q.get_str(2)} else if rc==fv {q.get_str(3)} else {u0}} else {u0};
+let u=if u1.starts_with("(fn__") {Smt.Term.unfold_call(u1,defs)} else {u1};
+if u!=""&&Smt.Str.norm_binop(6,op,a,u)==tv {tv} else {""}
+} else if op!=">=" {""} else {
+let bn=if b.starts_with("(") {Smt.Native.fast_norm_expr(6,b)} else {b};
+if "0"==bn&&(Smt.Native.fast_is_nonneg(6,a,Map::new())||defs.contains(f"$nn:${a}")||(a.starts_with("(")&&Smt.Bounds.declared(Core.Util.sexp_args(a),defs)!="")) {tv}
+else if Smt.Exact.word(bn)&&a.starts_with("(ite ") {
+let u=Smt.Replay.unclamp(a);let q=if u!="" {Core.Util.sexp_args(u)} else {Vec::new()};
+let ot=if q.len()==3&&q.get_str(0)=="+" {if q.get_str(2)==bn {q.get_str(1)} else if q.get_str(1)==bn {q.get_str(2)} else {""}} else {""};
+if ot!=""&&(defs.contains(f"$nn:${ot}")||Smt.Native.fast_is_nonneg(6,ot,Map::new())) {tv} else {""}
+} else {""}
+}
 }
 
 fn Smt.Native.norm_adt(fuel: u64, op: String, ps: Vec<String>, tr: String) -> String {
-    if Smt.Term.is_selector(op) {
-        let +sub = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
-        let +r = Core.Sexp.reduce_adt(op, sub);
-        if r != f"(${op} ${sub})" { Smt.Native.fast_norm_expr(fuel.sat_sub(1), r) } else { r }
-    } else if op == "opt__some" || op == "res__ok" || op == "res__err" {
-        let +sub = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
-        f"(${op} ${sub})"
-    } else if op.ends_with(".len") {
-        Smt.Coll.norm_unary(fuel.sat_sub(1), op, Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1)))
-    } else {
-        tr
-    }
+if Smt.Term.is_selector(op) {
+let +sub = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
+let +r = Core.Sexp.reduce_adt(op, sub);
+if r != f"(${op} ${sub})" { Smt.Native.fast_norm_expr(fuel.sat_sub(1), r) } else { r }
+} else if op == "opt__some" || op == "res__ok" || op == "res__err" {
+let +sub = Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1));
+f"(${op} ${sub})"
+} else if op.ends_with(".len") {
+Smt.Coll.norm_unary(fuel.sat_sub(1), op, Smt.Native.fast_norm_expr(fuel.sat_sub(1), ps.get_str(1)))
+} else {
+tr
+}
 }
 
-fn Smt.Native.norm_branches(c: String, t: String, el: String) -> String {
-            if c == "true" { t }
-            else if c == "false" { el }
-            else if t == el { t }
-            else if t == "true" && el == "false" { c }
-            else if t == "false" && el == "true" { f"(not ${c})" }
-            else { f"(ite ${c} ${t} ${el})" }
-
+fn Smt.Native.norm_branches(c:String,t:String,el:String) -> String {
+let tv="true";let fv="false";
+if c==tv {t} else if c==fv {el} else if t==el {t}
+else if t==tv&&el==fv {c} else if t==fv&&el==tv {f"(not ${c})"}
+else if c.starts_with("(not ")&&t!=tv&&t!=fv&&el!=tv&&el!=fv {let p=Core.Util.sexp_args(c);if p.len()==2&&p.get_str(0)=="not" {f"(ite ${p.get_str(1)} ${el} ${t})"} else {f"(ite ${c} ${t} ${el})"}}
+else {f"(ite ${c} ${t} ${el})"}
 }
 
 fn Smt.Native.norm_equal(a:String,b:String) -> String {
 let p=f"${a}|${b}";let ca=a.contains("__")&&!a.starts_with("v__")&&!a.starts_with("sf__")&&!a.starts_with("fn__")&&!a.contains(" ")&&!a.contains("(");let cb=b.contains("__")&&!b.starts_with("v__")&&!b.starts_with("sf__")&&!b.starts_with("fn__")&&!b.contains(" ")&&!b.contains("(");if a==b {"true"} else if p=="true|false"||p=="false|true" {"false"} else if Syntax.Ascii.is_uint_str(a)&&Syntax.Ascii.is_uint_str(b) {"false"} else if ca&&cb {"false"} else if Smt.Str.is_lit(a)&&Smt.Str.is_lit(b) {if Smt.Str.unquote(a)==Smt.Str.unquote(b) {"true"} else {"false"}} else {Core.Sexp.eq_adt(a,b)}
 }
 
-fn Smt.Native.norm_other(fuel: u64, op: String, a: String, b: String) -> String {
-    if op == "mod" || op == "div" {
-        Smt.Str.norm_mod_div(op, a, b)
-    } else if op == "str.++" || op == "str.at_byte" || op == "str.prefixof" || op == "str.suffixof" || op == "str.contains" {
-        Smt.Str.norm_binop(fuel, op, a, b)
-    } else {
-        Smt.Coll.norm_binop(fuel, op, a, b)
-    }
+fn Smt.Native.norm_other(f:u64,op:String,a:String,b:String) -> String {
+if f==0 {f"(${op} ${a} ${b})"} else {
+let tv="true";let em="\"\"";
+if " mod div ".contains(f" ${op} ") {Smt.Str.norm_mod_div(op,a,b)}
+else if op=="str.contains" {
+if b==em||a==b {tv} else if Smt.Str.is_lit(a)&&Smt.Str.is_lit(b) {if Smt.Native.unquote_fast(a).contains(Smt.Native.unquote_fast(b)) {tv} else {"false"}}
+else {let p=Core.Util.sexp_args(a);if p.len()==3&&p.get_str(0)=="str.++" {let x=Core.Sexp.trim(p.get_str(1));let y=Core.Sexp.trim(p.get_str(2));if x==b||y==b||Smt.Native.norm_other(f-|1,op,x,b)==tv||Smt.Native.norm_other(f-|1,op,y,b)==tv {tv} else {f"(str.contains ${a} ${b})"}} else {f"(str.contains ${a} ${b})"}}
+} else if " str.++ str.at_byte str.prefixof str.suffixof ".contains(f" ${op} ") {Smt.Str.norm_binop(f,op,a,b)} else {Smt.Coll.norm_binop(f,op,a,b)}
+}
 }
 
 fn Smt.Native.norm_product(a: String, b: String) -> String {
@@ -323,18 +339,30 @@ else if !Core.Str.str_lt(a,b) {f"(+ ${b} ${a})"} else {f"(+ ${a} ${b})"}
 }
 
 fn Smt.Native.norm_unary(fuel:u64, ps:Vec<String>, tr:String) -> String {
-    let op = ps.get_str(0);
-    if ps.get_str(0) == "not" {
-        let sub = Smt.Native.fast_norm_expr(fuel.sat_sub(1),ps.get_str(1));
-        let p = Core.Util.sexp_args(sub);
-        if sub == "true" { "false" } else if sub == "false" { "true" }
-        else if p.len() == 2 && p.get_str(0) == "not" { p.get_str(1).trim() }
-        else { f"(not ${sub})" }
-    } else if ps.get_str(0) == "str.len" {
-        Smt.Str.norm_len(fuel.sat_sub(1),Smt.Native.fast_norm_expr(fuel.sat_sub(1),ps.get_str(1)))
-    } else if Smt.Term.is_conversion(op) {
-        Smt.Str.norm_unary(op,Smt.Native.fast_norm_expr(fuel.sat_sub(1),ps.get_str(1)))
-    } else { Smt.Native.norm_adt(fuel,op,ps,tr) }
+let op = ps.get_str(0);
+if ps.get_str(0) == "not" {
+let sub = Smt.Native.fast_norm_expr(fuel.sat_sub(1),ps.get_str(1));
+let p = Core.Util.sexp_args(sub);
+if sub == "true" { "false" } else if sub == "false" { "true" }
+else if p.len() == 2 && p.get_str(0) == "not" { p.get_str(1).trim() }
+else { f"(not ${sub})" }
+} else if ps.get_str(0) == "str.len" {
+Smt.Str.norm_len(fuel.sat_sub(1),Smt.Native.fast_norm_expr(fuel.sat_sub(1),ps.get_str(1)))
+} else if Smt.Term.is_conversion(op) {
+Smt.Str.norm_unary(op,Smt.Native.fast_norm_expr(fuel.sat_sub(1),ps.get_str(1)))
+} else { Smt.Native.norm_adt(fuel,op,ps,tr) }
+}
+
+fn Smt.Native.resolve_cond(raw:String,defs:Map<String,String>) -> String {
+let tv="true";let fv="false";let ft=defs.get_str(raw);
+if " true false ".contains(f" ${ft} ") {ft} else {
+let nf=defs.get_str(Smt.Native.neg_cond(raw));
+if nf==tv {fv} else if nf==fv {tv}
+else if raw.starts_with("(= ") {let p=Core.Util.sexp_args(raw);let sf=if p.len()==3 {defs.get_str(f"(= ${p.get_str(2)} ${p.get_str(1)})")} else {""};if " true false ".contains(f" ${sf} ") {sf} else {raw}}
+else if raw.starts_with("(not (= ") {let p=Core.Util.sexp_args(raw.slice(5,raw.len()-|1));let sf=if p.len()==3 {defs.get_str(f"(= ${p.get_str(2)} ${p.get_str(1)})")} else {""};if sf==tv {fv} else if sf==fv {tv} else {raw}}
+else if raw.starts_with("(> ") {let p=Core.Util.sexp_args(raw);let x=p.get_str(1);if p.len()==3&&p.get_str(2)=="0"&&(defs.contains(f"$nn:${x}")||(x.starts_with("(")&&Smt.Native.fast_is_nonneg(6,x,Map::new()))) {let e1=defs.get_str(f"(= ${x} 0)");let e2=if e1=="" {defs.get_str(f"(= 0 ${x})")} else {e1};if e2==fv {tv} else if e2==tv {fv} else {raw}} else {raw}}
+else {raw}
+}
 }
 
 fn Smt.Native.split_bools(rem: u64, +bvars: Vec<String>, idx: u64, +goal: String, +bounds: Map<String, String>) -> bool {
@@ -360,67 +388,26 @@ fn Smt.Native.str_to_i64(+s: String) -> i64 {
 }
 
 fn Smt.Native.strip_safe_mod(fuel:u64,+e:String,+h:Map<String,String>) -> String {
-    let t = Core.Sexp.trim(e);
-    if fuel==0 || !e.contains("(") { t } else {
-        let p = Core.Util.sexp_args(t);
-        let op = p.get_str(0);
-        let x = p.get_str(1);
-        let y = p.get_str(2);
-        let half = "9223372036854775808";
-        let full = "18446744073709551616";
-        if p.len()==3 && op=="-" && y==half {
-            let m = Core.Util.sexp_args(x);
-            let a = Core.Util.sexp_args(m.get_str(1));
-            if m.len()==3 && m.get_str(0)=="mod" && m.get_str(2)==full && a.len()==3 && a.get_str(0)=="+" &&
-                (a.get_str(1)==half || a.get_str(2)==half) {
-                let v = Smt.Native.fast_norm_expr(6,if a.get_str(1)==half { a.get_str(2) } else { a.get_str(1) });
-                if h.contains(f"signed:${v}") { v } else { t }
-            } else { t }
-        } else if p.len()==3 && op=="mod" {
-            let raw = Smt.Native.strip_safe_mod(fuel -| 1,x,h);
-            let q = Core.Util.sexp_args(raw);
-            let v = if q.len()==3 && q.get_str(0)=="+" && q.get_str(2)==y && y==full { q.get_str(1) } else { raw };
-            let ub = Smt.Native.expr_ub(8,v,h);
-            if ub!="" && Syntax.Ascii.is_uint_str(y) && Smt.Exact.lt(ub,y) && Smt.Native.fast_is_nonneg(8,v,h) { v }
-            else { f"(mod ${raw} ${y})" }
-        } else {
-            // WHY: Equal arguments give equal terms. Only let binds names.
-            if p.len() > 1 && op!="" && op!="let" && !op.starts_with("(") {
-                let out = for s = StrBuf::new().push("(").push(op); i in 1..p.len() {
-                    s.push(" ").push(Smt.Native.strip_safe_mod(fuel -| 1,p.get_str(i),h))
-                };
-                out.push(")").finish()
-            } else { t }
-        }
-    }
+if fuel==0 {Core.Sexp.trim(e)} else {
+let t=Core.Sexp.trim(e);
+if !t.starts_with("(")||!t.contains("(mod ") {t} else {
+let p=Core.Util.sexp_args(t);let op=p.get_str(0);let x=p.get_str(1);let y=p.get_str(2);let half="9223372036854775808";let full="18446744073709551616";
+if p.len()==3&&op=="-"&&y==half {
+let m=Core.Util.sexp_args(x);let a=Core.Util.sexp_args(m.get_str(1));
+if m.len()==3&&m.get_str(0)=="mod"&&m.get_str(2)==full&&a.len()==3&&a.get_str(0)=="+"&&(a.get_str(1)==half||a.get_str(2)==half) {
+let v=Smt.Native.fast_norm_expr(6,if a.get_str(1)==half {a.get_str(2)} else {a.get_str(1)});if h.contains(f"signed:${v}") {v} else {t}
+} else {t}
+} else if p.len()==3&&op=="mod" {
+let raw=Smt.Native.strip_safe_mod(fuel-|1,x,h);let q=Core.Util.sexp_args(raw);
+let v=if q.len()==3&&q.get_str(0)=="+"&&q.get_str(2)==y&&y==full {q.get_str(1)} else {raw};
+let ub=Smt.Native.expr_ub(8,v,h);
+if ub!=""&&Syntax.Ascii.is_uint_str(y)&&Smt.Exact.lt(ub,y)&&Smt.Native.fast_is_nonneg(8,v,h) {v} else {f"(mod ${raw} ${y})"}
+} else if p.len()>1&&op!=""&&op!="let"&&!op.starts_with("(") {
+// WHY: Equal arguments give equal terms. Only let binds names.
+(for s=StrBuf::new().push("(").push(op); i in 1..p.len() {s.push(" ").push(Smt.Native.strip_safe_mod(fuel-|1,p.get_str(i),h))}).push(")").finish()
+} else {t}
 }
-
-fn Smt.Native.subst_ite_cond(fuel: u64, +e: String, +cond: String, take_then: bool) -> String {
-    if fuel == 0 {
-        e.trim()
-    } else {
-        let +tr = e.trim();
-        let +ps = Core.Util.sexp_args(tr);
-        if ps.len() == 4 && ps.get_str(0) == "ite" {
-            if ps.get_str(1).trim() == cond {
-                let +br = if take_then { ps.get_str(2) } else { ps.get_str(3) };
-                Smt.Native.subst_ite_cond(fuel.sat_sub(1), br, cond, take_then)
-            } else {
-                let +t = Smt.Native.subst_ite_cond(fuel.sat_sub(1), ps.get_str(2), cond, take_then);
-                let +el = Smt.Native.subst_ite_cond(fuel.sat_sub(1), ps.get_str(3), cond, take_then);
-                f"(ite ${ps.get_str(1).trim()} ${t} ${el})"
-            }
-        } else if ps.len() == 3 {
-            let +a = Smt.Native.subst_ite_cond(fuel.sat_sub(1), ps.get_str(1), cond, take_then);
-            let +b = Smt.Native.subst_ite_cond(fuel.sat_sub(1), ps.get_str(2), cond, take_then);
-            f"(${ps.get_str(0)} ${a} ${b})"
-        } else if ps.len() == 2 {
-            let +a = Smt.Native.subst_ite_cond(fuel.sat_sub(1), ps.get_str(1), cond, take_then);
-            f"(${ps.get_str(0)} ${a})"
-        } else {
-            tr
-        }
-    }
+}
 }
 
 fn Smt.Native.tighten_lb(+v:String,k:u64,+b:Map<String,String>) -> Map<String,String> {
@@ -431,22 +418,68 @@ fn Smt.Native.tighten_ub(+v:String,k:u64,+b:Map<String,String>) -> Map<String,St
 let uk=f"ub:${v}";let nv=if b.contains(uk)&&Core.Str.str_to_u64(b.get_str(uk))<k {b.get_str(uk)} else {k.to_string()};let b2=b.insert(uk,nv);let lk=f"lb:${v}";if b2.contains(lk)&&Core.Str.str_to_u64(b2.get_str(lk))>Core.Str.str_to_u64(nv) {b2.insert("$contra","1")} else {b2}
 }
 
+fn Smt.Native.unquote_fast(+s:String) -> String {
+if !Smt.Str.is_lit(s) {s} else {
+let t=s.slice(1,s.len()-|1);
+if !t.contains("\\") {t} else {
+let n=t.len();
+let (o,st,_)=for (b,st,sk)=(StrBuf::new(),0.to_u64(),false); i in 0..n {
+if sk {(b,st,false)} else if t.byte_at(i)==92&&i+%1<n {
+let b1=if i>st {b.push(t.slice(st,i))} else {b};let c=t.byte_at(i+%1);
+(b1.push(if c==48 {"\0"} else if c==110 {"\n"} else if c==114 {"\r"} else if c==116 {"\t"} else if c==34 {"\""} else if c==92 {"\\"} else {t.slice(i+%1,i+%2)}),i+%2,true)
+} else {(b,st,false)}
+};
+(if st<n {o.push(t.slice(st,n))} else {o}).finish()
+}
+}
+}
+
 fn Smt.Native.var_eq_const(+v:String,+c:String,+b:Map<String,String>) -> bool {
 if Syntax.Ascii.is_uint_str(c)&&!v.contains(" ")&&b.contains(f"ub:${v}") {let ub=b.get_str(f"ub:${v}");let lb=if b.contains(f"lb:${v}") {b.get_str(f"lb:${v}")} else if b.contains(v) {"0"} else {""};lb!=""&&lb==ub&&ub==c} else {false}
 }
 
 fn Smt.Native.wrap_ref_asserts(rem:u64,+lines:Vec<String>,idx:u64,+defs:Map<String,String>,+goal:String) -> String {
-    for g = goal; i in idx..lines.len() {
-        let t = lines.get_str(i).trim();
-        if i -| idx >= rem { break g }
-        else if t.len()>14 && t.starts_with("(assert (let ") && t.ends_with(")") {
-            let pred = Smt.fast_inline_one(24,t.slice(8,t.len() -| 1).trim(),defs);
-            f"(=> ${pred} ${g})"
-        } else { g }
-    }
+for g = goal; i in idx..lines.len() {
+let t = lines.get_str(i).trim();
+if i -| idx >= rem { break g }
+else if t.len()>14 && t.starts_with("(assert (let ") && t.ends_with(")") {
+let pred = Smt.fast_inline_one(24,t.slice(8,t.len() -| 1).trim(),defs);
+f"(=> ${pred} ${g})"
+} else { g }
+}
 }
 
 law Smt.Native.ctor_excludes_variables(+s: String) -> {
     s.starts_with("v__") == false || Smt.Native.is_ctor_atom(s) == false
+}
+
+law Smt.Native.nn_cmp_spec(defs: Map<String, String>) -> {
+    if defs.contains("$nn:vx") {
+        Smt.Native.nn_cmp(">=", "vx", "0", defs) == "true"
+    } else {
+        Smt.Native.nn_cmp(">=", "vx", "0", defs) == ""
+            && Smt.Native.nn_cmp("<", "vx", "0", defs) == ""
+    }
+} proof { opaque Smt.Term.unfold_call, Smt.Native.resolve_cond, Smt.Str.norm_binop, Smt.Native.fast_norm_expr, Smt.Exact.word, Smt.Replay.unclamp; {==} }
+
+law Smt.Native.norm_branches_not_spec(c: String, t: String, el: String) -> {
+    let p = Core.Util.sexp_args(c);
+    !c.starts_with("(not ") || p.len() != 2 || p.get_str(0) != "not"
+        || t == el || t == "true" || t == "false" || el == "true" || el == "false"
+        || Smt.Native.norm_branches(c, t, el) == f"(ite ${p.get_str(1)} ${el} ${t})"
+} proof { opaque Core.Util.sexp_args; {==} }
+
+law Smt.Native.resolve_cond_neg_spec(raw: String, defs: Map<String, String>) -> {
+    let ft = defs.get_str(raw);
+    let nf = defs.get_str(Smt.Native.neg_cond(raw));
+    if " true false ".contains(f" ${ft} ") { true }
+    else if nf == "false" { Smt.Native.resolve_cond(raw, defs) == "true" }
+    else if nf == "true" { Smt.Native.resolve_cond(raw, defs) == "false" }
+    else { true }
+} proof { opaque Core.Util.sexp_args, Smt.Native.neg_cond, Smt.Native.fast_is_nonneg; {==} }
+
+law Smt.Native.unquote_fast_spec(+s: String) -> {
+    (s.starts_with("\"") || Smt.Native.unquote_fast(s) == Smt.Str.unquote(s))
+        && Smt.Native.unquote_fast("\"plain\"") == Smt.Str.unquote("\"plain\"")
 }
 

@@ -99,13 +99,19 @@ fn Syntax.Scan.step_str_lit(+src: String, pos: u64, line: u64, col: u64, is_f: b
         if end == 0 {
             ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: "unterminated string literal" }
         } else {
-            let +raw = src.slice(pos, end);
-            let +be = Syntax.Scan.bad_escape_loop(raw.len(), raw, 1);
-            if be != "" {
-                ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: f"InvalidEscape at ${line.to_string()}:${col.to_string()}: invalid string escape '${be}' (valid: \\n, \\r, \\t, \\\\, \\\", \\0)" }
-            } else {
+            let +lit = Syntax.Token.intern_str_lit(src, pos, end);
+            if lit != "" {
                 let +nc = col.wrap_add(end.sat_sub(pos));
-                ExprRes { pos: end, stmts: "", expr: raw, ty: "", counter: Syntax.Scan.pack_meta(3, line, nc), err: "" }
+                ExprRes { pos: end, stmts: "", expr: lit, ty: "", counter: Syntax.Scan.pack_meta(3, line, nc), err: "" }
+            } else {
+                let +raw = src.slice(pos, end);
+                let +be = Syntax.Scan.bad_escape_loop(raw.len(), raw, 1);
+                if be != "" {
+                    ExprRes { pos: pos, stmts: "", expr: "", ty: "", counter: 0, err: f"InvalidEscape at ${line.to_string()}:${col.to_string()}: invalid string escape '${be}' (valid: \\n, \\r, \\t, \\\\, \\\", \\0)" }
+                } else {
+                    let +nc = col.wrap_add(end.sat_sub(pos));
+                    ExprRes { pos: end, stmts: "", expr: raw, ty: "", counter: Syntax.Scan.pack_meta(3, line, nc), err: "" }
+                }
             }
         }
     }
@@ -126,19 +132,28 @@ fn Syntax.Scan.step_token(+src: String, pos: u64, line: u64, col: u64) -> ExprRe
     } else if Syntax.Ascii.is_ident_start(b) {
         let +end = Syntax.Scan.Util.scan_ident(src.len().sat_sub(pos).wrap_add(1), src, pos);
         let +nc = col.wrap_add(end.sat_sub(pos));
-        ExprRes { pos: end, stmts: "", expr: src.slice(pos, end), ty: "", counter: Syntax.Scan.pack_meta(1, line, nc), err: "" }
+        let +it = Syntax.Token.intern_ident(src, pos, end, b);
+        ExprRes { pos: end, stmts: "", expr: if it != "" { it } else { src.slice(pos, end) }, ty: "", counter: Syntax.Scan.pack_meta(1, line, nc), err: "" }
     } else if Syntax.Ascii.is_digit(b) {
         let +end = Syntax.Scan.digits_end(src.len().sat_sub(pos).wrap_add(1), src, pos);
         let +is_flt = end < src.len() && src.byte_at(end) == 46 && end.wrap_add(1) < src.len() && Syntax.Ascii.is_digit(src.byte_at(end.wrap_add(1)));
         let +fend = if is_flt { Syntax.Scan.digits_end(src.len().sat_sub(end).wrap_add(1), src, end.wrap_add(1)) } else { end };
         let +kd = if is_flt { 34 } else { 2 };
         let +nc = col.wrap_add(fend.sat_sub(pos));
-        ExprRes { pos: fend, stmts: "", expr: src.slice(pos, fend), ty: "", counter: Syntax.Scan.pack_meta(kd, line, nc), err: "" }
+        let +dlen = fend.sat_sub(pos);
+        let +nt = if is_flt == false && dlen == 1 {
+            Syntax.Token.one_digit_text(b)
+        } else if is_flt == false && dlen == 2 {
+            let +td = Syntax.Token.two_digit_text(b, b2);
+            if td != "" { td } else { src.slice(pos, fend) }
+        } else { src.slice(pos, fend) };
+        ExprRes { pos: fend, stmts: "", expr: nt, ty: "", counter: Syntax.Scan.pack_meta(kd, line, nc), err: "" }
     } else {
         let +k2 = Syntax.Token.two_char_kind(b, b2);
         if k2 > 0 {
             let +nc = col.wrap_add(2);
-            ExprRes { pos: pos.wrap_add(2), stmts: "", expr: src.slice(pos, pos.wrap_add(2)), ty: "", counter: Syntax.Scan.pack_meta(k2, line, nc), err: "" }
+            let +t2 = Syntax.Token.two_char_text(k2);
+            ExprRes { pos: pos.wrap_add(2), stmts: "", expr: if t2 != "" { t2 } else { src.slice(pos, pos.wrap_add(2)) }, ty: "", counter: Syntax.Scan.pack_meta(k2, line, nc), err: "" }
         } else {
             let +k1 = Syntax.Token.one_char_kind(b);
             if k1 > 0 && k1 != 99 {

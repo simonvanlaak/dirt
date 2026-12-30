@@ -1,0 +1,285 @@
+fn Db.AutoLand.branch_sql_sig(+db: String, +branch: String, use_blobs: bool) -> String needs { Sqlite } {
+    let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
+    let +sig_expr = if use_blobs {
+        "name || ':' || hash || ':' || COALESCE(blob_hash, '') || ':' || length(src_inline)"
+    } else {
+        "name || ':' || hash || ':' || length(src)"
+    };
+    let +ord_sub = Core.Sql.from(dtbl).select(f"${sig_expr} AS s").where_eq("branch", branch).order_by("name", "ASC");
+    let +q = Core.Sql.from_sub(ord_sub).select("COUNT(*) || '|' || COALESCE(GROUP_CONCAT(s, ','), '')");
+    Core.Sql.run_ro(db, q)
+}
+
+fn Db.AutoLand.classify(
+    ctrl_lvl: u64,
+    is_barrier: bool,
+    has_shift: bool,
+    weakens: bool,
+    has_changes: bool,
+) -> String {
+    if has_changes == false {
+        "noop"
+    } else if ctrl_lvl == 0 {
+        "pause:control_level=0"
+    } else if is_barrier {
+        "pause:barrier"
+    } else if has_shift || weakens {
+        "pause:contract_shift"
+    } else {
+        "land"
+    }
+}
+
+fn Db.AutoLand.is_truthy(+v: String) -> bool {
+    v == "true" || v == "1" || v == "yes"
+}
+
+fn Db.AutoLand.maybe_land(+db: String, +branch: String, +av: Vec<String>, edit_rc: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
+    if edit_rc != 0 || branch.is_empty() || branch == "main" {
+        edit_rc
+    } else {
+        let +want = Db.AutoLand.should_attempt(av, db);
+        if want == 2 {
+            1
+        } else if want == 0 {
+            0
+        } else {
+            let _sy = Db.Control.sync_from_toml(db);
+            let +pre_src_h = Db.Identity.source(db, branch);
+            let +lvl = Db.Control.read_level(db);
+            let +has_chg = Db.Control.branch_has_any_change(db, branch) || pre_src_h != Db.Identity.source(db, "main");
+            let +fp = if has_chg { Db.Queue.branch_footprint(db, branch) } else { "" };
+            let +is_bar = has_chg && (fp.is_empty() == false && Db.Queue.footprint_is_barrier(fp, Db.Policy.is_self_hosting(db)));
+            let +has_shift = has_chg && Db.Mirror.branch_has_contract_shift(db, branch);
+            let +weakens = has_chg && Db.Shift.weakens(db, branch);
+            let +verdict = Db.AutoLand.classify(lvl, is_bar, has_shift, weakens, has_chg);
+            if verdict == "noop" {
+                let _p = Io.println(f"auto_land: noop (${branch} already matches main)");
+                0
+            } else if verdict.starts_with("pause:") {
+                let +why = verdict.strip_prefix("pause:");
+                let _p = Io.println(f"auto_land: paused (${branch}; ${why}) | hint: edit is saved on ${branch}; run 'dirt merge' when ready");
+                let _w = Db.AutoLand.maybe_warn_unlanded(db, branch);
+                0
+            } else {
+                let +lrc = Db.AutoLand.submit_and_wait_pinned(Db.Runner.self_exe_path(), db, branch, pre_src_h);
+                if lrc == 9 {
+                    let _p = Io.println(f"auto_land: paused (${branch}; source_changed) | hint: concurrent edit arrived; run 'dirt merge' when ready");
+                    0
+                } else if lrc == 0 {
+                    let +rrc = Db.AutoLand.reanchor_branch(db, branch, pre_src_h);
+                    if rrc == 0 {
+                        let _p = Io.println(f"auto_land: landed ${branch} -> main (branch kept and re-anchored)");
+                        0
+                    } else if rrc == 2 {
+                        let _p = Io.println(f"auto_land: landed ${branch} -> main (branch kept without resetting; new edits arrived)");
+                        0
+                    } else {
+                        rrc
+                    }
+                } else {
+                    lrc
+                }
+            }
+        }
+    }
+}
+
+fn Db.AutoLand.maybe_warn_unlanded(+db: String, +branch: String) -> u64 needs { Sqlite, Io } {
+    // WHY: Bootstrap branches into an empty main legitimately stage many defs at once.
+    if branch == "" || branch == "main" || Db.Vcs.main_is_empty(db) {
+        0
+    } else {
+        let +n = Db.AutoLand.unlanded_count(db, branch);
+        if n > 20 {
+            let _w = Io.println(f"warn: UnlandedDefs (${branch} has ${n.to_string()} unlanded defs vs main; land small verified slices via 'dirt merge' or '--land')");
+            n
+        } else {
+            0
+        }
+    }
+}
+
+fn Db.AutoLand.parse_toml_auto_land(+raw: String) -> bool {
+    if raw == "" {
+        false
+    } else {
+        let +ls = raw.split("\n");
+        Db.AutoLand.parse_toml_auto_land_loop(ls.len().wrap_add(1), ls, 0, false)
+    }
+}
+
+fn Db.AutoLand.parse_toml_auto_land_loop(rem: u64, +ls: Vec<String>, idx: u64, in_ctrl: bool) -> bool {
+    if rem == 0 || idx >= ls.len() {
+        false
+    } else {
+        let +line = ls.get_str(idx).trim();
+        if line.starts_with("[") {
+            Db.AutoLand.parse_toml_auto_land_loop(rem.sat_sub(1), ls, idx.wrap_add(1), line == "[control]")
+        } else if in_ctrl && line != "" && line.starts_with("#") == false && line.contains("=") {
+            let +kv = line.split("=");
+            let +k = if kv.len() >= 2 { kv.get_str(0).trim() } else { "" };
+            let +v = if kv.len() >= 2 { Db.Control.ascii_lower(Db.Control.unquote_toml_val(kv.get_str(1)).trim()) } else { "" };
+            if k == "auto_land" {
+                Db.AutoLand.is_truthy(v)
+            } else {
+                Db.AutoLand.parse_toml_auto_land_loop(rem.sat_sub(1), ls, idx.wrap_add(1), in_ctrl)
+            }
+        } else {
+            Db.AutoLand.parse_toml_auto_land_loop(rem.sat_sub(1), ls, idx.wrap_add(1), in_ctrl)
+        }
+    }
+}
+
+fn Db.AutoLand.read_auto_land(+db: String) -> bool needs { Fs, Sqlite } {
+    if db.is_empty() || db.starts_with("postgres://") || db.starts_with("postgresql://") {
+        false
+    } else {
+        let +root = Db.Repo.repo_root_of(db);
+        let +raw = Core.Fs.read_or(f"${root}dirt.toml", "");
+        if raw.is_empty() == false && raw.contains("auto_land") {
+            Db.AutoLand.parse_toml_auto_land(raw)
+        } else {
+            Db.AutoLand.is_truthy(Db.Control.ascii_lower(Db.Schema.get_meta(db, "control_auto_land").trim()))
+        }
+    }
+}
+
+fn Db.AutoLand.reanchor_branch(+db: String, +branch: String, +pre_src_h: String) -> u64 needs { Sqlite } {
+    if branch.is_empty() || branch == "main" || Db.Store.branch_exists(db, branch) == false {
+        0
+    } else if pre_src_h.is_empty() == false && Db.Identity.source(db, branch) != pre_src_h {
+        2
+    } else {
+        let +ub = Db.Compact.has_defs_blobs(db);
+        let +sql_fp = Db.AutoLand.branch_sql_sig(db, branch, ub);
+        if pre_src_h.is_empty() == false && Db.Identity.source(db, branch) != pre_src_h {
+            2
+        } else {
+            let +dtbl = if ub { "defs_rows" } else { "defs" };
+            let +dcols = if ub { "branch, name, kind, hash, ord, blob_hash, src_inline" } else { "branch, name, kind, hash, ord, src" };
+            let +bq = Core.Query.sql_quote(branch);
+            let +dsel = if ub { f"${bq}, name, kind, hash, ord, blob_hash, src_inline" } else { f"${bq}, name, kind, hash, ord, src" };
+            let +sig_expr = if ub {
+                "name || ':' || hash || ':' || COALESCE(blob_hash, '') || ':' || length(src_inline)"
+            } else {
+                "name || ':' || hash || ':' || length(src)"
+            };
+            let +flag_k = f"reanchor_ok:${branch}";
+            let +ord_sub = Core.Sql.from(dtbl).select(f"${sig_expr} AS s").where_eq("branch", branch).order_by("name", "ASC");
+            let +fp_sub = Core.Sql.from_sub(ord_sub).select("COUNT(*) || '|' || COALESCE(GROUP_CONCAT(s, ','), '') AS fp");
+            let +match_q = Core.Sql.from_sub(fp_sub).select(f"${Core.Query.sql_quote(flag_k)}, '1'").where_eq("fp", sql_fp);
+            let +ok_sub = Core.Sql.from("meta").select("1").where_eq("key", flag_k).where_eq("value", "1");
+            let +same_b = Core.Sql.from_as(dtbl, "m").select("1").where_eq("m.branch", "main").where_col("m.name", "=", "base_defs.name").where_col("m.hash", "=", "base_defs.hash");
+            let +miss_b = Core.Sql.from_as(dtbl, "m").select(f"${bq}, m.name, m.hash").left_join("base_defs", "b", f"b.branch = ${bq} AND b.name = m.name").where_eq("m.branch", "main").where_null("b.name").where_exists(ok_sub);
+            let +tx = Core.Sql.tx()
+                .push(Core.Sql.delete_from("meta").where_eq("key", flag_k))
+                .push(Core.Sql.insert_or_replace("meta").from_select("key, value", match_q))
+                .push(Core.Sql.delete_from(dtbl).where_eq("branch", branch).where_exists(ok_sub))
+                .push(Core.Sql.delete_from("def_deps").where_eq("branch", branch).where_exists(ok_sub))
+                .push(Core.Sql.delete_from("def_attrs").where_eq("branch", branch).where_exists(ok_sub))
+                .push(Core.Sql.insert_into(dtbl).from_select(dcols, Core.Sql.from(dtbl).select(dsel).where_eq("branch", "main").where_exists(ok_sub)))
+                .push(Core.Sql.insert_or_ignore("def_deps").from_select("branch, def_name, dep_name", Core.Sql.from("def_deps").select(f"${bq}, def_name, dep_name").where_eq("branch", "main").where_exists(ok_sub)))
+                .push(Core.Sql.insert_or_ignore("def_attrs").from_select("branch, def_name, attr, arg", Core.Sql.from("def_attrs").select(f"${bq}, def_name, attr, arg").where_eq("branch", "main").where_exists(ok_sub)))
+                .push(Core.Sql.delete_from("base_defs").where_eq("branch", branch).where_not_exists(same_b).where_exists(ok_sub))
+                .push(Core.Sql.insert_into("base_defs").from_select("branch, name, hash", miss_b))
+                .push(Core.Sql.from("meta").select("COUNT(*)").where_eq("key", flag_k).where_eq("value", "1"));
+            let +res = Core.Sql.run_tx(db, tx);
+            let _cl = Core.Sql.run(db, Core.Sql.delete_from("meta").where_eq("key", flag_k));
+            if res.starts_with("ERROR") { 3 } else if res == "1" { 0 } else { 2 }
+        }
+    }
+}
+
+fn Db.AutoLand.should_attempt(+av: Vec<String>, +db: String) -> u64 needs { Fs, Sqlite, Io } {
+    let +want = Core.Args.has_flag(av, "--land");
+    let +skip = Core.Args.has_flag(av, "--no-land");
+    let +dry = Core.Args.has_flag(av, "--dry-run");
+    if want && skip {
+        let _e = Io.println("error: ConflictingFlags (--land and --no-land cannot be combined)");
+        2
+    } else if dry || skip {
+        0
+    } else if want || Db.AutoLand.read_auto_land(db) {
+        1
+    } else {
+        0
+    }
+}
+
+fn Db.AutoLand.submit_and_wait_pinned(+exe: String, +db: String, +branch: String, +pre_src_h: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
+    if Db.Identity.source(db, branch) != pre_src_h {
+        9
+    } else if exe.is_empty() == false && Db.Runner.is_test_bin(exe) == false {
+        let +clean = Db.Merge.preflight_conflicts(db, branch);
+        if clean != 0 {
+            clean
+        } else {
+            let +jid = Db.Queue.submit(db, branch, "", true, true, Db.QueueBudget.read_ask(), false);
+            if jid == 0 {
+                3
+            } else {
+                let +jid_s = jid.to_string();
+                if Db.QueueRun.matches_source(db, jid_s, branch, pre_src_h) == false {
+                    let _cancel = Core.Sql.run(db, Core.Sql.update("merge_queue").set_str_lit("status", "failed").set_int("exit_code", "9").set("output", "error: MergeSourceChanged (branch changed during auto_land)").where_int_eq("id", jid_s).where_eq("status", "queued"));
+                    9
+                } else {
+                    let +start = if Env.get("DIRT_MERGE_PROGRESS") == "0" { 0 } else { Db.QueueRun.elapsed_ms() };
+                    Db.Queue.wait_job_loop(6000, exe, db, jid_s, false, start, "", 0)
+                }
+            }
+        }
+    } else {
+        Db.Vcs.db_merge_entry(db, branch, true, true)
+    }
+}
+
+fn Db.AutoLand.unlanded_count(+db: String, +branch: String) -> u64 needs { Sqlite } {
+    if branch.is_empty() || branch == "main" {
+        0
+    } else {
+        let +bq = Core.Query.sql_quote(branch);
+        let +has_base = Core.Sql.run_ro(db, Core.Sql.from("base_defs").select("1").where_eq("branch", branch).limit(1)) == "1";
+        let +mod_q = if has_base {
+            Core.Sql.from_as("defs", "s")
+                .select("s.name")
+                .left_join("base_defs", "b", f"b.branch = ${bq} AND b.name = s.name")
+                .where_eq("s.branch", branch)
+                .where_col("s.hash", "!=", "COALESCE(b.hash, '')")
+        } else {
+            Core.Sql.from_as("defs", "s")
+                .select("s.name")
+                .left_join("defs", "m", "m.branch = 'main' AND m.name = s.name")
+                .where_eq("s.branch", branch)
+                .where_col("s.hash", "!=", "COALESCE(m.hash, '')")
+        };
+        let +del_q = Core.Sql.from_as("base_defs", "b")
+            .select("b.name")
+            .left_join("defs", "s", f"s.branch = ${bq} AND s.name = b.name")
+            .where_eq("b.branch", branch)
+            .where_null("s.name");
+        let +cnt = Core.Sql.run_ro(db, Core.Sql.from_sub(mod_q.union(del_q)).select("COUNT(*)"));
+        Core.Str.str_to_u64(cnt)
+    }
+}
+
+law Db.AutoLand.classify_spec(
+    ctrl_lvl: u64,
+    is_barrier: bool,
+    has_shift: bool,
+    weakens: bool,
+    has_changes: bool,
+) -> {
+    let +v = Db.AutoLand.classify(ctrl_lvl, is_barrier, has_shift, weakens, has_changes);
+    (has_changes || v == "noop")
+        && ((has_changes && ctrl_lvl == 0) == false || v == "pause:control_level=0")
+        && ((has_changes && ctrl_lvl != 0 && is_barrier) == false || v == "pause:barrier")
+        && ((has_changes && ctrl_lvl != 0 && is_barrier == false && (has_shift || weakens)) == false || v == "pause:contract_shift")
+        && ((has_changes && ctrl_lvl != 0 && is_barrier == false && has_shift == false && weakens == false) == false || v == "land")
+}
+
+law Db.AutoLand.parse_toml_auto_land_spec(v: String) -> {
+    Db.AutoLand.parse_toml_auto_land("") == false
+        && Db.AutoLand.is_truthy(v) == (v == "true" || v == "1" || v == "yes")
+}
+

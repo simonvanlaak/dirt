@@ -20,6 +20,11 @@ fn Db.HostTests.beyond_compiler(+db: String, +branch: String) -> String needs { 
 fn Db.HostTests.changes_compiler(+db: String, +branch: String) -> bool needs { Sqlite } {
     if branch == "main" {
         Db.Vcs.seed_is_stale(db)
+    } else if Db.DepEdges.sync_reg_deps(1, db, branch, true) != "OK"
+        || Db.DepEdges.sync_reg_deps(1, db, "main", true) != "OK"
+        || Db.DepEdges.reg_attrs_synced(db, branch) == false
+        || Db.DepEdges.reg_attrs_synced(db, "main") == false {
+        true
     } else {
         let +excluded = Core.Str.empty_strs().push("law").push("proof").push("host_test");
         let +bq = Core.Query.sql_quote(branch);
@@ -30,14 +35,24 @@ fn Db.HostTests.changes_compiler(+db: String, +branch: String) -> bool needs { S
             .union(Core.Sql.from_as("defs", "m").select("m.name")
                 .left_join("defs", "s", f"s.branch = ${bq} AND s.name = m.name")
                 .where_eq("m.branch", "main").where_not_in("m.kind", excluded).where_null("s.name"));
-        let +step = Core.QueryDdl.join_on(Core.Sql.from_as("w_cl", "c").select("d.def_name"), "CROSS JOIN", "def_deps", "d", Core.Sql.pred().where_eq("d.branch", "main").where_col("d.dep_name", "=", "c.name"));
-        let +w_cl = Core.Sql.from("chg").select("name").union(step);
+        let +brs = Core.Str.empty_strs().push(branch).push("main");
+        let +w_cl = Core.Sql.from("chg").select("name").union(Db.DepEdges.up_steps("w_cl", "main"));
         let +comp_or = Core.Sql.pred()
             .where("name", "LIKE", "Lex.%").where("name", "LIKE", "Syntax.%").where("name", "LIKE", "Compiler.%").where("name", "LIKE", "Proof.%")
             .where("name", "LIKE", "Parse.%").where("name", "LIKE", "Ir.%").where("name", "LIKE", "Type.%").where("name", "LIKE", "Check.%")
             .where("name", "LIKE", "Smt.%").where("name", "LIKE", "Emit.%").where("name", "LIKE", "Boot.%").where("name", "LIKE", "Cli.Build.%")
             .where("name", "LIKE", "Rt.%");
-        let +hit = Core.Sql.run_ro(db, Core.Sql.from("w_cl").with_cte("chg", "name", chg).with_cte("w_cl", "name", w_cl).select("1").where_or(comp_or).where("name", "NOT LIKE", "Rt.Test%").limit(1));
+        let +comp_hit = Core.Sql.from("w_cl").select("1 AS hit").where_or(comp_or).where("name", "NOT LIKE", "Rt.Test%");
+        let +prim_hit = Db.DepEdges.prim_impls_in("w_cl", brs, "1 AS hit");
+        let +hit = Core.Sql.run_ro(
+            db,
+            Core.Sql.from_sub(comp_hit.union(prim_hit))
+                .with_cte("impls", "name", Db.DepEdges.impls_cte(brs))
+                .with_cte("regs", "def_name, reg_key", Db.DepEdges.regs_cte(brs))
+                .with_cte("chg", "name", chg)
+                .with_cte("w_cl", "name", w_cl)
+                .select("hit").limit(1)
+        );
         hit == "1" || hit.starts_with("ERROR")
     }
 }

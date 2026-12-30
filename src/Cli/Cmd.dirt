@@ -80,20 +80,21 @@ fn Cli.Cmd.dispatch_build(+av: Vec<String>, +cmd: String, argc: u64) -> u64 need
     }
 }
 
-fn Cli.Cmd.dispatch_edit_a(+av: Vec<String>, +cmd: String, argc: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+fn Cli.Cmd.dispatch_edit_a(+av: Vec<String>, +cmd: String, argc: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
     if cmd == "tee" || cmd == "tee-batch" {
         let +a4 = if argc >= 5 { av.get_str(4) } else { "" };
         let +msg = Core.Args.flag_value(av, "--msg");
         let +rc_flag = Core.Args.has_flag(av, "--no-check") == false;
         let +prop = Core.Args.has_flag(av, "--propagate");
-        if argc == 4 || a4 == "-" || a4.contains(".dirt") || a4.contains("/") || a4.starts_with("--") {
+        let +erc = if argc == 4 || a4 == "-" || a4.contains(".dirt") || a4.contains("/") || a4.starts_with("--") {
             let +fp = if argc >= 5 && a4.starts_with("--") == false { a4 } else { "-" };
             if prop { Db.Refactor.tee_batch_propagate_src(av.get_str(2), av.get_str(3), if fp == "-" { Core.Util.read_stdin_all() } else { Core.Fs.read_or(fp, "") }, msg, rc_flag) } else { Db.Store.db_tee_batch_opt(av.get_str(2), av.get_str(3), fp, msg, rc_flag) }
         } else {
             let +fp = if argc < 6 || av.get_str(5).starts_with("--") { "-" } else { av.get_str(5) };
             if prop { Db.Refactor.tee_propagate_src(av.get_str(2), av.get_str(3), a4, if fp == "-" { Core.Util.read_stdin_all() } else { Core.Fs.read_or(fp, "") }, msg, rc_flag) }
             else { Db.Store.db_tee(av.get_str(2), av.get_str(3), a4, fp, msg, rc_flag) }
-        }
+        };
+        Db.AutoLand.maybe_land(av.get_str(2), av.get_str(3), av, erc)
     } else if cmd == "export" {
         if argc < 5 { let _p = Io.println("usage: dirt export [db] [branch] <out.dirt>"); 1 } else { Db.Vcs.db_export(av.get_str(2), av.get_str(3), av.get_str(4)) }
     } else if cmd == "switch" {
@@ -140,12 +141,12 @@ fn Cli.Cmd.dispatch_edit_a(+av: Vec<String>, +cmd: String, argc: u64) -> u64 nee
     }
 }
 
-fn Cli.Cmd.dispatch_edit_b(+av: Vec<String>, +cmd: String, argc: u64) -> u64 needs { Fs, Process, Sqlite, Io } {
+fn Cli.Cmd.dispatch_edit_b(+av: Vec<String>, +cmd: String, argc: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
     if cmd == "patch" {
         let +h_old = Core.Args.has_flag(av, "--old");
         let +h_new = Core.Args.has_flag(av, "--new");
         let +has_on = h_old && h_new;
-        if Core.Args.has_flag(av, "--fill") {
+        let +erc = if Core.Args.has_flag(av, "--fill") {
             if argc < 8 {
                 let _p = Io.println("usage: dirt patch [db] [branch] <def> --fill <hole> <expr> [--msg <why>]");
                 1
@@ -181,9 +182,11 @@ fn Cli.Cmd.dispatch_edit_b(+av: Vec<String>, +cmd: String, argc: u64) -> u64 nee
                     Db.Store.db_patch_cli(av.get_str(2), av.get_str(3), av.get_str(4), oa, na, pm, pa, pd, pc)
                 }
             }
-        }
+        };
+        if argc >= 4 { Db.AutoLand.maybe_land(av.get_str(2), av.get_str(3), av, erc) } else { erc }
     } else if cmd == "batch" {
-        Db.Store.db_batch_cli(av, argc)
+        let +erc = Db.Store.db_batch_cli(av, argc);
+        if argc >= 4 { Db.AutoLand.maybe_land(av.get_str(2), av.get_str(3), av, erc) } else { erc }
     } else if cmd == "grep" {
         if argc < 5 {
             let _p = Io.println("usage: dirt grep [db] [branch] <pattern> [-A N] [-B N] [-C N] [--def NAME] (exit 1 when nothing matches)");

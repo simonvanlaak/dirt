@@ -19,21 +19,21 @@ fn Ir.LowPost.hof(
             let +p_pipe = p_after_m.wrap_add(1);
             let +is_cvar = ts.texts.get_str(p_pipe) != "|" && vtypes.get_str(ts.texts.get_str(p_pipe)) == "Closure";
             if ts.texts.get_str(p_pipe) == "|" || is_cvar {
-                Ir.LowHof.hof_mf_closure(fuel.sat_sub(1), ts, p_pipe, mname, ety, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty)
+                Ir.LowHof.hof_mf_closure(fuel.sat_sub(1), ts, p_pipe, mname, ety, syms, vtypes.insert("$no_cvar", ""), ar, ds, counter, lhs_id, lhs_ty)
             } else if ts.kinds.get_u64(p_pipe) == 1 && ts.kinds.get_u64(p_pipe.wrap_add(1)) == 5 {
                 Ir.LowHof.hof_mf_named(fuel.sat_sub(1), ts, p_pipe, mname, ety, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty)
             } else {
                 Ir.Arena.low_err(ar, ds, p_pipe, counter, Core.Fmt.fmt_diag("SyntaxError", ts, p_pipe, f"${mname} expects a function name or '|x| expr' closure", ""))
             }
         } else {
-            let +ir = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_after_m.wrap_add(1), syms, vtypes.insert("$tail", "0"), ar, ds, counter, 0, "", 1);
+            let +ir = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_after_m.wrap_add(1), syms, Ir.Low.no_tail(vtypes), ar, ds, counter, 0, "", 1);
             if ir.err != "" {
                 ir
             } else {
                 let +p_pipe = if ts.kinds.get_u64(ir.pos) == 10 { ir.pos.wrap_add(1) } else { ir.pos };
                 let +is_cvar = ts.texts.get_str(p_pipe) != "|" && vtypes.get_str(ts.texts.get_str(p_pipe)) == "Closure";
                 if ts.texts.get_str(p_pipe) == "|" || is_cvar {
-                    Ir.LowHof.hof_fold_closure(fuel.sat_sub(1), ts, p_pipe, ety, syms, vtypes, lhs_id, ir)
+                    Ir.LowHof.hof_fold_closure(fuel.sat_sub(1), ts, p_pipe, ety, syms, vtypes.insert("$no_cvar", ""), lhs_id, ir)
                 } else if ts.kinds.get_u64(p_pipe) == 1 && ts.kinds.get_u64(p_pipe.wrap_add(1)) == 5 {
                     Ir.LowHof.hof_fold_named(fuel.sat_sub(1), ts, p_pipe, ety, syms, vtypes, lhs_id, ir)
                 } else {
@@ -64,7 +64,7 @@ fn Ir.LowPost.member(
         Ir.Arena.low_err(ar, ds, p_after_m, counter, Ir.Payload.no_field(syms.struct_fields, ts, p_name, lhs_ty))
     } else {
         let (ar1, nid) = Ir.Arena.push(ar, 42, fty, mname, lhs_ty, "", lhs_id, 0, 0, 0);
-        Ir.LowPost.postfix(fuel.sat_sub(1), ts, p_after_m, syms, vtypes, ar1, ds, counter, nid, fty)
+        Ir.LowFast.post_cont(fuel.sat_sub(1), ts, p_after_m, syms, vtypes, ar1, ds, counter, nid, fty)
     }
 }
 
@@ -85,46 +85,41 @@ fn Ir.LowPost.method_call(
         Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
     } else {
         let +p_args = pos.wrap_add(3);
-        let +ar_r = Ir.Low.args(fuel.sat_sub(1), ts, p_args, syms, vtypes, ar, ds, counter, 0, "$ANY");
-        if ar_r.err != "" {
-            ar_r
+        if ts.kinds.get_u64(p_args) == 5 {
+            Ir.LowPost.method_dispatch(fuel.sat_sub(1), ts, pos, p_args, p_args.wrap_add(1), mname, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty, 0, 0, "", "")
         } else {
-            let +a0 = if ar_r.node > 0 { ar_r.arena.list_val.get_u64(ar_r.node) } else { 0 };
-            let +n1 = if ar_r.node > 0 { ar_r.arena.list_nxt.get_u64(ar_r.node) } else { 0 };
-            let +a1 = if n1 > 0 { ar_r.arena.list_val.get_u64(n1) } else { 0 };
-            let +a0_ty = if a0 > 0 { ar_r.arena.ty.get_str(a0) } else { "" };
-            let +a1_ty = if a1 > 0 { ar_r.arena.ty.get_str(a1) } else { "" };
-            if Syntax.Types.is_int_type(lhs_ty) && (mname == "to_u8" || mname == "to_u32" || mname == "to_u64" || mname == "to_i64" || mname == "to_nat") {
-                let +rty = if mname == "to_u8" { "u8" } else if mname == "to_u32" { "u32" } else if mname == "to_u64" { "u64" } else if mname == "to_i64" { "i64" } else { "Nat" };
-                let (ar1, nid) = Ir.Arena.push(ar_r.arena, 24, rty, mname, lhs_ty, "", lhs_id, 0, 0, 0);
-                Ir.LowPost.postfix(fuel.sat_sub(1), ts, ar_r.pos, syms, vtypes, ar1, ar_r.decls, ar_r.counter, nid, rty)
-            } else if mname == "wrap_add" || mname == "wrap_sub" || mname == "wrap_mul" || mname == "wrap_div" || mname == "wrap_rem" || mname == "sat_add" || mname == "sat_sub" || mname == "checked_add" || mname == "checked_sub" || mname == "checked_mul" || mname == "checked_div" || mname == "checked_rem" || mname == "bit_xor" || mname == "bit_and" || mname == "bit_or" || mname == "shl" || mname == "shr" {
-                if Syntax.Types.is_int_type(lhs_ty) == false {
-                    Ir.Arena.low_err(ar_r.arena, ar_r.decls, ar_r.pos, ar_r.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"integer method '${mname}' requires integer receiver, got '${lhs_ty}'", ""))
-                } else if a0 > 0 && (Ir.Int.is_shift(mname) == false && Check.Signed.clash(lhs_ty, a0_ty) || vtypes.get_str("$in_law") == "1" && Check.Types.types_compat(lhs_ty, a0_ty) == false) {
-                    Ir.Arena.low_err(ar_r.arena, ar_r.decls, pos, ar_r.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"method '${mname}' operand type '${a0_ty}' does not match receiver '${lhs_ty}'", ""))
+            let +r0 = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_args, syms, Ir.Low.no_tail(vtypes), ar, ds, counter, 0, "", 1);
+            if r0.err != "" {
+                r0
+            } else if ts.kinds.get_u64(r0.pos) == 5 {
+                Ir.LowPost.method_dispatch(fuel.sat_sub(1), ts, pos, p_args, r0.pos.wrap_add(1), mname, syms, vtypes, r0.arena, r0.decls, r0.counter, lhs_id, lhs_ty, r0.node, 0, r0.ty, "")
+            } else if ts.kinds.get_u64(r0.pos) == 10 {
+                let +r1 = Ir.Low.expr(fuel.sat_sub(1), 1, ts, r0.pos.wrap_add(1), syms, Ir.Low.no_tail(vtypes), r0.arena, r0.decls, r0.counter, 0, "", 1);
+                if r1.err != "" {
+                    r1
+                } else if ts.kinds.get_u64(r1.pos) == 5 {
+                    Ir.LowPost.method_dispatch(fuel.sat_sub(1), ts, pos, p_args, r1.pos.wrap_add(1), mname, syms, vtypes, r1.arena, r1.decls, r1.counter, lhs_id, lhs_ty, r0.node, r1.node, r0.ty, r1.ty)
                 } else {
-                    let +r_ty = Check.Signed.receiver(lhs_ty, a0_ty, Ir.Int.is_shift(mname));
-                    let +norm_ty = if r_ty == "Nat" { "u64" } else { r_ty };
-                    let +out_ty = if mname.starts_with("checked_") { f"Option<${norm_ty}>" } else { r_ty };
-                    let (ar1, nid) = Ir.Arena.push(ar_r.arena, 23, out_ty, mname, r_ty, "", lhs_id, a0, 0, 0);
-                    Ir.LowPost.postfix(fuel.sat_sub(1), ts, ar_r.pos, syms, vtypes, ar1, ar_r.decls, ar_r.counter, nid, out_ty)
+                    let +p2 = if ts.kinds.get_u64(r1.pos) == 10 { r1.pos.wrap_add(1) } else { r1.pos };
+                    let +ar_r = Ir.Low.args(fuel.sat_sub(1), ts, p2, syms, vtypes, r1.arena, r1.decls, r1.counter, 0, "$ANY");
+                    if ar_r.err != "" { ar_r } else {
+                        Ir.LowPost.method_dispatch(fuel.sat_sub(1), ts, pos, p_args, ar_r.pos, mname, syms, vtypes, ar_r.arena, ar_r.decls, ar_r.counter, lhs_id, lhs_ty, r0.node, r1.node, r0.ty, r1.ty)
+                    }
                 }
-            } else if Ir.LowFloat.result(lhs_ty, mname) != "" {
-                let +fr = Ir.LowFloat.method(ts, pos, mname, syms, ar_r, lhs_id, lhs_ty, a0, a1, a0_ty);
-                if fr.err != "" { fr } else { Ir.LowPost.postfix(fuel.sat_sub(1), ts, fr.pos, syms, vtypes, fr.arena, fr.decls, fr.counter, fr.node, fr.ty) }
-            } else if mname == "value" && syms.struct_fields.contains("$ref_base:".concat(lhs_ty)) {
-                let +bty = syms.struct_fields.get_str("$ref_base:".concat(lhs_ty));
-                let (ar1, nid) = Ir.Arena.push(ar_r.arena, 52, bty, lhs_ty, "", "", lhs_id, 0, 0, 0);
-                Ir.LowPost.postfix(fuel.sat_sub(1), ts, ar_r.pos, syms, vtypes, ar1, ar_r.decls, ar_r.counter, nid, bty)
             } else {
-                Ir.LowPost.method_std(fuel.sat_sub(1), ts, pos, p_args, ar_r.pos, mname, syms, vtypes, ar_r.arena, ar_r.decls, ar_r.counter, lhs_id, lhs_ty, a0, a1, a0_ty, a1_ty)
+                let +ar_r = Ir.Low.args(fuel.sat_sub(1), ts, r0.pos, syms, vtypes, r0.arena, r0.decls, r0.counter, 0, "$ANY");
+                if ar_r.err != "" { ar_r } else {
+                    let +a1 = if ar_r.node > 0 { ar_r.arena.list_val.get_u64(ar_r.node) } else { 0 };
+                    let +a1_ty = if a1 > 0 { ar_r.arena.ty.get_str(a1) } else { "" };
+                    Ir.LowPost.method_dispatch(fuel.sat_sub(1), ts, pos, p_args, ar_r.pos, mname, syms, vtypes, ar_r.arena, ar_r.decls, ar_r.counter, lhs_id, lhs_ty, r0.node, a1, r0.ty, a1_ty)
+                }
             }
         }
     }
 }
 
-fn Ir.LowPost.method_std(fuel: u64,
+fn Ir.LowPost.method_dispatch(
+    fuel: u64,
     +ts: TokStream,
     pos: u64,
     p_args: u64,
@@ -140,53 +135,103 @@ fn Ir.LowPost.method_std(fuel: u64,
     a0: u64,
     a1: u64,
     +a0_ty: String,
-    +a1_ty: String,) -> IrLowRes {
+    +a1_ty: String,
+) -> IrLowRes {
     if fuel == 0 {
         Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
     } else {
-        let +mk = f"|${mname}|";
-        let +is_sb = lhs_ty == "StrBuf";
-        let +is_by = lhs_ty == "Bytes";
-        let +is_st = lhs_ty == "String";
+        let +cast_ty = if Syntax.Types.is_int_type(lhs_ty) { Ir.LowFast.int_cast_ret(mname) } else { "" };
+        if cast_ty != "" {
+            let (ar1, nid) = Ir.Arena.push(ar, 24, cast_ty, mname, lhs_ty, "", lhs_id, 0, 0, 0);
+            Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, cast_ty)
+        } else if Ir.LowFast.is_int_op(mname) {
+            if Syntax.Types.is_int_type(lhs_ty) == false {
+                Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"integer method '${mname}' requires integer receiver, got '${lhs_ty}'", ""))
+            } else if a0 > 0 && (Ir.Int.is_shift(mname) == false && Check.Signed.clash(lhs_ty, a0_ty) || vtypes.get_str("$in_law") == "1" && Check.Types.types_compat(lhs_ty, a0_ty) == false) {
+                Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"method '${mname}' operand type '${a0_ty}' does not match receiver '${lhs_ty}'", ""))
+            } else {
+                let +r_ty = Check.Signed.receiver(lhs_ty, a0_ty, Ir.Int.is_shift(mname));
+                let +norm_ty = if r_ty == "Nat" { "u64" } else { r_ty };
+                let +out_ty = if mname.starts_with("checked_") { f"Option<${norm_ty}>" } else { r_ty };
+                let (ar1, nid) = Ir.Arena.push(ar, 23, out_ty, mname, r_ty, "", lhs_id, a0, 0, 0);
+                Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, out_ty)
+            }
+        } else if Ir.LowFloat.result(lhs_ty, mname) != "" {
+            let +fr = Ir.LowFloat.method(ts, pos, mname, syms, Ir.Arena.low_ok(ar, ds, 0, next_pos, "", counter), lhs_id, lhs_ty, a0, a1, a0_ty);
+            if fr.err != "" { fr } else { Ir.LowFast.post_cont(fuel.sat_sub(1), ts, fr.pos, syms, vtypes, fr.arena, fr.decls, fr.counter, fr.node, fr.ty) }
+        } else if mname == "value" && syms.struct_fields.contains("$ref_base:".concat(lhs_ty)) {
+            let +bty = syms.struct_fields.get_str("$ref_base:".concat(lhs_ty));
+            let (ar1, nid) = Ir.Arena.push(ar, 52, bty, lhs_ty, "", "", lhs_id, 0, 0, 0);
+            Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, bty)
+        } else {
+            Ir.LowPost.method_std(fuel.sat_sub(1), ts, pos, p_args, next_pos, mname, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty, a0, a1, a0_ty, a1_ty)
+        }
+    }
+}
+
+fn Ir.LowPost.method_std(
+    fuel: u64,
+    +ts: TokStream,
+    pos: u64,
+    p_args: u64,
+    next_pos: u64,
+    +mname: String,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: u64,
+    lhs_id: u64,
+    +lhs_ty: String,
+    a0: u64,
+    a1: u64,
+    +a0_ty: String,
+    +a1_ty: String,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
+    } else {
+        let +sb_rty = Ir.LowFast.strbuf_m_ret(mname, lhs_ty);
         let +bad = Check.Slot.value_err(ts, pos, mname, lhs_ty, a0_ty, a1_ty);
         if bad != "" {
             Ir.Arena.low_err(ar, ds, next_pos, counter, bad)
-        } else if Check.Types.invalid_map_key(lhs_ty, mk, a0_ty) {
+        } else if Ir.LowFast.is_map_ty(lhs_ty) && Check.Types.invalid_map_key(lhs_ty, f"|${mname}|", a0_ty) {
             Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"Map.${mname} requires a String key, got '${a0_ty}' on '${lhs_ty}'", "Use String keys consistently for insertion and lookup"))
-        } else if "|len|".contains(mk) || ("|chars_len|".contains(mk) && is_st) || ("|byte_at|".contains(mk) && is_by == false) {
+        } else if Ir.LowFast.is_len_m(mname, lhs_ty) {
             let (ar1, nid) = Ir.Arena.push(ar, 55, "u64", mname, lhs_ty, "", lhs_id, a0, a1, 0);
-            Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "u64")
-        } else if "|byte_at|".contains(mk) && is_by {
+            Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "u64")
+        } else if Ir.LowFast.is_byte_m(mname, lhs_ty) {
             let (ar1, nid) = Ir.Arena.push(ar, 55, "u8", mname, lhs_ty, "", lhs_id, a0, 0, 0);
-            Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "u8")
-        } else if is_sb && "|push|finish|".contains(mk) {
-            let +rty = if "|push|".contains(mk) { "StrBuf" } else { "String" };
-            let (ar1, nid) = Ir.Arena.push(ar, 55, rty, mname, lhs_ty, "", lhs_id, a0, 0, 0);
-            Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, rty)
-        } else if is_sb && "|to_string|".contains(mk) {
+            Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "u8")
+        } else if sb_rty != "" {
+            let (ar1, nid) = Ir.Arena.push(ar, 55, sb_rty, mname, lhs_ty, "", lhs_id, a0, 0, 0);
+            Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, sb_rty)
+        } else if Ir.LowFast.is_strbuf_tostr(mname, lhs_ty) {
             Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("UnknownMethod", ts, pos, "StrBuf does not support '.to_string()'", "use '.finish()' to extract a String from StrBuf"))
-        } else if "|is_valid_utf8|starts_with|is_uint|contains|".contains(mk) || ("|ends_with|".contains(mk) && is_st) || ("|is_empty|".contains(mk) && (is_st || is_by || is_sb || "|Vec|Map|Set|".contains(f"|${lhs_ty}|") || lhs_ty.starts_with("Vec<") || lhs_ty.starts_with("Map<") || lhs_ty.starts_with("Set<"))) {
-            let +ex = if "|contains|".contains(mk) { Check.Types.resolve_concrete_ty(a0_ty) } else { "" };
+        } else if Ir.LowFast.is_bool_m(mname, lhs_ty) {
+            let +ex = Ir.LowFast.bool_extra(mname, a0_ty);
             let (ar1, nid) = Ir.Arena.push(ar, 55, "bool", mname, lhs_ty, ex, lhs_id, a0, 0, 0);
-            Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "bool")
-        } else if "|blake3|trim|replace|strip_prefix|strip_suffix|concat|strip_quoted|extract_between|escape_c|json_escape|to_string|to_dbg|".contains(mk) || ("|to_hex|".contains(mk) && Syntax.Types.is_int_type(lhs_ty)) || ("|to_json|".contains(mk) && syms.struct_fields.contains(f"$fields:${lhs_ty}")) {
-            if "|concat|".contains(mk) && (is_st == false || a0_ty != "String" || a1 != 0) {
+            Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "bool")
+        } else if Ir.LowFast.is_str_emit_m(mname, lhs_ty, syms.struct_fields) {
+            if Ir.LowFast.bad_concat(mname, lhs_ty, a0_ty, a1) {
                 Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"String.concat requires a String receiver and one String argument, got ${lhs_ty} and ${a0_ty}", "Convert non-string values explicitly with .to_string()"))
             } else {
-                let +ex = if "|to_json|to_dbg|".contains(mk) && syms.struct_fields.contains(f"$fields:${lhs_ty}") { syms.struct_fields.get_str(f"$fields:${lhs_ty}") } else { "" };
-                let (ar1, nid) = Ir.Arena.push(ar, 55, "String", mname, if "|to_string|".contains(mk) && Syntax.Types.is_int_type(Ir.Compiled.base(lhs_ty, syms)) { Ir.Compiled.base(lhs_ty, syms) } else { lhs_ty }, ex, lhs_id, a0, a1, 0);
-                Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "String")
+                let +ex = Ir.LowFast.str_extra(mname, lhs_ty, syms.struct_fields);
+                let +recv_ty = Ir.LowFast.str_recv_ty(mname, lhs_ty, syms);
+                let (ar1, nid) = Ir.Arena.push(ar, 55, "String", mname, recv_ty, ex, lhs_id, a0, a1, 0);
+                Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "String")
             }
-        } else if "|split|lines|".contains(mk) && is_st {
+        } else if Ir.LowFast.is_split_m(mname, lhs_ty) {
             let (ar1, nid) = Ir.Arena.push(ar, 55, "Vec<String>", mname, lhs_ty, "", lhs_id, a0, 0, 0);
-            Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "Vec<String>")
+            Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "Vec<String>")
         } else {
             Ir.LowPost.method_std_p1(fuel, ts, pos, p_args, next_pos, mname, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty, a0, a1, a0_ty, a1_ty)
         }
     }
 }
 
-fn Ir.LowPost.method_std_p1(fuel: u64,
+fn Ir.LowPost.method_std_p1(
+    fuel: u64,
     +ts: TokStream,
     pos: u64,
     p_args: u64,
@@ -202,165 +247,110 @@ fn Ir.LowPost.method_std_p1(fuel: u64,
     a0: u64,
     a1: u64,
     +a0_ty: String,
-    +a1_ty: String,) -> IrLowRes {
+    +a1_ty: String,
+) -> IrLowRes {
     if fuel == 0 {
         Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
     } else {
-    if mname == "split_once" && lhs_ty == "String" {
-        let (ar1, nid) = Ir.Arena.push(ar, 55, "Option<Tuple<String,String>>", mname, lhs_ty, "", lhs_id, a0, 0, 0);
-        Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "Option<Tuple<String,String>>")
-    } else if (mname == "parse_u64" || mname == "parse_i64" || mname == "parse_f64") && lhs_ty == "String" {
-        let +rty = if mname == "parse_u64" { "Option<u64>" } else if mname == "parse_i64" { "Option<i64>" } else { "Option<f64>" };
-        let (ar1, nid) = Ir.Arena.push(ar, 55, rty, mname, lhs_ty, "", lhs_id, 0, 0, 0);
-        Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, rty)
-    } else if mname == "slice" {
-        let +rty = if lhs_ty == "Bytes" { "Bytes" } else { "String" };
-        let (ar1, nid) = Ir.Arena.push(ar, 55, rty, mname, lhs_ty, "", lhs_id, a0, a1, 0);
-        Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, rty)
-    } else if lhs_ty == "Tape" && (mname == "next_u64" || mname == "next_bool" || mname == "next_u8") {
-        let +rty = if mname == "next_u64" { "u64" } else if mname == "next_bool" { "bool" } else { "u8" };
-        let (ar1, nid) = Ir.Arena.push(ar, 55, rty, mname, lhs_ty, "", lhs_id, 0, 0, 0);
-        Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, rty)
-    } else if mname == "unbox" {
-        if lhs_ty.starts_with("Box<") == false {
-            Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"unbox() requires Box<T>, got '${lhs_ty}'", ""))
-        } else {
-            let +inner = Check.Types.box_inner(lhs_ty);
-            let (ar1, nid) = Ir.Arena.push(ar, 55, inner, mname, lhs_ty, "", lhs_id, 0, 0, 0);
-            Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, inner)
-        }
-    } else if lhs_ty.starts_with("Option<") && (mname == "is_some" || mname == "is_none" || mname == "unwrap_or") {
-        let +rty = if mname == "unwrap_or" { Core.Ast.opt_inner(lhs_ty) } else { "bool" };
-        let (ar1, nid) = Ir.Arena.push(ar, 55, rty, mname, lhs_ty, "", lhs_id, a0, 0, 0);
-        Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, rty)
-    } else {
-        Ir.LowPost.method_std_p2(fuel, ts, pos, p_args, next_pos, mname, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty, a0, a1, a0_ty, a1_ty)
-    }
-    }
-}
-
-fn Ir.LowPost.method_std_p2(fuel: u64,
-    +ts: TokStream,
-    pos: u64,
-    p_args: u64,
-    next_pos: u64,
-    +mname: String,
-    +syms: SymTables,
-    +vtypes: Map<String, String>,
-    ar: IrArena,
-    ds: IrDecls,
-    counter: u64,
-    lhs_id: u64,
-    +lhs_ty: String,
-    a0: u64,
-    a1: u64,
-    +a0_ty: String,
-    +a1_ty: String,) -> IrLowRes {
-    if fuel == 0 {
-        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
-    } else {
-    if lhs_ty.starts_with("Result<") && (mname == "is_ok" || mname == "is_err" || mname == "unwrap_or") {
-        let +rty = if mname == "unwrap_or" { Core.Util.res_ok_ty(lhs_ty) } else { "bool" };
-        let (ar1, nid) = Ir.Arena.push(ar, 55, rty, mname, lhs_ty, "", lhs_id, a0, 0, 0);
-        Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, rty)
-    } else if mname == "trace" {
-        if syms.struct_fields.contains("$err_root:".concat(lhs_ty)) == false && lhs_ty.contains("|") == false {
-            Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"trace() requires an error value, got '${lhs_ty}'", ""))
-        } else {
-            let (ar1, nid) = Ir.Arena.push(ar, 55, "String", mname, lhs_ty, "", lhs_id, 0, 0, 0);
-            Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "String")
-        }
-    } else if mname == "ctx" && lhs_ty.starts_with("Result<") {
-        let +arg_k = ts.kinds.get_u64(p_args);
-        let +arg_tok = ts.texts.get_str(p_args);
-        let +safe = arg_k == 3 || (vtypes.get_str("$public:".concat(arg_tok)) == "1" && vtypes.get_str("$secret:".concat(arg_tok)) != "1");
-        let +cfn = vtypes.get_str("$cur_fn");
-        let +sf = if safe { "1" } else { "0" };
-        let +ex = f"${cfn}|${sf}";
-        let (ar1, nid) = Ir.Arena.push(ar, 55, lhs_ty, mname, lhs_ty, ex, lhs_id, a0, 0, ts.lines.get_u64(pos));
-        Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, lhs_ty)
-    } else if mname == "push" {
-        let +pe_ty = Check.Types.resolve_concrete_ty(a0_ty);
-        let +out_arr_ty = if lhs_ty == "Vec" { f"Vec<${pe_ty}>" } else { lhs_ty };
-        if lhs_ty != "Vec" && lhs_ty != f"Vec<${pe_ty}>" && (lhs_ty == "Vec<u64>" && Check.Types.types_compat("u64", a0_ty)) == false {
-            Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"push element type '${a0_ty}' does not match '${lhs_ty}'", ""))
-        } else {
-            let (ar1, nid) = Ir.Arena.push(ar, 55, out_arr_ty, mname, lhs_ty, pe_ty, lhs_id, a0, 0, 0);
-            Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, out_arr_ty)
-        }
-    } else if mname == "set" {
-        if lhs_ty != "Vec" && lhs_ty.starts_with("Vec<") == false {
-            Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"set requires a Vec receiver, got ${lhs_ty}", "Use Vec<T> for indexed updates"))
-        } else {
-            let (ar1, nid) = Ir.Arena.push(ar, 55, lhs_ty, mname, lhs_ty, "", lhs_id, a0, a1, 0);
-            Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, lhs_ty)
-        }
-    } else {
-        Ir.LowPost.method_std_p3(fuel, ts, pos, p_args, next_pos, mname, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty, a0, a1, a0_ty, a1_ty)
-    }
-    }
-}
-
-fn Ir.LowPost.method_std_p3(fuel: u64,
-    +ts: TokStream,
-    pos: u64,
-    p_args: u64,
-    next_pos: u64,
-    +mname: String,
-    +syms: SymTables,
-    +vtypes: Map<String, String>,
-    ar: IrArena,
-    ds: IrDecls,
-    counter: u64,
-    lhs_id: u64,
-    +lhs_ty: String,
-    a0: u64,
-    a1: u64,
-    +a0_ty: String,
-    +a1_ty: String,) -> IrLowRes {
-    if fuel == 0 {
-        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
-    } else {
-    if mname == "remove" && (lhs_ty == "Set" || lhs_ty.starts_with("Set<")) {
-        let +pv_ty = Check.Types.resolve_concrete_ty(a0_ty);
-        let (ar1, nid) = Ir.Arena.push(ar, 55, lhs_ty, mname, lhs_ty, pv_ty, lhs_id, a0, 0, 0);
-        Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, lhs_ty)
-    } else if mname == "insert" && (lhs_ty == "Set" || lhs_ty.starts_with("Set<")) {
-        let +pv_ty = Check.Types.resolve_concrete_ty(a0_ty);
-        if lhs_ty == "Set<String>" || (lhs_ty == "Set" && pv_ty == "String") {
-            if pv_ty != "String" {
-                Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"Set<String>.insert expects String, got '${a0_ty}'", ""))
+        if mname == "split_once" && lhs_ty == "String" {
+            let (ar1, nid) = Ir.Arena.push(ar, 55, "Option<Tuple<String,String>>", mname, lhs_ty, "", lhs_id, a0, 0, 0);
+            Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "Option<Tuple<String,String>>")
+        } else if (mname == "parse_u64" || mname == "parse_i64" || mname == "parse_f64") && lhs_ty == "String" {
+            let +rty = if mname == "parse_u64" { "Option<u64>" } else if mname == "parse_i64" { "Option<i64>" } else { "Option<f64>" };
+            let (ar1, nid) = Ir.Arena.push(ar, 55, rty, mname, lhs_ty, "", lhs_id, 0, 0, 0);
+            Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, rty)
+        } else if mname == "slice" {
+            let +rty = if lhs_ty == "Bytes" { "Bytes" } else { "String" };
+            let (ar1, nid) = Ir.Arena.push(ar, 55, rty, mname, lhs_ty, "", lhs_id, a0, a1, 0);
+            Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, rty)
+        } else if lhs_ty == "Tape" && (mname == "next_u64" || mname == "next_bool" || mname == "next_u8") {
+            let +rty = if mname == "next_u64" { "u64" } else if mname == "next_bool" { "bool" } else { "u8" };
+            let (ar1, nid) = Ir.Arena.push(ar, 55, rty, mname, lhs_ty, "", lhs_id, 0, 0, 0);
+            Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, rty)
+        } else if mname == "unbox" {
+            if lhs_ty.starts_with("Box<") == false {
+                Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"unbox() requires Box<T>, got '${lhs_ty}'", ""))
             } else {
-                let (ar1, nid) = Ir.Arena.push(ar, 55, "Set<String>", mname, lhs_ty, "String", lhs_id, a0, 0, 0);
-                Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "Set<String>")
+                let +inner = Check.Types.box_inner(lhs_ty);
+                let (ar1, nid) = Ir.Arena.push(ar, 55, inner, mname, lhs_ty, "", lhs_id, 0, 0, 0);
+                Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, inner)
             }
-        } else if lhs_ty == "Set<u64>" || (lhs_ty == "Set" && (pv_ty == "u64" || pv_ty == "IntLit")) {
-            if pv_ty != "u64" && pv_ty != "IntLit" {
-                Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"Set<u64>.insert expects u64, got '${a0_ty}'", ""))
+        } else if lhs_ty.starts_with("Option<") && (mname == "is_some" || mname == "is_none" || mname == "unwrap_or") {
+            let +rty = if mname == "unwrap_or" { Core.Ast.opt_inner(lhs_ty) } else { "bool" };
+            let (ar1, nid) = Ir.Arena.push(ar, 55, rty, mname, lhs_ty, "", lhs_id, a0, 0, 0);
+            Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, rty)
+        } else {
+            Ir.LowPost.method_std_p2(fuel, ts, pos, p_args, next_pos, mname, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty, a0, a1, a0_ty, a1_ty)
+        }
+    }
+}
+
+fn Ir.LowPost.method_std_p2(
+    fuel: u64,
+    +ts: TokStream,
+    pos: u64,
+    p_args: u64,
+    next_pos: u64,
+    +mname: String,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: u64,
+    lhs_id: u64,
+    +lhs_ty: String,
+    a0: u64,
+    a1: u64,
+    +a0_ty: String,
+    +a1_ty: String,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
+    } else {
+        if lhs_ty.starts_with("Result<") && (mname == "is_ok" || mname == "is_err" || mname == "unwrap_or") {
+            let +rty = if mname == "unwrap_or" { Core.Util.res_ok_ty(lhs_ty) } else { "bool" };
+            let (ar1, nid) = Ir.Arena.push(ar, 55, rty, mname, lhs_ty, "", lhs_id, a0, 0, 0);
+            Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, rty)
+        } else if mname == "trace" {
+            if syms.struct_fields.contains("$err_root:".concat(lhs_ty)) == false && lhs_ty.contains("|") == false {
+                Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"trace() requires an error value, got '${lhs_ty}'", ""))
             } else {
-                let (ar1, nid) = Ir.Arena.push(ar, 55, "Set<u64>", mname, lhs_ty, "u64", lhs_id, a0, 0, 0);
-                Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "Set<u64>")
+                let (ar1, nid) = Ir.Arena.push(ar, 55, "String", mname, lhs_ty, "", lhs_id, 0, 0, 0);
+                Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "String")
+            }
+        } else if mname == "ctx" && lhs_ty.starts_with("Result<") {
+            let +arg_k = ts.kinds.get_u64(p_args);
+            let +arg_tok = ts.texts.get_str(p_args);
+            let +safe = arg_k == 3 || (vtypes.get_str("$public:".concat(arg_tok)) == "1" && vtypes.get_str("$secret:".concat(arg_tok)) != "1");
+            let +cfn = vtypes.get_str("$cur_fn");
+            let +sf = if safe { "1" } else { "0" };
+            let +ex = f"${cfn}|${sf}";
+            let (ar1, nid) = Ir.Arena.push(ar, 55, lhs_ty, mname, lhs_ty, ex, lhs_id, a0, 0, ts.lines.get_u64(pos));
+            Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, lhs_ty)
+        } else if mname == "push" {
+            let +pe_ty = Check.Types.resolve_concrete_ty(a0_ty);
+            if Ir.LowFast.push_ok_fast(lhs_ty, pe_ty, a0_ty) == false && lhs_ty != f"Vec<${pe_ty}>" {
+                Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"push element type '${a0_ty}' does not match '${lhs_ty}'", ""))
+            } else {
+                let +out_arr_ty = if lhs_ty == "Vec" { f"Vec<${pe_ty}>" } else { lhs_ty };
+                let (ar1, nid) = Ir.Arena.push(ar, 55, out_arr_ty, mname, lhs_ty, pe_ty, lhs_id, a0, 0, 0);
+                Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, out_arr_ty)
+            }
+        } else if mname == "set" {
+            if lhs_ty != "Vec" && lhs_ty.starts_with("Vec<") == false {
+                Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"set requires a Vec receiver, got ${lhs_ty}", "Use Vec<T> for indexed updates"))
+            } else {
+                let (ar1, nid) = Ir.Arena.push(ar, 55, lhs_ty, mname, lhs_ty, "", lhs_id, a0, a1, 0);
+                Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, lhs_ty)
             }
         } else {
-            Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"Set.insert only supports String or u64, got '${a0_ty}'", ""))
+            Ir.LowPost.method_std_p3(fuel, ts, pos, p_args, next_pos, mname, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty, a0, a1, a0_ty, a1_ty)
         }
-    } else if mname == "insert" {
-        let +pv_ty = Check.Types.resolve_concrete_ty(a1_ty);
-        let +out_mty = if lhs_ty == "Map" { f"Map<String,${pv_ty}>" } else { lhs_ty };
-        let (ar1, nid) = Ir.Arena.push(ar, 55, out_mty, mname, lhs_ty, pv_ty, lhs_id, a0, a1, 0);
-        Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, out_mty)
-    } else if mname == "get" && (lhs_ty == "Vec" || lhs_ty.starts_with("Vec<") || lhs_ty == "Map" || lhs_ty.starts_with("Map<")) {
-        let +ety = if lhs_ty == "Map" || lhs_ty.starts_with("Map<") { Check.Types.map_val_ty(lhs_ty) } else { Check.Types.arr_inner(lhs_ty) };
-        let +oty = f"Option<${ety}>";
-        let (ar1, nid) = Ir.Arena.push(ar, 55, oty, mname, lhs_ty, ety, lhs_id, a0, 0, 0);
-        Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, oty)
-    } else {
-        Ir.LowPost.method_std_p4(fuel, ts, pos, p_args, next_pos, mname, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty, a0, a1, a0_ty, a1_ty)
-    }
     }
 }
 
-fn Ir.LowPost.method_std_p4(fuel: u64,
+fn Ir.LowPost.method_std_p3(
+    fuel: u64,
     +ts: TokStream,
     pos: u64,
     p_args: u64,
@@ -376,33 +366,95 @@ fn Ir.LowPost.method_std_p4(fuel: u64,
     a0: u64,
     a1: u64,
     +a0_ty: String,
-    +a1_ty: String,) -> IrLowRes {
+    +a1_ty: String,
+) -> IrLowRes {
     if fuel == 0 {
         Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
     } else {
-    if mname == "get_opt_u64" || mname == "get_u64" {
-        if lhs_ty == "Vec<String>" || lhs_ty == "Map<String,String>" {
-            let +alt = if mname == "get_opt_u64" { "get_opt_str" } else { "get_str" };
-            Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"${mname} called on String collection '${lhs_ty}'", f"use ${alt}"))
-        } else if lhs_ty.ends_with("i64>") {
-            Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"${mname} would read the i64 values of '${lhs_ty}' as u64", "use get, which returns Option<i64>"))
+        if mname == "remove" && (lhs_ty == "Set" || lhs_ty.starts_with("Set<")) {
+            let +pv_ty = Check.Types.resolve_concrete_ty(a0_ty);
+            let (ar1, nid) = Ir.Arena.push(ar, 55, lhs_ty, mname, lhs_ty, pv_ty, lhs_id, a0, 0, 0);
+            Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, lhs_ty)
+        } else if mname == "insert" && (lhs_ty == "Set" || lhs_ty.starts_with("Set<")) {
+            let +pv_ty = Check.Types.resolve_concrete_ty(a0_ty);
+            if lhs_ty == "Set<String>" || (lhs_ty == "Set" && pv_ty == "String") {
+                if pv_ty != "String" {
+                    Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"Set<String>.insert expects String, got '${a0_ty}'", ""))
+                } else {
+                    let (ar1, nid) = Ir.Arena.push(ar, 55, "Set<String>", mname, lhs_ty, "String", lhs_id, a0, 0, 0);
+                    Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "Set<String>")
+                }
+            } else if lhs_ty == "Set<u64>" || (lhs_ty == "Set" && (pv_ty == "u64" || pv_ty == "IntLit")) {
+                if pv_ty != "u64" && pv_ty != "IntLit" {
+                    Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"Set<u64>.insert expects u64, got '${a0_ty}'", ""))
+                } else {
+                    let (ar1, nid) = Ir.Arena.push(ar, 55, "Set<u64>", mname, lhs_ty, "u64", lhs_id, a0, 0, 0);
+                    Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, "Set<u64>")
+                }
+            } else {
+                Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"Set.insert only supports String or u64, got '${a0_ty}'", ""))
+            }
+        } else if mname == "insert" {
+            let +pv_ty = Check.Types.resolve_concrete_ty(a1_ty);
+            let +out_mty = if lhs_ty == "Map" { f"Map<String,${pv_ty}>" } else { lhs_ty };
+            let (ar1, nid) = Ir.Arena.push(ar, 55, out_mty, mname, lhs_ty, pv_ty, lhs_id, a0, a1, 0);
+            Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, out_mty)
+        } else if mname == "get" && (lhs_ty == "Vec" || lhs_ty.starts_with("Vec<") || lhs_ty == "Map" || lhs_ty.starts_with("Map<")) {
+            let +ety = if lhs_ty == "Map" || lhs_ty.starts_with("Map<") { Check.Types.map_val_ty(lhs_ty) } else { Check.Types.arr_inner(lhs_ty) };
+            let +oty = f"Option<${ety}>";
+            let (ar1, nid) = Ir.Arena.push(ar, 55, oty, mname, lhs_ty, ety, lhs_id, a0, 0, 0);
+            Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, oty)
         } else {
-            let +rty = if mname == "get_opt_u64" { "Option<u64>" } else { "u64" };
-            let (ar1, nid) = Ir.Arena.push(ar, 55, rty, mname, lhs_ty, "", lhs_id, a0, 0, 0);
-            Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, rty)
+            Ir.LowPost.method_std_p4(fuel, ts, pos, p_args, next_pos, mname, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty, a0, a1, a0_ty, a1_ty)
         }
-    } else if mname == "get_opt_str" || mname == "get_str" {
-        if lhs_ty == "Vec<u64>" || lhs_ty == "Vec<u32>" || lhs_ty == "Vec<u8>" || lhs_ty == "Map<String,u64>" {
-            let +alt = if mname == "get_opt_str" { "get_opt_u64" } else { "get_u64" };
-            Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"${mname} called on integer collection '${lhs_ty}'", f"use ${alt}"))
-        } else {
-            let +rty = if mname == "get_opt_str" { "Option<String>" } else { "String" };
-            let (ar1, nid) = Ir.Arena.push(ar, 55, rty, mname, lhs_ty, "", lhs_id, a0, 0, 0);
-            Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, rty)
-        }
-    } else {
-        Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("UnknownMethod", ts, pos.wrap_add(1), f"unknown method '${mname}' on '${lhs_ty}'", Core.Fmt.method_hallucination_hint(mname, lhs_ty)))
     }
+}
+
+fn Ir.LowPost.method_std_p4(
+    fuel: u64,
+    +ts: TokStream,
+    pos: u64,
+    p_args: u64,
+    next_pos: u64,
+    +mname: String,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: u64,
+    lhs_id: u64,
+    +lhs_ty: String,
+    a0: u64,
+    a1: u64,
+    +a0_ty: String,
+    +a1_ty: String,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
+    } else {
+        if mname == "get_opt_u64" || mname == "get_u64" {
+            if lhs_ty == "Vec<String>" || lhs_ty == "Map<String,String>" {
+                let +alt = if mname == "get_opt_u64" { "get_opt_str" } else { "get_str" };
+                Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"${mname} called on String collection '${lhs_ty}'", f"use ${alt}"))
+            } else if lhs_ty.ends_with("i64>") {
+                Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"${mname} would read the i64 values of '${lhs_ty}' as u64", "use get, which returns Option<i64>"))
+            } else {
+                let +rty = if mname == "get_opt_u64" { "Option<u64>" } else { "u64" };
+                let (ar1, nid) = Ir.Arena.push(ar, 55, rty, mname, lhs_ty, "", lhs_id, a0, 0, 0);
+                Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, rty)
+            }
+        } else if mname == "get_opt_str" || mname == "get_str" {
+            if lhs_ty == "Vec<u64>" || lhs_ty == "Vec<u32>" || lhs_ty == "Vec<u8>" || lhs_ty == "Map<String,u64>" {
+                let +alt = if mname == "get_opt_str" { "get_opt_u64" } else { "get_u64" };
+                Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"${mname} called on integer collection '${lhs_ty}'", f"use ${alt}"))
+            } else {
+                let +rty = if mname == "get_opt_str" { "Option<String>" } else { "String" };
+                let (ar1, nid) = Ir.Arena.push(ar, 55, rty, mname, lhs_ty, "", lhs_id, a0, 0, 0);
+                Ir.LowFast.post_cont(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar1, ds, counter, nid, rty)
+            }
+        } else {
+            Ir.Arena.low_err(ar, ds, next_pos, counter, Core.Fmt.fmt_diag("UnknownMethod", ts, pos.wrap_add(1), f"unknown method '${mname}' on '${lhs_ty}'", Core.Fmt.method_hallucination_hint(mname, lhs_ty)))
+        }
     }
 }
 
@@ -423,9 +475,10 @@ fn Ir.LowPost.postfix(
     } else if ts.kinds.get_u64(pos) == 14 {
         let +mname = ts.texts.get_str(pos.wrap_add(1));
         let +p_after_m = pos.wrap_add(2);
-        if ts.kinds.get_u64(p_after_m) == 4 && (lhs_ty == "Vec" || lhs_ty.starts_with("Vec<")) && (mname == "map" || mname == "filter" || mname == "fold") {
+        let +is_call = ts.kinds.get_u64(p_after_m) == 4;
+        if is_call && (lhs_ty == "Vec" || lhs_ty.starts_with("Vec<")) && (mname == "map" || mname == "filter" || mname == "fold") {
             Ir.LowPost.hof(fuel.sat_sub(1), ts, p_after_m, mname, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty)
-        } else if ts.kinds.get_u64(p_after_m) == 4 && syms.struct_fields.contains(f"$method_fn:${lhs_ty}.${mname}") {
+        } else if is_call && lhs_ty.contains("<") == false && syms.struct_fields.contains(f"$method_fn:${lhs_ty}.${mname}") {
             let +cfn = syms.struct_fields.get_str(f"$method_fn:${lhs_ty}.${mname}");
             let +rty = syms.struct_fields.get_str(f"$method_ret:${lhs_ty}.${mname}");
             let +ar_r = Ir.Low.args(fuel.sat_sub(1), ts, p_after_m.wrap_add(1), syms, vtypes, ar, ds, counter, 0, "$ANY");
@@ -435,7 +488,7 @@ fn Ir.LowPost.postfix(
                 let (ar1, nid) = Ir.Arena.push(ar_r.arena, 33, rty, cfn, lhs_ty, mname, lhs_id, ar_r.node, 0, 0);
                 Ir.LowPost.postfix(fuel.sat_sub(1), ts, ar_r.pos, syms, vtypes, ar1, ar_r.decls, ar_r.counter, nid, rty)
             }
-        } else if ts.kinds.get_u64(p_after_m) == 4 {
+        } else if is_call {
             Ir.ShowCall.method(fuel, ts, pos, mname, syms, vtypes, ar, ds, counter, lhs_id, lhs_ty)
         } else if lhs_ty.starts_with("Tuple<") && (mname == "0" || mname == "1" || mname == "2" || mname == "3") {
             let +tidx = Core.Str.str_to_u64(mname);

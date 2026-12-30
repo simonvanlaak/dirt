@@ -1,0 +1,276 @@
+fn Test.DepEdges.promote_br(+db: String, +br: String, +snap_br: String) -> String needs { Sqlite } {
+    Core.Sql.run_tx(db, Db.Merge.promote_tx_ex(br, br, snap_br, Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)))
+}
+
+fn Test.DepEdges.snap_main(+db: String, +snap_br: String) -> String needs { Sqlite } {
+    let +sq = Core.Query.sql_quote(snap_br);
+    Core.Sql.run_tx(
+        db,
+        Core.Sql.tx()
+            .push(Core.Sql.delete_from("base_defs").where_eq("branch", snap_br))
+            .push(Core.Sql.insert_into("base_defs").from_select("branch, name, hash", Core.Sql.from("defs").select(f"${sq}, name, hash").where_eq("branch", "main")))
+    )
+}
+
+host_test Test.DepEdges.selftest_impl_upward_propagation() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +db = "/tmp/dt_slice3_impl.db";
+        let _rm0 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "seed");
+        let _t1 = Db.Store.db_tee_src_core(db, "seed", "Boxed", "struct Boxed { x: u64 }", "s");
+        let _t2 = Db.Store.db_tee_src_core(db, "seed", "BoxOps", "trait BoxOps { fn val(self) -> u64; }", "tr");
+        let _t3 = Db.Store.db_tee_src_core(db, "seed", "BoxHelper.inc", "fn BoxHelper.inc(x: u64) -> u64 { x.wrap_add(1) }", "h");
+        let _t4 = Db.Store.db_tee_src_core(db, "seed", "Boxed__BoxOps", "impl BoxOps for Boxed { fn val(self) -> u64 { BoxHelper.inc(self.x) } }", "im");
+        let _t5 = Db.Store.db_tee_src_core(db, "seed", "App.use_a", "fn App.use_a(b: Boxed) -> u64 { b.val() }", "ua");
+        let _t6 = Db.Store.db_tee_src_core(db, "seed", "App.use_b", "fn App.use_b(b: Boxed) -> u64 { b.val().wrap_add(1) }", "ub");
+        let _t7 = Db.Store.db_tee_src_core(db, "seed", "Emit.comp_use", "fn Emit.comp_use(b: Boxed) -> u64 { b.val() }", "ec");
+        let _m0 = Test.DepEdges.promote_br(db, "seed", "_m0_seed");
+        let _b1 = Db.Vcs.db_branch_create(db, "br_impl");
+        let _b2 = Db.Vcs.db_branch_create(db, "br_new_impl");
+        let _b3 = Db.Vcs.db_branch_create(db, "br_helper");
+        let _b4 = Db.Vcs.db_branch_create(db, "br_use_a");
+        let _b5 = Db.Vcs.db_branch_create(db, "br_use_b");
+        let _p1 = Db.Store.db_tee_src_core(db, "br_impl", "Boxed__BoxOps", "impl BoxOps for Boxed { fn val(self) -> u64 { BoxHelper.inc(self.x).wrap_add(2) } }", "im2");
+        let _p2 = Db.Store.db_tee_src_core(db, "br_new_impl", "Boxed__BoxExtra", "impl BoxExtra for Boxed { fn extra(self) -> u64 { self.x } }", "im3");
+        let _p3 = Db.Store.db_tee_src_core(db, "br_helper", "BoxHelper.inc", "fn BoxHelper.inc(x: u64) -> u64 { x.wrap_add(5) }", "h5");
+        let _p4 = Db.Store.db_tee_src_core(db, "br_use_a", "App.use_a", "fn App.use_a(b: Boxed) -> u64 { b.val().wrap_add(3) }", "ua2");
+        let _p5 = Db.Store.db_tee_src_core(db, "br_use_b", "App.use_b", "fn App.use_b(b: Boxed) -> u64 { b.val().wrap_add(4) }", "ub2");
+        let +cc_i = Db.HostTests.changes_compiler(db, "br_impl");
+        let +cc_n = Db.HostTests.changes_compiler(db, "br_new_impl");
+        let +cc_h = Db.HostTests.changes_compiler(db, "br_helper");
+        let +cc_a = Db.HostTests.changes_compiler(db, "br_use_a");
+        let +fp_i = Db.Queue.branch_footprint(db, "br_impl");
+        let +fp_n = Db.Queue.branch_footprint(db, "br_new_impl");
+        let +fp_h = Db.Queue.branch_footprint(db, "br_helper");
+        let +fp_a = Db.Queue.branch_footprint(db, "br_use_a");
+        let +fp_b = Db.Queue.branch_footprint(db, "br_use_b");
+        let +bar_ok = Db.Queue.footprint_is_barrier(fp_i, true) && Db.Queue.footprint_is_barrier(fp_n, true) && Db.Queue.footprint_is_barrier(fp_h, true);
+        let +ov_ok = Db.Queue.footprints_overlap(fp_i, fp_a) && Db.Queue.footprints_overlap(fp_n, fp_a) && Db.Queue.footprints_overlap(fp_h, fp_a) && Db.Queue.footprints_overlap(fp_a, fp_b) == false;
+        let _sn1 = Test.DepEdges.snap_main(db, "_m0_ua");
+        let _m1 = Test.DepEdges.promote_br(db, "br_impl", "_m0_im");
+        let +comm_ua = Db.Merge.is_commutative(db, "br_use_a", "_m0_ua");
+        let _b6 = Db.Vcs.db_branch_create(db, "br_impl2");
+        let _b7 = Db.Vcs.db_branch_create(db, "br_use_a2");
+        let _p6 = Db.Store.db_tee_src_core(db, "br_impl2", "Boxed__BoxOps", "impl BoxOps for Boxed { fn val(self) -> u64 { BoxHelper.inc(self.x).wrap_add(7) } }", "im7");
+        let _p7 = Db.Store.db_tee_src_core(db, "br_use_a2", "App.use_a", "fn App.use_a(b: Boxed) -> u64 { b.val().wrap_add(8) }", "ua8");
+        let _sn2 = Test.DepEdges.snap_main(db, "_m0_im2");
+        let _m2 = Test.DepEdges.promote_br(db, "br_use_a2", "_m0_ua2");
+        let +comm_im = Db.Merge.is_commutative(db, "br_impl2", "_m0_im2");
+        let _rm1 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(cc_i && cc_n && cc_h && cc_a == false, "editing or adding an impl (or its helper) propagates upward in changes_compiler")
+            .wrap_add(assert(bar_ok && ov_ok, f"impl edits trigger @barrier and overlap target-type readers while readers stay disjoint: fp_i=${fp_i} fp_a=${fp_a}"))
+            .wrap_add(assert(comm_ua == false && comm_im == false, "impl edit and target-type user edit never commute in either order"))
+    }
+}
+
+host_test Test.DepEdges.selftest_incr_slice_register_and_dispatch() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +db = "/tmp/dt_slice3_incr.db";
+        let _rm0 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "seed");
+        let _t0 = Db.Store.db_tee_src_core(db, "seed", "Emit.Build.compile_dirt_source", "fn Emit.Build.compile_dirt_source(x: u64) -> u64 { x }", "sh");
+        let _t1 = Db.Store.db_tee_src_core(db, "seed", "RegOps.a", "@register(RegOps, \"a\")\nfn RegOps.a(x: u64) -> u64 { x.wrap_add(1) }", "a");
+        let _t2 = Db.Store.db_tee_src_core(db, "seed", "RegOps.run", "fn RegOps.run(k: String, x: u64) -> u64 { dispatch RegOps(k, x) else 0 }", "run");
+        let _t3 = Db.Store.db_tee_src_core(db, "seed", "RegOps.run_law", "law RegOps.run_law(x: u32) -> { RegOps.run(\"a\", x.to_u64()) == x.to_u64().wrap_add(1) }", "law");
+        let +ub = Db.Compact.has_defs_blobs(db);
+        let +ue = Db.Compact.has_cov_edges(db);
+        let _m0 = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("seed", "seed", "_m0_seed", ub, ue));
+        let _sn = Db.Inspect.db_save_check_snap(db, "main");
+        let _b1 = Db.Vcs.db_branch_create(db, "dev_bad_reg");
+        let _add = Db.Store.db_tee_src_core(db, "dev_bad_reg", "RegOps.b", "@register(RegOps, \"b\")\nfn RegOps.b(x: u64) -> String { \"bad\" }", "bad");
+        let +sl1 = Db.Inspect.db_check_incr_slice(db, "dev_bad_reg");
+        let +err1 = Emit.Build.lower_dirt_ir_opts(sl1, false, true).0.err;
+        let _b2 = Db.Vcs.db_branch_create(db, "dev_edit_disp");
+        let _ed = Db.Store.db_tee_src_core(db, "dev_edit_disp", "RegOps.run", "fn RegOps.run(k: String, x: u64) -> u64 { dispatch RegOps(k, x) else 7 }", "edit");
+        let +sl2 = Db.Inspect.db_check_incr_slice(db, "dev_edit_disp");
+        let _rm1 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(sl1.contains("RegOps.b") && sl1.contains("RegOps.run") && sl1.contains("RegOps.a") && sl1.contains("RegOps.run_law"), f"new @register pulls dispatch caller, sibling handlers, and dependent laws into incr slice: ${sl1}")
+            .wrap_add(assert(err1 != "", f"incr slice rejects mismatched newly added @register handler: err=${err1}"))
+            .wrap_add(assert(sl2.contains("RegOps.run") && sl2.contains("RegOps.a"), f"editing dispatch caller pulls registered handlers into incr slice: ${sl2}"))
+    }
+}
+
+host_test Test.DepEdges.selftest_legacy_backfill_and_filtered_readers() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +db = "/tmp/dt_slice3_legacy.db";
+        let _rm0 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "seed");
+        let _t1 = Db.Store.db_tee_src_core(db, "seed", "RegOps.a", "@register(RegOps, \"a\")\nfn RegOps.a(x: u32) -> u64 { x.to_u64() }", "a");
+        let _t2 = Db.Store.db_tee_src_core(db, "seed", "RegOps.run", "fn RegOps.run(k: String, x: u32) -> u64 { dispatch RegOps(k, x) else 0 }", "run");
+        let _t3 = Db.Store.db_tee_src_core(db, "seed", "OtherOps.all", "fn OtherOps.all(x: u32) -> u64 { collect OtherOps(x).len() }", "all");
+        let _m0 = Test.DepEdges.promote_br(db, "seed", "_m0_seed");
+        let _b1 = Db.Vcs.db_branch_create(db, "legacy");
+        let _del = Core.Sql.run(db, Core.Sql.delete_from("def_deps").where_eq("branch", "legacy").where("dep_name", "LIKE", "@reg:%"));
+        let _re = Db.Store.db_tee_src_core(db, "legacy", "RegOps.run", "fn RegOps.run(k: String, x: u32) -> u64 { dispatch RegOps(k, x) else 1 }", "re");
+        let +stale_before = Db.DepEdges.sync_reg_deps(1, db, "legacy", true) == "STALE";
+        let +cc_fail_closed = Db.HostTests.changes_compiler(db, "legacy");
+        let +rc_fix = Db.DepEdges.ensure_reg_deps(db, "legacy");
+        let +has_first = Core.Sql.run_ro(db, Core.Sql.from("def_deps").select("1").where_eq("branch", "legacy").where_eq("def_name", "RegOps.run").where_eq("dep_name", "@reg:RegOps").limit(1)) == "1";
+        let +has_second = Core.Sql.run_ro(db, Core.Sql.from("def_deps").select("1").where_eq("branch", "legacy").where_eq("def_name", "OtherOps.all").where_eq("dep_name", "@reg:OtherOps").limit(1)) == "1";
+        let +clean_after = Db.DepEdges.sync_reg_deps(1, db, "legacy", true) == "OK";
+        let _ghost = Core.Sql.run(db, Core.Sql.insert_or_ignore("def_deps").set("branch", "legacy").set("def_name", "RegOps.a").set("dep_name", "@reg:Ghost"));
+        let +rc_stray = Db.DepEdges.ensure_reg_deps(db, "legacy");
+        let +ghost_gone = Core.Sql.run_ro(db, Core.Sql.from("def_deps").select("1").where_eq("branch", "legacy").where_eq("dep_name", "@reg:Ghost").limit(1)) != "1";
+        let +av = Core.Str.empty_strs().push("dirt").push("deps").push(db).push("legacy").push("RegOps.run").push("--raw");
+        let (deps_rc, deps_out) = Cli.Verb.deps(av);
+        let +graph = Db.Ui.api_graph(db, "legacy", false);
+        let +budget_rc = Db.Budget.scan(db, "legacy", false, false, "test", "h", false);
+        let _rm1 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(stale_before && cc_fail_closed, "partially indexed legacy branch is detected as stale and changes_compiler fails closed")
+            .wrap_add(assert(rc_fix == 0 && has_first && has_second && clean_after, "ensure_reg_deps restores missing @reg: edges on other dispatchers"))
+            .wrap_add(assert(rc_stray == 0 && ghost_gone, "ensure_reg_deps removes stray @reg: rows"))
+            .wrap_add(assert(deps_rc == 0 && deps_out.contains("@reg:") == false && graph.contains("@reg:") == false && budget_rc == 0, f"filtered readers hide @reg: rows: deps=${deps_out} graph=${graph}"))
+    }
+}
+
+host_test Test.DepEdges.selftest_primitive_impl_fail_closed() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +db = "/tmp/dt_slice3_prim.db";
+        let _rm0 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "seed");
+        let _t0 = Db.Store.db_tee_src_core(db, "seed", "Emit.Build.compile_dirt_source", "fn Emit.Build.compile_dirt_source(x: u64) -> u64 { x }", "sh");
+        let _t1 = Db.Store.db_tee_src_core(db, "seed", "Dbl", "trait Dbl { fn dbl(self) -> u64; }", "tr");
+        let _t2 = Db.Store.db_tee_src_core(db, "seed", "PrimHelp.inc", "fn PrimHelp.inc(x: u64) -> u64 { x.wrap_add(1) }", "h");
+        let _t3 = Db.Store.db_tee_src_core(db, "seed", "u64__Dbl", "impl Dbl for u64 { fn dbl(self) -> u64 { PrimHelp.inc(self) } }", "im");
+        let _t4 = Db.Store.db_tee_src_core(db, "seed", "App.use_u64", "fn App.use_u64(x: u64) -> u64 { x.dbl() }", "ua");
+        let _m0 = Test.DepEdges.promote_br(db, "seed", "_m0_seed");
+        let _sn = Db.Inspect.db_save_check_snap(db, "main");
+        let _b1 = Db.Vcs.db_branch_create(db, "br_prim_impl");
+        let _b2 = Db.Vcs.db_branch_create(db, "br_prim_help");
+        let _b3 = Db.Vcs.db_branch_create(db, "br_app");
+        let _p1 = Db.Store.db_tee_src_core(db, "br_prim_impl", "u64__Dbl", "impl Dbl for u64 { fn dbl(self) -> u64 { PrimHelp.inc(self).wrap_add(1) } }", "im2");
+        let _p2 = Db.Store.db_tee_src_core(db, "br_prim_help", "PrimHelp.inc", "fn PrimHelp.inc(x: u64) -> u64 { x.wrap_add(2) }", "h2");
+        let _p3 = Db.Store.db_tee_src_core(db, "br_app", "App.use_u64", "fn App.use_u64(x: u64) -> u64 { x.dbl().wrap_add(3) }", "ua2");
+        let +cc_i = Db.HostTests.changes_compiler(db, "br_prim_impl");
+        let +cc_h = Db.HostTests.changes_compiler(db, "br_prim_help");
+        let +bar_i = Db.Queue.footprint_is_barrier(Db.Queue.branch_footprint(db, "br_prim_impl"), true);
+        let +bar_h = Db.Queue.footprint_is_barrier(Db.Queue.branch_footprint(db, "br_prim_help"), true);
+        let +sl_i = Db.Inspect.db_check_incr_slice(db, "br_prim_impl");
+        let +sl_h = Db.Inspect.db_check_incr_slice(db, "br_prim_help");
+        let _sn1 = Test.DepEdges.snap_main(db, "_m0_app");
+        let _m1 = Test.DepEdges.promote_br(db, "br_prim_impl", "_m0_pi");
+        let +comm_app = Db.Merge.is_commutative(db, "br_app", "_m0_app");
+        let _b4 = Db.Vcs.db_branch_create(db, "br_prim_impl2");
+        let _b5 = Db.Vcs.db_branch_create(db, "br_app2");
+        let _p4 = Db.Store.db_tee_src_core(db, "br_prim_impl2", "u64__Dbl", "impl Dbl for u64 { fn dbl(self) -> u64 { PrimHelp.inc(self).wrap_add(4) } }", "im4");
+        let _p5 = Db.Store.db_tee_src_core(db, "br_app2", "App.use_u64", "fn App.use_u64(x: u64) -> u64 { x.dbl().wrap_add(5) }", "ua5");
+        let _sn2 = Test.DepEdges.snap_main(db, "_m0_pi2");
+        let _m2 = Test.DepEdges.promote_br(db, "br_app2", "_m0_a2");
+        let +comm_pi = Db.Merge.is_commutative(db, "br_prim_impl2", "_m0_pi2");
+        let _rm1 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(cc_i && cc_h && bar_i && bar_h, "primitive impl and its helper trigger changes_compiler and @barrier")
+            .wrap_add(assert(sl_i == "" && sl_h == "", f"primitive impl and its helper disqualify incr slice: sl_i=${sl_i} sl_h=${sl_h}"))
+            .wrap_add(assert(comm_app == false && comm_pi == false, "primitive impl edit never commutes with another edit in either order"))
+    }
+}
+
+host_test Test.DepEdges.selftest_reg_dep_edges_and_commutativity() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +db = "/tmp/dt_slice3_reg.db";
+        let _rm0 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "seed");
+        let _t1 = Db.Store.db_tee_src_core(db, "seed", "RegOps.a", "@register(RegOps, \"a\")\nfn RegOps.a(x: u32) -> u64 { x.to_u64().wrap_add(1) }", "a");
+        let _t2 = Db.Store.db_tee_src_core(db, "seed", "RegOps.run", "fn RegOps.run(k: String, x: u32) -> u64 { dispatch RegOps(k, x) else 0 }", "run");
+        let _t3 = Db.Store.db_tee_src_core(db, "seed", "RegOps.all", "fn RegOps.all(x: u32) -> u64 { collect RegOps(x).len() }", "all");
+        let _t4 = Db.Store.db_tee_src_core(db, "seed", "Top.a", "fn Top.a(x: u32) -> u64 { RegOps.run(\"a\", x) }", "ta");
+        let _t5 = Db.Store.db_tee_src_core(db, "seed", "Top.b", "fn Top.b(x: u32) -> u64 { RegOps.all(x) }", "tb");
+        let _t6 = Db.Store.db_tee_src_core(db, "seed", "Emit.disp", "fn Emit.disp(k: String, x: u32) -> u64 { dispatch CompOps(k, x) else 0 }", "ed");
+        let _t7 = Db.Store.db_tee_src_core(db, "seed", "CompPlug.c", "@register(CompOps, \"c\")\nfn CompPlug.c(x: u32) -> u64 { x.to_u64() }", "cp");
+        let _m0 = Test.DepEdges.promote_br(db, "seed", "_m0_seed");
+        let +has_disp = Core.Sql.run_ro(db, Core.Sql.from("def_deps").select("1").where_eq("branch", "main").where_eq("def_name", "RegOps.run").where_eq("dep_name", "@reg:RegOps").limit(1)) == "1";
+        let +has_col = Core.Sql.run_ro(db, Core.Sql.from("def_deps").select("1").where_eq("branch", "main").where_eq("def_name", "RegOps.all").where_eq("dep_name", "@reg:RegOps").limit(1)) == "1";
+        let _b1 = Db.Vcs.db_branch_create(db, "br_reg");
+        let _b2 = Db.Vcs.db_branch_create(db, "br_disp");
+        let _b3 = Db.Vcs.db_branch_create(db, "br_top_a");
+        let _b4 = Db.Vcs.db_branch_create(db, "br_top_b");
+        let _b5 = Db.Vcs.db_branch_create(db, "br_comp_plug");
+        let _p1 = Db.Store.db_tee_src_core(db, "br_reg", "RegOps.b", "@register(RegOps, \"b\")\nfn RegOps.b(x: u32) -> u64 { x.to_u64().wrap_add(2) }", "b");
+        let _p2 = Db.Store.db_tee_src_core(db, "br_disp", "RegOps.run", "fn RegOps.run(k: String, x: u32) -> u64 { dispatch RegOps(k, x) else 1 }", "run2");
+        let _p3 = Db.Store.db_tee_src_core(db, "br_top_a", "Top.a", "fn Top.a(x: u32) -> u64 { RegOps.run(\"a\", x).wrap_add(1) }", "ta2");
+        let _p4 = Db.Store.db_tee_src_core(db, "br_top_b", "Top.b", "fn Top.b(x: u32) -> u64 { RegOps.all(x).wrap_add(1) }", "tb2");
+        let _p5 = Db.Store.db_tee_src_core(db, "br_comp_plug", "CompPlug.c", "@register(CompOps, \"c\")\nfn CompPlug.c(x: u32) -> u64 { x.to_u64().wrap_add(9) }", "cp2");
+        let +fp_reg = Db.Queue.branch_footprint(db, "br_reg");
+        let +fp_disp = Db.Queue.branch_footprint(db, "br_disp");
+        let +fp_ta = Db.Queue.branch_footprint(db, "br_top_a");
+        let +fp_tb = Db.Queue.branch_footprint(db, "br_top_b");
+        let +fp_cp = Db.Queue.branch_footprint(db, "br_comp_plug");
+        let +ov_rd = Db.Queue.footprints_overlap(fp_reg, fp_disp);
+        let +ov_rt = Db.Queue.footprints_overlap(fp_reg, fp_ta);
+        let +ov_tt = Db.Queue.footprints_overlap(fp_ta, fp_tb);
+        let +bar_cp = Db.Queue.footprint_is_barrier(fp_cp, true);
+        let +cc_cp = Db.HostTests.changes_compiler(db, "br_comp_plug");
+        let _sn1 = Test.DepEdges.snap_main(db, "_m0_disp");
+        let _m1 = Test.DepEdges.promote_br(db, "br_reg", "_m0_reg");
+        let +comm_disp = Db.Merge.is_commutative(db, "br_disp", "_m0_disp");
+        let _b6 = Db.Vcs.db_branch_create(db, "br_reg_edit");
+        let _b7 = Db.Vcs.db_branch_create(db, "br_disp2");
+        let _p6 = Db.Store.db_tee_src_core(db, "br_reg_edit", "RegOps.a", "@register(RegOps, \"a\")\nfn RegOps.a(x: u32) -> u64 { x.to_u64().wrap_add(5) }", "a5");
+        let _p7 = Db.Store.db_tee_src_core(db, "br_disp2", "RegOps.run", "fn RegOps.run(k: String, x: u32) -> u64 { dispatch RegOps(k, x) else 2 }", "run3");
+        let _sn2 = Test.DepEdges.snap_main(db, "_m0_re");
+        let _m2 = Test.DepEdges.promote_br(db, "br_disp2", "_m0_d2");
+        let +comm_reg = Db.Merge.is_commutative(db, "br_reg_edit", "_m0_re");
+        let _rm1 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(has_disp && has_col, "dispatch and collect emit @reg:Group edges in def_deps")
+            .wrap_add(assert(Db.DepEdges.has_reg_write(fp_reg) && Db.DepEdges.has_reg_write(fp_disp) == false && fp_disp.contains("R:@reg:RegOps") && ov_rd && ov_rt, f"handler vs dispatch/caller footprints overlap: fp_reg=${fp_reg} fp_disp=${fp_disp} fp_ta=${fp_ta}"))
+            .wrap_add(assert(ov_tt == false, "two read-only callers of dispatch/collect stay R-R disjoint"))
+            .wrap_add(assert(bar_cp && cc_cp, "editing handler for compiler-dispatched group triggers @barrier and changes_compiler"))
+            .wrap_add(assert(comm_disp == false && comm_reg == false, "dispatch edit and @register handler edit never commute in either order"))
+    }
+}
+
+host_test Test.DepEdges.selftest_stage2_zero_work_guard() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +db = "/tmp/dt_slice3_stage2.db";
+        let _rm0 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _i = Db.Store.db_init(db);
+        let _b0 = Db.Vcs.db_branch_create(db, "seed");
+        let _t0 = Db.Store.db_tee_src_core(db, "seed", "Emit.Build.compile_dirt_source", "fn Emit.Build.compile_dirt_source(x: u64) -> u64 { x }", "sh");
+        let _t1 = Db.Store.db_tee_src_core(db, "seed", "Db.Mut.check_full_uncached", "fn Db.Mut.check_full_uncached(x: u64) -> u64 { x }", "eng1");
+        let _t2 = Db.Store.db_tee_src_core(db, "seed", "Db.Build.compile_file_opts", "fn Db.Build.compile_file_opts(x: u64) -> u64 { x }", "eng2");
+        let _t3 = Db.Store.db_tee_src_core(db, "seed", "App.f", "fn App.f(x: u64) -> u64 { x.wrap_add(1) }", "f");
+        let +ub = Db.Compact.has_defs_blobs(db);
+        let +ue = Db.Compact.has_cov_edges(db);
+        let _m0 = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("seed", "seed", "_m0_seed", ub, ue));
+        let +before = Db.Identity.source(db, "main");
+        let +manifest = Db.Runner.executable_manifest(db, "main");
+        let (engine, _search) = Db.Identity.engines(db, "main");
+        let _meta = Db.Schema.ensure_meta(db);
+        let _inst = Core.Sql.run_tx(
+            db,
+            Core.Sql.tx()
+                .push(Core.Sql.insert_or_replace("meta").set("key", "seed_hash").set("value", before))
+                .push(Core.Sql.insert_or_replace("meta").set("key", "seed_executable").set("value", before.concat(":").concat(manifest)))
+                .push(Core.Sql.insert_or_replace("meta").set("key", "seed_prover").set("value", Db.ProverKey.row(Core.Hash.content_hash("other-compiler"), engine, engine)))
+        );
+        let _b1 = Db.Vcs.db_branch_create(db, "law_only");
+        let _l1 = Db.Store.db_tee_src_core(db, "law_only", "App.f_law", "law App.f_law(x: u32) -> { App.f(x.to_u64()) == x.to_u64().wrap_add(1) }", "law");
+        let _ht1 = Db.Store.db_tee_src_core(db, "law_only", "App.f_test", "host_test App.f_test() { 0 }", "test");
+        let +fresh = Db.Vcs.seed_is_stale(db) == false;
+        let +same_exe = Db.Runner.executable_manifest(db, "law_only") == manifest;
+        let +eng_mismatch = Db.Identity.engine_installed(db, "law_only") == false;
+        let +skip_mismatch = Db.Mut.stage2_reuses_seed(db, "law_only");
+        let _match = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "seed_prover").set("value", Db.ProverKey.row(Core.Identity.process(), engine, engine)));
+        let +eng_ok = Db.Identity.engine_installed(db, "law_only");
+        let +skip_law = Db.Mut.stage2_reuses_seed(db, "law_only");
+        let +s2_rc = Db.Mut.stage2_selfcheck(db, "law_only");
+        let _b2 = Db.Vcs.db_branch_create(db, "fn_edit");
+        let _f2 = Db.Store.db_tee_src_core(db, "fn_edit", "App.f", "fn App.f(x: u64) -> u64 { x.wrap_add(2) }", "f2");
+        let +diff_exe = Db.Runner.executable_manifest(db, "fn_edit") != manifest;
+        let +skip_fn = Db.Mut.stage2_reuses_seed(db, "fn_edit");
+        let +zero64 = "0000000000000000000000000000000000000000000000000000000000000000";
+        let _stale_w = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "seed_hash").set("value", zero64));
+        let +now_stale = Db.Vcs.seed_is_stale(db);
+        let +skip_stale = Db.Mut.stage2_reuses_seed(db, "law_only");
+        let _rm1 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(fresh && same_exe && eng_mismatch && skip_mismatch == false, "mismatched engine never skips stage2")
+            .wrap_add(assert(eng_ok && skip_law && s2_rc == 0, f"matching engine law/test-only branch with fresh seed skips stage2 rebuild: rc=${s2_rc.to_string()}"))
+            .wrap_add(assert(diff_exe && skip_fn == false, "executable fn edit never skips stage2"))
+            .wrap_add(assert(now_stale && skip_stale == false, "stale seed never skips stage2"))
+    }
+}
+

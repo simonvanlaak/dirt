@@ -1,0 +1,383 @@
+fn Ir.LowFast.all_digits(rem: u64, +txt: String, idx: u64) -> bool {
+    if rem == 0 || idx >= txt.len() {
+        true
+    } else {
+        let +b = txt.byte_at(idx);
+        b >= 48 && b <= 57 && Ir.LowFast.all_digits(rem.sat_sub(1), txt, idx.wrap_add(1))
+    }
+}
+
+fn Ir.LowFast.arg_builtin_ret(+txt: String, +vname: String) -> String {
+    if txt == "Bytes" {
+        if vname == "from_str" { "Bytes" } else if vname == "from_utf8" { "Option<String>" } else { "" }
+    } else if txt == "Arena" {
+        if vname == "reset" { "Unit" } else { "" }
+    } else if txt == "Tape" {
+        if vname == "new" { "Tape" } else { "" }
+    } else if txt == "Json" {
+        if vname == "get_str" { "Option<String>" } else if vname == "get_u64" { "Option<u64>" } else if vname == "kv_str" || vname == "kv_u64" || vname == "obj" { "String" } else { "" }
+    } else {
+        ""
+    }
+}
+
+fn Ir.LowFast.args_at(
+    fuel: u64,
+    +ts: TokStream,
+    pos: u64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: u64,
+    lhead: u64,
+    +exp_ptys: String,
+    exp_idx: u64,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
+    } else {
+        let +is_any = exp_ptys == "$ANY";
+        let +has_more = is_any == false && exp_idx < exp_ptys.len();
+        if ts.kinds.get_u64(pos) == 5 {
+            if has_more {
+                Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("ArityMismatch", ts, pos, f"too few arguments in call (missing '${exp_ptys.slice(exp_idx, exp_ptys.len())}')", ""))
+            } else if lhead == 0 {
+                Ir.Arena.low_ok(ar, ds, 0, pos.wrap_add(1), "", counter)
+            } else {
+                let (ar1, lrev) = Ir.Arena.rev_list(ar.list_val.len().wrap_add(1), ar, lhead, 0);
+                Ir.Arena.low_ok(ar1, ds, lrev, pos.wrap_add(1), "", counter)
+            }
+        } else if is_any == false && has_more == false {
+            Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("ArityMismatch", ts, pos, "too many arguments in function call", ""))
+        } else {
+            let +si = if is_any { 0 } else { Core.Ast.scan_semi_item(exp_ptys.len().sat_sub(exp_idx).wrap_add(1), exp_ptys, exp_idx) };
+            let +exp_ty = if is_any { "" } else if exp_idx == 0 && si == exp_ptys.len() { exp_ptys } else { exp_ptys.slice(exp_idx, si) };
+            let +is_thunk = Ir.LowFast.is_thunk_ty(exp_ty);
+            let +r = if is_thunk {
+                Ir.Thunk.low_thunk_arg(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter, exp_ty)
+            } else {
+                let +avt0 = Ir.Low.no_tail(vtypes);
+                let +avt = if (exp_ty.starts_with("Option<") || exp_ty.starts_with("Result<")) && avt0.get_str("$cur_ret") != exp_ty { avt0.insert("$cur_ret", exp_ty) } else { avt0 };
+                Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos, syms, avt, ar, ds, counter, 0, "", 1)
+            };
+            if r.err != "" {
+                r
+            } else if is_any == false && is_thunk == false && Check.Types.types_compat(r.ty, exp_ty) == false {
+                Ir.Arena.low_err(r.arena, r.decls, pos, r.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"argument type '${r.ty}' does not match parameter type '${exp_ty}'", ""))
+            } else {
+                let +next_idx = if is_any { 0 } else if si < exp_ptys.len() { si.wrap_add(1) } else { exp_ptys.len() };
+                let (ar1, l1) = Ir.Arena.cons(r.arena, r.node, lhead);
+                let +p1 = if ts.kinds.get_u64(r.pos) == 10 { r.pos.wrap_add(1) } else { r.pos };
+                Ir.LowFast.args_at(fuel.sat_sub(1), ts, p1, syms, vtypes, ar1, r.decls, r.counter, l1, exp_ptys, next_idx)
+            }
+        }
+    }
+}
+
+fn Ir.LowFast.bad_concat(+mname: String, +lhs_ty: String, +a0_ty: String, a1: u64) -> bool {
+    mname == "concat" && (lhs_ty != "String" || a0_ty != "String" || a1 != 0)
+}
+
+fn Ir.LowFast.binop_cont(
+    fuel: u64,
+    +ts: TokStream,
+    pos: u64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: u64,
+    nid: u64,
+    +rty: String,
+    min_p: u64,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
+    } else if Core.Ast.binop_prec(ts.kinds.get_u64(pos)) < min_p {
+        Ir.Arena.low_ok(ar, ds, nid, pos, rty, counter)
+    } else {
+        Ir.Low.expr(fuel.sat_sub(1), 10, ts, pos, syms, vtypes, ar, ds, counter, nid, rty, min_p)
+    }
+}
+
+fn Ir.LowFast.binop_emit(
+    fuel: u64,
+    +ts: TokStream,
+    pos: u64,
+    k: u64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    lhs_id: u64,
+    +lhs_ty: String,
+    rr2: IrLowRes,
+    min_p: u64,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(rr2.arena, rr2.decls, pos, rr2.counter, "FuelExhausted")
+    } else if vtypes.get_str("$in_law") == "1" && Ir.LowFloat.compares(k) && (lhs_ty == "f64" || rr2.ty == "f64") {
+        Ir.Arena.low_err(rr2.arena, rr2.decls, pos, rr2.counter, Ir.LowFloat.law_err(ts, pos, k))
+    } else if Check.Types.check_binop_ok(k, lhs_ty, rr2.ty) == false {
+        Ir.Arena.low_err(rr2.arena, rr2.decls, pos, rr2.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"incompatible binary operand types '${lhs_ty}' and '${rr2.ty}'", Ir.LowFloat.hint(k, lhs_ty, rr2.ty)))
+    } else if k >= 37 && k <= 41 {
+        let +rty = Check.Types.resolve_concrete_ty(Check.Types.unify_types(lhs_ty, rr2.ty));
+        let (ar1, nid) = Ir.Arena.push(rr2.arena, 23, rty, Ir.LowFast.sat_op_name(k), rty, "", lhs_id, rr2.node, 0, 0);
+        Ir.LowFast.binop_cont(fuel.sat_sub(1), ts, rr2.pos, syms, vtypes, ar1, rr2.decls, rr2.counter, nid, rty, min_p)
+    } else if Ir.LowFast.is_plain_binop(k, lhs_ty, rr2.ty) {
+        let +rty = if k == 24 { "Nat" } else { "bool" };
+        let (ar1, nid) = Ir.Arena.push(rr2.arena, 21, rty, lhs_ty, rr2.ty, "", lhs_id, rr2.node, k, 0);
+        Ir.LowFast.binop_cont(fuel.sat_sub(1), ts, rr2.pos, syms, vtypes, ar1, rr2.decls, rr2.counter, nid, rty, min_p)
+    } else {
+        let +eq = Ir.Equal.binop(syms, ts, pos, k, rr2, lhs_id, lhs_ty);
+        if eq.err != "" { eq } else { Ir.LowFast.binop_cont(fuel.sat_sub(1), ts, eq.pos, syms, vtypes, eq.arena, eq.decls, eq.counter, eq.node, eq.ty, min_p) }
+    }
+}
+
+fn Ir.LowFast.bool_extra(+mname: String, +a0_ty: String) -> String {
+    if mname == "contains" { Check.Types.resolve_concrete_ty(a0_ty) } else { "" }
+}
+
+fn Ir.LowFast.c_ident_fast(+s: String) -> String {
+    if s.contains(".") { s.replace(".", "__") } else { s }
+}
+
+fn Ir.LowFast.int_cast_ret(+mname: String) -> String {
+    if mname == "to_u8" { "u8" }
+    else if mname == "to_u32" { "u32" }
+    else if mname == "to_u64" { "u64" }
+    else if mname == "to_i64" { "i64" }
+    else if mname == "to_nat" { "Nat" }
+    else { "" }
+}
+
+fn Ir.LowFast.is_bool_m(+mname: String, +lhs_ty: String) -> bool {
+    mname == "contains" || mname == "starts_with" || mname == "is_valid_utf8" || mname == "is_uint" || (mname == "ends_with" && lhs_ty == "String") || (mname == "is_empty" && (lhs_ty == "String" || lhs_ty == "Bytes" || lhs_ty == "StrBuf" || lhs_ty == "Map" || lhs_ty == "Vec" || lhs_ty == "Set" || lhs_ty.starts_with("Map<") || lhs_ty.starts_with("Vec<") || lhs_ty.starts_with("Set<")))
+}
+
+fn Ir.LowFast.is_box_new(+txt: String, +vname: String) -> bool {
+    txt == "Box" && vname == "new"
+}
+
+fn Ir.LowFast.is_byte_m(+mname: String, +lhs_ty: String) -> bool {
+    lhs_ty == "Bytes" && mname == "byte_at"
+}
+
+fn Ir.LowFast.is_canon_uint(+txt: String) -> bool {
+    let +n = txt.len();
+    let +b0 = txt.byte_at(0);
+    txt == "0" || (n >= 1 && n <= 19 && b0 >= 49 && b0 <= 57 && Ir.LowFast.all_digits(n, txt, 1))
+}
+
+fn Ir.LowFast.is_coll_new(+txt: String, +vname: String) -> bool {
+    vname == "new" && (txt == "Vec" || txt == "Map" || txt == "Set" || txt == "StrBuf")
+}
+
+fn Ir.LowFast.is_int_op(+mname: String) -> bool {
+    mname == "wrap_add" || mname == "wrap_sub" || mname == "wrap_mul" || mname == "wrap_div" || mname == "wrap_rem" || mname == "sat_add" || mname == "sat_sub" || mname == "checked_add" || mname == "checked_sub" || mname == "checked_mul" || mname == "checked_div" || mname == "checked_rem" || mname == "bit_xor" || mname == "bit_and" || mname == "bit_or" || mname == "shl" || mname == "shr"
+}
+
+fn Ir.LowFast.is_len_m(+mname: String, +lhs_ty: String) -> bool {
+    mname == "len" || (mname == "chars_len" && lhs_ty == "String") || (mname == "byte_at" && lhs_ty != "Bytes")
+}
+
+fn Ir.LowFast.is_map_ty(+lhs_ty: String) -> bool {
+    lhs_ty == "Map" || lhs_ty.starts_with("Map<")
+}
+
+fn Ir.LowFast.is_plain_binop(k: u64, +lty: String, +rty: String) -> bool {
+    (k != 18 && k != 19) || (Ir.LowFast.is_word_ty(lty) && Ir.LowFast.is_word_ty(rty))
+}
+
+fn Ir.LowFast.is_split_m(+mname: String, +lhs_ty: String) -> bool {
+    lhs_ty == "String" && (mname == "split" || mname == "lines")
+}
+
+fn Ir.LowFast.is_str_emit_m(+mname: String, +lhs_ty: String, +sf: Map<String, String>) -> bool {
+    Ir.LowFast.is_str_method(mname) || (mname == "to_hex" && Syntax.Types.is_int_type(lhs_ty)) || (mname == "to_json" && sf.contains("$fields:".concat(lhs_ty)))
+}
+
+fn Ir.LowFast.is_str_from_utf8(+txt: String, +vname: String) -> bool {
+    txt == "String" && vname == "from_utf8"
+}
+
+fn Ir.LowFast.is_str_method(+mname: String) -> bool {
+    mname == "concat" || mname == "trim" || mname == "replace" || mname == "to_string" || mname == "json_escape" || mname == "strip_prefix" || mname == "strip_suffix" || mname == "blake3" || mname == "strip_quoted" || mname == "extract_between" || mname == "escape_c" || mname == "to_dbg"
+}
+
+fn Ir.LowFast.is_strbuf_tostr(+mname: String, +lhs_ty: String) -> bool {
+    lhs_ty == "StrBuf" && mname == "to_string"
+}
+
+fn Ir.LowFast.is_thunk_ty(+ty: String) -> bool {
+    ty == "Thunk0" || ty == "PureThunk0" || ty == "PureThunk1"
+}
+
+fn Ir.LowFast.is_u64_builtin(+txt: String, +vname: String) -> bool {
+    (txt == "Arena" && vname == "mark") || (txt == "MemStats" && (vname == "str_count" || vname == "reuse_count" || vname == "free_count" || vname == "alloc_count" || vname == "mmap_count" || vname == "munmap_count"))
+}
+
+fn Ir.LowFast.is_word_ty(+ty: String) -> bool {
+    ty == "u64" || ty == "bool" || ty == "u32" || ty == "u8" || ty == "i64" || ty == "IntLit" || ty == "Nat" || ty == "Unit" || ty == "f64"
+}
+
+fn Ir.LowFast.may_recurse(+ar: IrArena, first: u64, +own: String, +peers: String) -> bool {
+    if peers != "" {
+        true
+    } else {
+        for hit = false; i in first..ar.op.len() {
+            if hit {
+                break true
+            } else {
+                let +op = ar.op.get_u64(i);
+                (op == 30 && ar.s1.get_str(i) == own) || (op == 35 && ar.d.get_u64(i) == 1)
+            }
+        }
+    }
+}
+
+fn Ir.LowFast.parse_fn_params(+ts: TokStream, pos: u64, +syms: SymTables) -> ParamsRes {
+    let +p1 = pos.wrap_add(1);
+    if ts.kinds.get_u64(p1) == 5 || ts.kinds.get_u64(p1) == 0 {
+        ParamsRes { pos: p1.wrap_add(1), c_params: "", c_types: "", smt_params: "", smt_decls: "", first_param: "", param_names_csv: "", vtypes: Core.Str.empty_str_map() }
+    } else {
+        Ir.LowFast.parse_fn_params_loop(ts.kinds.len().wrap_add(1), ts, p1, syms, StrBuf::new(), StrBuf::new(), StrBuf::new(), "", Core.Str.empty_str_map(), true, false)
+    }
+}
+
+fn Ir.LowFast.parse_fn_params_loop(
+    rem: u64,
+    +ts: TokStream,
+    pos: u64,
+    +syms: SymTables,
+    cp_sb: StrBuf,
+    sp_sb: StrBuf,
+    pn_sb: StrBuf,
+    +first_param: String,
+    vtypes: Map<String, String>,
+    first: bool,
+    smt_skip: bool,
+) -> ParamsRes {
+    if rem == 0 || ts.kinds.get_u64(pos) == 5 || ts.kinds.get_u64(pos) == 0 {
+        ParamsRes {
+            pos: pos.wrap_add(1),
+            c_params: cp_sb.finish(),
+            c_types: "",
+            smt_params: if smt_skip { "SKIP" } else { sp_sb.finish() },
+            smt_decls: "",
+            first_param: first_param,
+            param_names_csv: pn_sb.finish(),
+            vtypes: vtypes,
+        }
+    } else {
+        let +a0 = Ir.LowStmt.sec_attr(ts, pos);
+        let +pa = if a0 != 0 { pos.wrap_add(2) } else { pos };
+        let +ka = ts.kinds.get_u64(pa);
+        let +pb = if ka == 24 || ka == 25 { pa.wrap_add(1) } else { pa };
+        let +a1 = Ir.LowStmt.sec_attr(ts, pb);
+        let +p0 = if a1 != 0 { pb.wrap_add(2) } else { pb };
+        let +is_pub = a0 == 2 || a1 == 2;
+        let +is_sec = (a0 == 1 || a1 == 1) && is_pub == false;
+        let +pname = ts.texts.get_str(p0);
+        let +tr = Check.TypeRef.parse_type_ref(ts, p0.wrap_add(2));
+        let +bty = tr.bty;
+        let +cty = tr.cty;
+        let +cp1 = if first { cp_sb } else { cp_sb.push(", ") };
+        let +cp2 = cp1.push(cty).push(" ").push(pname);
+        let +pn1 = if first { pn_sb } else { pn_sb.push(",") };
+        let +pn2 = pn1.push(pname);
+        let +ssort = if smt_skip { "" } else { Ir.LowFast.smt_sort_fast(bty, syms) };
+        let +nskip = smt_skip || ssort == "";
+        let +sp2 = if nskip { sp_sb } else {
+            let +sp1 = if first { sp_sb } else { sp_sb.push(" ") };
+            sp1.push("(v__").push(pname).push(" ").push(ssort).push(")")
+        };
+        let +nv0 = vtypes.insert(pname, bty);
+        let +nv1 = if is_sec { nv0.insert("$secret:".concat(pname), "1") } else if is_pub { nv0.insert("$public:".concat(pname), "1") } else { nv0 };
+        let +fp = if first { pname } else { first_param };
+        let +p_after = if ts.kinds.get_u64(tr.pos) == 10 { tr.pos.wrap_add(1) } else { tr.pos };
+        Ir.LowFast.parse_fn_params_loop(rem.sat_sub(1), ts, p_after, syms, cp2, sp2, pn2, fp, nv1, false, nskip)
+    }
+}
+
+fn Ir.LowFast.post_cont(
+    fuel: u64,
+    +ts: TokStream,
+    next_pos: u64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: u64,
+    nid: u64,
+    +ty: String,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, next_pos, counter, "FuelExhausted")
+    } else {
+        let +nk = ts.kinds.get_u64(next_pos);
+        if nk != 14 && nk != 28 {
+            Ir.Arena.low_ok(ar, ds, nid, next_pos, ty, counter)
+        } else {
+            Ir.LowPost.postfix(fuel.sat_sub(1), ts, next_pos, syms, vtypes, ar, ds, counter, nid, ty)
+        }
+    }
+}
+
+fn Ir.LowFast.push_ok_fast(+lhs_ty: String, +pe_ty: String, +a0_ty: String) -> bool {
+    lhs_ty == "Vec" || (lhs_ty == "Vec<String>" && pe_ty == "String") || (lhs_ty == "Vec<u64>" && (pe_ty == "u64" || Check.Types.types_compat("u64", a0_ty)))
+}
+
+fn Ir.LowFast.sat_op_name(k: u64) -> String {
+    if k == 37 { "wrap_add" } else if k == 38 { "wrap_sub" } else if k == 39 { "wrap_mul" } else if k == 40 { "sat_add" } else { "sat_sub" }
+}
+
+fn Ir.LowFast.skip_parens(rem: u64, +ts: TokStream, pos: u64, depth: u64) -> u64 {
+    if rem == 0 {
+        pos
+    } else {
+        let +k = ts.kinds.get_u64(pos);
+        if k == 0 {
+            pos
+        } else if k == 4 {
+            Ir.LowFast.skip_parens(rem.sat_sub(1), ts, pos.wrap_add(1), depth.wrap_add(1))
+        } else if k == 5 {
+            if depth <= 1 { pos.wrap_add(1) } else { Ir.LowFast.skip_parens(rem.sat_sub(1), ts, pos.wrap_add(1), depth.sat_sub(1)) }
+        } else {
+            Ir.LowFast.skip_parens(rem.sat_sub(1), ts, pos.wrap_add(1), depth)
+        }
+    }
+}
+
+fn Ir.LowFast.smt_sort_fast(+bty: String, +syms: SymTables) -> String {
+    if bty == "u64" || bty == "u32" || bty == "u8" || bty == "i64" || bty == "Nat" || bty == "Unit" || bty == "IntLit" || bty == "Vec" || bty == "Map" || bty.starts_with("Vec<") || bty.starts_with("Map<") {
+        "Int"
+    } else if bty == "String" || bty == "StrBuf" {
+        "String"
+    } else if bty == "bool" {
+        "Bool"
+    } else if bty.starts_with("Tuple<") && bty.ends_with(">") {
+        "Tuple"
+    } else {
+        Smt.Adt.sort_full(32, bty, syms)
+    }
+}
+
+fn Ir.LowFast.str_extra(+mname: String, +lhs_ty: String, +sf: Map<String, String>) -> String {
+    if mname == "to_json" || mname == "to_dbg" { sf.get_str("$fields:".concat(lhs_ty)) } else { "" }
+}
+
+fn Ir.LowFast.str_recv_ty(+mname: String, +lhs_ty: String, +syms: SymTables) -> String {
+    if mname == "to_string" {
+        let +bt = Ir.Compiled.base(lhs_ty, syms);
+        if Syntax.Types.is_int_type(bt) { bt } else { lhs_ty }
+    } else { lhs_ty }
+}
+
+fn Ir.LowFast.strbuf_m_ret(+mname: String, +lhs_ty: String) -> String {
+    if lhs_ty != "StrBuf" { "" } else if mname == "push" { "StrBuf" } else if mname == "finish" { "String" } else { "" }
+}
+
+law Ir.LowFast.is_canon_uint_spec(+txt: String) -> {
+    Ir.LowFast.is_canon_uint(txt) == false || (txt.len() >= 1 && txt.len() <= 19 && (txt == "0" || (txt.byte_at(0) >= 49 && txt.byte_at(0) <= 57)))
+}
+

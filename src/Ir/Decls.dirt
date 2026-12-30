@@ -46,30 +46,26 @@ fn Ir.Decls.collect_decls_loop(rem: u64, +ts: TokStream, pos: u64, +given: SymTa
     if rem == 0 || ts.kinds.get_u64(pos) == 0 {
         Check.Cli.finish(ts, given)
     } else {
-        let +kw = ts.texts.get_str(pos);
-        let +syms = Ir.Reach.note(ts, pos, "", given);
-        if syms.err != "" && given.err == "" {
-            if syms.struct_fields.contains("$multi_err") {
-                Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, Core.Ast.skip_to_next_decl(rem, ts, pos.wrap_add(1), 0), Ir.Decls.append_err(syms, if Ir.LowMulti.room(syms.struct_fields, ts.texts.get_str(pos +| 1), Core.Str.str_to_u64(syms.struct_fields.get_str("$multi_cnt")), 60) { syms.err } else { "" }), 0)
-            } else { syms }
-        } else if kw == "fn" || kw == "host_test" {
-            let +res = Ir.Functions.decl_fn(rem, ts, pos, syms, pending_exp);
-            if res.err != "" {
-                let +is_m = res.struct_fields.contains("$multi_err");
-                if is_m {
-                    let +syms1 = Ir.Decls.append_err(res, if Ir.LowMulti.room(res.struct_fields, ts.texts.get_str(pos +| 1), Core.Str.str_to_u64(res.struct_fields.get_str("$multi_cnt")), 60) { res.err } else { "" });
-                    let +next_pos = Core.Ast.skip_to_next_decl(rem, ts, pos.wrap_add(1), 0);
-                    Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, syms1, 0)
-                } else {
-                    res
-                }
-            } else {
-                let +next_pos = Core.Str.str_to_u64(res.struct_fields.get_str("$decl_next"));
-                Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, res, 0)
-            }
-        } else {
-            Ir.Decls.decl_header(rem, ts, pos, syms, pending_exp)
-        }
+        let +rest = SymTables {
+            eff_ret: given.eff_ret,
+            eff_methods: given.eff_methods,
+            layer_eff: given.layer_eff,
+            layer_extern: given.layer_extern,
+            fn_ret: Core.Str.empty_str_map(),
+            fn_needs: Core.Str.empty_str_map(),
+            fn_export: given.fn_export,
+            struct_fields: Core.Str.empty_str_map(),
+            enum_set: given.enum_set,
+            c_types: given.c_types,
+            c_effs: given.c_effs,
+            c_fwd: given.c_fwd,
+            wasm_fwd: given.wasm_fwd,
+            smt_sorts: given.smt_sorts,
+            smt_ctors: given.smt_ctors,
+            main_ret: given.main_ret,
+            err: given.err,
+        };
+        Ir.Decls.Fast.collect_inner(rem, ts, pos, given.struct_fields, given.fn_ret, given.fn_needs, StrBuf::new(), rest, pending_exp)
     }
 }
 
@@ -302,57 +298,27 @@ fn Ir.Decls.decl_enum(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pend
         let +er = Ir.Decls.collect_enum_variants(rem, ts, b_start, ename, 0, "", "", "", false, syms.struct_fields);
         let +nsf = er.struct_fields.insert("$genum_pos:".concat(ename), b_start.to_string()).insert("$genum_tparams:".concat(ename), tparams);
         let +nsyms = SymTables {
-            eff_ret: syms.eff_ret,
-            eff_methods: syms.eff_methods,
-            layer_eff: syms.layer_eff,
-            layer_extern: syms.layer_extern,
-            fn_ret: syms.fn_ret,
-            fn_needs: syms.fn_needs,
-            fn_export: syms.fn_export,
-            struct_fields: nsf,
-            enum_set: syms.enum_set,
-            c_types: syms.c_types,
-            c_effs: syms.c_effs,
-            c_fwd: syms.c_fwd,
-            wasm_fwd: syms.wasm_fwd,
-            smt_sorts: syms.smt_sorts,
-            smt_ctors: syms.smt_ctors,
-            main_ret: syms.main_ret,
-            err: "",
+            eff_ret: syms.eff_ret, eff_methods: syms.eff_methods, layer_eff: syms.layer_eff, layer_extern: syms.layer_extern,
+            fn_ret: syms.fn_ret, fn_needs: syms.fn_needs, fn_export: syms.fn_export,
+            struct_fields: nsf, enum_set: syms.enum_set,
+            c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd,
+            smt_sorts: syms.smt_sorts, smt_ctors: syms.smt_ctors, main_ret: syms.main_ret, err: "",
         };
         Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
     } else {
-    let +er = Ir.Decls.collect_enum_variants(rem, ts, pos.wrap_add(3), ename, 0, "", "", "", false, syms.struct_fields);
-    let +body_u = if er.has_payload {
-        f" union { uint8_t _empty;\n${er.union_c}  } data; "
-    } else {
-        " "
-    };
-    let +td = f"typedef enum {\n${er.tags_c}} ${ename}__Tag;\ntypedef struct { ${ename}__Tag tag;${body_u}} ${ename};\n\n";
-    let +ssep = if syms.smt_sorts == "" { "" } else { " " };
-    let +nsorts = syms.smt_sorts.concat(ssep).concat("(").concat(ename).concat(" 0)");
-    let +nctors = syms.smt_ctors.concat(ssep).concat("(").concat(er.smt_ctors).concat(")");
-    let +neset = if er.has_payload { syms.enum_set } else { syms.enum_set.insert(ename, 1) };
-    let +nsyms = SymTables {
-        eff_ret: syms.eff_ret,
-        eff_methods: syms.eff_methods,
-        layer_eff: syms.layer_eff,
-        layer_extern: syms.layer_extern,
-        fn_ret: syms.fn_ret,
-        fn_needs: syms.fn_needs,
-        fn_export: syms.fn_export,
-        struct_fields: er.struct_fields,
-        enum_set: neset,
-        c_types: syms.c_types.concat(td),
-        c_effs: syms.c_effs,
-        c_fwd: syms.c_fwd,
-        wasm_fwd: syms.wasm_fwd,
-        smt_sorts: nsorts,
-        smt_ctors: nctors,
-        main_ret: syms.main_ret,
-        err: "",
-    };
-    Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, er.pos, nsyms, 0)
+        let +er = Ir.Decls.collect_enum_variants(rem, ts, pos.wrap_add(3), ename, 0, "", "", "", false, syms.struct_fields);
+        let +ssep = if syms.smt_sorts == "" { "" } else { " " };
+        let +nsorts = syms.smt_sorts.concat(ssep).concat("(").concat(ename).concat(" 0)");
+        let +nctors = syms.smt_ctors.concat(ssep).concat("(").concat(er.smt_ctors).concat(")");
+        let +neset = if er.has_payload { syms.enum_set } else { syms.enum_set.insert(ename, 1) };
+        let +nsyms = SymTables {
+            eff_ret: syms.eff_ret, eff_methods: syms.eff_methods, layer_eff: syms.layer_eff, layer_extern: syms.layer_extern,
+            fn_ret: syms.fn_ret, fn_needs: syms.fn_needs, fn_export: syms.fn_export,
+            struct_fields: er.struct_fields, enum_set: neset,
+            c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd,
+            smt_sorts: nsorts, smt_ctors: nctors, main_ret: syms.main_ret, err: "",
+        };
+        Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, er.pos, nsyms, 0)
     }
 }
 
@@ -362,67 +328,33 @@ fn Ir.Decls.decl_error(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pen
     let +root_name = if has_root { ts.texts.get_str(pos.wrap_add(3)) } else { "Root" };
     if Syntax.Ascii.is_upper(ename.byte_at(0)) == false {
         SymTables {
-            eff_ret: syms.eff_ret,
-            eff_methods: syms.eff_methods,
-            layer_eff: syms.layer_eff,
-            layer_extern: syms.layer_extern,
-            fn_ret: syms.fn_ret,
-            fn_needs: syms.fn_needs,
-            fn_export: syms.fn_export,
-            struct_fields: syms.struct_fields,
-            enum_set: syms.enum_set,
-            c_types: syms.c_types,
-            c_effs: syms.c_effs,
-            c_fwd: syms.c_fwd,
-            wasm_fwd: syms.wasm_fwd,
-            smt_sorts: syms.smt_sorts,
-            smt_ctors: syms.smt_ctors,
-            main_ret: syms.main_ret,
+            eff_ret: syms.eff_ret, eff_methods: syms.eff_methods, layer_eff: syms.layer_eff, layer_extern: syms.layer_extern,
+            fn_ret: syms.fn_ret, fn_needs: syms.fn_needs, fn_export: syms.fn_export,
+            struct_fields: syms.struct_fields, enum_set: syms.enum_set,
+            c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd,
+            smt_sorts: syms.smt_sorts, smt_ctors: syms.smt_ctors, main_ret: syms.main_ret,
             err: Core.Fmt.fmt_diag("NamingViolation", ts, pos.wrap_add(1), f"error '${ename}' must be PascalCase", ""),
         }
     } else if Syntax.Names.is_valid_error_root(root_name) == false {
         SymTables {
-            eff_ret: syms.eff_ret,
-            eff_methods: syms.eff_methods,
-            layer_eff: syms.layer_eff,
-            layer_extern: syms.layer_extern,
-            fn_ret: syms.fn_ret,
-            fn_needs: syms.fn_needs,
-            fn_export: syms.fn_export,
-            struct_fields: syms.struct_fields,
-            enum_set: syms.enum_set,
-            c_types: syms.c_types,
-            c_effs: syms.c_effs,
-            c_fwd: syms.c_fwd,
-            wasm_fwd: syms.wasm_fwd,
-            smt_sorts: syms.smt_sorts,
-            smt_ctors: syms.smt_ctors,
-            main_ret: syms.main_ret,
+            eff_ret: syms.eff_ret, eff_methods: syms.eff_methods, layer_eff: syms.layer_eff, layer_extern: syms.layer_extern,
+            fn_ret: syms.fn_ret, fn_needs: syms.fn_needs, fn_export: syms.fn_export,
+            struct_fields: syms.struct_fields, enum_set: syms.enum_set,
+            c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd,
+            smt_sorts: syms.smt_sorts, smt_ctors: syms.smt_ctors, main_ret: syms.main_ret,
             err: Core.Fmt.fmt_diag("UnknownErrorRoot", ts, pos.wrap_add(3), f"unknown error root '${root_name}'", "use NotFound|Conflict|InvalidInput|IoFailed|Timeout|..."),
         }
     } else {
         let +p_brace = if has_root { pos.wrap_add(4) } else { pos.wrap_add(2) };
         let +sr = Check.DeclTypes.collect_struct_fields(rem, ts, p_brace.wrap_add(1), ename, "", syms.struct_fields);
         let +next_pos = Core.Str.str_to_u64(sr.main_ret);
-        let +td = f"typedef struct {\n  uint32_t _trace_node;\n${sr.c_types}} ${ename};\n\n";
         let +nsyms = SymTables {
-            eff_ret: syms.eff_ret,
-            eff_methods: syms.eff_methods,
-            layer_eff: syms.layer_eff,
-            layer_extern: syms.layer_extern,
-            fn_ret: syms.fn_ret,
-            fn_needs: syms.fn_needs,
-            fn_export: syms.fn_export,
+            eff_ret: syms.eff_ret, eff_methods: syms.eff_methods, layer_eff: syms.layer_eff, layer_extern: syms.layer_extern,
+            fn_ret: syms.fn_ret, fn_needs: syms.fn_needs, fn_export: syms.fn_export,
             struct_fields: sr.struct_fields.insert("$err_root:".concat(ename), root_name),
             enum_set: syms.enum_set,
-            c_types: syms.c_types.concat(td),
-            c_effs: syms.c_effs,
-            c_fwd: syms.c_fwd,
-            wasm_fwd: syms.wasm_fwd,
-            smt_sorts: syms.smt_sorts,
-            smt_ctors: syms.smt_ctors,
-            main_ret: syms.main_ret,
-            err: "",
+            c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd,
+            smt_sorts: syms.smt_sorts, smt_ctors: syms.smt_ctors, main_ret: syms.main_ret, err: "",
         };
         Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
     }
@@ -446,7 +378,6 @@ fn Ir.Decls.decl_extern_layer(rem: u64, +ts: TokStream, pos: u64, +syms: SymTabl
     let +body_pos = nr.pos.wrap_add(1);
     let +next_pos = Core.Ast.skip_braced(rem, ts, body_pos, 1);
     let +ffi_lib = if external { syms.struct_fields.get_str("$pending_ffi") } else { "" };
-    let +ffi_c = if ffi_lib != "" { Ir.Methods.collect_ffi_wrappers(rem, ts, body_pos, lname, ffi_lib, "") } else { "" };
     let +nsf0 = if ffi_lib != "" { syms.struct_fields.insert("$ffi_lib:".concat(lname), ffi_lib).insert("$pending_ffi", "") } else { syms.struct_fields };
     let +nsf1 = if lpr.param_names_csv != "" {
         nsf0.insert("$lparams:".concat(lname), lpr.param_names_csv)
@@ -468,22 +399,14 @@ fn Ir.Decls.decl_extern_layer(rem: u64, +ts: TokStream, pos: u64, +syms: SymTabl
         nsf2
     };
     let +nsyms = SymTables {
-        eff_ret: syms.eff_ret,
-        eff_methods: syms.eff_methods,
+        eff_ret: syms.eff_ret, eff_methods: syms.eff_methods,
         layer_eff: syms.layer_eff.insert(lname, eff),
         layer_extern: syms.layer_extern.insert(lname, is_ext),
-        fn_ret: syms.fn_ret,
-        fn_needs: syms.fn_needs,
-        fn_export: syms.fn_export,
+        fn_ret: syms.fn_ret, fn_needs: syms.fn_needs, fn_export: syms.fn_export,
         struct_fields: nsf.insert("$layer_needs:".concat(lname), nr.expr),
         enum_set: syms.enum_set,
-        c_types: syms.c_types,
-        c_effs: syms.c_effs,
-        c_fwd: syms.c_fwd.push(ffi_c),
-        wasm_fwd: syms.wasm_fwd,
-        smt_sorts: syms.smt_sorts,
-        smt_ctors: syms.smt_ctors,
-        main_ret: syms.main_ret,
+        c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd,
+        smt_sorts: syms.smt_sorts, smt_ctors: syms.smt_ctors, main_ret: syms.main_ret,
         err: if eff == "Diverge" { Core.Fmt.fmt_diag("DivergeLayer", ts, p0, f"layer '${lname}' would hide that code may never end", "remove the layer and declare it: fn main() -> u64 needs { Diverge } { ... }, the same for every caller") } else { "" },
     };
     if nsyms.err != "" { nsyms } else { Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0) }
@@ -508,30 +431,19 @@ fn Ir.Decls.decl_law_proof(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables,
     } else {
         let +kw = ts.texts.get_str(pos);
         let +dname = ts.texts.get_str(pos.wrap_add(1));
-        let +pr = Ir.Parameters.parse_params(ts, pos.wrap_add(2), syms.enum_set);
+        let (pr_pos, has_p) = Ir.Parameters.skip_params(ts, pos.wrap_add(2));
         let is_law = kw == "law";
-        if is_law && pr.c_params == "" {
+        if is_law && has_p == false {
             SymTables {
-                eff_ret: syms.eff_ret,
-                eff_methods: syms.eff_methods,
-                layer_eff: syms.layer_eff,
-                layer_extern: syms.layer_extern,
-                fn_ret: syms.fn_ret,
-                fn_needs: syms.fn_needs,
-                fn_export: syms.fn_export,
-                struct_fields: syms.struct_fields,
-                enum_set: syms.enum_set,
-                c_types: syms.c_types,
-                c_effs: syms.c_effs,
-                c_fwd: syms.c_fwd,
-                wasm_fwd: syms.wasm_fwd,
-                smt_sorts: syms.smt_sorts,
-                smt_ctors: syms.smt_ctors,
-                main_ret: syms.main_ret,
+                eff_ret: syms.eff_ret, eff_methods: syms.eff_methods, layer_eff: syms.layer_eff, layer_extern: syms.layer_extern,
+                fn_ret: syms.fn_ret, fn_needs: syms.fn_needs, fn_export: syms.fn_export,
+                struct_fields: syms.struct_fields, enum_set: syms.enum_set,
+                c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd,
+                smt_sorts: syms.smt_sorts, smt_ctors: syms.smt_ctors, main_ret: syms.main_ret,
                 err: Core.Fmt.fmt_diag("ClosedLaw", ts, pos, "law must quantify at least one parameter", "add (x: T)"),
             }
         } else {
-            let +p_brace = if ts.kinds.get_u64(pr.pos) == 15 { pr.pos.wrap_add(2) } else { pr.pos.wrap_add(1) };
+            let +p_brace = if ts.kinds.get_u64(pr_pos) == 15 { pr_pos.wrap_add(2) } else { pr_pos.wrap_add(1) };
             let +end1 = Core.Ast.skip_braced(rem, ts, p_brace, 1);
             let +has_inline = is_law && end1 > 0 && ts.texts.get_str(end1) == "proof" && ts.kinds.get_u64(end1.wrap_add(1)) == 6;
             let +pp_brace = if has_inline { end1.wrap_add(2) } else { p_brace };
@@ -546,23 +458,11 @@ fn Ir.Decls.decl_law_proof(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables,
                 syms.struct_fields
             };
             let +nsyms = SymTables {
-                eff_ret: syms.eff_ret,
-                eff_methods: syms.eff_methods,
-                layer_eff: syms.layer_eff,
-                layer_extern: syms.layer_extern,
-                fn_ret: syms.fn_ret,
-                fn_needs: syms.fn_needs,
-                fn_export: syms.fn_export,
-                struct_fields: nsf,
-                enum_set: syms.enum_set,
-                c_types: syms.c_types,
-                c_effs: syms.c_effs,
-                c_fwd: syms.c_fwd,
-                wasm_fwd: syms.wasm_fwd,
-                smt_sorts: syms.smt_sorts,
-                smt_ctors: syms.smt_ctors,
-                main_ret: syms.main_ret,
-                err: "",
+                eff_ret: syms.eff_ret, eff_methods: syms.eff_methods, layer_eff: syms.layer_eff, layer_extern: syms.layer_extern,
+                fn_ret: syms.fn_ret, fn_needs: syms.fn_needs, fn_export: syms.fn_export,
+                struct_fields: nsf, enum_set: syms.enum_set,
+                c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd,
+                smt_sorts: syms.smt_sorts, smt_ctors: syms.smt_ctors, main_ret: syms.main_ret, err: "",
             };
             Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
         }
@@ -573,22 +473,11 @@ fn Ir.Decls.decl_struct(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pe
     let +sname = ts.texts.get_str(pos.wrap_add(1));
     if Syntax.Ascii.is_upper(sname.byte_at(0)) == false {
         SymTables {
-            eff_ret: syms.eff_ret,
-            eff_methods: syms.eff_methods,
-            layer_eff: syms.layer_eff,
-            layer_extern: syms.layer_extern,
-            fn_ret: syms.fn_ret,
-            fn_needs: syms.fn_needs,
-            fn_export: syms.fn_export,
-            struct_fields: syms.struct_fields,
-            enum_set: syms.enum_set,
-            c_types: syms.c_types,
-            c_effs: syms.c_effs,
-            c_fwd: syms.c_fwd,
-            wasm_fwd: syms.wasm_fwd,
-            smt_sorts: syms.smt_sorts,
-            smt_ctors: syms.smt_ctors,
-            main_ret: syms.main_ret,
+            eff_ret: syms.eff_ret, eff_methods: syms.eff_methods, layer_eff: syms.layer_eff, layer_extern: syms.layer_extern,
+            fn_ret: syms.fn_ret, fn_needs: syms.fn_needs, fn_export: syms.fn_export,
+            struct_fields: syms.struct_fields, enum_set: syms.enum_set,
+            c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd,
+            smt_sorts: syms.smt_sorts, smt_ctors: syms.smt_ctors, main_ret: syms.main_ret,
             err: Core.Fmt.fmt_diag("NamingViolation", ts, pos.wrap_add(1), f"struct '${sname}' must be PascalCase", ""),
         }
     } else if ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
@@ -599,23 +488,11 @@ fn Ir.Decls.decl_struct(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pe
         let +sr = Check.DeclTypes.collect_struct_fields(rem, ts, b_start, sname, "", syms.struct_fields);
         let +nsf = sr.struct_fields.insert("$gstruct_pos:".concat(sname), b_start.to_string()).insert("$gstruct_tparams:".concat(sname), tparams);
         let +nsyms = SymTables {
-            eff_ret: syms.eff_ret,
-            eff_methods: syms.eff_methods,
-            layer_eff: syms.layer_eff,
-            layer_extern: syms.layer_extern,
-            fn_ret: syms.fn_ret,
-            fn_needs: syms.fn_needs,
-            fn_export: syms.fn_export,
-            struct_fields: nsf,
-            enum_set: syms.enum_set,
-            c_types: syms.c_types,
-            c_effs: syms.c_effs,
-            c_fwd: syms.c_fwd,
-            wasm_fwd: syms.wasm_fwd,
-            smt_sorts: syms.smt_sorts,
-            smt_ctors: syms.smt_ctors,
-            main_ret: syms.main_ret,
-            err: "",
+            eff_ret: syms.eff_ret, eff_methods: syms.eff_methods, layer_eff: syms.layer_eff, layer_extern: syms.layer_extern,
+            fn_ret: syms.fn_ret, fn_needs: syms.fn_needs, fn_export: syms.fn_export,
+            struct_fields: nsf, enum_set: syms.enum_set,
+            c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd,
+            smt_sorts: syms.smt_sorts, smt_ctors: syms.smt_ctors, main_ret: syms.main_ret, err: "",
         };
         Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
     } else {
@@ -624,32 +501,16 @@ fn Ir.Decls.decl_struct(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pe
         let +fl_csv = if sr.struct_fields.contains(f"$fields:${sname}") { sr.struct_fields.get_str(f"$fields:${sname}") } else { "" };
         let +flds = fl_csv.split(",");
         let +can_json = fl_csv != "" && Check.DeclTypes.struct_fields_json_decodable(flds.len().wrap_add(1), flds, 0);
-        let +opt_td = if can_json { f"typedef struct { bool is_some; ${sname} val; } Opt__${sname};\n" } else { "" };
-        let +fj_fwd = if can_json { f"static Opt__${sname} from_json__${sname}(const char* s);\n" } else { "" };
         let +eq_body = Check.DeclTypes.emit_struct_eq_body(fl_csv.len().wrap_add(2), fl_csv, 0, sr.struct_fields, syms.enum_set, "");
         let +has_eq = eq_body != "$SKIP";
-        let +eq_fn = if has_eq { f"static inline bool struct_eq__${sname}(${sname} _a, ${sname} _b) { return ${eq_body}; }\n" } else { "" };
         let +nsf0 = if can_json { sr.struct_fields.insert("$has_from_json:".concat(sname), "1") } else { sr.struct_fields };
         let +nsf = if has_eq { nsf0.insert("$has_eq:".concat(sname), "1") } else { nsf0 };
-        let +td = f"typedef struct {\n${sr.c_types}} ${sname};\n${opt_td}\n";
         let +nsyms = SymTables {
-            eff_ret: syms.eff_ret,
-            eff_methods: syms.eff_methods,
-            layer_eff: syms.layer_eff,
-            layer_extern: syms.layer_extern,
-            fn_ret: syms.fn_ret,
-            fn_needs: syms.fn_needs,
-            fn_export: syms.fn_export,
-            struct_fields: nsf,
-            enum_set: syms.enum_set,
-            c_types: syms.c_types.concat(td),
-            c_effs: syms.c_effs,
-            c_fwd: syms.c_fwd.push(fj_fwd).push(eq_fn),
-            wasm_fwd: syms.wasm_fwd.push(eq_fn),
-            smt_sorts: syms.smt_sorts,
-            smt_ctors: syms.smt_ctors,
-            main_ret: syms.main_ret,
-            err: "",
+            eff_ret: syms.eff_ret, eff_methods: syms.eff_methods, layer_eff: syms.layer_eff, layer_extern: syms.layer_extern,
+            fn_ret: syms.fn_ret, fn_needs: syms.fn_needs, fn_export: syms.fn_export,
+            struct_fields: nsf, enum_set: syms.enum_set,
+            c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd,
+            smt_sorts: syms.smt_sorts, smt_ctors: syms.smt_ctors, main_ret: syms.main_ret, err: "",
         };
         Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
     }
@@ -691,27 +552,13 @@ fn Ir.Decls.decl_type(rem: u64, +ts: TokStream, pos: u64, +syms: SymTables, pend
     let +p_semi = Syntax.Token.find_tok_kind(ts.kinds.len().wrap_add(1), ts, btr.pos, ts.kinds.len(), 13);
     let +next_pos = if p_semi == 0 { btr.pos.wrap_add(2) } else { p_semi.wrap_add(1) };
     let +pstart = if ts.texts.get_str(btr.pos) == "where" { btr.pos.wrap_add(1) } else { 0 };
-    let +td = f"typedef ${btr.cty} ${tname};\ntypedef struct { bool is_some; ${tname} val; } Opt__${tname};\n";
-    let +fwd = f"static Opt__${tname} ref_new__${tname}(${btr.cty} self);\n";
     let +nsf = syms.struct_fields.insert("$ref_base:".concat(tname), btr.bty).insert("$ref_pstart:".concat(tname), pstart.to_string()).insert("$ref_pend:".concat(tname), p_semi.to_string());
     let +nsyms = SymTables {
-        eff_ret: syms.eff_ret,
-        eff_methods: syms.eff_methods,
-        layer_eff: syms.layer_eff,
-        layer_extern: syms.layer_extern,
-        fn_ret: syms.fn_ret,
-        fn_needs: syms.fn_needs,
-        fn_export: syms.fn_export,
-        struct_fields: nsf,
-        enum_set: syms.enum_set,
-        c_types: syms.c_types.concat(td),
-        c_effs: syms.c_effs,
-        c_fwd: syms.c_fwd.push(fwd),
-        wasm_fwd: syms.wasm_fwd,
-        smt_sorts: syms.smt_sorts,
-        smt_ctors: syms.smt_ctors,
-        main_ret: syms.main_ret,
-        err: "",
+        eff_ret: syms.eff_ret, eff_methods: syms.eff_methods, layer_eff: syms.layer_eff, layer_extern: syms.layer_extern,
+        fn_ret: syms.fn_ret, fn_needs: syms.fn_needs, fn_export: syms.fn_export,
+        struct_fields: nsf, enum_set: syms.enum_set,
+        c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd,
+        smt_sorts: syms.smt_sorts, smt_ctors: syms.smt_ctors, main_ret: syms.main_ret, err: "",
     };
     Ir.Decls.collect_decls_loop(rem.sat_sub(1), ts, next_pos, nsyms, 0)
 }

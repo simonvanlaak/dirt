@@ -1,0 +1,184 @@
+host_test Test.QueueBatch.selftest_batch_land_three() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dt_qbatch3_XXXXXX", "", "", "")).trim();
+        let +db = dir.concat("/fixture.db");
+        let _init = Db.Store.db_init(db);
+        let _tp = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "App.$topology").set("kind", "topology").set("hash", "t0").set_int("ord", "0").set("src", "topology App = stream;"));
+        let _m = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "main").set("kind", "fn").set("hash", "m0").set_int("ord", "1").set("src", "fn main() -> u64 { 0 }"));
+        let _lvl = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_level").set("value", "2"));
+        let _b1 = Db.Vcs.db_branch_create(db, "b1");
+        let _b2 = Db.Vcs.db_branch_create(db, "b2");
+        let _b3 = Db.Vcs.db_branch_create(db, "b3");
+        let _t1 = Db.Store.db_tee_src_core(db, "b1", "App.a", "fn App.a(x: u64) -> u64 { x.wrap_add(1) }", "add a");
+        let _t2 = Db.Store.db_tee_src_core(db, "b2", "App.b", "fn App.b(x: u64) -> u64 { x.wrap_add(2) }", "add b");
+        let _t3 = Db.Store.db_tee_src_core(db, "b3", "App.c", "fn App.c(x: u64) -> u64 { x.wrap_add(3) }", "add c");
+        let +ask = Db.QueueBudget.parse_ask("");
+        let +j1 = Db.Queue.submit(db, "b1", "", false, false, ask, false);
+        let +j2 = Db.Queue.submit(db, "b2", "", false, false, ask, false);
+        let +j3 = Db.Queue.submit(db, "b3", "", false, false, ask, false);
+        let _drain = Db.Queue.drain_loop(4, "", db);
+        let +done = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("COUNT(*)").where_eq("status", "done").where_col("batch_id", ">", "0"));
+        let +cnt = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main").where_in("name", Core.Str.empty_strs().push("App.a").push("App.b").push("App.c")));
+        let +b_left = Db.Store.branch_exists(db, "b1") || Db.Store.branch_exists(db, "b2") || Db.Store.branch_exists(db, "b3");
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(j1 > 0 && j2 > 0 && j3 > 0, "three disjoint jobs enqueued")
+            .wrap_add(assert_eq(done, "3", f"all 3 landed via batch_id > 0: ${done}"))
+            .wrap_add(assert_eq(cnt, "3", f"main received all 3 defs: ${cnt}"))
+            .wrap_add(assert(b_left == false, "non-kept branches dropped after batch commit"))
+    }
+}
+
+host_test Test.QueueBatch.selftest_bisect_isolates_fault() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dt_qbisect_XXXXXX", "", "", "")).trim();
+        let +db = dir.concat("/fixture.db");
+        let _init = Db.Store.db_init(db);
+        let _tp = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "App.$topology").set("kind", "topology").set("hash", "t0").set_int("ord", "0").set("src", "topology App = stream;"));
+        let _m = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "main").set("kind", "fn").set("hash", "m0").set_int("ord", "1").set("src", "fn main() -> u64 { 0 }"));
+        let _lvl = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_level").set("value", "2"));
+        let _b1 = Db.Vcs.db_branch_create(db, "good1");
+        let _b2 = Db.Vcs.db_branch_create(db, "bad2");
+        let _b3 = Db.Vcs.db_branch_create(db, "good3");
+        let _t1 = Db.Store.db_tee_src_core(db, "good1", "App.g1", "fn App.g1(x: u64) -> u64 { x.wrap_add(1) }", "g1");
+        let _t2 = Db.Store.db_tee_src_core(db, "bad2", "App.bad_law", "law App.bad_law(x: u64) -> { x == x.wrap_add(1) }", "bad law");
+        let _t3 = Db.Store.db_tee_src_core(db, "good3", "App.g3", "fn App.g3(x: u64) -> u64 { x.wrap_add(3) }", "g3");
+        let +ask = Db.QueueBudget.parse_ask("");
+        let +j1 = Db.Queue.submit(db, "good1", "", false, false, ask, false);
+        let +j2 = Db.Queue.submit(db, "bad2", "", false, false, ask, false);
+        let +j3 = Db.Queue.submit(db, "good3", "", false, false, ask, false);
+        let _drain = Db.Queue.drain_loop(4, "", db);
+        let +s1 = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status").where_int_eq("id", j1.to_string()));
+        let +s2 = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status").where_int_eq("id", j2.to_string()));
+        let +s3 = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status").where_int_eq("id", j3.to_string()));
+        let +has_g = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main").where_in("name", Core.Str.empty_strs().push("App.g1").push("App.g3")));
+        let +has_b = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main").where_eq("name", "App.bad_law"));
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert_eq(s1, "done", f"good1 landed: ${s1}")
+            .wrap_add(assert_eq(s2, "failed", f"bad2 isolated and failed: ${s2}"))
+            .wrap_add(assert_eq(s3, "done", f"good3 landed: ${s3}"))
+            .wrap_add(assert_eq(has_g, "2", f"both clean defs on main: ${has_g}"))
+            .wrap_add(assert_eq(has_b, "0", f"faulty def never landed: ${has_b}"))
+    }
+}
+
+host_test Test.QueueBatch.selftest_comment_edit_preserved() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dt_qcos_XXXXXX", "", "", "")).trim();
+        let +db = dir.concat("/fixture.db");
+        let _init = Db.Store.db_init(db);
+        let _tp = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "App.$topology").set("kind", "topology").set("hash", "t0").set_int("ord", "0").set("src", "topology App = stream;"));
+        let _d0 = Db.Store.db_tee_src_core(db, "main", "App.doc", "fn App.doc(x: u64) -> u64 { x.wrap_add(1) }", "init doc");
+        let _m = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "main").set("kind", "fn").set("hash", "m0").set_int("ord", "2").set("src", "fn main() -> u64 { App.doc(0) }"));
+        let _lvl = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_level").set("value", "2"));
+        let _b1 = Db.Vcs.db_branch_create(db, "b1");
+        let _b2 = Db.Vcs.db_branch_create(db, "b2");
+        let _t1a = Db.Store.db_tee_src_core(db, "b1", "App.a", "fn App.a(x: u64) -> u64 { x.wrap_add(10) }", "add a");
+        let _t1b = Db.Store.db_tee_src_core(db, "b1", "App.doc", "fn App.doc(x: u64) -> u64 {\n    // WHY: keep comment across batch\n    x.wrap_add(1)\n}", "comment tweak");
+        let _t2 = Db.Store.db_tee_src_core(db, "b2", "App.b", "fn App.b(x: u64) -> u64 { x.wrap_add(20) }", "add b");
+        let +ask = Db.QueueBudget.parse_ask("");
+        let +j1 = Db.Queue.submit(db, "b1", "", false, false, ask, false);
+        let +j2 = Db.Queue.submit(db, "b2", "", false, false, ask, false);
+        let _drain = Db.Queue.drain_loop(4, "", db);
+        let +done = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("COUNT(*)").where_eq("status", "done").where_col("batch_id", ">", "0"));
+        let +doc_src = Core.Sql.run_ro(db, Core.Sql.from("defs").select("src").where_eq("branch", "main").where_eq("name", "App.doc"));
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(j1 > 0 && j2 > 0, "both jobs submitted")
+            .wrap_add(assert_eq(done, "2", f"both landed via batch_id > 0: ${done}"))
+            .wrap_add(assert(doc_src.contains("keep comment across batch"), f"comment edit preserved in main: ${doc_src}"))
+    }
+}
+
+host_test Test.QueueBatch.selftest_edited_after_submit() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dt_qedit_XXXXXX", "", "", "")).trim();
+        let +db = dir.concat("/fixture.db");
+        let _init = Db.Store.db_init(db);
+        let _tp = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "App.$topology").set("kind", "topology").set("hash", "t0").set_int("ord", "0").set("src", "topology App = stream;"));
+        let _m = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "main").set("kind", "fn").set("hash", "m0").set_int("ord", "1").set("src", "fn main() -> u64 { 0 }"));
+        let _lvl = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_level").set("value", "2"));
+        let _b1 = Db.Vcs.db_branch_create(db, "b1");
+        let _b2 = Db.Vcs.db_branch_create(db, "b2");
+        let _t1 = Db.Store.db_tee_src_core(db, "b1", "App.good", "fn App.good(x: u64) -> u64 { x.wrap_add(1) }", "add good");
+        let _t2 = Db.Store.db_tee_src_core(db, "b2", "App.mut", "fn App.mut(x: u64) -> u64 { x.wrap_add(2) }", "add mut");
+        let +ask = Db.QueueBudget.parse_ask("");
+        let +j1 = Db.Queue.submit(db, "b1", "", false, false, ask, false);
+        let +j2 = Db.Queue.submit(db, "b2", "", false, false, ask, false);
+        let _t2_late = Db.Store.db_tee_src_core(db, "b2", "App.mut", "fn App.mut(x: u64) -> u64 { x.wrap_add(99) }", "late edit after submit");
+        let _drain = Db.Queue.drain_loop(4, "", db);
+        let +s1 = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status").where_int_eq("id", j1.to_string()));
+        let +s2 = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("status").where_int_eq("id", j2.to_string()));
+        let +e2 = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("exit_code").where_int_eq("id", j2.to_string()));
+        let +o2 = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("output").where_int_eq("id", j2.to_string()));
+        let +has_good = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main").where_eq("name", "App.good"));
+        let +has_mut = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", "main").where_eq("name", "App.mut"));
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert_eq(s1, "done", f"unmodified sibling landed: ${s1}")
+            .wrap_add(assert_eq(s2, "failed", f"edited-after-submit job failed: ${s2}"))
+            .wrap_add(assert_eq(e2, "9", f"edited-after-submit exit code 9: ${e2}"))
+            .wrap_add(assert(o2.contains("MergeSourceChanged"), f"diagnostic names MergeSourceChanged: ${o2}"))
+            .wrap_add(assert_eq(has_good, "1", "App.good on main"))
+            .wrap_add(assert_eq(has_mut, "0", "late-edited App.mut never landed"))
+    }
+}
+
+host_test Test.QueueBatch.selftest_oom_requeue_and_claim() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo, RealArena } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dt_qoom_XXXXXX", "", "", "")).trim();
+        let +db = dir.concat("/fixture.db");
+        let _init = Db.Store.db_init(db);
+        let _t = Db.Queue.ensure_tables(db);
+        let _a = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "a").set("footprint", "W:A"));
+        let _b = Core.Sql.run(db, Core.Sql.insert_into("merge_queue").set("branch", "b").set("footprint", "W:B"));
+        let +seen = Db.QueueRun.front_mark(db);
+        let +ids = Core.Str.empty_strs().push("1").push("2");
+        let +bid = Db.QueueBatch.claim_batch(db, ids, seen);
+        let _rq = Db.QueueBatch.requeue_slice(db, ids, true);
+        let +q_cnt = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("COUNT(*)").where_eq("status", "queued").where_int_eq("batch_id", "0"));
+        let +oom_v = Db.Schema.get_meta(db, "merge_queue_oom");
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(bid > 0, "atomic batch claim succeeds")
+            .wrap_add(assert_eq(q_cnt, "2", f"oom requeue resets both jobs to queued/batch_id=0: ${q_cnt}"))
+            .wrap_add(assert_eq(oom_v, "1", f"oom marker recorded: ${oom_v}"))
+    }
+}
+
+host_test Test.QueueBatch.selftest_unit_disjoint_and_pick() {
+    let +wd1 = Db.QueueBatch.writes_disjoint("W:A.f\nR:Shared.x\n@branch:b1", "W:B.g\nR:Shared.x\n@branch:b2");
+    let +wd2 = Db.QueueBatch.writes_disjoint("W:A.f\nR:B.g", "W:B.g\nR:A.f");
+    let +wd3 = Db.QueueBatch.writes_disjoint("W:A.f\n@branch:b1", "W:A.f\n@branch:b2") == false;
+    let +wd4 = Db.QueueBatch.writes_disjoint("W:A.f\n@reg:Http:/a", "W:B.g\n@reg:Http:/a") == false;
+    let +wd5 = Db.QueueBatch.writes_disjoint("W:A.f\n@branch:same", "W:B.g\n@branch:same") == false;
+    let +wd6 = Db.QueueBatch.writes_disjoint("", "W:B.g") == false;
+    let +wd7 = Db.QueueBatch.writes_disjoint("W:A.f", "") == false;
+    let +fps4 = Core.Str.empty_strs()
+        .push("W:A.f\n@branch:b1")
+        .push("W:B.g\n@branch:b2")
+        .push("W:C.h\n@branch:b3")
+        .push("W:D.i\n@branch:b4");
+    let +z4 = Core.Util.empty_u64s().push(0).push(0).push(0).push(0);
+    let +e4 = Core.Util.empty_u64s().push(1).push(1).push(1).push(1);
+    let +b_head = Core.Util.empty_u64s().push(1).push(0).push(0).push(0);
+    let +b_mid = Core.Util.empty_u64s().push(0).push(1).push(0).push(0);
+    let +f_mix = Core.Util.empty_u64s().push(2).push(0).push(0).push(0);
+    let +f_pair = Core.Util.empty_u64s().push(2).push(1).push(0).push(0);
+    let +fps_ov = Core.Str.empty_strs()
+        .push("W:A.f\n@branch:b1")
+        .push("W:A.f\n@branch:b2")
+        .push("W:C.h\n@branch:b3");
+    let +z3 = Core.Util.empty_u64s().push(0).push(0).push(0);
+    let +e3 = Core.Util.empty_u64s().push(1).push(1).push(1);
+    let +w_cap = Db.QueueBatch.pick_batch_indices(fps4, z4, z4, e4, 5);
+    let +w_bar0 = Db.QueueBatch.pick_batch_indices(fps4, b_head, z4, e4, 3);
+    let +w_bar1 = Db.QueueBatch.pick_batch_indices(fps4, b_mid, z4, e4, 3);
+    let +w_fmix = Db.QueueBatch.pick_batch_indices(fps4, z4, f_mix, e4, 3);
+    let +w_fpair = Db.QueueBatch.pick_batch_indices(fps4, z4, f_pair, e4, 3);
+    let +w_ov = Db.QueueBatch.pick_batch_indices(fps_ov, z3, z3, e3, 3);
+    assert(wd1 && wd2 && wd3 && wd4 && wd5 && wd6 && wd7, "writes_disjoint handles W:/R:, @reg:, @branch:, and empty")
+        .wrap_add(assert(w_cap.len() == 3 && w_cap.get_u64(0) == 0 && w_cap.get_u64(1) == 1 && w_cap.get_u64(2) == 2, "batch capped at 3"))
+        .wrap_add(assert(w_bar0.len() == 1 && w_bar0.get_u64(0) == 0, "head barrier runs solo"))
+        .wrap_add(assert(w_bar1.len() == 1 && w_bar1.get_u64(0) == 0, "mid barrier stops batch"))
+        .wrap_add(assert(w_fmix.len() == 1 && w_fmix.get_u64(0) == 0, "front job does not mix with non-front"))
+        .wrap_add(assert(w_fpair.len() == 2 && w_fpair.get_u64(0) == 0 && w_fpair.get_u64(1) == 1, "two front jobs batch together"))
+        .wrap_add(assert(w_ov.len() == 2 && w_ov.get_u64(0) == 0 && w_ov.get_u64(1) == 2, "overlapping write skipped for disjoint third"))
+}
+

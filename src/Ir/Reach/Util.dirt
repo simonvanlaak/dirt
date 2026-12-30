@@ -1,0 +1,391 @@
+struct Ir.Reach.Util.Meta { dot: Map<String, String>, colons: Map<String, String>, hash: Map<String, String>, layers: Map<String, String>, effs: Map<String, String>, lnames: Vec<String> }
+
+struct Ir.Reach.Util.Places { plain: Map<String, String>, dot: Map<String, String>, colons: Map<String, String>, hash: Map<String, String>, layers: Map<String, String>, effs: Map<String, String>, lnames: Vec<String> }
+
+struct Ir.Reach.Util.Graph { v: u64, e: u64, eu: Vec<u64>, ev: Vec<u64>, f_head: Vec<u64>, f_next: Vec<u64>, r_head: Vec<u64>, r_next: Vec<u64> }
+
+fn Ir.Reach.Util.add_val(+m: Map<String, String>, +key: String, +val: String) -> Map<String, String> {
+    if key == "" { m } else {
+        let +old = m.get_str(key);
+        m.insert(key, if old == "" { val } else { f"${old},${val}" })
+    }
+}
+
+fn Ir.Reach.Util.edges_loop(rem: u64, +ts: TokStream, +syms: SymTables, +places: Ir.Reach.Util.Places, +owner: String, state: u64, +seen: Map<String, u64>, +from: Vec<String>, +to: Vec<String>, +how: Vec<String>) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let +n = ts.kinds.len();
+    if rem == 0 {
+        (from, to, how)
+    } else {
+        let +i = n.sat_sub(rem);
+        let +kind = ts.kinds.get_u64(i);
+        let +text = if kind == 1 { ts.texts.get_str(i) } else { "" };
+        let +noted = if Ir.Reach.Util.starts_decl(kind, text) { syms.struct_fields.get_str(f"$at:${i}") } else { "" };
+        let +has_at = noted != "";
+        let +cur_owner = if has_at { noted } else { owner };
+        let +cur_seen = if has_at && noted != owner { Core.Util.empty_u64_map() } else { seen };
+        let +level = state.shr(8);
+        let +now_level = if level == 0 {
+            if kind == 6 && i != 0 && ts.texts.get_str(i -| 1) == "provide" { 1 } else { 0 }
+        } else if kind == 6 { level +| 1 } else if kind == 7 { level -| 1 } else { level };
+        let +prev_decl = state.bit_and(4) != 0;
+        let +flags = if has_at { Ir.Reach.Util.owner_flags(cur_owner, syms) } else { state.bit_and(3) };
+        let +next_state = now_level.shl(8).bit_or(flags).bit_or(if has_at { 4 } else { 0 });
+        if kind != 1 || prev_decl || flags.bit_and(2) != 0 {
+            Ir.Reach.Util.edges_loop(rem -| 1, ts, syms, places, cur_owner, next_state, cur_seen, from, to, how)
+        } else {
+            let +prev_dot = i != 0 && ts.kinds.get_u64(i -| 1) == 14;
+            let +next_k = ts.kinds.get_u64(i +| 1);
+            let +found = Ir.Reach.Util.lookup_place(ts, i, text, prev_dot, next_k, now_level, places);
+            if found == "" || (flags.bit_and(1) != 0 && found == cur_owner) {
+                Ir.Reach.Util.edges_loop(rem -| 1, ts, syms, places, cur_owner, next_state, cur_seen, from, to, how)
+            } else {
+                let +is_wait = (prev_dot && next_k == 4) || (next_k != 4 && found == text && (next_k != 8 || syms.struct_fields.contains("$gfn_pos:".concat(text)) == false) && syms.fn_ret.contains(text));
+                let +mark = if is_wait { "." } else { "" };
+                if found.contains(",") == false {
+                    let +bit = if is_wait { 2 } else { 1 };
+                    let +old_m = cur_seen.get_u64(found);
+                    if old_m.bit_and(bit) != 0 {
+                        Ir.Reach.Util.edges_loop(rem -| 1, ts, syms, places, cur_owner, next_state, cur_seen, from, to, how)
+                    } else {
+                        Ir.Reach.Util.edges_loop(rem -| 1, ts, syms, places, cur_owner, next_state, cur_seen.insert(found, old_m.bit_or(bit)), from.push(cur_owner), to.push(found), how.push(mark))
+                    }
+                } else {
+                    let (f1, t1, h1) = Ir.Reach.Util.push_multi(found.split(","), cur_owner, mark, from, to, how);
+                    Ir.Reach.Util.edges_loop(rem -| 1, ts, syms, places, cur_owner, next_state, cur_seen, f1, t1, h1)
+                }
+            }
+        }
+    }
+}
+
+fn Ir.Reach.Util.is_layer_decl(+text: String) -> bool {
+    text == "layer" || text == "extern"
+}
+
+fn Ir.Reach.Util.is_plain_decl(+text: String, +owner: String, +name: String) -> bool {
+    (text == "fn" && owner == name) || text == "const" || text == "host_test"
+}
+
+fn Ir.Reach.Util.kahn_init(rem: u64, v: u64, qt: u64, +in_deg: Vec<u64>, +out_deg: Vec<u64>, +dead: Vec<u64>, +q: Vec<u64>) -> (u64, Vec<u64>, Vec<u64>) {
+    if rem == 0 {
+        (qt, dead, q)
+    } else {
+        let +u = v.sat_sub(rem);
+        if in_deg.get_u64(u) == 0 || out_deg.get_u64(u) == 0 {
+            Ir.Reach.Util.kahn_init(rem -| 1, v, qt +| 1, in_deg, out_deg, dead.set(u, 1), q.set(qt, u))
+        } else {
+            Ir.Reach.Util.kahn_init(rem -| 1, v, qt, in_deg, out_deg, dead, q)
+        }
+    }
+}
+
+fn Ir.Reach.Util.kahn_peel(rem: u64, qstate: u64, edge_st: u64, +g: Ir.Reach.Util.Graph, +in_deg: Vec<u64>, +out_deg: Vec<u64>, +dead: Vec<u64>, +q: Vec<u64>) -> Vec<u64> {
+    let +qh = qstate.bit_and(4294967295);
+    let +qt = qstate.shr(32);
+    if rem == 0 || qh >= qt {
+        dead
+    } else {
+        let +phase = edge_st.shr(60);
+        let +e1 = edge_st.bit_and(1152921504606846975);
+        if phase == 0 {
+            let +u = q.get_u64(qh);
+            Ir.Reach.Util.kahn_peel(rem -| 1, qstate, 1152921504606846976.bit_or(g.f_head.get_u64(u)), g, in_deg, out_deg, dead, q)
+        } else if phase == 1 {
+            if e1 == 0 {
+                let +u = q.get_u64(qh);
+                Ir.Reach.Util.kahn_peel(rem -| 1, qstate, 2305843009213693952.bit_or(g.r_head.get_u64(u)), g, in_deg, out_deg, dead, q)
+            } else {
+                let +e = e1 -| 1;
+                let +ne = g.f_next.get_u64(e);
+                let +w = g.ev.get_u64(e);
+                let +nd = in_deg.get_u64(w) -| 1;
+                if nd == 0 && dead.get_u64(w) == 0 {
+                    Ir.Reach.Util.kahn_peel(rem -| 1, qt.wrap_add(1).shl(32).bit_or(qh), 1152921504606846976.bit_or(ne), g, in_deg.set(w, 0), out_deg, dead.set(w, 1), q.set(qt, w))
+                } else {
+                    Ir.Reach.Util.kahn_peel(rem -| 1, qstate, 1152921504606846976.bit_or(ne), g, in_deg.set(w, nd), out_deg, dead, q)
+                }
+            }
+        } else {
+            if e1 == 0 {
+                Ir.Reach.Util.kahn_peel(rem -| 1, qt.shl(32).bit_or(qh +| 1), 0, g, in_deg, out_deg, dead, q)
+            } else {
+                let +e = e1 -| 1;
+                let +ne = g.r_next.get_u64(e);
+                let +p = g.eu.get_u64(e);
+                let +nd = out_deg.get_u64(p) -| 1;
+                if nd == 0 && dead.get_u64(p) == 0 {
+                    Ir.Reach.Util.kahn_peel(rem -| 1, qt.wrap_add(1).shl(32).bit_or(qh), 2305843009213693952.bit_or(ne), g, in_deg, out_deg.set(p, 0), dead.set(p, 1), q.set(qt, p))
+                } else {
+                    Ir.Reach.Util.kahn_peel(rem -| 1, qstate, 2305843009213693952.bit_or(ne), g, in_deg, out_deg.set(p, nd), dead, q)
+                }
+            }
+        }
+    }
+}
+
+fn Ir.Reach.Util.lookup_place(+ts: TokStream, i: u64, +text: String, prev_dot: bool, next_k: u64, now_level: u64, +places: Ir.Reach.Util.Places) -> String {
+    let +p1 = if prev_dot {
+        if next_k == 4 { places.dot.get_str(text) } else { "" }
+    } else if (text == "dispatch" || text == "collect") && next_k == 1 {
+        places.hash.get_str(ts.texts.get_str(i +| 1))
+    } else if next_k == 12 {
+        places.colons.get_str(text)
+    } else {
+        places.plain.get_str(text)
+    };
+    let +p2 = if now_level != 0 { places.layers.get_str(text) } else { "" };
+    if p1 == "" { p2 } else if p2 == "" { p1 } else { f"${p1},${p2}" }
+}
+
+fn Ir.Reach.Util.mark_scc(+edges: Ir.Reach.Edges, +prefix: String, +fields: Map<String, String>) -> Map<String, String> {
+    let +e = edges.from.len();
+    if e == 0 {
+        fields
+    } else {
+        let (ids1, names1, eu) = Ir.Reach.Util.scc_index_loop(e, edges.from, Core.Util.empty_u64_map(), Core.Str.empty_strs(), Core.Util.empty_u64s());
+        let (_ids2, names, ev) = Ir.Reach.Util.scc_index_loop(e, edges.to, ids1, names1, Core.Util.empty_u64s());
+        let +v = names.len();
+        let (f_head, f_next) = Ir.Reach.Util.scc_adj_loop(e, eu, Ir.Reach.Util.scc_zeros(v), Core.Util.empty_u64s());
+        let (r_head, r_next) = Ir.Reach.Util.scc_adj_loop(e, ev, Ir.Reach.Util.scc_zeros(v), Core.Util.empty_u64s());
+        let +fuel = v.wrap_mul(2).wrap_add(e).wrap_add(4);
+        let +order = Ir.Reach.Util.scc_pass1(fuel, 0, 0, f_head, f_next, ev, Ir.Reach.Util.scc_zeros(v), Ir.Reach.Util.scc_zeros(v), Ir.Reach.Util.scc_zeros(v), Core.Util.empty_u64s());
+        let +comp = Ir.Reach.Util.scc_pass2(fuel, 0, 0, order, r_head, r_next, eu, Ir.Reach.Util.scc_zeros(v), Ir.Reach.Util.scc_zeros(v), Ir.Reach.Util.scc_zeros(v));
+        for out = fields; i in 0..e {
+            if comp.get_u64(eu.get_u64(i)) != comp.get_u64(ev.get_u64(i)) { out }
+            else {
+                let +x = edges.from.get_str(i);
+                let +y = edges.to.get_str(i);
+                let +key = prefix.concat(x);
+                let +old = out.get_str(key);
+                if old == "" { out.insert(key, y) }
+                else if old == y || f",${old},".contains(f",${y},") { out }
+                else { out.insert(key, f"${old},${y}") }
+            }
+        }
+    }
+}
+
+fn Ir.Reach.Util.owner_flags(+owner: String, +syms: SymTables) -> u64 {
+    let +is_fn = if syms.fn_ret.contains(owner) { 1 } else { 0 };
+    let +needs = if owner.starts_with("layer ") {
+        syms.struct_fields.get_str("$layer_needs:".concat(owner.slice(6, owner.len())))
+    } else {
+        syms.fn_needs.get_str(owner)
+    };
+    let +is_div = if needs != "" && f",${needs},".contains(",Diverge,") && syms.struct_fields.contains("$noted") == false { 2 } else { 0 };
+    is_fn.bit_or(is_div)
+}
+
+fn Ir.Reach.Util.pick_loop(rem: u64, +edges: Ir.Reach.Edges, +rows: Vec<u64>, +from: Vec<String>, +to: Vec<String>, +how: Vec<String>) -> Ir.Reach.Edges {
+    if rem == 0 {
+        Ir.Reach.Edges { from: from, to: to, how: how }
+    } else {
+        let +idx = rows.get_u64(rows.len().sat_sub(rem));
+        Ir.Reach.Util.pick_loop(rem -| 1, edges, rows, from.push(edges.from.get_str(idx)), to.push(edges.to.get_str(idx)), how.push(edges.how.get_str(idx)))
+    }
+}
+
+fn Ir.Reach.Util.push_multi(+targets: Vec<String>, +owner: String, +mark: String, +from: Vec<String>, +to: Vec<String>, +how: Vec<String>) -> (Vec<String>, Vec<String>, Vec<String>) {
+    for (f, t, h) = (from, to, how); tgt in targets {
+        if tgt == "" { (f, t, h) } else { (f.push(owner), t.push(tgt), h.push(mark)) }
+    }
+}
+
+fn Ir.Reach.Util.record_meta(+mt: Ir.Reach.Util.Meta, +text: String, +owner: String, +name: String, +group: String, +layer_eff: Map<String, String>) -> Ir.Reach.Util.Meta {
+    let +is_dot = text == "fn" && owner != name;
+    let +is_type = text == "type";
+    let +is_layer = Ir.Reach.Util.is_layer_decl(text);
+    if is_dot == false && is_type == false && is_layer == false && group == "" {
+        mt
+    } else {
+        let +lname = if is_layer { owner.slice(6, owner.len()) } else { "" };
+        let +eff = if is_layer { layer_eff.get_str(lname) } else { "" };
+        Ir.Reach.Util.Meta {
+            dot: if is_dot { Ir.Reach.Util.add_val(mt.dot, name, owner) } else { mt.dot },
+            colons: if is_type { Ir.Reach.Util.add_val(mt.colons, name, owner) } else { mt.colons },
+            hash: if group != "" { Ir.Reach.Util.add_val(mt.hash, group, owner) } else { mt.hash },
+            layers: if is_layer { Ir.Reach.Util.add_val(mt.layers, lname, owner) } else { mt.layers },
+            effs: if eff != "" { Ir.Reach.Util.add_val(mt.effs, eff, owner) } else { mt.effs },
+            lnames: if text == "layer" { mt.lnames.push(name) } else { mt.lnames },
+        }
+    }
+}
+
+fn Ir.Reach.Util.scan_places(+ts: TokStream, +fields: Map<String, String>, +layer_eff: Map<String, String>) -> Ir.Reach.Util.Places {
+    let +m0 = Ir.Reach.Util.Meta { dot: Core.Str.empty_str_map(), colons: Core.Str.empty_str_map(), hash: Core.Str.empty_str_map(), layers: Core.Str.empty_str_map(), effs: Core.Str.empty_str_map(), lnames: Core.Str.empty_strs() };
+    Ir.Reach.Util.scan_places_loop(ts.kinds.len(), ts, fields, layer_eff, "", Core.Str.empty_str_map(), m0)
+}
+
+fn Ir.Reach.Util.scan_places_loop(rem: u64, +ts: TokStream, +fields: Map<String, String>, +layer_eff: Map<String, String>, +group: String, +pl: Map<String, String>, +mt: Ir.Reach.Util.Meta) -> Ir.Reach.Util.Places {
+    let +n = ts.kinds.len();
+    if rem == 0 {
+        Ir.Reach.Util.Places { plain: pl, dot: mt.dot, colons: mt.colons, hash: mt.hash, layers: mt.layers, effs: mt.effs, lnames: mt.lnames }
+    } else {
+        let +i = n.sat_sub(rem);
+        let +kind = ts.kinds.get_u64(i);
+        let +text = if kind == 1 { ts.texts.get_str(i) } else { "" };
+        if Ir.Reach.Util.starts_decl(kind, text) == false {
+            Ir.Reach.Util.scan_places_loop(rem -| 1, ts, fields, layer_eff, group, pl, mt)
+        } else {
+            let +owner = fields.get_str(f"$at:${i}");
+            if owner == "" {
+                Ir.Reach.Util.scan_places_loop(rem -| 1, ts, fields, layer_eff, group, pl, mt)
+            } else if kind == 26 {
+                let +ng = if ts.texts.get_str(i +| 1) == "register" { ts.texts.get_str(i +| 3) } else { group };
+                Ir.Reach.Util.scan_places_loop(rem -| 1, ts, fields, layer_eff, ng, pl, mt)
+            } else {
+                let +name = ts.texts.get_str(i +| 1);
+                let +pl1 = if Ir.Reach.Util.is_plain_decl(text, owner, name) { Ir.Reach.Util.add_val(pl, name, owner) } else { pl };
+                let +mt1 = Ir.Reach.Util.record_meta(mt, text, owner, name, group, layer_eff);
+                Ir.Reach.Util.scan_places_loop(rem -| 1, ts, fields, layer_eff, "", pl1, mt1)
+            }
+        }
+    }
+}
+
+fn Ir.Reach.Util.scc_adj_deg_loop(rem: u64, +src: Vec<u64>, +head: Vec<u64>, +next: Vec<u64>, +deg: Vec<u64>) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
+    if rem == 0 {
+        (head, next, deg)
+    } else {
+        let +i = src.len().sat_sub(rem);
+        let +u = src.get_u64(i);
+        let +prev = head.get_u64(u);
+        let +d = deg.get_u64(u);
+        Ir.Reach.Util.scc_adj_deg_loop(rem -| 1, src, head.set(u, i +| 1), next.push(prev), deg.set(u, d +| 1))
+    }
+}
+
+fn Ir.Reach.Util.scc_adj_loop(rem: u64, +src: Vec<u64>, +head: Vec<u64>, +next: Vec<u64>) -> (Vec<u64>, Vec<u64>) {
+    if rem == 0 {
+        (head, next)
+    } else {
+        let +i = src.len().sat_sub(rem);
+        let +u = src.get_u64(i);
+        let +prev = head.get_u64(u);
+        Ir.Reach.Util.scc_adj_loop(rem -| 1, src, head.set(u, i +| 1), next.push(prev))
+    }
+}
+
+fn Ir.Reach.Util.scc_index_loop(rem: u64, +src: Vec<String>, +ids: Map<String, u64>, +nms: Vec<String>, +arr: Vec<u64>) -> (Map<String, u64>, Vec<String>, Vec<u64>) {
+    if rem == 0 {
+        (ids, nms, arr)
+    } else {
+        let +name = src.get_str(src.len().sat_sub(rem));
+        let +id1 = ids.get_u64(name);
+        if id1 != 0 {
+            Ir.Reach.Util.scc_index_loop(rem -| 1, src, ids, nms, arr.push(id1 -| 1))
+        } else {
+            let +nid = nms.len();
+            Ir.Reach.Util.scc_index_loop(rem -| 1, src, ids.insert(name, nid +| 1), nms.push(name), arr.push(nid))
+        }
+    }
+}
+
+fn Ir.Reach.Util.scc_pass1(rem: u64, s: u64, sp: u64, +f_head: Vec<u64>, +f_next: Vec<u64>, +ev: Vec<u64>, +vis: Vec<u64>, +stk_n: Vec<u64>, +stk_e: Vec<u64>, +order: Vec<u64>) -> Vec<u64> {
+    if rem == 0 {
+        order
+    } else if sp == 0 {
+        if s >= f_head.len() {
+            order
+        } else if vis.get_u64(s) != 0 {
+            Ir.Reach.Util.scc_pass1(rem -| 1, s +| 1, 0, f_head, f_next, ev, vis, stk_n, stk_e, order)
+        } else {
+            Ir.Reach.Util.scc_pass1(rem -| 1, s +| 1, 1, f_head, f_next, ev, vis.set(s, 1), stk_n.set(0, s), stk_e.set(0, f_head.get_u64(s)), order)
+        }
+    } else {
+        let +top = sp -| 1;
+        let +e1 = stk_e.get_u64(top);
+        if e1 == 0 {
+            Ir.Reach.Util.scc_pass1(rem -| 1, s, top, f_head, f_next, ev, vis, stk_n, stk_e, order.push(stk_n.get_u64(top)))
+        } else {
+            let +e = e1 -| 1;
+            let +ne = f_next.get_u64(e);
+            let +w = ev.get_u64(e);
+            if vis.get_u64(w) == 0 {
+                Ir.Reach.Util.scc_pass1(rem -| 1, s, sp +| 1, f_head, f_next, ev, vis.set(w, 1), stk_n.set(sp, w), stk_e.set(top, ne).set(sp, f_head.get_u64(w)), order)
+            } else {
+                Ir.Reach.Util.scc_pass1(rem -| 1, s, sp, f_head, f_next, ev, vis, stk_n, stk_e.set(top, ne), order)
+            }
+        }
+    }
+}
+
+fn Ir.Reach.Util.scc_pass2(rem: u64, idx: u64, state: u64, +order: Vec<u64>, +r_head: Vec<u64>, +r_next: Vec<u64>, +eu: Vec<u64>, +comp: Vec<u64>, +stk_n: Vec<u64>, +stk_e: Vec<u64>) -> Vec<u64> {
+    let +sp = state.bit_and(4294967295);
+    let +rid = state.shr(32);
+    if rem == 0 {
+        comp
+    } else if sp == 0 {
+        if idx >= order.len() {
+            comp
+        } else {
+            let +root = order.get_u64(order.len().sat_sub(1).sat_sub(idx));
+            if comp.get_u64(root) != 0 {
+                Ir.Reach.Util.scc_pass2(rem -| 1, idx +| 1, 0, order, r_head, r_next, eu, comp, stk_n, stk_e)
+            } else {
+                let +nrid = root.wrap_add(1);
+                let +nst = nrid.shl(32).bit_or(1);
+                Ir.Reach.Util.scc_pass2(rem -| 1, idx +| 1, nst, order, r_head, r_next, eu, comp.set(root, nrid), stk_n.set(0, root), stk_e.set(0, r_head.get_u64(root)))
+            }
+        }
+    } else {
+        let +top = sp -| 1;
+        let +e1 = stk_e.get_u64(top);
+        if e1 == 0 {
+            Ir.Reach.Util.scc_pass2(rem -| 1, idx, rid.shl(32).bit_or(top), order, r_head, r_next, eu, comp, stk_n, stk_e)
+        } else {
+            let +e = e1 -| 1;
+            let +ne = r_next.get_u64(e);
+            let +w = eu.get_u64(e);
+            if comp.get_u64(w) == 0 {
+                Ir.Reach.Util.scc_pass2(rem -| 1, idx, rid.shl(32).bit_or(sp.wrap_add(1)), order, r_head, r_next, eu, comp.set(w, rid), stk_n.set(sp, w), stk_e.set(top, ne).set(sp, r_head.get_u64(w)))
+            } else {
+                Ir.Reach.Util.scc_pass2(rem -| 1, idx, state, order, r_head, r_next, eu, comp, stk_n, stk_e.set(top, ne))
+            }
+        }
+    }
+}
+
+fn Ir.Reach.Util.scc_zeros(n: u64) -> Vec<u64> {
+    for out = Core.Util.empty_u64s(); _i in 0..n { out.push(0) }
+}
+
+fn Ir.Reach.Util.starts_decl(kind: u64, +text: String) -> bool {
+    kind == 26 || (kind == 1 && (
+        text == "fn" || text == "law" || text == "host_test" || text == "struct" || text == "enum"
+        || text == "const" || text == "layer" || text == "extern" || text == "impl" || text == "type"
+        || text == "effect" || text == "trait" || text == "error" || text == "proof" || text == "topology"
+    ))
+}
+
+law Ir.Reach.Util.lookup_place_spec(+name: String, +target: String, next_k: u64) -> {
+    let +ts = TokStream { kinds: Vec::new().push(1).push(next_k), texts: Vec::new().push(name).push("g"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let +em = Map::new();
+    let +p_dot = Ir.Reach.Util.Places { plain: em, dot: em.insert(name, target), colons: em, hash: em, layers: em, effs: em, lnames: Vec::new() };
+    let +p_lay = Ir.Reach.Util.Places { plain: em, dot: em, colons: em, hash: em, layers: em.insert(name, target), effs: em, lnames: Vec::new() };
+    let +p_pln = Ir.Reach.Util.Places { plain: em.insert(name, target), dot: em, colons: em, hash: em, layers: em, effs: em, lnames: Vec::new() };
+    Ir.Reach.Util.lookup_place(ts, 0, name, true, next_k, 0, p_dot) == (if next_k == 4 { target } else { "" })
+        && Ir.Reach.Util.lookup_place(ts, 0, name, true, 0, 1, p_lay) == target
+        && ((name == "dispatch" || name == "collect") && next_k == 1 || next_k == 12 || Ir.Reach.Util.lookup_place(ts, 0, name, false, next_k, 0, p_pln) == target)
+}
+
+law Ir.Reach.Util.starts_decl_spec(kind: u64, +text: String) -> {
+    (kind != 26 || Ir.Reach.Util.starts_decl(kind, text)) &&
+    (kind == 1 || kind == 26 || Ir.Reach.Util.starts_decl(kind, text) == false) &&
+    (kind != 1 || text != "fn" || Ir.Reach.Util.starts_decl(kind, text)) &&
+    (kind != 1 || text != "law" || Ir.Reach.Util.starts_decl(kind, text)) &&
+    (kind != 1 || text != "host_test" || Ir.Reach.Util.starts_decl(kind, text)) &&
+    (kind != 1 || text != "struct" || Ir.Reach.Util.starts_decl(kind, text)) &&
+    (kind != 1 || text != "enum" || Ir.Reach.Util.starts_decl(kind, text)) &&
+    (kind != 1 || text != "const" || Ir.Reach.Util.starts_decl(kind, text)) &&
+    (kind != 1 || text != "layer" || Ir.Reach.Util.starts_decl(kind, text)) &&
+    (kind != 1 || text != "extern" || Ir.Reach.Util.starts_decl(kind, text)) &&
+    (kind != 1 || text != "impl" || Ir.Reach.Util.starts_decl(kind, text)) &&
+    (kind != 1 || text != "type" || Ir.Reach.Util.starts_decl(kind, text)) &&
+    (kind != 1 || text != "effect" || Ir.Reach.Util.starts_decl(kind, text)) &&
+    (kind != 1 || text != "trait" || Ir.Reach.Util.starts_decl(kind, text)) &&
+    (kind != 1 || text != "error" || Ir.Reach.Util.starts_decl(kind, text)) &&
+    (kind != 1 || text != "proof" || Ir.Reach.Util.starts_decl(kind, text)) &&
+    (kind != 1 || text != "topology" || Ir.Reach.Util.starts_decl(kind, text))
+}
+

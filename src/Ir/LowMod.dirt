@@ -71,6 +71,26 @@ fn Ir.LowMod.fields_json_ok(rem: u64, +flds: Vec<String>, idx: u64, +syms: SymTa
     }
 }
 
+fn Ir.LowMod.finish_fn(
+    +kw: String,
+    +fname: String,
+    +bty: String,
+    +c_params: String,
+    +pnames_csv: String,
+    +smt_p: String,
+    +effs: String,
+    is_exp: bool,
+    first: u64,
+    +syms: SymTables,
+    br: IrLowRes,
+) -> IrLowRes {
+    let +is_wasm = kw == "fn" && effs == "";
+    let +is_rt = syms.struct_fields.contains("$fn_rt:".concat(fname));
+    let +fl = Ir.LowMod.fn_flags(is_exp, is_wasm, is_rt);
+    let +ds1 = Ir.Arena.decls_push(br.decls, kw, fname, bty, c_params, smt_p, "", effs, pnames_csv, br.node, fl);
+    Ir.Arena.low_ok(br.arena, Ir.Reach.record(ds1, br.arena, first, fname, syms.struct_fields), 0, br.pos.wrap_add(1), "", 0)
+}
+
 fn Ir.LowMod.fn_flags(exported: bool, wasm: bool, runtime: bool) -> u64 {
     (if exported { 1 } else { 0 }) +% (if wasm { 2 } else { 0 }) +% (if runtime { 16 } else { 0 })
 }
@@ -130,13 +150,13 @@ fn Ir.LowMod.law_params(
         let +pname = ts.texts.get_str(pa);
         let +tr = Check.TypeRef.parse_type_ref(ts, pa.wrap_add(2));
         let +bty = tr.bty;
-        let +is_ref = syms.struct_fields.contains("$ref_base:".concat(bty));
-        let +base_bty = if is_ref { syms.struct_fields.get_str("$ref_base:".concat(bty)) } else { bty };
-        let +ssort = Smt.Adt.sort_full(32, base_bty, syms);
+        let +base_bty = syms.struct_fields.get_str("$ref_base:".concat(bty));
+        let +eff_bty = if base_bty != "" { base_bty } else { bty };
+        let +ssort = Ir.LowFast.smt_sort_fast(eff_bty, syms);
         let +sep = if pinfo == "" { "" } else { ";" };
         let +np = if ssort == "" || pinfo == "SKIP" { "SKIP" } else { f"${Ir.SmtNames.hide(pinfo, pname)}${sep}${pname}:${bty}" };
         let +p_after = if ts.kinds.get_u64(tr.pos) == 10 { tr.pos.wrap_add(1) } else { tr.pos };
-        Ir.LowMod.law_params(rem.sat_sub(1), ts, p_after, syms, np, vtypes.insert(pname, bty).insert("$reuse:".concat(pname), "1"))
+        Ir.LowMod.law_params(rem.sat_sub(1), ts, p_after, syms, np, vtypes.insert(pname, bty))
     }
 }
 
@@ -197,12 +217,14 @@ fn Ir.LowMod.mod_loop(rem: u64,
     }
 }
 
-fn Ir.LowMod.mod_loop_p1(rem: u64,
+fn Ir.LowMod.mod_loop_p1(
+    rem: u64,
     +ts: TokStream,
     pos: u64,
     +syms: SymTables,
     ar: IrArena,
-    ds: IrDecls,) -> IrLowRes {
+    ds: IrDecls,
+) -> IrLowRes {
     if rem == 0 {
         Ir.Arena.low_err(ar, ds, pos, 0, "FuelExhausted")
     } else {
@@ -212,10 +234,12 @@ fn Ir.LowMod.mod_loop_p1(rem: u64,
             let +is_gen = ts.kinds.get_u64(pos.wrap_add(2)) == 8;
             let +p_b = if is_gen { Syntax.Token.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<").pos.wrap_add(1) } else { pos.wrap_add(3) };
             let +next_pos = Core.Ast.skip_braced(rem, ts, p_b, 1);
-            let +fcsv = syms.struct_fields.get_str(f"$fields:${sname}");
-            let +farr = fcsv.split(",");
-            let +ds1 = if is_gen == false && syms.struct_fields.contains("$has_from_json:".concat(sname)) && Ir.LowMod.fields_json_ok(farr.len().wrap_add(1), farr, 0, syms) {
-                Ir.Arena.decls_push(ds, "struct_from_json", sname, "", "", "", "", fcsv, "", 0, 0)
+            let +ds1 = if is_gen == false && syms.struct_fields.contains("$has_from_json:".concat(sname)) {
+                let +fcsv = syms.struct_fields.get_str("$fields:".concat(sname));
+                let +farr = fcsv.split(",");
+                if Ir.LowMod.fields_json_ok(farr.len().wrap_add(1), farr, 0, syms) {
+                    Ir.Arena.decls_push(ds, "struct_from_json", sname, "", "", "", "", fcsv, "", 0, 0)
+                } else { ds }
             } else {
                 ds
             };
@@ -248,7 +272,7 @@ fn Ir.LowMod.mod_loop_p1(rem: u64,
             Ir.Arena.low_ok(ar, ds, 0, next_pos, "", 0)
         } else if kw == "extern" {
             let +p_col = if ts.kinds.get_u64(pos.wrap_add(3)) == 4 {
-                Ir.Parameters.parse_params(ts, pos.wrap_add(3), syms.enum_set).pos
+                Ir.LowFast.skip_parens(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 0)
             } else {
                 pos.wrap_add(3)
             };
@@ -260,12 +284,14 @@ fn Ir.LowMod.mod_loop_p1(rem: u64,
     }
 }
 
-fn Ir.LowMod.mod_loop_p2(rem: u64,
+fn Ir.LowMod.mod_loop_p2(
+    rem: u64,
     +ts: TokStream,
     pos: u64,
     +syms: SymTables,
     ar: IrArena,
-    ds: IrDecls,) -> IrLowRes {
+    ds: IrDecls,
+) -> IrLowRes {
     if rem == 0 {
         Ir.Arena.low_err(ar, ds, pos, 0, "FuelExhausted")
     } else {
@@ -273,7 +299,7 @@ fn Ir.LowMod.mod_loop_p2(rem: u64,
         if kw == "layer" {
             let +lname = ts.texts.get_str(pos.wrap_add(1));
             let +p_col = if ts.kinds.get_u64(pos.wrap_add(2)) == 4 {
-                Ir.Parameters.parse_params(ts, pos.wrap_add(2), syms.enum_set).pos
+                Ir.LowFast.skip_parens(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(2), 0)
             } else {
                 pos.wrap_add(2)
             };
@@ -289,8 +315,8 @@ fn Ir.LowMod.mod_loop_p2(rem: u64,
             }
         } else if kw == "proof" {
             let +pname = ts.texts.get_str(pos.wrap_add(1));
-            let +pr = Ir.Parameters.parse_params(ts, pos.wrap_add(2), syms.enum_set);
-            let +p_brace = if ts.kinds.get_u64(pr.pos) == 15 { pr.pos.wrap_add(2) } else { pr.pos.wrap_add(1) };
+            let +p_after = Ir.LowFast.skip_parens(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(2), 0);
+            let +p_brace = if ts.kinds.get_u64(p_after) == 15 { p_after.wrap_add(2) } else { p_after.wrap_add(1) };
             let +next_pos = Core.Ast.skip_braced(rem, ts, p_brace, 1);
             let +perr = Smt.validate_manual_proof(next_pos.sat_sub(p_brace).wrap_add(1), ts, p_brace, next_pos, pname, syms, false);
             if perr != "" {
@@ -304,19 +330,21 @@ fn Ir.LowMod.mod_loop_p2(rem: u64,
     }
 }
 
-fn Ir.LowMod.mod_loop_p3(rem: u64,
+fn Ir.LowMod.mod_loop_p3(
+    rem: u64,
     +ts: TokStream,
     pos: u64,
     +syms: SymTables,
     ar: IrArena,
-    ds: IrDecls,) -> IrLowRes {
+    ds: IrDecls,
+) -> IrLowRes {
     if rem == 0 {
         Ir.Arena.low_err(ar, ds, pos, 0, "FuelExhausted")
     } else {
         let +kw = ts.texts.get_str(pos);
         if kw == "law" {
             let +lname = ts.texts.get_str(pos.wrap_add(1));
-            let +pr = Ir.LowMod.law_params(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), syms, "", Core.Str.empty_str_map());
+            let +pr = Ir.LowMod.law_params(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), syms, "", Core.Str.empty_str_map().insert("$no_cvar", "1"));
             let +p_brace = if ts.kinds.get_u64(pr.pos) == 15 { pr.pos.wrap_add(2) } else { pr.pos.wrap_add(1) };
             let +next_pos = Core.Ast.skip_braced(rem, ts, p_brace, 1);
             let +has_inline = next_pos > 0 && ts.texts.get_str(next_pos) == "proof" && ts.kinds.get_u64(next_pos.wrap_add(1)) == 6;
@@ -341,12 +369,14 @@ fn Ir.LowMod.mod_loop_p3(rem: u64,
     }
 }
 
-fn Ir.LowMod.mod_loop_p4(rem: u64,
+fn Ir.LowMod.mod_loop_p4(
+    rem: u64,
     +ts: TokStream,
     pos: u64,
     +syms: SymTables,
     ar: IrArena,
-    ds: IrDecls,) -> IrLowRes {
+    ds: IrDecls,
+) -> IrLowRes {
     if rem == 0 {
         Ir.Arena.low_err(ar, ds, pos, 0, "FuelExhausted")
     } else {
@@ -356,22 +386,30 @@ fn Ir.LowMod.mod_loop_p4(rem: u64,
             let +lost = Ir.Reach.lost(ts, pos, syms.struct_fields.get_str(f"$at:${pos}"));
             if kw == "fn" && ts.kinds.get_u64(pos.wrap_add(2)) == 8 {
                 let +ar_ang = Syntax.Token.collect_angles(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 1, "<");
-                let +pr = Ir.Parameters.parse_params(ts, ar_ang.pos, syms.enum_set);
-                let +tr = Check.TypeRef.parse_type_ref(ts, pr.pos.wrap_add(1));
+                let +p_after = Ir.LowFast.skip_parens(ts.kinds.len().wrap_add(1), ts, ar_ang.pos, 0);
+                let +tr = Check.TypeRef.parse_type_ref(ts, p_after.wrap_add(1));
                 let +next_pos = Core.Ast.skip_braced(rem, ts, tr.pos.wrap_add(1), 1);
                 if lost != "" { Ir.Arena.low_err(ar, ds, pos, 0, lost) } else { Ir.Arena.low_ok(ar, ds, 0, next_pos, "", 0) }
             } else {
-                let +pr = Ir.Parameters.parse_params(ts, pos.wrap_add(2), syms.enum_set);
+                let +pr = Ir.LowFast.parse_fn_params(ts, pos.wrap_add(2), syms);
                 let +tr = if ts.kinds.get_u64(pr.pos) == 15 { Check.TypeRef.parse_type_ref(ts, pr.pos.wrap_add(1)) } else { TypeRes { pos: pr.pos, bty: "u64", cty: "uint64_t" } };
                 let +nr = if ts.texts.get_str(tr.pos) == "needs" { Syntax.Effects.parse_needs_csv(rem, ts, tr.pos.wrap_add(2), "") } else { ExprRes { pos: tr.pos, stmts: "", expr: "", ty: "", counter: 0, err: "" } };
-                let +is_exp = syms.fn_export.get_u64(fname);
-                let +is_entry = kw == "host_test" || fname == "main" || is_exp == 1;
+                let +is_exp = syms.fn_export.get_u64(fname) == 1;
+                let +is_entry = kw == "host_test" || fname == "main" || is_exp;
+                let +zero_ok = Ir.Term.at_zero(ts, nr.pos, pr.first_param, pr.vtypes, syms.struct_fields);
                 let +vt0 = Core.Str.insert_effs_csv(nr.expr.len().wrap_add(2), nr.expr, 0, pr.vtypes);
-                let +vt1 = vt0.insert("$cur_fn", fname).insert("$p0", pr.first_param).insert("$pnames", pr.param_names_csv).insert("$cur_ret", tr.bty).insert("$fn_ret", tr.bty).insert("$tail", "1").insert("$is_entry", if is_entry { "1" } else { "0" });
+                let +vt1a = vt0.insert("$cur_fn", fname).insert("$cur_ret", tr.bty).insert("$fn_ret", tr.bty).insert("$no_cvar", "1");
+                let +vt1b = if pr.first_param != "" { vt1a.insert("$p0", pr.first_param).insert("$pnames", pr.param_names_csv) } else { vt1a };
+                let +vt1 = if is_entry { vt1b.insert("$is_entry", "1") } else { vt1b };
+                let +is_div = vt1.contains("$eff:Diverge");
                 let +fuel = ts.kinds.len().wrap_mul(8).wrap_add(64);
                 let (from, first) = Ir.Arena.start(ar);
-                let +br = Ir.Low.expr(fuel, 0, ts, nr.pos.wrap_add(1), syms, vt1, from, ds, 1, 0, "", 1);
-                let +grows = if br.err != "" || vt1.contains("$eff:Diverge") { "" } else { Ir.Shrink.check(ts, pos.wrap_add(1), syms, br.arena, first, br.node, pr.first_param, fname, Ir.Term.at_zero(ts, nr.pos, pr.first_param, pr.vtypes, syms.struct_fields)) };
+                let +br = Ir.Low.expr(fuel, 100, ts, nr.pos.wrap_add(1), syms, vt1, from, ds, 1, 0, "", 1);
+                let +grows = if br.err != "" || is_div || Ir.LowFast.may_recurse(br.arena, first, fname, syms.struct_fields.get_str("$peers:".concat(fname))) == false {
+                    ""
+                } else {
+                    Ir.Shrink.check(ts, pos.wrap_add(1), syms, br.arena, first, br.node, pr.first_param, fname, zero_ok)
+                };
                 if br.err != "" {
                     br
                 } else if lost != "" {
@@ -383,12 +421,7 @@ fn Ir.LowMod.mod_loop_p4(rem: u64,
                 } else if grows != "" {
                     Ir.Arena.low_err(br.arena, br.decls, pos, 0, grows)
                 } else {
-                    let +is_wasm = kw == "fn" && nr.expr == "";
-                    let +is_rt = syms.struct_fields.contains("$fn_rt:".concat(fname));
-                    let +fl = Ir.LowMod.fn_flags(is_exp == 1, is_wasm, is_rt);
-                    let +smt_p = Smt.Adt.build_params(pr.param_names_csv, pr.vtypes.get_str("$ptys"), syms);
-                    let +ds1 = Ir.Arena.decls_push(br.decls, kw, fname, tr.bty, pr.c_params, smt_p, "", nr.expr, pr.param_names_csv, br.node, fl);
-                    Ir.Arena.low_ok(br.arena, Ir.Reach.record(ds1, br.arena, first, fname, syms.struct_fields), 0, br.pos.wrap_add(1), "", 0)
+                    Ir.LowMod.finish_fn(kw, fname, tr.bty, pr.c_params, pr.param_names_csv, pr.smt_params, nr.expr, is_exp, first, syms, br)
                 }
             }
         } else {
@@ -397,29 +430,31 @@ fn Ir.LowMod.mod_loop_p4(rem: u64,
     }
 }
 
-fn Ir.LowMod.ns_builtin(fuel: u64,
+fn Ir.LowMod.ns_builtin(
+    fuel: u64,
     +ts: TokStream,
     pos: u64,
     +syms: SymTables,
     +vtypes: Map<String, String>,
     ar: IrArena,
     ds: IrDecls,
-    counter: u64,) -> IrLowRes {
+    counter: u64,
+) -> IrLowRes {
     if fuel == 0 {
         Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
     } else {
         let +txt = ts.texts.get_str(pos);
         let +vname = ts.texts.get_str(pos.wrap_add(2));
-        let +kv = f"|${txt}.${vname}|";
-        if kv == "|String.from_utf8|" {
+        let +arg_rty = Ir.LowFast.arg_builtin_ret(txt, vname);
+        if Ir.LowFast.is_str_from_utf8(txt, vname) {
             Ir.Arena.low_err(ar, ds, pos, counter, Core.Fmt.fmt_diag("UnknownMethod", ts, pos, "String::from_utf8 is not defined", "Bytes::from_utf8 accepts Bytes and returns Option<String>. For HTTP byte vectors use HttpClient.request_bytes"))
-        } else if "|Vec.new|Map.new|Set.new|StrBuf.new|".contains(kv) {
+        } else if Ir.LowFast.is_coll_new(txt, vname) {
             let (ar1, nid) = Ir.Arena.push(ar, 56, txt, txt, "new", "", 0, 0, 0, 0);
             Ir.Arena.low_ok(ar1, ds, nid, pos.wrap_add(5), txt, counter)
-        } else if "|Arena.mark|MemStats.str_count|MemStats.reuse_count|MemStats.free_count|MemStats.alloc_count|MemStats.mmap_count|MemStats.munmap_count|".contains(kv) {
+        } else if Ir.LowFast.is_u64_builtin(txt, vname) {
             let (ar1, nid) = Ir.Arena.push(ar, 56, "u64", txt, vname, "", 0, 0, 0, 0);
             Ir.Arena.low_ok(ar1, ds, nid, pos.wrap_add(5), "u64", counter)
-        } else if "|Bytes.from_str|Bytes.from_utf8|Arena.reset|Tape.new|Json.get_str|Json.get_u64|Json.kv_str|Json.kv_u64|Json.obj|".contains(kv) {
+        } else if arg_rty != "" {
             let +ar_r = Ir.Low.args(fuel.sat_sub(1), ts, pos.wrap_add(4), syms, vtypes, ar, ds, counter, 0, "$ANY");
             if ar_r.err.len() > 0 {
                 ar_r
@@ -427,17 +462,11 @@ fn Ir.LowMod.ns_builtin(fuel: u64,
                 let +a0 = if ar_r.node > 0 { ar_r.arena.list_val.get_u64(ar_r.node) } else { 0 };
                 let +n1 = if ar_r.node > 0 { ar_r.arena.list_nxt.get_u64(ar_r.node) } else { 0 };
                 let +a1 = if n1 > 0 { ar_r.arena.list_val.get_u64(n1) } else { 0 };
-                let +rty = if "|Bytes.from_str|".contains(kv) { "Bytes" }
-                else if "|Bytes.from_utf8|Json.get_str|".contains(kv) { "Option<String>" }
-                else if "|Arena.reset|".contains(kv) { "Unit" }
-                else if "|Tape.new|".contains(kv) { "Tape" }
-                else if "|Json.get_u64|".contains(kv) { "Option<u64>" }
-                else { "String" };
-                let (ar1, nid) = Ir.Arena.push(ar_r.arena, 56, rty, txt, vname, "", a0, a1, 0, 0);
-                Ir.Arena.low_ok(ar1, ar_r.decls, nid, ar_r.pos, rty, ar_r.counter)
+                let (ar1, nid) = Ir.Arena.push(ar_r.arena, 56, arg_rty, txt, vname, "", a0, a1, 0, 0);
+                Ir.Arena.low_ok(ar1, ar_r.decls, nid, ar_r.pos, arg_rty, ar_r.counter)
             }
-        } else if "|Box.new|".contains(kv) {
-            let +r = Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, vtypes.insert("$tail", "0"), ar, ds, counter, 0, "", 1);
+        } else if Ir.LowFast.is_box_new(txt, vname) {
+            let +r = Ir.Low.expr(fuel.sat_sub(1), 1, ts, pos.wrap_add(4), syms, Ir.Low.no_tail(vtypes), ar, ds, counter, 0, "", 1);
             if r.err.len() > 0 { r } else {
                 let +bty = f"Box<${r.ty}>";
                 let (ar1, nid) = Ir.Arena.push(r.arena, 56, bty, "Box", "new", r.ty, r.node, 0, 0, 0);

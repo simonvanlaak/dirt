@@ -1,0 +1,569 @@
+struct Db.QueueBatch.Candidates { ids: Vec<String>, fps: Vec<String>, bars: Vec<u64>, fronts: Vec<u64>, elig: Vec<u64> }
+
+fn Db.QueueBatch.all_commutative_loop(rem: u64, +db: String, +branches: Vec<String>, +snap_br: String, idx: u64) -> bool needs { Sqlite } {
+    if rem == 0 || idx >= branches.len() {
+        true
+    } else if Db.Merge.is_commutative(db, branches.get_str(idx), snap_br) == false {
+        false
+    } else {
+        Db.QueueBatch.all_commutative_loop(rem.sat_sub(1), db, branches, snap_br, idx.wrap_add(1))
+    }
+}
+
+fn Db.QueueBatch.bisect(
+    rem: u64,
+    +db: String,
+    +bid_s: String,
+    +ids: Vec<String>,
+    +branches: Vec<String>,
+    retries_left: u64,
+) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
+    if rem == 0 {
+        0
+    } else if ids.len() == 0 {
+        0
+    } else if ids.len() == 1 {
+        Db.QueueBatch.run_single(db, ids.get_str(0))
+    } else {
+        let +rc = Db.QueueBatch.verify_and_commit_slice(db, bid_s, ids, branches);
+        let +act = Db.QueueBatch.bisect_action(ids.len(), rc, retries_left);
+        if act == "done" {
+            0
+        } else if act == "oom_requeue" {
+            let _rq = Db.QueueBatch.requeue_slice(db, ids, true);
+            137
+        } else if act == "retry" {
+            Db.QueueBatch.bisect(rem.sat_sub(1), db, bid_s, ids, branches, retries_left.sat_sub(1))
+        } else if act.starts_with("requeue") {
+            let _rq = Db.QueueBatch.requeue_slice(db, ids, false);
+            19
+        } else {
+            Db.QueueBatch.bisect_split(rem.sat_sub(1), db, bid_s, ids, branches)
+        }
+    }
+}
+
+fn Db.QueueBatch.bisect_action(n: u64, rc: u64, retries_left: u64) -> String {
+    if rc == 0 {
+        "done"
+    } else if rc == 137 {
+        "oom_requeue"
+    } else if rc == 19 {
+        if retries_left > 0 { "retry" } else { "requeue" }
+    } else if n <= 1 {
+        "fail_single"
+    } else {
+        "split"
+    }
+}
+
+fn Db.QueueBatch.bisect_split(
+    rem: u64,
+    +db: String,
+    +bid_s: String,
+    +ids: Vec<String>,
+    +branches: Vec<String>,
+) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
+    if rem == 0 {
+        0
+    } else {
+        let +n = ids.len();
+        let +mid = n.wrap_div(2);
+        let +l_ids = for acc = Core.Str.empty_strs(); i in 0..mid { acc.push(ids.get_str(i)) };
+        let +l_brs = for acc = Core.Str.empty_strs(); i in 0..mid { acc.push(branches.get_str(i)) };
+        let +r_ids = for acc = Core.Str.empty_strs(); i in mid..n { acc.push(ids.get_str(i)) };
+        let +r_brs = for acc = Core.Str.empty_strs(); i in mid..n { acc.push(branches.get_str(i)) };
+        let +lrc = Db.QueueBatch.bisect(rem.sat_sub(1), db, bid_s, l_ids, l_brs, 2);
+        if lrc == 137 {
+            let _rq = Db.QueueBatch.requeue_slice(db, r_ids, true);
+            137
+        } else {
+            let +rrc = Db.QueueBatch.bisect(rem.sat_sub(1), db, bid_s, r_ids, r_brs, 2);
+            if lrc != 0 { lrc } else { rrc }
+        }
+    }
+}
+
+fn Db.QueueBatch.can_join_batch(head_front: bool, cand_front: bool, cand_barrier: bool, cand_elig: bool) -> bool {
+    cand_barrier == false && cand_elig && cand_front == head_front
+}
+
+fn Db.QueueBatch.claim_batch(+db: String, +ids: Vec<String>, +seen: String) -> u64 needs { Sqlite } {
+    let _c = Db.QueueBatch.ensure_batch_col(db);
+    let +next_raw = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("COALESCE(MAX(batch_id), 0) + 1"));
+    let +bid = Core.Str.str_to_u64(next_raw);
+    if bid == 0 || ids.len() == 0 {
+        0
+    } else {
+        let +bid_s = bid.to_string();
+        let +newer = Core.Sql.from("merge_queue").select("1").where_eq("status", "queued").where_col("front", ">", seen);
+        let +tx1 = for acc = Core.Sql.tx(); i in 0..ids.len() {
+            let +id_s = ids.get_str(i);
+            acc.push(
+                Core.Sql.update("merge_queue")
+                    .set("status", "verifying")
+                    .set_int("batch_id", bid_s)
+                    .where_int_eq("id", id_s)
+                    .where_eq("status", "queued")
+                    .where_not_exists(newer)
+            )
+        };
+        // WHY: Revert partial batch claims inside the same transaction so no sibling observes a torn batch.
+        let +tx2 = for acc = tx1; i in 0..ids.len() {
+            let +id_s = ids.get_str(i);
+            let +missed = Core.Sql.from("merge_queue").select("1").where_int_eq("id", id_s).where_col("batch_id", "!=", bid_s);
+            acc.push(
+                Core.Sql.update("merge_queue")
+                    .set_str_lit("status", "queued")
+                    .set_int("batch_id", "0")
+                    .where_int_eq("batch_id", bid_s)
+                    .where_eq("status", "verifying")
+                    .where_exists(missed)
+            )
+        };
+        let +cnt = Core.Sql.from("merge_queue").select("COUNT(*)").where_int_eq("batch_id", bid_s).where_eq("status", "verifying");
+        if Core.Sql.run_tx(db, tx2.push(cnt)) == ids.len().to_string() { bid } else { 0 }
+    }
+}
+
+fn Db.QueueBatch.commit_batch_direct(+db: String, +spec: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
+    let +parts = spec.split("|");
+    if parts.len() < 4 {
+        3
+    } else {
+        let +bid_s = parts.get_str(0);
+        let +ids = parts.get_str(1).split(",");
+        let +exp_main_h = parts.get_str(2);
+        let +exp_st_h = parts.get_str(3);
+        let +st = f"_m_b_${bid_s}";
+        let +snap_br = f"_m0_b_${bid_s}";
+        let +ub = Db.Compact.has_defs_blobs(db);
+        let +ue = Db.Compact.has_cov_edges(db);
+        let (branches, keeps, pushes, all_fresh) = Db.QueueBatch.load_slice_rows(db, ids);
+        let +st_cnt = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", st));
+        let +st_empty = st_cnt == "0" || st_cnt == "" || st_cnt == "OK" || st_cnt.starts_with("ERROR");
+        let +st_mismatch = exp_st_h != "" && Core.Hash.content_hash(Db.Store.db_load_branch_src(db, st)) != exp_st_h;
+        let +sh_drop = Db.Policy.is_self_hosting(db) && Core.Sql.run_ro(db, Core.Sql.from("defs").select("1").where_eq("branch", st).where_eq("name", "Emit.Build.compile_dirt_source").limit(1)) != "1";
+        if all_fresh == false || branches.len() != ids.len() {
+            let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
+            9
+        } else if st_empty || st_mismatch || sh_drop {
+            let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
+            19
+        } else {
+            let +old_main_src = Db.Store.db_load_branch_src(db, "main");
+            let +main_moved = Core.Hash.content_hash(old_main_src) != exp_main_h;
+            let +disjoint = main_moved && Db.QueueBatch.all_commutative_loop(branches.len().wrap_add(1), db, branches, snap_br, 0);
+            if main_moved && disjoint == false {
+                let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
+                19
+            } else {
+                let _rt0 = Db.Schema.ensure_rationale(db);
+                let +sn0 = Db.Ops.db_snapshot_main(db, f"before batch ${bid_s}");
+                let +cmsg = Db.Repo.semantic_commit_msg(db, st, "main");
+                let +pr = if main_moved {
+                    Db.QueueStage.apply_multi_delta_tx(db, st, branches, snap_br)
+                } else {
+                    let +pm_tx = Db.Merge.promote_meta_tx(Core.Sql.tx(), st);
+                    let _pm = Core.Sql.run_tx(db, pm_tx);
+                    let +base_p = Db.Merge.promote_tx_ex(st, branches.get_str(0), snap_br, ub, ue);
+                    let +full_p = for acc = base_p; i in 1..branches.len() {
+                        let +br = branches.get_str(i);
+                        acc.push(Core.Sql.insert_or_replace("rationale").from_select("branch, def_name, msg", Core.Sql.from("rationale").select("'main', def_name, msg").where_eq("branch", br)))
+                            .push(Core.Sql.insert_into("snapshots").set_str_lit("branch", "main").set_str_lit("action", "merge").set("detail", br))
+                    };
+                    Core.Sql.run_tx(db, full_p)
+                };
+                if pr.starts_with("ERROR") {
+                    let _e = Io.println("error: DbMergeFailed (batch commit)");
+                    3
+                } else if main_moved && Db.QueueRun.check_compose_invariants(db) == false {
+                    let _rb = if sn0 != "0" && sn0 != "" { Db.Ops.db_rollback(db, f"s${sn0}") } else { 0 };
+                    7
+                } else {
+                    let _cs = Db.Inspect.db_save_check_snap(db, "main");
+                    Db.QueueBatch.finish_batch_ok(db, bid_s, ids, branches, keeps, pushes, old_main_src, cmsg)
+                }
+            }
+        }
+    }
+}
+
+fn Db.QueueBatch.effective_batch_cap(max_batch: u64, head_barrier: bool, oom_active: bool) -> u64 {
+    if max_batch == 0 {
+        0
+    } else if head_barrier || oom_active || max_batch == 1 {
+        1
+    } else if max_batch > 3 {
+        3
+    } else {
+        max_batch
+    }
+}
+
+fn Db.QueueBatch.ensure_batch_col(+db: String) -> bool needs { Sqlite } {
+    // WHY: Older databases create merge_queue without batch_id; default 0 keeps existing inserts valid.
+    if Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("batch_id").limit(1)).starts_with("ERROR") {
+        Core.Sql.run(db, Core.Sql.Ddl.add_column("merge_queue", "batch_id", "INTEGER", "NOT NULL DEFAULT 0")).starts_with("ERROR") == false
+    } else {
+        false
+    }
+}
+
+fn Db.QueueBatch.finish_batch_ok(
+    +db: String,
+    +bid_s: String,
+    +ids: Vec<String>,
+    +branches: Vec<String>,
+    +keeps: Vec<u64>,
+    +pushes: Vec<u64>,
+    +old_main_src: String,
+    +cmsg: String,
+) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+    let +new_main_src = Db.Store.db_load_branch_src(db, "main");
+    let +old_ver = Db.Pkg.db_version_get(db);
+    let +new_ver = Db.Pkg.db_auto_bump_version(db, old_main_src, new_main_src);
+    let +any_push = for pushed = false; i in 0..branches.len() {
+        let +br = branches.get_str(i);
+        let +keep = i < keeps.len() && keeps.get_u64(i) != 0;
+        let +dp = i < pushes.len() && pushes.get_u64(i) != 0;
+        let _p = Io.println(f"merged: ${br} -> main (batch ${bid_s})");
+        let _dr = if keep || br == "main" { 0 } else { Db.Vcs.db_drop_branch_quiet(db, br) };
+        pushed || dp
+    };
+    let _hs = if Db.Compact.merge_sweep(db) { true } else { Io.println("warning: CleanupFailed (unused rows stay, the next merge tries again)") };
+    let +head_br = if branches.len() > 0 { branches.get_str(0) } else { "batch" };
+    let +mrc = Db.QueueRun.post_commit_mirror(db, head_br, new_main_src, old_ver, new_ver, any_push, cmsg);
+    let +mnote = if mrc == 0 { "" } else { f"; mirror sync returned ${mrc.to_string()}, retries on next merge" };
+    // WHY: Main is already committed and non-kept branches dropped; never return non-zero to bisect.
+    let _done = for ok = 0; i in 0..ids.len() {
+        let +br = if i < branches.len() { branches.get_str(i) } else { "" };
+        let _fw = Db.QueueRun.finish_worker(db, ids.get_str(i), 0, f"merged: ${br} -> main (batch ${bid_s}${mnote})");
+        ok
+    };
+    0
+}
+
+fn Db.QueueBatch.is_write_key(+tok: String) -> bool {
+    tok.starts_with("W:") || tok.starts_with("@reg:") || tok.starts_with("@branch:")
+}
+
+fn Db.QueueBatch.job_batch_eligible(+db: String, +id_s: String, +br: String, +mode: String, is_bar: u64) -> u64 needs { Fs, Sqlite } {
+    let +ask = Db.QueueBudget.job_ask(db, id_s);
+    let +custom_ask = ask.want != 0 || ask.cap != 0 || ask.tests != 0;
+    let +is_prop = br.starts_with("p") && br.len() > 1 && Syntax.Ascii.is_digit(br.byte_at(1)) && Db.Store.branch_exists(db, br) == false;
+    if custom_ask || is_bar != 0 || mode != "" || is_prop || br == "" || br == "main" || Db.Store.branch_exists(db, br) == false {
+        0
+    } else {
+        let +src_h = Db.Identity.source(db, br);
+        if Db.QueueRun.matches_source(db, id_s, br, src_h) == false {
+            0
+        } else {
+            let (needs_pr, _lvl) = Db.Control.needs_pr_gate(db, br);
+            if needs_pr == false {
+                1
+            } else {
+                let _pt = Db.Ops.pr_ensure_tables(db);
+                let +appr = Core.Sql.run_ro(
+                    db,
+                    Core.Sql.from_as("proposals", "p")
+                        .select("p.id")
+                        .join("pr_approvals", "a", "a.pr_id = p.id")
+                        .where_eq("p.src_branch", br)
+                        .where_eq("p.status", "approved")
+                        .where_eq("a.branch_hash", src_h)
+                        .limit(1)
+                );
+                if appr != "" && appr != "OK" && appr.starts_with("ERROR") == false { 1 } else { 0 }
+            }
+        }
+    }
+}
+
+fn Db.QueueBatch.load_batch_candidates(+db: String, +rows: Vec<String>) -> Db.QueueBatch.Candidates needs { Fs, Sqlite } {
+    for c = Db.QueueBatch.Candidates {
+        ids: Core.Str.empty_strs(),
+        fps: Core.Str.empty_strs(),
+        bars: Core.Util.empty_u64s(),
+        fronts: Core.Util.empty_u64s(),
+        elig: Core.Util.empty_u64s(),
+    }; row in rows {
+        let +ps = row.split("\t");
+        if ps.len() >= 5 {
+            let +id_s = ps.get_str(0);
+            let +bar0 = Core.Str.str_to_u64(ps.get_str(1));
+            let +fr = Core.Str.str_to_u64(ps.get_str(2));
+            let +br = ps.get_str(3);
+            let +mode = ps.get_str(4);
+            let +fp0 = Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("footprint").where_int_eq("id", id_s).limit(1));
+            let +fp = if fp0 == "OK" || fp0.starts_with("ERROR") { "" } else { fp0 };
+            let +bar = if fp == "" { 1 } else { bar0 };
+            let +el = Db.QueueBatch.job_batch_eligible(db, id_s, br, mode, bar);
+            Db.QueueBatch.Candidates {
+                ids: c.ids.push(id_s),
+                fps: c.fps.push(fp),
+                bars: c.bars.push(bar),
+                fronts: c.fronts.push(fr),
+                elig: c.elig.push(el),
+            }
+        } else {
+            c
+        }
+    }
+}
+
+fn Db.QueueBatch.load_slice_rows(
+    +db: String,
+    +ids: Vec<String>,
+) -> (Vec<String>, Vec<u64>, Vec<u64>, bool) needs { Sqlite } {
+    for (brs, ks, ps, ok) = (Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), true); i in 0..ids.len() {
+        let +id_s = ids.get_str(i);
+        let +row = Core.Sql.run_ro(
+            db,
+            Core.Sql.from("merge_queue")
+                .select("branch || '\t' || keep || '\t' || do_push")
+                .where_int_eq("id", id_s)
+                .where_eq("status", "verifying")
+                .limit(1)
+        );
+        let +cols = row.split("\t");
+        if cols.len() < 3 {
+            (brs, ks, ps, false)
+        } else {
+            let +br = cols.get_str(0);
+            let +keep = Core.Str.str_to_u64(cols.get_str(1));
+            let +dp = Core.Str.str_to_u64(cols.get_str(2));
+            let +same = Db.Store.branch_exists(db, br) && Db.QueueRun.matches_source(db, id_s, br, Db.Identity.source(db, br));
+            (brs.push(br), ks.push(keep), ps.push(dp), ok && same)
+        }
+    }
+}
+
+fn Db.QueueBatch.pick_batch_indices(
+    +fps: Vec<String>,
+    +barriers: Vec<u64>,
+    +fronts: Vec<u64>,
+    +eligible: Vec<u64>,
+    max_batch: u64,
+) -> Vec<u64> {
+    if fps.len() == 0 || max_batch == 0 {
+        Core.Util.empty_u64s()
+    } else {
+        let +head_bar = barriers.len() > 0 && barriers.get_u64(0) != 0;
+        let +head_inelig = eligible.len() > 0 && eligible.get_u64(0) == 0;
+        let +cap = Db.QueueBatch.effective_batch_cap(max_batch, head_bar || head_inelig, false);
+        if cap <= 1 {
+            Core.Util.empty_u64s().push(0)
+        } else {
+            let +head_front = fronts.len() > 0 && fronts.get_u64(0) > 0;
+            Db.QueueBatch.pick_batch_loop(fps.len().wrap_add(1), fps, barriers, fronts, eligible, 1, head_front, cap, Core.Util.empty_u64s().push(0))
+        }
+    }
+}
+
+fn Db.QueueBatch.pick_batch_loop(
+    rem: u64,
+    +fps: Vec<String>,
+    +barriers: Vec<u64>,
+    +fronts: Vec<u64>,
+    +eligible: Vec<u64>,
+    idx: u64,
+    head_front: bool,
+    max_batch: u64,
+    +acc: Vec<u64>,
+) -> Vec<u64> {
+    if rem == 0 || idx >= fps.len() || acc.len() >= max_batch {
+        acc
+    } else {
+        let +is_bar = idx < barriers.len() && barriers.get_u64(idx) != 0;
+        let +is_front = idx < fronts.len() && fronts.get_u64(idx) > 0;
+        let +ok_elig = idx < eligible.len() && eligible.get_u64(idx) != 0;
+        if Db.QueueBatch.can_join_batch(head_front, is_front, is_bar, ok_elig) == false {
+            acc
+        } else {
+            let +fp = fps.get_str(idx);
+            let +ok = Db.QueueBatch.writes_disjoint_all_loop(acc.len().wrap_add(1), fps, acc, 0, fp);
+            let +next = if ok { acc.push(idx) } else { acc };
+            Db.QueueBatch.pick_batch_loop(rem.sat_sub(1), fps, barriers, fronts, eligible, idx.wrap_add(1), head_front, max_batch, next)
+        }
+    }
+}
+
+fn Db.QueueBatch.requeue_slice(+db: String, +ids: Vec<String>, mark_oom: bool) -> u64 needs { Sqlite } {
+    let +tx0 = for acc = Core.Sql.tx(); i in 0..ids.len() {
+        acc.push(
+            Core.Sql.update("merge_queue")
+                .set_str_lit("status", "queued")
+                .set_int("batch_id", "0")
+                .set("output", "")
+                .where_int_eq("id", ids.get_str(i))
+                .where_eq("status", "verifying")
+        )
+    };
+    let +tx = if mark_oom && ids.len() > 0 {
+        tx0.push(Core.Sql.insert_or_replace("meta").set("key", "merge_queue_oom").set("value", ids.get_str(0)))
+    } else {
+        tx0
+    };
+    if Core.Sql.run_tx(db, tx).starts_with("ERROR") { 3 } else { 0 }
+}
+
+fn Db.QueueBatch.run_batch(+db: String, +bid_s: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
+    let +raw = Core.Sql.run_ro(
+        db,
+        Core.Sql.from("merge_queue")
+            .select("id || '\t' || branch")
+            .where_int_eq("batch_id", bid_s)
+            .where_eq("status", "verifying")
+            .order_by("front", "DESC")
+            .order_by("id", "ASC")
+    );
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        0
+    } else {
+        let +rows = raw.split("\n");
+        let (ids, branches) = for (ia, ba) = (Core.Str.empty_strs(), Core.Str.empty_strs()); row in rows {
+            let +ps = row.split("\t");
+            if ps.len() >= 2 { (ia.push(ps.get_str(0)), ba.push(ps.get_str(1))) } else { (ia, ba) }
+        };
+        Db.QueueBatch.bisect(16, db, bid_s, ids, branches, 2)
+    }
+}
+
+fn Db.QueueBatch.run_single(+db: String, +id_s: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
+    let _det = Core.Sql.run(db, Core.Sql.update("merge_queue").set_int("batch_id", "0").where_int_eq("id", id_s).where_eq("status", "verifying"));
+    Db.QueueStage.run_single_job(db, id_s)
+}
+
+fn Db.QueueBatch.verify_and_commit_slice(
+    +db: String,
+    +bid_s: String,
+    +ids: Vec<String>,
+    +branches: Vec<String>,
+) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
+    let +pre_bad = for bad = 0; i in 0..branches.len() {
+        if bad != 0 {
+            bad
+        } else {
+            let +br = branches.get_str(i);
+            let +id_s = ids.get_str(i);
+            let +src_h = Db.Identity.source(db, br);
+            if src_h == "" || Db.QueueRun.matches_source(db, id_s, br, src_h) == false {
+                9
+            } else {
+                Db.Merge.preflight_conflicts(db, br)
+            }
+        }
+    };
+    if pre_bad != 0 {
+        pre_bad
+    } else {
+        let +main_h0 = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "main"));
+        let +st = f"_m_b_${bid_s}";
+        let +snap_br = f"_m0_b_${bid_s}";
+        let +ub = Db.Compact.has_defs_blobs(db);
+        let +ue = Db.Compact.has_cov_edges(db);
+        let +head_id = ids.get_str(0);
+        let _pub0 = for ok = 0; i in 0..ids.len() { let _u = Db.QueueRun.publish(db, ids.get_str(i), "staging"); ok };
+        let +sr = Core.Sql.run_tx(db, Db.QueueStage.stage_batch_tx(st, snap_br, branches, ub));
+        if sr.starts_with("ERROR") {
+            let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
+            3
+        } else {
+            let +st_h0 = Core.Hash.content_hash(Db.Store.db_load_branch_src(db, st));
+            let _pub1 = for ok = 0; i in 0..ids.len() { let _u = Db.QueueRun.publish(db, ids.get_str(i), "check"); ok };
+            let (listed, weaker) = Db.Shift.print(db, st, head_id);
+            let +crc = if listed != 0 { listed } else { Db.Ops.branch_check_or_cached(db, st, f"batch_${bid_s}") };
+            let +grc = if crc == 0 { Db.Asset.merge_gates(db, st, head_id) } else { crc };
+            if grc != 0 {
+                let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
+                if crc == 9 && Db.Identity.source(db, "main") != main_h0 { 19 } else { grc }
+            } else if weaker && Db.Control.read_level(db) == 1 {
+                let _cl = Core.Sql.run_tx(db, Db.Schema.cleanup_stage_tx_ex(st, snap_br, ub, ue));
+                7
+            } else {
+                let _pub2 = for ok = 0; i in 0..ids.len() { let _u = Db.QueueRun.publish(db, ids.get_str(i), "commit"); ok };
+                let +ids_csv = Core.Str.join_strs_loop(ids.len().wrap_add(1), ids, 0, ",", "");
+                Db.QueueStage.commit_staged_batch_locked(db, f"${bid_s}|${ids_csv}|${main_h0}|${st_h0}")
+            }
+        }
+    }
+}
+
+fn Db.QueueBatch.write_keys_hit_loop(rem: u64, +lines: Vec<String>, idx: u64, +m: Map<String, u64>) -> bool {
+    if rem == 0 || idx >= lines.len() {
+        false
+    } else {
+        let +tok = lines.get_str(idx).trim();
+        let +hit = Db.QueueBatch.is_write_key(tok) && m.get_u64(tok) != 0;
+        if hit { true } else { Db.QueueBatch.write_keys_hit_loop(rem.sat_sub(1), lines, idx.wrap_add(1), m) }
+    }
+}
+
+fn Db.QueueBatch.write_keys_map_loop(rem: u64, +lines: Vec<String>, idx: u64, +m: Map<String, u64>) -> Map<String, u64> {
+    if rem == 0 || idx >= lines.len() {
+        m
+    } else {
+        let +tok = lines.get_str(idx).trim();
+        let +nm = if Db.QueueBatch.is_write_key(tok) { m.insert(tok, 1) } else { m };
+        Db.QueueBatch.write_keys_map_loop(rem.sat_sub(1), lines, idx.wrap_add(1), nm)
+    }
+}
+
+fn Db.QueueBatch.writes_disjoint(+fp_a: String, +fp_b: String) -> bool {
+    if fp_a == "" || fp_b == "" {
+        false
+    } else {
+        let +la = fp_a.split("\n");
+        let +lb = fp_b.split("\n");
+        let +ma = Db.QueueBatch.write_keys_map_loop(la.len().wrap_add(1), la, 0, Core.Util.empty_u64_map());
+        Db.QueueBatch.write_keys_hit_loop(lb.len().wrap_add(1), lb, 0, ma) == false
+    }
+}
+
+fn Db.QueueBatch.writes_disjoint_all_loop(rem: u64, +fps: Vec<String>, +picked: Vec<u64>, pos: u64, +cand_fp: String) -> bool {
+    if rem == 0 || pos >= picked.len() {
+        true
+    } else if Db.QueueBatch.writes_disjoint(fps.get_str(picked.get_u64(pos)), cand_fp) == false {
+        false
+    } else {
+        Db.QueueBatch.writes_disjoint_all_loop(rem.sat_sub(1), fps, picked, pos.wrap_add(1), cand_fp)
+    }
+}
+
+law Db.QueueBatch.bisect_action_spec(n: u64, rc: u64, retries_left: u64) -> {
+    let +a = Db.QueueBatch.bisect_action(n, rc, retries_left);
+    (rc == 0) == (a == "done")
+        && (rc == 137) == (a == "oom_requeue")
+        && (rc == 19 && retries_left > 0) == (a == "retry")
+        && (rc == 19 && retries_left == 0) == (a == "requeue")
+        && (rc != 0 && rc != 137 && rc != 19 && n <= 1) == (a == "fail_single")
+        && (rc != 0 && rc != 137 && rc != 19 && n >= 2) == (a == "split")
+}
+
+law Db.QueueBatch.can_join_batch_spec(head_front: bool, cand_front: bool, cand_barrier: bool, cand_elig: bool) -> {
+    let +ok = Db.QueueBatch.can_join_batch(head_front, cand_front, cand_barrier, cand_elig);
+    (cand_barrier == false || ok == false)
+        && (cand_elig || ok == false)
+        && ((cand_front != head_front) == false || ok == false)
+        && ((cand_barrier == false && cand_elig && cand_front == head_front) == false || ok)
+}
+
+law Db.QueueBatch.pick_batch_spec(max_batch: u64, head_barrier: bool, oom_active: bool) -> {
+    let +cap = Db.QueueBatch.effective_batch_cap(max_batch, head_barrier, oom_active);
+    cap <= 3
+        && cap <= max_batch
+        && (max_batch == 0) == (cap == 0)
+        && ((max_batch > 0 && (head_barrier || oom_active)) == false || cap == 1)
+}
+
+law Db.QueueBatch.writes_disjoint_spec(fp: String) -> {
+    Db.QueueBatch.writes_disjoint("", fp) == false
+        && Db.QueueBatch.writes_disjoint(fp, "") == false
+        && Db.QueueBatch.is_write_key("W:".concat(fp))
+        && Db.QueueBatch.is_write_key("@reg:".concat(fp))
+        && Db.QueueBatch.is_write_key("@branch:".concat(fp))
+        && Db.QueueBatch.is_write_key("R:Shared.x") == false
+        && (fp.starts_with("W:") || fp.starts_with("@reg:") || fp.starts_with("@branch:") || Db.QueueBatch.is_write_key(fp) == false)
+}
+

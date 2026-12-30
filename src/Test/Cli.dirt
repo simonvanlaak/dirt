@@ -1,3 +1,14 @@
+fn Test.Cli.dirt_bin() -> String needs { Env } {
+    let +b0 = Env.get("DIRT_BRANCH_BIN");
+    let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
+    if b1 != "" { b1 } else { "dirt" }
+}
+
+fn Test.Cli.tmp_root() -> String needs { Env } {
+    let +d = Env.get("TMPDIR");
+    if d == "" { "/tmp" } else { d }
+}
+
 host_test Test.Cli.remote_export_paths() {
     provide { RealProcess, RealEnv, RealIo } {
         let bin = Env.get("DIRT_BRANCH_BIN");
@@ -445,11 +456,10 @@ host_test Test.Cli.selftest_obe_lines_and_sql_hint() {
 
 host_test Test.Cli.selftest_rust_tooling_bench_fuzz_lsp() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
-        let +b0 = Env.get("DIRT_BRANCH_BIN");
-        let +b1 = if b0 != "" { b0 } else { Env.get("DIRT_SELF_BIN") };
-        let +dirt = if b1 != "" { b1 } else { "dirt" };
-        let +tdb = "/tmp/dirt_selftest_tooling_bench_fuzz.db";
-        let +lreq = "/tmp/dirt_selftest_lsp_req.json";
+        let +dirt = Test.Cli.dirt_bin();
+        let +tmp = Test.Cli.tmp_root();
+        let +tdb = f"${tmp}/dirt_selftest_tooling_bench_fuzz.db";
+        let +lreq = f"${tmp}/dirt_selftest_lsp_req.json";
         let _rm = Core.Proc.run_out("rm", "-f", tdb, lreq, "", "");
         let +init_rc = Db.Store.db_init(tdb);
         let _s1 = Core.Sql.run(tdb, Core.Sql.insert_or_replace("defs").set("branch", "main").set("name", "double_u64").set("kind", "fn").set("hash", "h1").set_int("ord", "1").set("src", "fn double_u64(x: u64) -> u64 {\n    x.wrap_add(x)\n}"));
@@ -473,7 +483,7 @@ host_test Test.Cli.selftest_rust_tooling_bench_fuzz_lsp() {
             && Core.Fmt.resolve_build_target("aarch64-linux-gnu") == "native"
             && Core.Fmt.resolve_build_target("wasm32-wasi") == "wasm"
             && Core.Fmt.resolve_build_target("riscv64-unknown") == "unsupported"
-            && Db.Inspect.db_build_target(tdb, "main", "/tmp/dirt_tgt_bad.bin", "riscv64-unknown") == 2;
+            && Db.Inspect.db_build_target(tdb, "main", f"${tmp}/dirt_tgt_bad.bin", "riscv64-unknown") == 2;
         let +reqs = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/hover\",\"symbol\":\"double_u64\",\"branch\":\"main\"}\n{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/definition\",\"symbol\":\"double_u64\",\"branch\":\"main\"}\n";
         let _wl = Core.Fs.write_ok(lreq, reqs);
         let +lsp_resp = Core.Proc.run_out("sh", "-c", f"\"${dirt}\" serve lsp \"${tdb}\" < \"${lreq}\"", "", "", "");

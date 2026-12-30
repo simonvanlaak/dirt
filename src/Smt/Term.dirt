@@ -1,24 +1,22 @@
-fn Smt.Term.instantiate(fuel: u64, +e: String, +env: Map<String, String>) -> String {
-    let t = Core.Sexp.trim(e);
-    if env.contains(t) { env.get_str(t) }
-    else if fuel == 0 || t.starts_with("(") == false { t }
-    else {
-        let p = Core.Util.sexp_args(t);
-        if p.len() == 3 && p.get_str(0) == "let" {
-            let binds = Core.Util.sexp_args(p.get_str(1));
-            let scope = for m = env; i in 0..binds.len() {
-                let b = Core.Util.sexp_args(binds.get_str(i));
-                let v = Smt.Term.instantiate(fuel -| 1, b.get_str(1), env);
-                m.insert(b.get_str(0), v)
-            };
-            Smt.Term.instantiate(fuel -| 1, p.get_str(2), scope)
-        } else if p.len() == 0 { t } else {
-            let out = for s = StrBuf::new().push("(").push(p.get_str(0)); i in 1..p.len() {
-                s.push(" ").push(Smt.Term.instantiate(fuel -| 1, p.get_str(i), env))
-            };
-            out.push(")").finish()
-        }
-    }
+fn Smt.Term.instantiate(f:u64,+e:String,+env:Map<String,String>) -> String {
+let t=Core.Sexp.trim(e);let tv="true";let fv="false";
+if env.contains(t) {env.get_str(t)} else if f==0||!t.starts_with("(")||(env.len()==0&&!t.contains("(let ")) {t} else {
+let p=Core.Util.sexp_args(t);let n=p.len();let g=p.get_str(0);
+if n==0 {t} else if n==3&&p.get_str(0)=="let" {
+let bd=p.get_str(2);let bs=Core.Util.sexp_args(p.get_str(1));
+let sc=for m=env; i in 0..bs.len() {let b=Core.Util.sexp_args(bs.get_str(i));let k=b.get_str(0);if !bd.contains(k) {m} else {m.insert(k,Smt.Term.instantiate(f-|1,b.get_str(1),env))}};
+Smt.Term.instantiate(f-|1,bd,sc)
+} else if n==4&&p.get_str(0)=="ite" {
+let cr=Smt.Term.instantiate(f-|1,p.get_str(1),env);let c=Smt.Native.fast_norm_expr(16,cr);
+if c==tv {Smt.Term.instantiate(f-|1,p.get_str(2),env)} else if c==fv {Smt.Term.instantiate(f-|1,p.get_str(3),env)}
+else {f"(ite ${cr} ${Smt.Term.instantiate(f-|1,p.get_str(2),env)} ${Smt.Term.instantiate(f-|1,p.get_str(3),env)})"}
+} else if n==3&&" and or => ".contains(f" ${g} ") {
+let ar=Smt.Term.instantiate(f-|1,p.get_str(1),env);let a=Smt.Native.fast_norm_expr(16,ar);let o=p.get_str(0)=="or";
+if (o&&a==tv)||(!o&&a==fv) {if p.get_str(0)=="and" {fv} else {tv}}
+else if (o&&a==fv)||(!o&&a==tv) {Smt.Term.instantiate(f-|1,p.get_str(2),env)}
+else {f"(${g} ${ar} ${Smt.Term.instantiate(f-|1,p.get_str(2),env)})"}
+} else {(for s=StrBuf::new().push("(").push(g); i in 1..n {s.push(" ").push(Smt.Term.instantiate(f-|1,p.get_str(i),env))}).push(")").finish()}
+}
 }
 
 fn Smt.Term.is_conversion(op: String) -> bool { op == "str.trim" || op == "int.to_str" }
@@ -31,13 +29,15 @@ fn Smt.Term.opposites(a: String, b: String) -> bool {
     (a == "true" && b == "false") || (a == "false" && b == "true")
 }
 
-fn Smt.Term.project(op: String, arg: String, defs: Map<String, String>) -> String {
-    // WHY: Project first so selecting one field does not unfold unrelated recursive computations.
-    let body = Smt.Term.unfold_call(arg, defs);
-    if body.starts_with("(mk__") || body.starts_with("(dt__") {
-        let selected = Core.Sexp.reduce_adt(op, body);
-        if selected == f"(${op} ${body})" { "" } else { selected }
-    } else { "" }
+fn Smt.Term.project(op:String,arg:String,defs:Map<String,String>) -> String {
+// WHY: Project first so selecting one field does not unfold unrelated recursive computations.
+let in0=if arg.starts_with("(fld__") {let q=Core.Util.sexp_args(arg);let b0=if q.len()==2 {Smt.Term.unfold_call(q.get_str(1),defs)} else {""};let s0=if b0.starts_with("(mk__")||b0.starts_with("(dt__") {Core.Sexp.reduce_adt(q.get_str(0),b0)} else {""};if s0==""||s0==f"(${q.get_str(0)} ${b0})" {arg} else {s0}} else {arg};
+let ip=if in0.starts_with("(fn__") {Core.Util.sexp_args(in0)} else {Vec::new()};
+let bd=Smt.Term.unfold_call(in0,defs);
+let ok=bd.len()<65536&&" fld__0 fld__1 fld__2 ".contains(f" ${op} ")&&(in0.starts_with("(ite ")||(ip.len()>=2&&defs.get_str(ip.get_str(0)).starts_with("(define-fun-rec ")&&" 0 1 ".contains(f" ${Smt.Native.fast_norm_expr(6,ip.get_str(1))} ")));
+if bd.starts_with("(mk__")||bd.starts_with("(dt__") {let r=Core.Sexp.reduce_adt(op,bd);if r==f"(${op} ${bd})" {""} else {r}}
+else if ok&&bd.starts_with("(ite ") {let q=Core.Util.sexp_args(bd);if q.len()==4 {f"(ite ${q.get_str(1)} (${op} ${q.get_str(2)}) (${op} ${q.get_str(3)}))"} else {""}}
+else if ok&&bd.starts_with("(fn__")&&bd!=in0 {f"(${op} ${bd})"} else {""}
 }
 
 fn Smt.Term.replace(+e: String, +key: String, +value: String) -> String {
@@ -45,28 +45,24 @@ fn Smt.Term.replace(+e: String, +key: String, +value: String) -> String {
     else { Smt.Term.instantiate(e.len() +% 1, e, Map::new().insert(key, value)) }
 }
 
-fn Smt.Term.same_after_call(fuel: u64, a: String, b: String, defs: Map<String, String>) -> bool {
-    // WHY: Prove a wrapper equals its body before expanding shared recursive calls on both sides.
-    if fuel == 0 || a == "" || b == "" { false }
-    else if a.starts_with("(fn__") && Smt.Term.unfold_call(a, defs) == b { true }
-    else if b.starts_with("(fn__") && Smt.Term.unfold_call(b, defs) == a { true }
-    else if a.starts_with("(") && b.starts_with("(") {
-        let p = Core.Util.sexp_args(a);
-        let q = Core.Util.sexp_args(b);
-        p.len() == 2 && q.len() == 2 && p.get_str(0) == q.get_str(0)
-            && Smt.Term.same_after_call(fuel -| 1, p.get_str(1), q.get_str(1), defs)
-    } else { false }
+fn Smt.Term.same_after_call(f:u64,a:String,b:String,defs:Map<String,String>) -> bool {
+// WHY: Prove a wrapper equals its body before expanding shared recursive calls on both sides.
+if f==0||a==""||b=="" {false} else if a==b {true}
+else if a.starts_with("(fn__")&&{let u=Smt.Term.unfold_call(a,defs);u==b||(u!=""&&u!=a&&Smt.Native.fast_norm_expr(24,u)==Smt.Native.fast_norm_expr(24,b))} {true}
+else if b.starts_with("(fn__")&&{let u=Smt.Term.unfold_call(b,defs);u==a||(u!=""&&u!=b&&Smt.Native.fast_norm_expr(24,u)==Smt.Native.fast_norm_expr(24,a))} {true}
+else if a.starts_with("(fld__")&&{let p=Core.Util.sexp_args(a);let r=if p.len()==2 {Smt.Term.project(p.get_str(0),p.get_str(1),defs)} else {""};r!=""&&Smt.Term.same_after_call(f-|1,Smt.Native.fast_norm_expr(24,r),b,defs)} {true}
+else if b.starts_with("(fld__")&&{let p=Core.Util.sexp_args(b);let r=if p.len()==2 {Smt.Term.project(p.get_str(0),p.get_str(1),defs)} else {""};r!=""&&Smt.Term.same_after_call(f-|1,a,Smt.Native.fast_norm_expr(24,r),defs)} {true}
+else if a.starts_with("(")&&b.starts_with("(") {let p=Core.Util.sexp_args(a);let q=Core.Util.sexp_args(b);p.len()==2&&q.len()==2&&p.get_str(0)==q.get_str(0)&&Smt.Term.same_after_call(f-|1,p.get_str(1),q.get_str(1),defs)} else {false}
 }
 
-fn Smt.Term.unfold_call(arg: String, defs: Map<String, String>) -> String {
-    let p = Core.Util.sexp_args(arg);
-    let fn_name = p.get_str(0);
-    let df = if defs.contains(fn_name) { Core.Util.sexp_args(defs.get_str(fn_name)) } else { Vec::new() };
-    if df.len() == 5 && df.get_str(0) == "define-fun" {
-        let params = Core.Util.sexp_args(df.get_str(2));
-        if params.len() +% 1 == p.len() { Smt.fast_subst_params(params.len() +% 1, df.get_str(4), params, p, 0) }
-        else { "" }
-    } else { arg }
+fn Smt.Term.unfold_call(arg:String,defs:Map<String,String>) -> String {
+let p=Core.Util.sexp_args(arg);let f=p.get_str(0);
+let df=if defs.contains(f) {Core.Util.sexp_args(defs.get_str(f))} else {Vec::new()};
+let d0=df.get_str(0);
+if df.len()==5&&(d0=="define-fun"||d0=="define-fun-rec") {
+let ps=Core.Util.sexp_args(df.get_str(2));
+if ps.len()+%1==p.len() {Smt.fast_subst_params(ps.len()+%1,df.get_str(4),ps,p,0)} else {""}
+} else {arg}
 }
 
 law Smt.Term.boolean_contradiction(+a: String, +b: String) -> {

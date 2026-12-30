@@ -21,6 +21,7 @@ fn Db.Verdict.probe(+s: String) -> (String, u64) needs { Arena } {
     let plan = if auto { Db.Verdict.strategy(s.len(), n, symbolic, s.contains(" Int)") && !s.contains(" String)")) } else { 0 };
     let mark = if plan == 0 { 16 } else { Arena.mark() };
     let stream = plan == 2 && Smt.Replay.check(s, "STREAM64");
+    let _r1 = if plan == 2 && !stream { Arena.reset(mark) } else { true };
     let code = if stream { "STREAM64" } else if plan == 1 { "BV64" } else { "FOLD64" };
     let ok = if stream { true } else { plan != 0 && Smt.Replay.check(s, code) };
     let _reset = if plan == 0 { true } else { Arena.reset(mark) };
@@ -60,8 +61,10 @@ fn Db.Verdict.verify(+db:String,+br:String,+name:String,+s:String,+key:String,+g
     let (quick, plan) = Db.Verdict.probe(s);
     let _phase = if profile && plan != 0 { Db.Stats.proof_sample(name,if plan==1 { "word" } else { "fold" },s.len(),0) } else { true };
     if quick != "" { Db.Verdict.save(db,br,name,s,key,goal,engine,quick,false) } else {
+        let mark = if plan == 2 { Arena.mark() } else { 16 };
         let (rc, reason) = if engine!="" { Db.StageProof.verify(db,br,name,s,key,goal,engine) }
             else { (Db.Receipt.verify(db,br,name,s,key,goal,reuse,trusted),0.to_u64()) };
+        let _reset = if rc == 0 && plan == 2 { Arena.reset(mark) } else { true };
         // WHY: No known law needs opaque folds, and a failed opaque search has cost 5 GiB. Try it only when full search fails.
         let last = if rc == 0 && plan == 2 { Db.Verdict.opaque(s) } else { "" };
         if last == "" { (rc, reason) } else { Db.Verdict.save(db,br,name,s,key,goal,engine,last,false) }

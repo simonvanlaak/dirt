@@ -74,22 +74,7 @@ fn Db.Policy.budget_load_cone_loop(rem: u64, +rows: Vec<String>, idx: u64, +acc:
 }
 
 fn Db.Policy.budget_mode(+db: String, +branch: String, as_json: bool, reuse: bool) -> u64 needs { Process, Sqlite, Io } {
-    let +is_sh = Db.Policy.is_self_hosting(db);
-    let +sh_tag = if is_sh && branch != "main" { "sh_ratchet" } else if is_sh { "sh_main" } else { "full" };
-    let +compiler = Core.Hash.compiler_id();
-    let +cfg_raw = f"lang_v7:${compiler}:40:8000:${Db.Budget.COMPACT_LAW}:1000:8:40:2:6:3:${sh_tag}";
-    let +deps = Db.Identity.closure(db, branch);
-    let +src = Db.Identity.source(db, branch);
-    let +base = if sh_tag == "sh_ratchet" { Db.Identity.source(db, "main") } else { "none" };
-    let +bh = Core.Hash.content_hash(f"${cfg_raw}\n${deps}\n${src}\n${base}");
-    let +cached = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$budgets").where_eq("hash", bh).where_eq("status", "pass").limit(1));
-    let has_kernel = is_sh && Core.Sql.run_ro(db, Core.Sql.from("defs").select("1").where_in("branch", Core.Str.empty_strs().push("main").push(branch)).where_eq("name", "Smt.Cert.portable").limit(1)) == "1";
-    if deps.len() == 0 || src.len() == 0 || base.len() == 0 { 3 } else if has_kernel && Db.Trust.check(db, branch) != 0 { 7 } else if is_sh && Db.Identity.has_commands(db, branch) && Db.Identity.dispatch_gate(db, branch) != 0 { 7 } else if reuse && compiler.len() == 64 && cached == "pass" {
-        let _p = if as_json { Io.println(f"{\"branch\":\"${branch}\",\"status\":\"pass\",\"violations\":[]}") } else { true };
-        0
-    } else {
-        Db.Budget.scan(db, branch, as_json, reuse, compiler, bh, is_sh)
-    }
+    Db.Budget.mode(db, branch, as_json, reuse, false)
 }
 
 fn Db.Policy.budget_scan_defs_loop(
@@ -192,7 +177,7 @@ fn Db.Policy.check_gates_post_cov(+db: String, +br: String) -> u64 needs { Fs, P
 }
 
 fn Db.Policy.db_check_budgets(+db: String, +branch: String, as_json: bool) -> u64 needs { Process, Sqlite, Io } {
-    Db.Policy.budget_mode(db, branch, as_json, true)
+    Db.Budget.mode(db, branch, as_json, true, true)
 }
 
 fn Db.Policy.db_check_visibility(+db: String, +branch: String) -> u64 needs { Sqlite, Io } {
@@ -363,11 +348,7 @@ fn Db.Policy.orphan_text(+rows: String) -> String {
 }
 
 fn Db.Policy.src_budget_report(+src: String, as_json: bool) -> (Vec<String>, bool, String) {
-    let +ts = Syntax.Lex.lex_source_unexpanded(src);
-    let +sr = Ir.Split.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
-    let +defined = Db.Policy.src_defined_map_loop(sr.names.len().wrap_add(1), sr.names, 0, Core.Util.empty_u64_map());
-    let +res = Db.Policy.src_budget_scan_loop(sr.names.len().wrap_add(1), ts, sr, 0, defined, as_json, Map::new(), Map::new(), Vec::new(), Vec::new(), false);
-    let (viols, has_block) = res;
+    let (viols, has_block, _checked) = Db.Budget.src_scan(src, as_json);
     let +topology = if has_block { "" } else { Db.TopologyRead.program(src) };
     (viols, has_block, topology)
 }
@@ -427,17 +408,26 @@ fn Db.Policy.src_budget_scan_loop(
 }
 
 fn Db.Policy.src_check_budgets(+src: String, as_json: bool) -> u64 needs { Io } {
-    let (viols, has_block, topology) = Db.Policy.src_budget_report(src, as_json);
+    let (viols0, has_block0, checked) = Db.Budget.src_scan(src, as_json);
+    let +empty = checked == 0;
+    let +viols1 = if empty { viols0.push(Db.Policy.budget_fmt_viol(as_json, "block", "min_defs", "(src)", 0, 1)) } else { viols0 };
+    let +has_block = has_block0 || empty;
+    let +topology = if has_block { "" } else { Db.TopologyRead.program(src) };
+    let +viols = if as_json && topology != "" {
+        viols1.push(Db.Policy.budget_fmt_viol(true, "block", "topology", "(src)", 1, 0))
+    } else { viols1 };
+    let +rc = Db.Budget.exit_code(checked, has_block, topology != "");
+    let +v_cnt = viols1.len().wrap_add(if topology == "" { 0 } else { 1 });
     let _v = if as_json {
         let +j = Core.Text.join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), ",");
-        let +status = if has_block { "fail" } else { "pass" };
-        let _p = Io.println(f"{\"status\":\"${status}\",\"violations\":[${j}]}");
-        0
-    } else if viols.len() == 0 { 0 } else {
-        let _p = Io.println(Core.Text.join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), "\n"));
-        0
+        let +status = if rc != 0 { "fail" } else { "pass" };
+        Io.println(f"{\"status\":\"${status}\",\"checked\":${checked},\"violations\":[${j}]}")
+    } else {
+        let _lines = if viols1.len() > 0 { Io.println(Core.Text.join_lines_loop(viols1.len().wrap_add(1), viols1, 0, StrBuf::new(), "\n")) } else { true };
+        let _topo = if topology != "" { Io.println(topology) } else { true };
+        Io.println(Db.Budget.summary(checked, v_cnt))
     };
-    if has_block { 7 } else if topology == "" { 0 } else { let _t = Io.println(topology); 7 }
+    rc
 }
 
 fn Db.Policy.src_cone_count_loop(rem: u64, +ts: TokStream, idx: u64, +self_nm: String, +defined: Map<String, u64>, +seen: Map<String, u64>, cnt: u64) -> u64 {

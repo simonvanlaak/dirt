@@ -1,0 +1,238 @@
+fn Db.QueueStage.apply_branch_delta_tx(+tx: DbQuery, +st: String, +br: String, use_blobs: bool) -> DbQuery {
+    let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
+    let +dcols = if use_blobs { "branch, name, kind, hash, ord, blob_hash, src_inline" } else { "branch, name, kind, hash, ord, src" };
+    let +dsel = if use_blobs { "'main', s.name, s.kind, s.hash, s.ord, s.blob_hash, s.src_inline" } else { "'main', s.name, s.kind, s.hash, s.ord, s.src" };
+    let +sq = Core.Query.sql_quote(br);
+    let +del_sub = Core.Sql.from_as("base_defs", "b").select("b.name").left_join(dtbl, "s", f"s.branch = ${sq} AND s.name = b.name").where_eq("b.branch", br).where_null("s.name");
+    let +chg_sub = Core.Sql.from_as(dtbl, "s").select("s.name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("s.branch", br).where_col("s.hash", "!=", "COALESCE(b.hash, '')");
+    let +cos_base = Core.Sql.from_as(dtbl, "s").select(dsel).join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").join(dtbl, "m", "m.branch = 'main' AND m.name = s.name").where_eq("s.branch", br).where_col("s.hash", "=", "b.hash").where_col("m.hash", "=", "b.hash");
+    let +cos_defs = if use_blobs {
+        cos_base.where_or(Core.Sql.pred().where_col("COALESCE(s.blob_hash, '')", "!=", "COALESCE(m.blob_hash, '')").where_col("s.src_inline", "!=", "COALESCE(m.src_inline, '')"))
+    } else {
+        cos_base.where_col("s.src", "!=", "m.src")
+    };
+    tx.push(Core.Sql.delete_from(dtbl).where_eq("branch", "main").where_in_sub("name", del_sub))
+        .push(Core.Sql.delete_from("def_deps").where_eq("branch", "main").where_in_sub("def_name", del_sub))
+        .push(Core.Sql.insert_or_replace(dtbl).from_select(dcols, Core.Sql.from_as(dtbl, "s").select(dsel).left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("s.branch", br).where_col("s.hash", "!=", "COALESCE(b.hash, '')")))
+        .push(Core.Sql.insert_or_replace(dtbl).from_select(dcols, cos_defs))
+        .push(Core.Sql.delete_from("def_deps").where_eq("branch", "main").where_in_sub("def_name", chg_sub))
+        .push(Core.Sql.insert_or_replace("def_deps").from_select("branch, def_name, dep_name", Core.Sql.from_as("def_deps", "d").select("'main', d.def_name, d.dep_name").join(dtbl, "s", f"s.branch = ${sq} AND s.name = d.def_name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("d.branch", br).where_col("s.hash", "!=", "COALESCE(b.hash, '')")))
+        .push(Core.Sql.insert_or_replace("rationale").from_select("branch, def_name, msg", Core.Sql.from("rationale").select("'main', def_name, msg").where_eq("branch", br)))
+        .push(Core.Sql.insert_into("snapshots").set_str_lit("branch", "main").set_str_lit("action", "merge").set("detail", br))
+        .push(Core.Sql.delete_from("def_attrs").where_eq("branch", "main").where_in_sub("def_name", del_sub))
+        .push(Core.Sql.delete_from("def_attrs").where_eq("branch", "main").where_in_sub("def_name", chg_sub))
+        .push(Core.Sql.insert_or_ignore("def_attrs").from_select("branch, def_name, attr, arg", Core.Sql.from_as("def_attrs", "a").select("'main', a.def_name, a.attr, a.arg").join(dtbl, "s", f"s.branch = ${sq} AND s.name = a.def_name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("a.branch", st).where_col("s.hash", "!=", "COALESCE(b.hash, '')")))
+        .push(Core.Sql.delete_from("def_iface").where_eq("branch", "main").where_in_sub("name", del_sub))
+        .push(Core.Sql.insert_or_replace("def_iface").from_select("branch, name, iface_hash, impl_hash", Core.Sql.from("def_iface").select("'main', name, iface_hash, impl_hash").where_eq("branch", br).where_in_sub("name", chg_sub)))
+}
+
+fn Db.QueueStage.apply_multi_delta_tx(+db: String, +st: String, +branches: Vec<String>, +snap_br: String) -> String needs { Sqlite } {
+    let +ub = Db.Compact.has_defs_blobs(db);
+    let +ue = Db.Compact.has_cov_edges(db);
+    let +dtbl = if ub { "defs_rows" } else { "defs" };
+    let +tx0 = Core.Sql.tx()
+        .push(Core.Sql.create_table("def_attrs").col("branch", "TEXT", "NOT NULL").col("def_name", "TEXT", "NOT NULL").col("attr", "TEXT", "NOT NULL").col("arg", "TEXT", "NOT NULL DEFAULT ''").primary_key("branch, def_name, attr, arg"))
+        .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"));
+    let +tx1 = for acc = tx0; i in 0..branches.len() {
+        Db.QueueStage.apply_branch_delta_tx(acc, st, branches.get_str(i), ub)
+    };
+    let +tx2 = tx1
+        .push(Core.Sql.insert_or_replace("verdicts").from_select("branch, law_name, hash, status", Core.Sql.from("verdicts").select("'main', law_name, hash, status").where_eq("branch", st)))
+        .push(Core.Sql.delete_from(dtbl).where_eq("branch", st))
+        .push(Core.Sql.delete_from("def_deps").where_eq("branch", st))
+        .push(Core.Sql.delete_from("verdicts").where_eq("branch", st))
+        .push(Core.Sql.delete_from("base_defs").where_eq("branch", snap_br))
+        .push(Core.Sql.delete_from("def_attrs").where_eq("branch", st))
+        .push(Core.Sql.create_table("check_snap").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("kind", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
+        .push(Core.Sql.delete_from("check_snap").where_eq("branch", st))
+        .push(Core.Sql.delete_from("def_iface").where_eq("branch", st));
+    let +tx = if ue {
+        tx2.push(Core.Sql.delete_from("cov_edges").where_in_sub("branch_id", Core.Sql.from("cov_syms").select("id").where_eq("val", st)))
+    } else {
+        tx2.push(Core.Sql.create_table("test_cov_b").col("branch", "TEXT", "NOT NULL").col("test", "TEXT", "NOT NULL").col("def", "TEXT", "NOT NULL").col("hash", "TEXT", "NOT NULL").primary_key("branch, test, def"))
+            .push(Core.Sql.delete_from("test_cov_b").where_eq("branch", st))
+    };
+    Core.Sql.run_tx(db, tx)
+}
+
+fn Db.QueueStage.batch_plan(+db: String, +bids: Vec<String>) -> (u64, u64) needs { Fs, Sqlite } {
+    for (mb, tests) = (0, 0); id_s in bids {
+        let +p = Db.QueueBudget.plan(db, id_s, "0", false);
+        let +nmb = if p.mb > mb { p.mb } else { mb };
+        let +nt = if tests == 0 || (p.tests > 0 && p.tests < tests) { p.tests } else { tests };
+        (nmb, nt)
+    }
+}
+
+fn Db.QueueStage.commit_staged_batch_locked(+db: String, +spec: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
+    let +lock_p = db.concat(".merge.lock");
+    let +locked = Env.get("DIRT_MERGE_LOCKED") == lock_p;
+    let +exe = if locked { "" } else { Db.Runner.self_exe_path() };
+    if locked == false && exe != "" && Db.Runner.is_test_bin(exe) == false {
+        let +av = Core.Str.empty_strs()
+            .push("flock").push("-w").push("900").push(lock_p)
+            .push("env").push(f"DIRT_MERGE_LOCKED=${lock_p}").push("DIRT_HOST_TESTS=")
+            .push(exe).push("merge").push(db).push("--queue-worker").push(f"commit-batch ${spec}");
+        let +mk = Core.Proc.run_out("mktemp", "/tmp/dirt_bclk_XXXXXX", "", "", "", "");
+        let +out_f = if mk.starts_with("0\n") { Core.Text.first_out_line(mk).trim() } else { f"/tmp/dirt_bclk_${Core.Hash.content_hash(spec)}.out" };
+        match Process.exec(av, Core.Str.empty_strs(), false, "", 0, out_f, out_f) {
+            Result::Ok(code) => {
+                let +body = Core.Fs.read_or(out_f, "").strip_suffix("\n");
+                let _rm1 = Core.Fs.rm_quiet(out_f);
+                let _p = if body != "" { Io.println(body) } else { true };
+                if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) }
+            },
+            Result::Err(_e) => {
+                let _rm1 = Core.Fs.rm_quiet(out_f);
+                Db.QueueBatch.commit_batch_direct(db, spec)
+            },
+        }
+    } else {
+        Db.QueueBatch.commit_batch_direct(db, spec)
+    }
+}
+
+fn Db.QueueStage.exec_batch_worker(+worker: String, +db: String, +bid_s: String, +bids: Vec<String>) -> u64 needs { Fs, Process, Sqlite } {
+    let (mb, tests) = Db.QueueStage.batch_plan(db, bids);
+    let +head_id = if bids.len() > 0 { bids.get_str(0) } else { "0" };
+    let +av = Core.Str.empty_strs()
+        .push("env")
+        .push(f"DIRT_SLOT_JOB=${head_id}")
+        .push(f"DIRT_SLOT_DB=${db}")
+        .push(f"DIRT_SLOT_EXE=${worker}")
+        .push("sh").push("-c").push(Db.QueueRun.HOST_GATE).push(Db.QueueHost.slots(false))
+        .push("env")
+        .push("-u").push("DIRT_HOST_TESTS")
+        .push("DIRT_RESOURCE_CHILD=1+")
+        .push(f"DIRT_MAX_MEM_MB=${mb.to_string()}")
+        .push(f"DIRT_TEST_JOBS=${tests.to_string()}")
+        .push("DIRT_TEST_CONCURRENCY=0")
+        .push(f"DIRT_QUEUE_WORKER=${db}")
+        .push(worker).push("merge").push(db).push("--queue-worker").push(f"batch ${bid_s}");
+    let +rc = match Process.exec(av, Core.Str.empty_strs(), false, "", 0, "/dev/null", "/dev/null") {
+        Result::Ok(code) => if code == 0 { 0 } else if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) },
+        Result::Err(_e) => 127,
+    };
+    let +left_raw = Core.Sql.run_ro(
+        db,
+        Core.Sql.from("merge_queue")
+            .select("id")
+            .where_int_eq("batch_id", bid_s)
+            .where_eq("status", "verifying")
+            .order_by("front", "DESC")
+            .order_by("id", "ASC")
+    );
+    if left_raw.is_empty() == false && left_raw != "OK" && left_raw.starts_with("ERROR") == false {
+        let +left_ids = left_raw.split("\n");
+        let _rq = Db.QueueBatch.requeue_slice(db, left_ids, rc == 137);
+        if rc == 137 { 137 } else { rc }
+    } else {
+        rc
+    }
+}
+
+fn Db.QueueStage.run_single_job(+db: String, +job_id_s: String) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
+    let +row = Core.Sql.run(
+        db,
+        Core.Sql.from("merge_queue")
+            .select("branch || '\t' || mode || '\t' || keep || '\t' || do_push || '\t' || is_barrier")
+            .where_int_eq("id", job_id_s).where_eq("status", "verifying")
+            .limit(1)
+    );
+    let +ps = row.split("\t");
+    if ps.len() < 5 {
+        1
+    } else {
+        let +br = ps.get_str(0);
+        let +mode = ps.get_str(1);
+        let +keep = ps.get_str(2) == "1";
+        let +do_push = ps.get_str(3) == "1";
+        let +bar = ps.get_str(4);
+        let +exe = Db.Runner.self_exe_path();
+        let +resolved = Db.Queue.resolve_branch_name(db, br);
+        if Db.Store.branch_exists(db, resolved) && Db.QueueRun.matches_source(db, job_id_s, resolved, Db.Identity.source(db, resolved)) == false {
+            Db.QueueRun.finish_worker(db, job_id_s, 9, "error: MergeSourceChanged (branch changed after submission)")
+        } else if exe.is_empty() == false && Db.Runner.is_test_bin(exe) == false {
+            let +small = Db.QueueBudget.small(db, job_id_s, resolved);
+            // WHY: Nested fixture queues inherit the lock to avoid deadlock when both slots are busy.
+            let +av0 = Core.Str.empty_strs()
+                .push(f"DIRT_SLOT_JOB=${job_id_s}").push(f"DIRT_SLOT_DB=${db}").push(f"DIRT_SLOT_EXE=${exe}")
+                .push("sh").push("-c").push(Db.QueueRun.HOST_GATE).push(Db.QueueHost.slots(small))
+                .push("env")
+                .push("-u").push("DIRT_HOST_TESTS")
+                .push(f"DIRT_QUEUE_WORKER=${db}")
+                .push(f"DIRT_MERGE_JOB=${job_id_s}")
+                .push(f"DIRT_MERGE_BARRIER=${bar}")
+                .push(exe).push("merge").push(db).push(br);
+            let +av1 = if keep { av0.push("--keep") } else { av0 };
+            let +av2 = if mode == "ours" { av1.push("--ours") } else if mode == "theirs" { av1.push("--theirs") } else { av1 };
+            Db.QueueBudget.run_job(2, db, job_id_s, av2, Db.QueueBudget.plan(db, job_id_s, bar, small), "")
+        } else {
+            let +rc = if mode.is_empty() == false {
+                Db.Merge.merge_with_retries(2, db, br, do_push, keep, mode)
+            } else {
+                Db.Vcs.db_merge_entry(db, br, do_push, keep)
+            };
+            if rc == 137 {
+                let _rq = Db.QueueBatch.requeue_slice(db, Core.Str.empty_strs().push(job_id_s), true);
+                137
+            } else {
+                Db.QueueRun.finish_worker(db, job_id_s, rc, if rc == 0 { "" } else { f"error: MergeFailed (${br}; exit ${rc.to_string()})" })
+            }
+        }
+    }
+}
+
+fn Db.QueueStage.stage_batch_delta_tx(+tx: DbQuery, +st: String, +src_branch: String, use_blobs: bool) -> DbQuery {
+    let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
+    let +dcols = if use_blobs { "branch, name, kind, hash, ord, blob_hash, src_inline" } else { "branch, name, kind, hash, ord, src" };
+    let +sq = Core.Query.sql_quote(src_branch);
+    let +stq = Core.Query.sql_quote(st);
+    let +msel = if use_blobs { f"${stq}, s.name, s.kind, s.hash, s.ord, s.blob_hash, s.src_inline" } else { f"${stq}, s.name, s.kind, s.hash, s.ord, s.src" };
+    let +del_sub = Core.Sql.from_as("base_defs", "b").select("b.name").left_join(dtbl, "s", f"s.branch = ${sq} AND s.name = b.name").where_eq("b.branch", src_branch).where_null("s.name");
+    let +mod_sub = Core.Sql.from_as(dtbl, "s").select("s.name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')");
+    let +mod_defs = Core.Sql.from_as(dtbl, "s").select(msel).left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("s.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')");
+    let +cos_base = Core.Sql.from_as(dtbl, "s").select(msel).join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").join(dtbl, "m", f"m.branch = ${stq} AND m.name = s.name").where_eq("s.branch", src_branch).where_col("s.hash", "=", "b.hash").where_col("m.hash", "=", "b.hash");
+    let +cos_defs = if use_blobs {
+        cos_base.where_or(Core.Sql.pred().where_col("COALESCE(s.blob_hash, '')", "!=", "COALESCE(m.blob_hash, '')").where_col("s.src_inline", "!=", "COALESCE(m.src_inline, '')"))
+    } else {
+        cos_base.where_col("s.src", "!=", "m.src")
+    };
+    let +mod_deps = Core.Sql.from_as("def_deps", "d").select(f"${stq}, d.def_name, d.dep_name").join(dtbl, "s", f"s.branch = ${sq} AND s.name = d.def_name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("d.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')");
+    let +mod_if = Core.Sql.from_as("def_iface", "i").select(f"${stq}, i.name, i.iface_hash, i.impl_hash").join(dtbl, "s", f"s.branch = ${sq} AND s.name = i.name").left_join("base_defs", "b", f"b.branch = ${sq} AND b.name = s.name").where_eq("i.branch", src_branch).where_col("s.hash", "!=", "COALESCE(b.hash, '')");
+    tx.push(Core.Sql.insert_or_replace("verdicts").from_select("branch, law_name, hash, status", Core.Sql.from("verdicts").select(f"${stq}, law_name, hash, status").where_eq("branch", src_branch)))
+        .push(Core.Sql.delete_from(dtbl).where_eq("branch", st).where_in_sub("name", del_sub))
+        .push(Core.Sql.delete_from("def_deps").where_eq("branch", st).where_in_sub("def_name", del_sub))
+        .push(Core.Sql.delete_from("def_iface").where_eq("branch", st).where_in_sub("name", del_sub))
+        .push(Core.Sql.insert_or_replace(dtbl).from_select(dcols, mod_defs))
+        .push(Core.Sql.insert_or_replace(dtbl).from_select(dcols, cos_defs))
+        .push(Core.Sql.delete_from("def_deps").where_eq("branch", st).where_in_sub("def_name", mod_sub))
+        .push(Core.Sql.insert_or_replace("def_deps").from_select("branch, def_name, dep_name", mod_deps))
+        .push(Core.Sql.insert_or_replace("def_iface").from_select("branch, name, iface_hash, impl_hash", mod_if))
+}
+
+fn Db.QueueStage.stage_batch_tx(+st: String, +snap_br: String, +branches: Vec<String>, use_blobs: bool) -> DbQuery {
+    let +dtbl = if use_blobs { "defs_rows" } else { "defs" };
+    let +dcols = if use_blobs { "branch, name, kind, hash, ord, blob_hash, src_inline" } else { "branch, name, kind, hash, ord, src" };
+    let +stq = Core.Query.sql_quote(st);
+    let +snq = Core.Query.sql_quote(snap_br);
+    let +dsel = if use_blobs { f"${stq}, name, kind, hash, ord, blob_hash, src_inline" } else { f"${stq}, name, kind, hash, ord, src" };
+    let +init = Core.Sql.tx()
+        .push(Core.Sql.delete_from("base_defs").where_eq("branch", snap_br))
+        .push(Core.Sql.insert_into("base_defs").from_select("branch, name, hash", Core.Sql.from(dtbl).select(f"${snq}, name, hash").where_eq("branch", "main")))
+        .push(Core.Sql.create_table("def_attrs").col("branch", "TEXT", "NOT NULL").col("def_name", "TEXT", "NOT NULL").col("attr", "TEXT", "NOT NULL").col("arg", "TEXT", "NOT NULL DEFAULT ''").primary_key("branch, def_name, attr, arg"))
+        .push(Core.Sql.create_table("def_iface").col("branch", "TEXT", "NOT NULL").col("name", "TEXT", "NOT NULL").col("iface_hash", "TEXT", "NOT NULL").col("impl_hash", "TEXT", "NOT NULL").primary_key("branch, name"))
+        .push(Core.Sql.delete_from("def_attrs").where_eq("branch", st))
+        .push(Core.Sql.delete_from("def_iface").where_eq("branch", st))
+        .push(Core.Sql.delete_from(dtbl).where_eq("branch", st))
+        .push(Core.Sql.delete_from("def_deps").where_eq("branch", st))
+        .push(Core.Sql.delete_from("verdicts").where_eq("branch", st))
+        .push(Core.Sql.insert_or_replace("verdicts").from_select("branch, law_name, hash, status", Core.Sql.from("verdicts").select(f"${stq}, law_name, hash, status").where_eq("branch", "main")))
+        .push(Core.Sql.insert_into(dtbl).from_select(dcols, Core.Sql.from(dtbl).select(dsel).where_eq("branch", "main")))
+        .push(Core.Sql.insert_into("def_deps").from_select("branch, def_name, dep_name", Core.Sql.from("def_deps").select(f"${stq}, def_name, dep_name").where_eq("branch", "main")))
+        .push(Core.Sql.insert_or_ignore("def_iface").from_select("branch, name, iface_hash, impl_hash", Core.Sql.from("def_iface").select(f"${stq}, name, iface_hash, impl_hash").where_eq("branch", "main")));
+    for acc = init; i in 0..branches.len() {
+        Db.QueueStage.stage_batch_delta_tx(acc, st, branches.get_str(i), use_blobs)
+    }
+}
+

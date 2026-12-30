@@ -188,7 +188,8 @@
 }
 
 @runtime(sys) fn Rt.SysDb.rt_ht_cap_path(ppid: u64, sl: u64) -> u64 {
-    let +p1 = Rt.Core.rt__str_concat(__dirt_str_ptr("/tmp/dirt_ht_cap_"), __dirt_u64_to_str(ppid));
+    let +p0 = Rt.Core.rt__str_concat(Rt.Wait.ht_tmp_base(), __dirt_str_ptr("/dirt_ht_cap_"));
+    let +p1 = Rt.Core.rt__str_concat(p0, __dirt_u64_to_str(ppid));
     let +p2 = Rt.Core.rt__str_concat(p1, __dirt_str_ptr("_"));
     let +p3 = Rt.Core.rt__str_concat(p2, __dirt_u64_to_str(sl));
     Rt.Core.rt__str_concat(p3, __dirt_str_ptr(".log"))
@@ -232,7 +233,7 @@
     }
 }
 
-@runtime(sys) fn Rt.SysDb.rt_ht_kill_all(rem: u64, pids: u64, jobs: u64, i: u64, wstat: u64) -> u64 {
+@runtime(sys) fn Rt.SysDb.rt_ht_kill_all(rem: u64, pids: u64, dirs: u64, jobs: u64, i: u64, wstat: u64) -> u64 {
     if rem == 0 || i >= jobs {
         0
     } else {
@@ -241,9 +242,12 @@
             let _k1 = __dirt_sys6(62, 0.wrap_sub(p), 9, 0, 0, 0, 0);
             let _k2 = __dirt_sys6(62, p, 9, 0, 0, 0, 0);
             let _w = __dirt_sys6(61, p, wstat, 0, 0, 0, 0);
+            let +cd = __dirt_ld64(dirs, i.wrap_mul(8));
+            let _zd = __dirt_st64(dirs, i.wrap_mul(8), 0);
+            let _rm = Rt.Wait.rm_tree(cd);
             __dirt_st64(pids, i.wrap_mul(8), 0)
         } else { 0 };
-        Rt.SysDb.rt_ht_kill_all(rem.sat_sub(1), pids, jobs, i.wrap_add(1), wstat)
+        Rt.SysDb.rt_ht_kill_all(rem.sat_sub(1), pids, dirs, jobs, i.wrap_add(1), wstat)
     }
 }
 
@@ -285,7 +289,7 @@
     let +jobs = __dirt_ld64(st_buf, 24);
     if rem == 0 || (idx >= k && active == 0) {
         let _ka = if active > 0 {
-            Rt.SysDb.rt_ht_kill_all(jobs.wrap_add(1), __dirt_ld64(st_buf, 32), jobs, 0, __dirt_ld64(st_buf, 48))
+            Rt.SysDb.rt_ht_kill_all(jobs.wrap_add(1), __dirt_ld64(st_buf, 32), __dirt_ld64(st_buf, 64), jobs, 0, __dirt_ld64(st_buf, 48))
         } else { 0 };
         let +passed = __dirt_ld64(st_buf, 104);
         // WHY: A test that was started but never reaped has no verdict, so it counts as failed.
@@ -315,32 +319,31 @@
         } else {
             let +sl = Rt.SysDb.rt_ht_find_slot(jobs.wrap_add(1), pids, jobs, 0, 0);
             let +fp = Rt.Core.rt__array_get_u64(fns, idx);
-            let +cap = Rt.SysDb.rt_ht_cap_path(__dirt_ld64(st_buf, 120), sl);
-            let +pid = Rt.Wait.spawn(0);
-            if pid == 0 {
-                let _pg = __dirt_sys6(109, 0, 0, 0, 0, 0, 0);
-                let +cfd = __dirt_sys6(257, 18446744073709551516, cap, 577, 420, 0, 0);
-                let _d1 = if cfd < 18446744073709547520 { __dirt_sys6(33, cfd, 1, 0, 0, 0, 0) } else { 0 };
-                let _d2 = if cfd < 18446744073709547520 { __dirt_sys6(33, cfd, 2, 0, 0, 0, 0) } else { 0 };
-                let _cl = if cfd < 18446744073709547520 && cfd > 2 { __dirt_sys6(3, cfd, 0, 0, 0, 0, 0) } else { 0 };
-                let +wfd = __dirt_sys6(257, 18446744073709551516, Rt.Core.rt__str_concat(cap, __dirt_str_ptr(".why")), 525889, 384, 0, 0);
-                let +r = if wfd >= 18446744073709547520 { __dirt_print_str(__dirt_str_ptr("host_test_report_failed")).wrap_add(1) } else {
-                    let _g = __dirt_gset(1000, wfd);
-                    Rt.SysDb.rt_ht_call_guarded(nm, fp)
-                };
-                let _ex = __dirt_sys6(60, if r == 0 { 0 } else { 1 }, 0, 0, 0, 0, 0);
-                0
-            } else if pid >= 18446744073709547520 {
-                let _pf = __dirt_print_str(Rt.Core.rt__str_concat(__dirt_str_ptr("host_test_fail: "), Rt.Core.rt__str_concat(nm, __dirt_str_ptr(" (fork failed)"))));
+            let +ppid = __dirt_ld64(st_buf, 120);
+            let +cap = Rt.SysDb.rt_ht_cap_path(ppid, sl);
+            let +cdir = Rt.Wait.ht_mk_child_tmp(ppid, idx);
+            if cdir == 0 {
+                let _pf = __dirt_print_str(Rt.Core.rt__str_concat(__dirt_str_ptr("host_test_fail: "), Rt.Core.rt__str_concat(nm, __dirt_str_ptr(" (child tmpdir failed)"))));
                 let _sf = __dirt_st64(st_buf, 112, __dirt_ld64(st_buf, 112).wrap_add(1));
-                let _st = __dirt_st64(st_buf, 88, k);
                 Rt.SysDb.rt_ht_pool(rem.sat_sub(1), st_buf)
             } else {
-                let _sp = __dirt_st64(pids, sl.wrap_mul(8), pid);
-                let _si = __dirt_st64(idxs, sl.wrap_mul(8), idx);
-                let _ss = __dirt_st64(__dirt_ld64(st_buf, 128), sl.wrap_mul(8), Rt.SysDb.rt_ht_now_s(__dirt_ld64(st_buf, 144)));
-                let _sa = __dirt_st64(st_buf, 96, active.wrap_add(1));
-                Rt.SysDb.rt_ht_pool(rem.sat_sub(1), st_buf)
+                let +pid = Rt.Wait.spawn(0);
+                if pid == 0 {
+                    Rt.SysDb.rt_ht_run_child(cap, cdir, nm, fp)
+                } else if pid >= 18446744073709547520 {
+                    let _rm = Rt.Wait.rm_tree(cdir);
+                    let _pf = __dirt_print_str(Rt.Core.rt__str_concat(__dirt_str_ptr("host_test_fail: "), Rt.Core.rt__str_concat(nm, __dirt_str_ptr(" (fork failed)"))));
+                    let _sf = __dirt_st64(st_buf, 112, __dirt_ld64(st_buf, 112).wrap_add(1));
+                    let _st = __dirt_st64(st_buf, 88, k);
+                    Rt.SysDb.rt_ht_pool(rem.sat_sub(1), st_buf)
+                } else {
+                    let _sp = __dirt_st64(pids, sl.wrap_mul(8), pid);
+                    let _si = __dirt_st64(idxs, sl.wrap_mul(8), idx);
+                    let _sd = __dirt_st64(__dirt_ld64(st_buf, 64), sl.wrap_mul(8), cdir);
+                    let _ss = __dirt_st64(__dirt_ld64(st_buf, 128), sl.wrap_mul(8), Rt.SysDb.rt_ht_now_s(__dirt_ld64(st_buf, 144)));
+                    let _sa = __dirt_st64(st_buf, 96, active.wrap_add(1));
+                    Rt.SysDb.rt_ht_pool(rem.sat_sub(1), st_buf)
+                }
             }
         }
     } else {
@@ -356,6 +359,7 @@
     let +idxs = __dirt_ld64(st_buf, 40);
     let +wstat = __dirt_ld64(st_buf, 48);
     let +verb = __dirt_ld64(st_buf, 56);
+    let +dirs = __dirt_ld64(st_buf, 64);
     let +fd = __dirt_ld64(st_buf, 72);
     let +k = __dirt_ld64(st_buf, 80);
     let +active = __dirt_ld64(st_buf, 96);
@@ -380,6 +384,8 @@
         } else {
             let _kg = __dirt_sys6(62, 0.wrap_sub(wpid), 9, 0, 0, 0, 0);
             let _z = __dirt_st64(pids, sl.wrap_mul(8), 0);
+            let +cdir = __dirt_ld64(dirs, sl.wrap_mul(8));
+            let _zd = __dirt_st64(dirs, sl.wrap_mul(8), 0);
             let +tidx = __dirt_ld64(idxs, sl.wrap_mul(8));
             let +nm = Rt.Coll.rt__array_get_str(names, tidx);
             let +wcode = __dirt_ld64(wstat, 0).bit_and(65535);
@@ -403,6 +409,7 @@
             } else { 0 };
             let _uw = __dirt_sys6(87, why_path, 0, 0, 0, 0, 0);
             let _ul = __dirt_sys6(87, cap, 0, 0, 0, 0, 0);
+            let _ct = Rt.Wait.rm_tree(cdir);
             // WHY: A test process ends with 1 only when the test itself reported a failure. A signal says nothing about it.
             let _bad = if wcode == 256 || (wcode == 0 && ok == 0) { Rt.SysDb.rt_ht_record_failure(__dirt_ld64(st_buf, 152), nm) } else { 0 };
             let _rec = if ok == 1 && fd < 9223372036854775808 {
@@ -471,10 +478,12 @@
     let +k = Rt.Core.rt__array_len(names);
     let +pids = __dirt_alloc(jobs.wrap_mul(8));
     let +idxs = __dirt_alloc(jobs.wrap_mul(8));
+    let +dirs = __dirt_alloc(jobs.wrap_mul(8));
     let +starts = __dirt_alloc(jobs.wrap_mul(8));
     let +wstat = __dirt_alloc(8);
     let +ts_buf = __dirt_alloc(16);
     let _zs = Rt.SysDb.rt_ht_zero_slots(jobs.wrap_add(1), pids, jobs, 0);
+    let _zd = Rt.SysDb.rt_ht_zero_slots(jobs.wrap_add(1), dirs, jobs, 0);
     let +st_buf = __dirt_alloc(168);
     let _20 = __dirt_st64(st_buf, 160, 2600);
     let _0 = __dirt_st64(st_buf, 0, names);
@@ -485,6 +494,7 @@
     let _5 = __dirt_st64(st_buf, 40, idxs);
     let _6 = __dirt_st64(st_buf, 48, wstat);
     let _7 = __dirt_st64(st_buf, 56, verb);
+    let _8 = __dirt_st64(st_buf, 64, dirs);
     // WHY: Keep one descriptor so an interrupted run leaves a prefix of complete pass records.
     let +fd = if covout != 0 && Rt.Core.rt__str_len(covout) > 0 {
         __dirt_sys6(257, 18446744073709551516, Rt.Sys.rt_tmp_remap(covout), 656961, 384, 0, 0)
@@ -506,6 +516,25 @@
     Rt.SysDb.rt_ht_pool(k.wrap_mul(3).wrap_add(64), st_buf)
 }
 
+@runtime(sys) fn Rt.SysDb.rt_ht_run_child(cap: u64, cdir: u64, nm: u64, fp: u64) -> u64 {
+    let _pg = __dirt_sys6(109, 0, 0, 0, 0, 0, 0);
+    let +cfd = __dirt_sys6(257, 18446744073709551516, cap, 577, 420, 0, 0);
+    let _d1 = if cfd < 18446744073709547520 { __dirt_sys6(33, cfd, 1, 0, 0, 0, 0) } else { 0 };
+    let _d2 = if cfd < 18446744073709547520 { __dirt_sys6(33, cfd, 2, 0, 0, 0, 0) } else { 0 };
+    let _cl = if cfd < 18446744073709547520 && cfd > 2 { __dirt_sys6(3, cfd, 0, 0, 0, 0, 0) } else { 0 };
+    let +wfd = __dirt_sys6(257, 18446744073709551516, Rt.Core.rt__str_concat(cap, __dirt_str_ptr(".why")), 525889, 384, 0, 0);
+    let +r = if wfd >= 18446744073709547520 {
+        __dirt_print_str(__dirt_str_ptr("host_test_report_failed")).wrap_add(1)
+    } else if Rt.SysDb.rt_ht_set_env(__dirt_str_ptr("TMPDIR="), cdir) == 0 {
+        __dirt_print_str(__dirt_str_ptr("host_test_tmp_env_failed")).wrap_add(1)
+    } else {
+        let _g = __dirt_gset(1000, wfd);
+        Rt.SysDb.rt_ht_call_guarded(nm, fp)
+    };
+    let _ex = __dirt_sys6(60, if r == 0 { 0 } else { 1 }, 0, 0, 0, 0, 0);
+    0
+}
+
 @runtime(sys) fn Rt.SysDb.rt_ht_set_depth_env(depth: u64) -> u64 {
     let +envp = __dirt_gget(4);
     if envp == 0 {
@@ -513,6 +542,26 @@
     } else {
         let +entry = Rt.Core.rt__str_concat(__dirt_str_ptr("DIRT_HT_DEPTH="), __dirt_u64_to_str(depth));
         if Rt.SysDb.rt_ht_replace_depth(4096, envp, 0, entry) == 1 {
+            1
+        } else {
+            let +ec = Rt.Sys.rt_env_count(4096, envp, 0);
+            let +nenv = __dirt_alloc(ec.wrap_add(2).wrap_mul(8));
+            let _cp = Rt.Core.rt_memcpy(nenv, envp, ec.wrap_mul(8));
+            let _s1 = __dirt_st64(nenv, ec.wrap_mul(8), entry);
+            let _s2 = __dirt_st64(nenv, ec.wrap_add(1).wrap_mul(8), 0);
+            let _sg = __dirt_gset(4, nenv);
+            1
+        }
+    }
+}
+
+@runtime(sys) fn Rt.SysDb.rt_ht_set_env(prefix: u64, val: u64) -> u64 {
+    let +envp = __dirt_gget(4);
+    if envp == 0 {
+        0
+    } else {
+        let +entry = Rt.Core.rt__str_concat(prefix, val);
+        if Rt.SysDb.rt_set_ht_tmp_env(4096, envp, 0, prefix, entry) == 1 {
             1
         } else {
             let +ec = Rt.Sys.rt_env_count(4096, envp, 0);
@@ -579,18 +628,19 @@
     }
 }
 
-@runtime(sys) fn Rt.SysDb.rt_set_ht_tmp_env(rem: u64, envp: u64, i: u64, entry: u64) -> u64 {
+@runtime(sys) fn Rt.SysDb.rt_set_ht_tmp_env(rem: u64, envp: u64, i: u64, prefix: u64, entry: u64) -> u64 {
     if rem == 0 || envp == 0 {
         0
     } else {
         let +e = __dirt_ld64(envp, i.wrap_mul(8));
         if e == 0 {
             0
-        } else if Rt.Core.rt__str_starts_with(e, __dirt_str_ptr("_DIRT_HT_CLEARED=")) == 1 || Rt.Core.rt__str_starts_with(e, __dirt_str_ptr("DIRT_TEST_TMP=")) == 1 {
+        } else if Rt.Core.rt__str_starts_with(e, prefix) == 1 {
             let _s = __dirt_st64(envp, i.wrap_mul(8), entry);
+            let _more = Rt.SysDb.rt_set_ht_tmp_env(rem.sat_sub(1), envp, i.wrap_add(1), prefix, entry);
             1
         } else {
-            Rt.SysDb.rt_set_ht_tmp_env(rem.sat_sub(1), envp, i.wrap_add(1), entry)
+            Rt.SysDb.rt_set_ht_tmp_env(rem.sat_sub(1), envp, i.wrap_add(1), prefix, entry)
         }
     }
 }

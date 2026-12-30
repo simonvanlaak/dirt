@@ -1,5 +1,35 @@
 const Db.Budget.COMPACT_LAW: u64 = 120;
 
+fn Db.Budget.count_checked_loop(rem: u64, +kinds: Vec<String>, i: u64, acc: u64) -> u64 {
+    if rem == 0 || i >= kinds.len() {
+        acc
+    } else {
+        let +inc = if kinds.get_str(i) == "topology" { 0 } else { 1 };
+        Db.Budget.count_checked_loop(rem.sat_sub(1), kinds, i.wrap_add(1), acc.wrap_add(inc))
+    }
+}
+
+fn Db.Budget.db_checked_count(+db: String, +branch: String) -> (bool, u64) needs { Sqlite } {
+    let +has_pkgs_raw = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("1").where_eq("type", "table").where_eq("name", "packages").limit(1));
+    if has_pkgs_raw.starts_with("ERROR") {
+        (false, 0)
+    } else {
+        let +pkg_sub = Core.Sql.from_as("packages", "p").select("1").where_col("defs.name", "=", "p.namespace || '.bundle'");
+        let +q0 = Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", branch);
+        let +q = if has_pkgs_raw == "1" { q0.where_not_exists(pkg_sub) } else { q0 };
+        let +cnt_raw = Core.Sql.run(db, q);
+        if cnt_raw == "" || cnt_raw.starts_with("ERROR") {
+            (false, 0)
+        } else {
+            (true, Core.Str.str_to_u64(cnt_raw.trim()))
+        }
+    }
+}
+
+fn Db.Budget.exit_code(checked: u64, has_block: bool, has_topology: bool) -> u64 {
+    if checked == 0 || has_block || has_topology { 7 } else { 0 }
+}
+
 fn Db.Budget.lex_metrics(+src: String, +compiler: String, +saved: String) -> (u64, u64, String) {
     let +fields = saved.split(":");
     let +counts = f"${fields.get_str(0)}:${fields.get_str(1)}";
@@ -16,6 +46,34 @@ fn Db.Budget.lex_metrics(+src: String, +compiler: String, +saved: String) -> (u6
     }
 }
 
+fn Db.Budget.mode(+db: String, +branch: String, as_json: bool, reuse: bool, show_summary: bool) -> u64 needs { Process, Sqlite, Io } {
+    let +is_sh = Db.Policy.is_self_hosting(db);
+    let +sh_tag = if is_sh && branch != "main" { "sh_ratchet" } else if is_sh { "sh_main" } else { "full" };
+    let +compiler = Core.Hash.compiler_id();
+    let +cfg_raw = f"lang_v7:${compiler}:40:8000:${Db.Budget.COMPACT_LAW}:1000:8:40:2:6:3:${sh_tag}";
+    let +deps = Db.Identity.closure(db, branch);
+    let +src = Db.Identity.source(db, branch);
+    let +base = if sh_tag == "sh_ratchet" { Db.Identity.source(db, "main") } else { "none" };
+    let +bh = Core.Hash.content_hash(f"${cfg_raw}\n${deps}\n${src}\n${base}");
+    let +cached = Core.Sql.run(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$budgets").where_eq("hash", bh).where_eq("status", "pass").limit(1));
+    let has_kernel = is_sh && Core.Sql.run_ro(db, Core.Sql.from("defs").select("1").where_in("branch", Core.Str.empty_strs().push("main").push(branch)).where_eq("name", "Smt.Cert.portable").limit(1)) == "1";
+    if deps.len() == 0 || src.len() == 0 || base.len() == 0 { 3 } else if has_kernel && Db.Trust.check(db, branch) != 0 { 7 } else if is_sh && Db.Identity.has_commands(db, branch) && Db.Identity.dispatch_gate(db, branch) != 0 { 7 } else if reuse && compiler.len() == 64 && cached == "pass" {
+        let (ok_cnt, checked) = Db.Budget.db_checked_count(db, branch);
+        if ok_cnt == false {
+            3
+        } else {
+            let _p = if as_json {
+                Io.println(f"{\"branch\":\"${branch}\",\"status\":\"pass\",\"checked\":${checked},\"violations\":[]}")
+            } else if show_summary {
+                Io.println(Db.Budget.summary(checked, 0))
+            } else { true };
+            0
+        }
+    } else {
+        Db.Budget.scan_ex(db, branch, as_json, reuse, compiler, bh, is_sh, show_summary)
+    }
+}
+
 fn Db.Budget.queue_metrics(+db: String, +pending: DbQuery, +nm: String, +update: String) -> DbQuery needs { Sqlite } {
     if update == "" { pending } else {
         let +next = pending.push(Core.Sql.insert_or_replace("meta").set("key", f"budget_lex:${nm}").set("value", update));
@@ -27,39 +85,76 @@ fn Db.Budget.queue_metrics(+db: String, +pending: DbQuery, +nm: String, +update:
 }
 
 fn Db.Budget.scan(+db: String, +branch: String, as_json: bool, reuse: bool, +compiler: String, +bh: String, is_sh: bool) -> u64 needs { Sqlite, Io } {
+    Db.Budget.scan_ex(db, branch, as_json, reuse, compiler, bh, is_sh, true)
+}
+
+fn Db.Budget.scan_ex(+db: String, +branch: String, as_json: bool, reuse: bool, +compiler: String, +bh: String, is_sh: bool, show_summary: bool) -> u64 needs { Sqlite, Io } {
     let _meta = Db.Schema.ensure_meta(db);
     let +cfg = Map::new().insert("_compiler", compiler).insert("_sh", if is_sh { "1" } else { "0" });
-    let +cone_raw = Core.Sql.run(db, Core.Sql.from("def_deps").select("def_name, COUNT(DISTINCT dep_name)").where_eq("branch", branch).group_by("def_name"));
+    let +cone_raw = Core.Sql.run(db, Core.Sql.from("def_deps").select("def_name, COUNT(DISTINCT dep_name)").where_eq("branch", branch).where("dep_name", "NOT LIKE", "@reg:%").group_by("def_name"));
     let +cones = if cone_raw != "OK" && cone_raw != "" && cone_raw.starts_with("ERROR") == false {
         Db.Policy.budget_load_cone_loop(cone_raw.split("\n").len().wrap_add(1), cone_raw.split("\n"), 0, Map::new())
     } else { Map::new() };
-    let +has_pkgs = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("1").where_eq("type", "table").where_eq("name", "packages").limit(1)) == "1";
+    let +has_pkgs_raw = Core.Sql.run(db, Core.Sql.from("sqlite_master").select("1").where_eq("type", "table").where_eq("name", "packages").limit(1));
+    let +has_pkgs = has_pkgs_raw == "1";
     let +pkg_sub = Core.Sql.from_as("packages", "p").select("1").where_col("defs.name", "=", "p.namespace || '.bundle'");
     let +q0 = Core.Sql.from("defs").where_eq("branch", branch);
     let +cols = "name, replace(replace(replace(replace(src, '%', '%25'), char(9), '%09'), char(10), '%0A'), char(13), '%0D')";
     let +q_n = if reuse { q0.select(cols.concat(", CASE WHEN c.value NOT GLOB '*[^0-9a-f:]*' THEN c.value ELSE '' END")).left_join("meta", "c", "c.key = 'budget_lex:' || defs.name") } else { q0.select(cols) };
     let +names_raw = Core.Sql.run(db, (if has_pkgs { q_n.where_not_exists(pkg_sub) } else { q_n }).order_by("ord", "").order_by("name", ""));
     let +names = if names_raw == "OK" || names_raw == "" { Vec::new() } else { names_raw.split("\n") };
-    let +res = Db.Policy.budget_scan_defs_loop(names.len().wrap_add(1), db, branch, names, 0, cfg, cones, as_json, Map::new(), Map::new(), Vec::new(), Vec::new(), false, Core.Sql.tx());
+    let +checked = names.len();
+    let +res = Db.Policy.budget_scan_defs_loop(checked.wrap_add(1), db, branch, names, 0, cfg, cones, as_json, Map::new(), Map::new(), Vec::new(), Vec::new(), false, Core.Sql.tx());
     let (viols, has_block) = res;
     let +status = if has_block { "fail" } else if viols.len() > 0 { "warn" } else { "pass" };
-    let _v = if cone_raw.starts_with("ERROR") || names_raw.starts_with("ERROR") { "" } else { Core.Sql.run_tx(db, Smt.verdict_tx(Core.Sql.tx(), branch, "$budgets", bh, status)) };
-    if cone_raw.starts_with("ERROR") || names_raw.starts_with("ERROR") { 3 } else if as_json {
+    let +db_err = cone_raw.starts_with("ERROR") || has_pkgs_raw.starts_with("ERROR") || names_raw.starts_with("ERROR");
+    let _v = if db_err { "" } else { Core.Sql.run_tx(db, Smt.verdict_tx(Core.Sql.tx(), branch, "$budgets", bh, status)) };
+    if db_err { 3 } else if as_json {
         let +j = Core.Text.join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), ",");
-        let _p = Io.println(f"{\"branch\":\"${branch}\",\"status\":\"${status}\",\"violations\":[${j}]}");
+        let _p = Io.println(f"{\"branch\":\"${branch}\",\"status\":\"${status}\",\"checked\":${checked},\"violations\":[${j}]}");
         if has_block { 7 } else { 0 }
-    } else if viols.len() == 0 {
-        0
     } else {
-        let +out = Core.Text.join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), "\n");
-        let _p = Io.println(out);
+        let _out = if viols.len() > 0 { Io.println(Core.Text.join_lines_loop(viols.len().wrap_add(1), viols, 0, StrBuf::new(), "\n")) } else { true };
+        let _sum = if show_summary { Io.println(Db.Budget.summary(checked, viols.len())) } else { true };
         if has_block { 7 } else { 0 }
     }
+}
+
+fn Db.Budget.src_check_quiet(+src: String) -> u64 needs { Io } {
+    let (viols, has_block, checked) = Db.Budget.src_scan(src, false);
+    let +topology = if checked == 0 || has_block { "" } else { Db.TopologyRead.program(src) };
+    if checked > 0 && viols.len() == 0 && has_block == false && topology == "" {
+        0
+    } else {
+        Db.Policy.src_check_budgets(src, false)
+    }
+}
+
+fn Db.Budget.src_scan(+src: String, as_json: bool) -> (Vec<String>, bool, u64) {
+    let +ts = Syntax.Lex.lex_source_unexpanded(src);
+    let +sr = Ir.Split.split_decls_loop(ts.kinds.len().wrap_add(2), src, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+    let +total = sr.names.len();
+    let +checked = Db.Budget.count_checked_loop(total.wrap_add(1), sr.kinds, 0, 0);
+    let +defined = Db.Policy.src_defined_map_loop(total.wrap_add(1), sr.names, 0, Core.Util.empty_u64_map());
+    let (viols, has_block) = Db.Policy.src_budget_scan_loop(total.wrap_add(1), ts, sr, 0, defined, as_json, Map::new(), Map::new(), Vec::new(), Vec::new(), false);
+    (viols, has_block, checked)
+}
+
+fn Db.Budget.summary(checked: u64, violations: u64) -> String {
+    f"budgets: checked=${checked} violations=${violations}"
 }
 
 fn Db.Budget.weight(+src: String, tokens: u64) -> u64 {
     // WHY: Stating a short law must never force a namespace split.
     if src.starts_with("law ") && tokens <= Db.Budget.COMPACT_LAW { 0 } else { 1 }
+}
+
+law Db.Budget.exit_code_fails_closed(checked: u64, has_block: bool, has_topology: bool) -> {
+    let +rc = Db.Budget.exit_code(checked, has_block, has_topology);
+    (checked != 0 || rc == 7)
+        && (has_block == false || rc == 7)
+        && (has_topology == false || rc == 7)
+        && (checked == 0 || has_block || has_topology || rc == 0)
 }
 
 law Db.Budget.only_compact_laws_are_free(src: String, tokens: u64) -> {

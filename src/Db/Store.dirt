@@ -402,12 +402,22 @@ fn Db.Store.index_def_deps_tx_loop(
     } else {
         let +k = ts.kinds.get_u64(pos);
         let +txt = ts.texts.get_str(pos);
-        if k == 1 && txt != dname && name_set.contains(txt) && seen.contains(txt) == false {
-            let +ntx = tx.push(Core.Sql.insert_or_ignore("def_deps").set("branch", branch).set("def_name", dname).set("dep_name", txt));
-            Db.Store.index_def_deps_tx_loop(rem.sat_sub(1), branch, dname, ts, pos.wrap_add(1), end_pos, name_set, seen.insert(txt, 1), ntx)
+        let +hit_def = k == 1 && txt != dname && name_set.contains(txt) && seen.contains(txt) == false;
+        let +tx1 = if hit_def {
+            tx.push(Core.Sql.insert_or_ignore("def_deps").set("branch", branch).set("def_name", dname).set("dep_name", txt))
         } else {
-            Db.Store.index_def_deps_tx_loop(rem.sat_sub(1), branch, dname, ts, pos.wrap_add(1), end_pos, name_set, seen, tx)
-        }
+            tx
+        };
+        let +seen1 = if hit_def { seen.insert(txt, 1) } else { seen };
+        let +reg = Db.DepEdges.reg_target(ts, pos, end_pos);
+        let +hit_reg = reg != "" && seen1.contains(reg) == false;
+        let +tx2 = if hit_reg {
+            tx1.push(Core.Sql.insert_or_ignore("def_deps").set("branch", branch).set("def_name", dname).set("dep_name", reg))
+        } else {
+            tx1
+        };
+        let +seen2 = if hit_reg { seen1.insert(reg, 1) } else { seen1 };
+        Db.Store.index_def_deps_tx_loop(rem.sat_sub(1), branch, dname, ts, pos.wrap_add(1), end_pos, name_set, seen2, tx2)
     }
 }
 

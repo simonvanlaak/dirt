@@ -1,0 +1,101 @@
+layer Test.MirrorGate.GateEnv(exp_h: String, main_h: String, chk_key: String) : Env {
+    fn get(k: String) -> String {
+        if k == "DIRT_GATE_EXPORT_HASH" {
+            exp_h
+        } else if k == "DIRT_GATE_MAIN_HASH" {
+            main_h
+        } else if k == "DIRT_GATE_CHECK_KEY" {
+            chk_key
+        } else {
+            ""
+        }
+    }
+}
+
+host_test Test.MirrorGate.selftest_barrier_during_flush_and_verify_fast() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dt_mgvfast_XXXXXX", "", "", "")).trim();
+        let _mkr = Core.Proc.run_out("mkdir", "-p", f"${base}/repo", "", "", "");
+        let +db = f"${base}/repo/dirt.db";
+        let +src_dir = f"${base}/export_src";
+        let _init = Db.Store.db_init(db);
+        let _d1 = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "App.x").set("kind", "fn").set("hash", "h1").set_int("ord", "0").set("src", "fn App.x() -> u64 { 42 }"));
+        let _bm = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set_str_lit("key", "mirror_full_gate_hash").set("value", "barrier_h2"));
+        let _cl_fast = Db.MirrorGate.clear_meta_ok(db, "fast", "");
+        let +still_bar1 = Db.Schema.get_meta(db, "mirror_full_gate_hash");
+        let _cl_old = Db.MirrorGate.clear_meta_ok(db, "full", "older_h1");
+        let +still_bar2 = Db.Schema.get_meta(db, "mirror_full_gate_hash");
+        let _cl_match = Db.MirrorGate.clear_meta_ok(db, "full", "barrier_h2");
+        let +cleared_bar = Db.Schema.get_meta(db, "mirror_full_gate_hash");
+        let +exp_rc = Db.Vcs.db_export_dir(db, "main", src_dir);
+        let +tree_h = Core.Hash.content_hash(Db.Mirror.read_dirt_dir(src_dir));
+        let _sh = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "src_hash").set("value", tree_h));
+        let +inputs = Db.Identity.check_inputs(db, "main");
+        let +chk_key = Core.Hash.content_hash(inputs);
+        let _rec = Db.Identity.record_check(db, "main", chk_key);
+        let +main_h = Db.Identity.source(db, "main");
+        let +v_rc_ok = provide { RealFs, RealProcess, RealSqlite, Test.MirrorGate.GateEnv(tree_h, main_h, chk_key), RealIo } {
+            Db.MirrorGate.verify_fast(db, src_dir)
+        };
+        let +v_rc_stale = provide { RealFs, RealProcess, RealSqlite, Test.MirrorGate.GateEnv(tree_h, "old_main_h", chk_key), RealIo } {
+            Db.MirrorGate.verify_fast(db, src_dir)
+        };
+        let +v_rc_tamper = provide { RealFs, RealProcess, RealSqlite, Test.MirrorGate.GateEnv("bad_tree_h", main_h, chk_key), RealIo } {
+            Db.MirrorGate.verify_fast(db, src_dir)
+        };
+        let +v_rc_noenv = Db.MirrorGate.verify_fast(db, src_dir);
+        let _rm = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        assert_eq(exp_rc, 0, f"export_dir succeeded: rc=${exp_rc.to_string()}")
+            .wrap_add(assert_eq(still_bar1, "barrier_h2", "fast clear preserves concurrent barrier marker"))
+            .wrap_add(assert_eq(still_bar2, "barrier_h2", "full clear with older marker preserves newer barrier marker"))
+            .wrap_add(assert_eq(cleared_bar, "", "full clear with matching marker clears it"))
+            .wrap_add(assert_eq(v_rc_ok, 0, f"direct verify_fast ok returns 0: ${v_rc_ok.to_string()}"))
+            .wrap_add(assert_eq(v_rc_stale, 2, f"direct verify_fast moved-main returns 2 (stale): ${v_rc_stale.to_string()}"))
+            .wrap_add(assert_eq(v_rc_tamper, 1, f"direct verify_fast tampered-tree returns 1: ${v_rc_tamper.to_string()}"))
+            .wrap_add(assert_eq(v_rc_noenv, 1, "direct verify_fast fails closed without env"))
+    }
+}
+
+host_test Test.MirrorGate.selftest_fast_vs_full_gate() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +base = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dt_mgate_XXXXXX", "", "", "")).trim();
+        let +work = f"${base}/work";
+        let +db = f"${work}/dirt.db";
+        let +setup = r#"set -eu
+git init -q --bare "$1/bare.git"
+git init -q -b main "$1/work"
+cd "$1/work"
+git config user.email t@t
+git config user.name T
+mkdir -p .github/scripts src
+echo 'dirt.db*' > .gitignore
+echo 'fn Old.x() -> u64 { 1 }' > src/Old.dirt
+printf 'printf "%%s\n" "${DIRT_GATE_MODE:-unset}" >> "%s/modes.log"\n' "$1" > .github/scripts/ci-gate.sh
+git add .
+git commit -qm init
+git push -q "$1/bare.git" main"#;
+        let +made = Core.Proc.run_out("sh", "-c", setup, "_", base, "");
+        let _i = Db.Store.db_init(db);
+        let _d = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "App.x").set("kind", "fn").set("hash", "h1").set_int("ord", "0").set("src", "fn App.x() -> u64 { 42 }"));
+        let _r = Db.Vcs.db_remote_set(db, "src/", f"${base}/bare.git", "main");
+        let +p_unverified = Db.Vcs.db_push_mirror(db, "unverified push");
+        let +inputs = Db.Identity.check_inputs(db, "main");
+        let _rec = Db.Identity.record_check(db, "main", Core.Hash.content_hash(inputs));
+        let _d2 = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "App.y").set("kind", "fn").set("hash", "h2").set_int("ord", "1").set("src", "fn App.y() -> u64 { 9 }"));
+        let +inputs2 = Db.Identity.check_inputs(db, "main");
+        let _rec2 = Db.Identity.record_check(db, "main", Core.Hash.content_hash(inputs2));
+        let +p_fast = Db.Vcs.db_push_mirror(db, "verified non-barrier");
+        let _d3 = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch", "main").set("name", "Emit.z").set("kind", "fn").set("hash", "h3").set_int("ord", "2").set("src", "fn Emit.z() -> u64 { 3 }"));
+        let +inputs3 = Db.Identity.check_inputs(db, "main");
+        let _rec3 = Db.Identity.record_check(db, "main", Core.Hash.content_hash(inputs3));
+        let +p_comp = Db.Vcs.db_push_mirror(db, "compiler path push");
+        let +modes = Core.Fs.read_or(f"${base}/modes.log", "").trim();
+        let _rm = Core.Proc.run_out("rm", "-rf", base, "", "", "");
+        assert(made.starts_with("0\n"), f"mirror gate setup: ${made}")
+            .wrap_add(assert_eq(p_unverified, 0, "unverified push runs full gate"))
+            .wrap_add(assert_eq(p_fast, 0, "verified non-barrier push runs fast gate"))
+            .wrap_add(assert_eq(p_comp, 0, "compiler path push downgrades to full gate"))
+            .wrap_add(assert_eq(modes, "full\nfast\nfull", f"gate modes recorded: ${modes}"))
+    }
+}
+

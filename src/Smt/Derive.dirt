@@ -2,7 +2,8 @@ fn Smt.Derive.choices(+g: String) -> String {
     let p = Core.Util.sexp_args(g);
     let op = p.get_str(0);
     if op == "ite" { "I" } else if op == "and" { "A" }
-    else if op == "or" { if p.get_str(2).contains("(ite ") { "OLRS" } else { "SLRO" } } else if op == "=>" { if p.get_str(1).starts_with("(ite ") || p.get_str(1).starts_with("(not (ite ") { "HSV" } else { "HV" } }
+    else if op == "or" { if p.get_str(2).contains("(ite ") && !p.get_str(1).starts_with("(or ") { "OLRS" } else { "SLRO" } }
+    else if op == "=>" { if p.get_str(1).starts_with("(ite ") || p.get_str(1).starts_with("(not (ite ") { "HSV" } else { "HV" } }
     else if op == "not" { "NS" } else if op == "=" { "BEFPS" }
     else { "BCS" }
 }
@@ -20,21 +21,43 @@ fn Smt.Derive.issue(+script: String) -> String {
 fn Smt.Derive.issue_at_depth(+script: String, shallow: bool) -> String {
     let (goal, bounds) = Smt.Replay.start(script, shallow);
     if goal == "" { "" } else {
-        let (code, left) = Smt.Derive.search(48, 32768, goal, bounds);
-        if code != "" && code.len() <= 32768 && Smt.Replay.read(48, goal, bounds, code, 0) == code.len() { code } else if !shallow && Smt.Bv.prove(script) { "BV64" } else { "" }
+        let word_try = !shallow && script.starts_with("(set-logic ALL)\n") && !script.contains(" String)");
+        let (qcode, _ql) = if word_try { Smt.Derive.search(48, 256, goal, bounds) } else { ("", 0.to_u64()) };
+        if qcode != "" && qcode.len() <= 32768 && Smt.Replay.read(48, goal, bounds, qcode, 0) == qcode.len() { qcode }
+        else if word_try && Smt.Bv.prove(script) { "BV64" }
+        else {
+            let (code, _left) = Smt.Derive.search(48, 32768, goal, bounds);
+            if code != "" && code.len() <= 32768 && Smt.Replay.read(48, goal, bounds, code, 0) == code.len() { code }
+            else if !shallow && !word_try && Smt.Bv.prove(script) { "BV64" }
+            else { "" }
+        }
     }
 }
 
 fn Smt.Derive.issue_one(+script: String) -> String {
     let shallow = script.starts_with("Z3H:") == false && script.contains("(define-fun-rec ");
-    let code = if shallow && Smt.Stream.check(script) { "STREAM64" }
+    let ls = if shallow { script.split("\n") } else { Core.Str.empty_strs() };
+    let step_goal = shallow && ls.len() >= 3 && ls.get_str(ls.len() -| 3).contains("(- ");
+    let fast = if shallow && Smt.Stream.check(script) { "STREAM64" }
         else if shallow && Smt.Fold.check(script) { "FOLD64" }
-        else { Smt.Derive.issue_at_depth(script, shallow) };
-    if code != "" { code } else if shallow && Smt.Eval.string_witness(script) != "" { "" } else {
-        // WHY: One unfolding is far smaller than the full expansion, so try it first.
-        let near = Smt.Derive.once(script);
-        if near != "" || !shallow { near } else { Smt.Derive.issue_at_depth(script, false) }
+        else if shallow {
+            let c1 = Smt.Derive.quick_try(script, step_goal);
+            if !c1.is_empty() { c1 } else { Smt.Derive.quick_try(script, !step_goal) }
+        } else { Smt.Derive.issue_at_depth(script, false) };
+    if !fast.is_empty() { fast }
+    else if !shallow { Smt.Derive.once(script) }
+    else if !Smt.Eval.string_witness(script).is_empty() { "" }
+    else {
+        let code = Smt.Derive.issue_at_depth(script, true);
+        if !code.is_empty() { code } else {
+            let near = Smt.Derive.once(script);
+            if !near.is_empty() { near } else { Smt.Derive.issue_at_depth(script, false) }
+        }
     }
+}
+
+fn Smt.Derive.manual_dec(n: u64) -> u64 {
+    if n == 0 { 0 } else { Smt.Derive.manual_dec(n -| 1) +% 1 }
 }
 
 fn Smt.Derive.manual_valid(script: String) -> bool {
@@ -61,6 +84,18 @@ fn Smt.Derive.once(+script: String) -> String {
         let (code, left) = if goal == "" { ("", 0.to_u64()) } else { Smt.Derive.search(48, 32768, goal, bounds) };
         let step = "U".concat(code);
         if code != "" && Smt.Replay.check_one(script, step) { step } else { "" }
+    }
+}
+
+fn Smt.Derive.quick_try(+script: String, once_mode: bool) -> String {
+    let (g, b) = if once_mode { Smt.Replay.open(script, 2) } else { Smt.Replay.start(script, true) };
+    if g.is_empty() { "" } else {
+        let (c, _l) = Smt.Derive.search(48, 512, g, b);
+        if c.is_empty() || c.len() > 32768 { "" }
+        else if once_mode {
+            let s = "U".concat(c);
+            if Smt.Replay.check_one(script, s) { s } else { "" }
+        } else if Smt.Replay.read(48, g, b, c, 0) == c.len() { c } else { "" }
     }
 }
 
@@ -93,5 +128,63 @@ fn Smt.Derive.try_rules(fuel: u64, budget: u64, g: String, h: Map<String, String
                 }
             }
 
+}
+
+law Smt.Derive.manual_once_spec(n: u64) -> {
+    n == 0 || Smt.Derive.manual_dec(n) == Smt.Derive.manual_dec(n -| 1) +% 1
+} proof { {==} }
+
+law Smt.Derive.resolve_cond_flip_spec(raw: String, defs: Map<String, String>) -> {
+    let ft = defs.get_str(raw);
+    let nf = defs.get_str(Smt.Native.neg_cond(raw));
+    if " true false ".contains(f" ${ft} ") || nf == "true" || nf == "false" { true }
+    else if raw.starts_with("(= ") {
+        let p = Core.Util.sexp_args(raw);
+        let sf = if p.len() == 3 { defs.get_str(f"(= ${p.get_str(2)} ${p.get_str(1)})") } else { "" };
+        Smt.Native.resolve_cond(raw, defs) == (if " true false ".contains(f" ${sf} ") { sf } else { raw })
+    } else if raw.starts_with("(not (= ") {
+        let p = Core.Util.sexp_args(raw.slice(5, raw.len() -| 1));
+        let sf = if p.len() == 3 { defs.get_str(f"(= ${p.get_str(2)} ${p.get_str(1)})") } else { "" };
+        Smt.Native.resolve_cond(raw, defs) == (if sf == "true" { "false" } else if sf == "false" { "true" } else { raw })
+    } else { true }
+} proof { opaque Core.Util.sexp_args, Smt.Native.neg_cond, Smt.Native.fast_is_nonneg; {==} }
+
+law Smt.Derive.resolve_cond_pos_nn(raw: String, defs: Map<String, String>) -> {
+    let p = Core.Util.sexp_args(raw);
+    let x = p.get_str(1);
+    let ft = defs.get_str(raw);
+    let nf = defs.get_str(Smt.Native.neg_cond(raw));
+    if raw.starts_with("(> ") && !raw.starts_with("(= ") && !raw.starts_with("(not (= ") && !" true false ".contains(f" ${ft} ") && nf != "true" && nf != "false" && p.len() == 3 && p.get_str(2) == "0" && defs.contains(f"$nn:${x}") {
+        let e1 = defs.get_str(f"(= ${x} 0)");
+        let e2 = if e1 == "" { defs.get_str(f"(= 0 ${x})") } else { e1 };
+        Smt.Native.resolve_cond(raw, defs) == (if e2 == "false" { "true" } else if e2 == "true" { "false" } else { raw })
+    } else { true }
+} proof { opaque Core.Util.sexp_args, Smt.Native.neg_cond, Smt.Native.fast_is_nonneg; {==} }
+
+law Smt.Derive.resolve_cond_pos_no_nn(raw: String, defs: Map<String, String>) -> {
+    let p = Core.Util.sexp_args(raw);
+    let x = p.get_str(1);
+    let ft = defs.get_str(raw);
+    let nf = defs.get_str(Smt.Native.neg_cond(raw));
+    if raw.starts_with("(> ") && !raw.starts_with("(= ") && !raw.starts_with("(not (= ") && !" true false ".contains(f" ${ft} ") && nf != "true" && nf != "false" && !defs.contains(f"$nn:${x}") && !x.starts_with("(") {
+        Smt.Native.resolve_cond(raw, defs) == raw
+    } else { true }
+} proof { opaque Core.Util.sexp_args, Smt.Native.neg_cond, Smt.Native.fast_is_nonneg; {==} }
+
+host_test Smt.Derive.selftest_exp4_rules() {
+    let ok_uq = Smt.Native.unquote_fast("\"\\n\"") == Smt.Str.unquote("\"\\n\"")
+        && Smt.Native.unquote_fast("\"\\r\"") == Smt.Str.unquote("\"\\r\"")
+        && Smt.Native.unquote_fast("\"\\t\"") == Smt.Str.unquote("\"\\t\"")
+        && Smt.Native.unquote_fast("\"\\\\\"") == Smt.Str.unquote("\"\\\\\"")
+        && Smt.Native.unquote_fast("\"\\\"\"") == Smt.Str.unquote("\"\\\"\"")
+        && Smt.Native.unquote_fast("\"\\0\"") == Smt.Str.unquote("\"\\0\"")
+        && Smt.Native.unquote_fast("\"\\x\"") == Smt.Str.unquote("\"\\x\"")
+        && Smt.Native.unquote_fast("\"a\\nb\\\\c\\\"d\\te\"") == Smt.Str.unquote("\"a\\nb\\\\c\\\"d\\te\"");
+    let ok_rc = Smt.Native.resolve_cond("(= a b)", Map::new().insert("(= b a)", "true")) == "true"
+        && Smt.Native.resolve_cond("(not (= a b))", Map::new().insert("(= b a)", "false")) == "true"
+        && Smt.Native.resolve_cond("(> v__x 0)", Map::new().insert("(= v__x 0)", "false")) == "(> v__x 0)"
+        && Smt.Native.resolve_cond("(> v__x 0)", Map::new().insert("(= v__x 0)", "false").insert("$nn:v__x", "1")) == "true";
+    assert(ok_uq, "unquote_fast matches Smt.Str.unquote on all escapes")
+        .wrap_add(assert(ok_rc, "resolve_cond flipped eq, negated guard, and nonneg guard"))
 }
 

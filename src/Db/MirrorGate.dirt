@@ -1,0 +1,194 @@
+fn Db.MirrorGate.classify_mode(
+    is_dir: bool,
+    force_full: bool,
+    is_release: bool,
+    prior_err: bool,
+    barrier_dirty: bool,
+    stale_seed: bool,
+    check_ok: bool,
+    tests_ok: bool,
+) -> String {
+    if is_dir
+        && force_full == false
+        && is_release == false
+        && prior_err == false
+        && barrier_dirty == false
+        && stale_seed == false
+        && check_ok
+        && tests_ok
+    {
+        "fast"
+    } else {
+        "full"
+    }
+}
+
+fn Db.MirrorGate.clear_meta_ok(+db: String, +used_mode: String, +full_marker: String) -> String needs { Sqlite } {
+    let +keys = Core.Str.empty_strs().push("mirror_hash").push("mirror_gate_error");
+    let +tx0 = Core.Sql.tx().push(Core.Sql.delete_from("meta").where_in("key", keys));
+    // WHY: Only clear mirror_full_gate_hash if this full-mode flush observed that exact marker value.
+    let +tx = if used_mode == "full" && full_marker.is_empty() == false {
+        tx0.push(Core.Sql.delete_from("meta").where_eq("key", "mirror_full_gate_hash").where_eq("value", full_marker))
+    } else {
+        tx0
+    };
+    Core.Sql.run_tx(db, tx)
+}
+
+fn Db.MirrorGate.path_allows_fast(+rel: String, +path: String) -> bool {
+    if rel == "" || path == "" {
+        false
+    } else if path == "VERSION" || path == ".agents/skills/dirt/SKILL.md" || path == "dirt.toml" {
+        true
+    } else {
+        let +p = rel.concat("/");
+        if path.starts_with(p) == false {
+            false
+        } else {
+            let +is_rt_test = path.starts_with(p.concat("Rt/Test"));
+            let +is_comp = path == p.concat("Lex.dirt") || path.starts_with(p.concat("Lex/"))
+                || path == p.concat("Syntax.dirt") || path.starts_with(p.concat("Syntax/"))
+                || path == p.concat("Compiler.dirt") || path.starts_with(p.concat("Compiler/"))
+                || path == p.concat("Proof.dirt") || path.starts_with(p.concat("Proof/"))
+                || path == p.concat("Parse.dirt") || path.starts_with(p.concat("Parse/"))
+                || path == p.concat("Ir.dirt") || path.starts_with(p.concat("Ir/"))
+                || path == p.concat("Type.dirt") || path.starts_with(p.concat("Type/"))
+                || path == p.concat("Check.dirt") || path.starts_with(p.concat("Check/"))
+                || path == p.concat("Smt.dirt") || path.starts_with(p.concat("Smt/"))
+                || path == p.concat("Emit.dirt") || path.starts_with(p.concat("Emit/"))
+                || path == p.concat("Boot.dirt") || path.starts_with(p.concat("Boot/"))
+                || path == p.concat("Cli/Build.dirt") || path.starts_with(p.concat("Cli/Build/"))
+                || (is_rt_test == false && (path == p.concat("Rt.dirt") || path.starts_with(p.concat("Rt/"))));
+            is_comp == false
+        }
+    }
+}
+
+fn Db.MirrorGate.prepare_gate_meta(
+    +db: String,
+    +stage: String,
+    is_dir: bool,
+    +commit_msg: String,
+    +src_export_dir: String,
+    was_stale_seed: bool,
+) -> String needs { Fs, Process, Sqlite, Env } {
+    let +force_full = Env.get("DIRT_MIRROR_FULL_GATE") == "1"
+        || Env.get("DIRT_CLEAN_ROOM") == "1"
+        || Env.get("GITHUB_ACTIONS") != "";
+    let +is_rel = commit_msg.starts_with("dirt: release ");
+    let +prior_err = Db.Schema.get_meta(db, "mirror_gate_error") != "";
+    let +bar_dirty = Db.Schema.get_meta(db, "mirror_full_gate_hash") != "";
+    let +stale_seed = was_stale_seed || Db.Vcs.seed_is_stale(db);
+    let +inputs = Db.Identity.check_inputs(db, "main");
+    let +chk_ok = inputs != "" && Db.Identity.passed(db, inputs);
+    let +hfp = Db.TestKey.pack(db, "main");
+    let +stale_ht = if hfp != "" { Db.QueryCli.select_affected_tests(db, "main", hfp) } else { "ERROR" };
+    let +ht_ok = hfp != "" && (stale_ht == "" || stale_ht == "OK");
+    let +mode = Db.MirrorGate.classify_mode(is_dir, force_full, is_rel, prior_err, bar_dirty, stale_seed, chk_ok, ht_ok);
+    let +rl = Core.Proc.run_out("readlink", "-f", db, "", "", "");
+    let +db_abs = if rl.starts_with("0\n") { Core.Text.first_out_line(rl).trim() } else { db };
+    let +main_h = Db.Identity.source(db, "main");
+    let +exp_src = if is_dir { Db.Mirror.read_dirt_dir(src_export_dir) } else { "" };
+    let +exp_h = if exp_src != "" { Core.Hash.content_hash(exp_src) } else { "" };
+    let +chk_key = if inputs != "" { Core.Hash.content_hash(inputs) } else { "" };
+    let _w = Core.Fs.write_ok(f"${stage}/gate_meta.txt", f"${mode}\n${db_abs}\n${main_h}\n${exp_h}\n${chk_key}\n");
+    mode
+}
+
+fn Db.MirrorGate.verify_fast(+db: String, +src_dir: String) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+    let +tree_src = Db.Mirror.read_dirt_dir(src_dir);
+    let +tree_h = if tree_src.is_empty() { "" } else { Core.Hash.content_hash(tree_src) };
+    let +exp_h = Env.get("DIRT_GATE_EXPORT_HASH");
+    let +want_main = Env.get("DIRT_GATE_MAIN_HASH");
+    let +want_chk = Env.get("DIRT_GATE_CHECK_KEY");
+    let +db_src_h = Db.Schema.get_meta(db, "src_hash");
+    let +main_h = Db.Identity.source(db, "main");
+    let +inputs = Db.Identity.check_inputs(db, "main");
+    let +chk_key = if inputs.is_empty() { "" } else { Core.Hash.content_hash(inputs) };
+    let +chk_ok = inputs.is_empty() == false && Db.Identity.passed(db, inputs);
+    let +hfp = Db.TestKey.pack(db, "main");
+    let +stale_ht = if hfp.is_empty() { "ERROR" } else { Db.QueryCli.select_affected_tests(db, "main", hfp) };
+    let +ht_ok = hfp.is_empty() == false && (stale_ht.is_empty() || stale_ht == "OK");
+    let +err = Db.MirrorGate.verify_fast_err(
+        tree_h, exp_h, db_src_h, want_main, main_h,
+        Db.Vcs.seed_is_stale(db), chk_ok, want_chk, chk_key, ht_ok
+    );
+    if err.starts_with("STALE:") {
+        let _e = Io.println(f"error: MirrorFastGateStale (${err.strip_prefix("STALE:")})");
+        2
+    } else if err.is_empty() == false {
+        let _e = Io.println(f"error: MirrorFastGateFailed (${err})");
+        1
+    } else {
+        let _p = Io.println(f"mirror_fast_gate: ok (tree=${tree_h.slice(0, 12)} receipt=${chk_key.slice(0, 12)} stale_tests=0)");
+        0
+    }
+}
+
+fn Db.MirrorGate.verify_fast_err(
+    +tree_h: String,
+    +exp_h: String,
+    +db_src_h: String,
+    +want_main: String,
+    +main_h: String,
+    stale_seed: bool,
+    chk_ok: bool,
+    +want_chk: String,
+    +chk_key: String,
+    ht_ok: bool,
+) -> String {
+    if tree_h.is_empty() {
+        "exported src tree is empty"
+    } else if exp_h.is_empty() || tree_h != exp_h {
+        "exported tree hash mismatch with staged export"
+    } else if want_main.is_empty() || main_h != want_main || db_src_h != tree_h {
+        "STALE:main moved during mirror flush"
+    } else if stale_seed {
+        "compiler seed is stale; full gate required"
+    } else if chk_ok == false || want_chk.is_empty() || chk_key != want_chk {
+        "missing or stale $branch_check_m receipt on main"
+    } else if ht_ok == false {
+        "stale host_tests on main; full gate required"
+    } else {
+        ""
+    }
+}
+
+law Db.MirrorGate.classify_mode_spec(
+    is_dir: bool,
+    force_full: bool,
+    is_release: bool,
+    prior_err: bool,
+    barrier_dirty: bool,
+    stale_seed: bool,
+    check_ok: bool,
+    tests_ok: bool,
+) -> {
+    let +m = Db.MirrorGate.classify_mode(is_dir, force_full, is_release, prior_err, barrier_dirty, stale_seed, check_ok, tests_ok);
+    (m == "fast" || m == "full")
+        && (is_dir || m == "full")
+        && (force_full == false || m == "full")
+        && (is_release == false || m == "full")
+        && (prior_err == false || m == "full")
+        && (barrier_dirty == false || m == "full")
+        && (stale_seed == false || m == "full")
+        && (check_ok || m == "full")
+        && (tests_ok || m == "full")
+        && ((is_dir && force_full == false && is_release == false && prior_err == false && barrier_dirty == false && stale_seed == false && check_ok && tests_ok) == false || m == "fast")
+}
+
+law Db.MirrorGate.path_allows_fast_spec(dummy: bool) -> {
+    (dummy == true || dummy == false)
+        && Db.MirrorGate.path_allows_fast("src", "src/Db/QueueBatch.dirt")
+        && Db.MirrorGate.path_allows_fast("src", "src/Rt/TestQueue.dirt")
+        && Db.MirrorGate.path_allows_fast("src", "VERSION")
+        && Db.MirrorGate.path_allows_fast("src", ".agents/skills/dirt/SKILL.md")
+        && Db.MirrorGate.path_allows_fast("src", "dirt.toml")
+        && Db.MirrorGate.path_allows_fast("src", "src/Emit/Build.dirt") == false
+        && Db.MirrorGate.path_allows_fast("src", "src/Rt/Sys.dirt") == false
+        && Db.MirrorGate.path_allows_fast("src", "src/Cli/Build.dirt") == false
+        && Db.MirrorGate.path_allows_fast("src", ".github/scripts/ci-gate.sh") == false
+        && Db.MirrorGate.path_allows_fast("src", "bags/json/json.bag") == false
+        && Db.MirrorGate.path_allows_fast("", "src/App.dirt") == false
+}
+

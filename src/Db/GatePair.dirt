@@ -237,14 +237,25 @@ fn Db.GatePair.tests_text(tests: u64, +out: String) -> String {
 }
 
 fn Db.GatePair.verify(+db: String, +st: String, +job: String) -> u64 needs { Fs, Process, Sqlite, Io } {
-    let +pair = Db.GatePair.run(db, st, job);
-    let +tests = if pair == 999 || pair == 997 { Db.HostTests.merge_required(db, st, job) } else { 0 };
-    if pair < 997 { pair } else if tests != 0 {
-        let _e = if tests == 137 { true } else { Io.println("error: HostTestFailed") };
-        tests
-    } else if pair == 997 { 0 } else {
-        let _stage = Db.QueueRun.publish(db, job, "stage2");
-        Db.Mut.stage2_selfcheck(db, st)
+    if Db.Mut.stage2_reuses_seed(db, st) {
+        let +tests = Db.HostTests.merge_required(db, st, job);
+        if tests != 0 {
+            let _e = if tests == 137 { true } else { Io.println("error: HostTestFailed") };
+            tests
+        } else {
+            let _ok = Io.println("selfcheck: executable unchanged (reused installed seed)");
+            0
+        }
+    } else {
+        let +pair = Db.GatePair.run(db, st, job);
+        let +tests = if pair == 999 || pair == 997 { Db.HostTests.merge_required(db, st, job) } else { 0 };
+        if pair < 997 { pair } else if tests != 0 {
+            let _e = if tests == 137 { true } else { Io.println("error: HostTestFailed") };
+            tests
+        } else if pair == 997 { 0 } else {
+            let _stage = Db.QueueRun.publish(db, job, "stage2");
+            Db.Mut.stage2_selfcheck(db, st)
+        }
     }
 }
 
