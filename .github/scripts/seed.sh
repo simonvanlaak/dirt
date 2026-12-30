@@ -5,7 +5,8 @@
 # seed.sh PIN_FILE       print the path of the pinned compiler, downloading it once
 # seed.sh --pin TAG      pin another release. Commit .github/seed afterwards
 #
-# Move the pin only when Dirt's own source needs newer syntax or types.
+# Move the pin when Dirt's own source needs newer syntax/types or when a newer
+# verified release materially improves bootstrap speed or memory usage.
 # Newer proofs and rules do not need it.
 set -euo pipefail
 releases=https://github.com/simonvanlaak/dirt/releases/download

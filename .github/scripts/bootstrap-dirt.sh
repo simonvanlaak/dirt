@@ -13,9 +13,11 @@
 # verifies only @dirt/json's own laws and tests (compiler laws are gated by
 # dirt merge and ci.yml).
 set -euo pipefail
-# DIRT_MAX_MEM_MB sets RLIMIT_DATA (VmData). Stage 1 (v0.357.0 seed) peaks at
-# ~6.33 GiB RSS and Stage 2/3 self-compile peaks at ~2.8 GiB; 8192 MiB covers
-# both cleanly while staying well below the old 12 GiB cap.
+# Deep recursion in self-hosted compilation can approach the default 8 MiB stack.
+ulimit -s 65536
+# DIRT_MAX_MEM_MB sets RLIMIT_DATA (VmData). Stage 1 (v0.372.1 seed) and
+# Stage 2/3 self-compile peak at ~2.7 GiB RSS; 8192 MiB gives headroom while
+# staying below the old 12 GiB cap.
 export DIRT_MAX_MEM_MB="${DIRT_MAX_MEM_MB:-8192}"
 mkdir -p bin
 rm -f dirt.db dirt.db-wal dirt.db-shm

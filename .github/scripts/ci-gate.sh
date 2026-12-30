@@ -3,10 +3,13 @@
 # commit before pushing main. Add checks here, never only in a workflow.
 # Run from the repository root of a full-history clone.
 set -euo pipefail
+# Deep recursion in self-hosted compilation can approach the default 8 MiB stack.
+ulimit -s 65536
 export DIRT_TEST_TIMEOUT_S="${DIRT_TEST_TIMEOUT_S:-240}"
 # DIRT_MAX_MEM_MB sets RLIMIT_DATA (VmData). Full uncached proving peaks at
-# ~5.5 GiB VmData (proof workers get half), and the pinned v0.357.0 seed peaks
-# at ~6.33 GiB RSS; 8192 MiB gives headroom while lowering the old 12 GiB cap.
+# ~5.5 GiB VmData (proof workers get half), and Stage 1 (v0.372.1 seed) /
+# Stage 2/3 self-compile peak at ~2.7 GiB RSS; 8192 MiB gives headroom while
+# staying below the old 12 GiB cap.
 export DIRT_MAX_MEM_MB="${DIRT_MAX_MEM_MB:-8192}"
 export GIT_AUTHOR_NAME=dirt-ci GIT_AUTHOR_EMAIL=dirt-ci@users.noreply.github.com
 export GIT_COMMITTER_NAME=dirt-ci GIT_COMMITTER_EMAIL=dirt-ci@users.noreply.github.com
