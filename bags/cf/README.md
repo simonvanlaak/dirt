@@ -25,3 +25,22 @@ The provider reads Cloudflare directly. The Dirt CLI journals releases in the ap
 For initial setup, `Cf.Provider.provision(account, key, kind, name)` accepts `d1` or `r2` and creates one resource. Save the returned D1 UUID in environment configuration. Normal deployment never creates, replaces or deletes storage. Custom domains, DNS routes and account permissions remain external.
 
 The implementation follows Cloudflare's [multipart format](https://developers.cloudflare.com/workers/configuration/multipart-upload-metadata/), [schedule replacement API](https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/schedules/methods/update/) and [subdomain API](https://developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/subdomain/methods/create/). Run `dirt test --only Test.Cf.selftest_cloudflare` in the bags database for offline provider tests.
+
+## Worker observability
+
+Set the required Worker field `observability` to `Cf.Provider.unmanaged()`
+to omit the metadata, or supply a policy such as
+`Some(Cf.Provider.Observability{logs_percent:100,traces_percent:5,invocation_logs:false,persist:true})`.
+Use whole percentages from 0 to 100. Zero disables a signal. Persistence
+applies to both. The provider requests query string redaction for every
+managed policy. The Worker record is part of the approval token, so changing
+any of these values requires a fresh plan. As with other script metadata,
+the remote snapshot tracks deployments.
+
+For explicit fetch and scheduled logs, replace the loaded bundle's JavaScript
+with `Cf.Host.observed(db,bucket)` using the manifest's binding lists and use that bundle for check,
+plan, and apply. The provider accepts the exact generated host or its exact
+instrumented form. The wrapper logs the operation, phase, response status
+and elapsed milliseconds. It replaces uncaught exceptions with a fixed
+message. Consider what automatic invocation logs and traces collect before
+enabling them for routes that carry sensitive data.

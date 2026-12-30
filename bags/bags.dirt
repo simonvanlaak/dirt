@@ -267,6 +267,7 @@ struct Infra.Model.Plan { stage: String, base: String, revision: u64, steps: Vec
 
 @public struct Cf.Provider.Worker {
     stage: String, account: String, name: String, date: String, workers_dev: bool,
+    observability: Option<Cf.Provider.Observability>,
     databases: Vec<Cf.Provider.Database>, buckets: Vec<Cf.Provider.Bucket>,
     vars: Vec<Cf.Provider.Variable>, crons: Vec<String>, secret_name: String
 }
@@ -322,6 +323,11 @@ struct Verify.Run.Hunt { best: Verify.Trial, slot: u64, quiet: u64, runs: u64 }
 struct Verify.Graph.State { value: Vec<u64>, path: Vec<String> }
 
 struct Verify.Graph.Space { states: Vec<Verify.Graph.State>, steps: Vec<Verify.Graph.State>, seen: Map<String, bool>, cut: bool }
+
+/// Rates are integer percentages. Zero disables the corresponding signal.
+@public struct Cf.Provider.Observability {
+    logs_percent:u64, traces_percent:u64, invocation_logs:bool, persist:bool
+}
 
 error UiValidationErr {
     field: String,
@@ -5856,7 +5862,7 @@ fn Cf.Provider.bindings(w:Cf.Provider.Worker) -> bool {
 
 fn Cf.Provider.valid(w:Cf.Provider.Worker)->bool {
     let schedules=for ok=true; c in w.crons { ok && c.split(" ").len()==5 && Cf.Provider.chars(c,"0123456789*,-/ ") };
-    Cf.Provider.hex(w.account) && Cf.Provider.resource(w.stage)
+    Cf.Provider.rates(w.observability) && Cf.Provider.hex(w.account) && Cf.Provider.resource(w.stage)
       && Cf.Provider.resource(w.name) && Cf.Provider.bindings(w)
       && (for ok=true; d in w.databases {ok && Cf.Provider.uuid(d.uuid) && Cf.Provider.resource(d.name)})
       && (for ok=true; b in w.buckets {ok && b.name.len()>=3 && Cf.Provider.resource(b.name)})
@@ -5913,7 +5919,7 @@ fn Cf.Provider.Wire.metadata(w:Cf.Provider.Worker)->String {
         text.concat(fr#",{"type":"plain_text","name":"${v.name}","text":${Cf.Provider.Wire.quote(v.value)}}"#)
     };
     let bindings=vars.strip_prefix(",");
-    fr#"{"main_module":"worker.js","compatibility_date":"${w.date}","compatibility_flags":["fetch_redirect_error"],"keep_bindings":["secret_text"],"bindings":[${bindings}]}"#
+    fr#"{"main_module":"worker.js","compatibility_date":"${w.date}","compatibility_flags":["fetch_redirect_error"],"keep_bindings":["secret_text"],"bindings":[${bindings}]${Cf.Provider.Wire.observability(w.observability)}}"#
 }
 
 fn Cf.Provider.Wire.schedules(w:Cf.Provider.Worker)->String {
@@ -6094,7 +6100,7 @@ fn Cf.Provider.Api.configure(w:Cf.Provider.Worker,key:String,secret:String)->Res
 }
 
 @public fn Test.Cf.fixture()->Cf.Provider.Worker {
-    Cf.Provider.Worker { stage:"staging",account:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",name:"demo",date:"2026-12-07",workers_dev:true,
+    Cf.Provider.Worker { stage:"staging",account:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",name:"demo",date:"2026-12-07",workers_dev:true,observability:Cf.Provider.unmanaged(),
         databases:Vec::new().push(Cf.Provider.Database{ref:Cf.Resource.database(),name:"demo",uuid:"11111111-2222-3333-4444-555555555555"}),
         buckets:Vec::new().push(Cf.Provider.Bucket{ref:Cf.Resource.artifacts(),name:"demo-artifacts"}),
         vars:Vec::new().push(Cf.Provider.Variable{name:"ORIGIN",value:"https://demo.example"}),crons:Vec::new().push("* * * * *"),secret_name:"TICK" }
@@ -6495,7 +6501,8 @@ fn Cf.Provider.compatible(w:Cf.Provider.Worker,js:String)->bool {
     let bucket=line.get_str(3).strip_prefix("r2=");
     let ds=for keys=Vec::new(); d in w.databases { keys.push(d.ref.binding) };
     let bs=for keys=Vec::new(); b in w.buckets { keys.push(b.ref.binding) };
-    Cf.Provider.exact(ds,db) && Cf.Provider.exact(bs,bucket) && js==Cf.Host.render(db,bucket)
+    let host=Cf.Host.render(db,bucket);
+    Cf.Provider.exact(ds,db) && Cf.Provider.exact(bs,bucket) && (js==host || js==Cf.Host.observed(db,bucket))
 }
 
 fn Cf.Provider.exact(names:Vec<String>,csv:String)->bool {
@@ -6509,7 +6516,7 @@ fn Cf.Provider.exact(names:Vec<String>,csv:String)->bool {
 
 fn Test.Cf.profile(dbs:Vec<Cf.Provider.Database>,buckets:Vec<Cf.Provider.Bucket>)->Cf.Provider.Worker {
     let w=Test.Cf.fixture();
-    Cf.Provider.Worker {stage:w.stage,account:w.account,name:w.name,date:w.date,workers_dev:w.workers_dev,databases:dbs,buckets:buckets,vars:w.vars,crons:w.crons,secret_name:w.secret_name}
+    Cf.Provider.Worker {stage:w.stage,account:w.account,name:w.name,date:w.date,workers_dev:w.workers_dev,observability:w.observability,databases:dbs,buckets:buckets,vars:w.vars,crons:w.crons,secret_name:w.secret_name}
 }
 
 fn Infra.remove(path: String, key: String) -> Result<bool, Infra.Model.Error> needs { Fs } {
@@ -6831,6 +6838,71 @@ fn Verify.Graph.explored(s: Verify.Graph.Space, max_states: u64) -> Verify.Verdi
 fn Verify.Graph.conformed(s: Verify.Graph.Space) -> Verify.Verdict {
     if s.steps.len() < 2 { Verify.Verdict::Unknown { reason: "no action was compared within the limits" } }
     else { Verify.Verdict::Sampled { count: s.steps.len() } }
+}
+
+fn Cf.Provider.rates(o:Option<Cf.Provider.Observability>)->bool {
+    match o { None=>true, Some(v)=>v.logs_percent<=100 && v.traces_percent<=100 }
+}
+
+fn Cf.Provider.Wire.rate(n:u64)->String {
+    if n==0 {"0"} else if n>=100 {"1"} else if n<10 {f"0.0${n}"} else {f"0.${n}"}
+}
+
+fn Cf.Provider.Wire.flag(v:bool)->String { if v {"true"} else {"false"} }
+
+fn Cf.Provider.Wire.observability(o:Option<Cf.Provider.Observability>)->String {
+    match o {
+        None=>"",
+        Some(v)=>{
+            let (enabled,logs,traces,invocation)=Cf.Provider.Wire.switches(v);
+            let persist=Cf.Provider.Wire.flag(v.persist);
+            fr#","observability":{"enabled":${enabled},"redact_query_string":true,"logs":{"enabled":${logs},"invocation_logs":${invocation},"head_sampling_rate":${Cf.Provider.Wire.rate(v.logs_percent)},"persist":${persist}},"traces":{"enabled":${traces},"head_sampling_rate":${Cf.Provider.Wire.rate(v.traces_percent)},"persist":${persist}}}"#
+        }
+    }
+}
+
+/// Wrap a generated Worker with fixed-field logging. No event, URL, headers or error text crosses this boundary.
+@public fn Cf.Host.observed(db:String,bucket:String)->String {
+    let js=Cf.Host.render(db,bucket);
+    js.replace("export default {","const dirtHandlers={").concat(r#"
+function dirtLog(operation,phase,status=0,duration_ms=0){
+  try{
+    const fields={operation,phase,status,duration_ms};
+    if(phase==="error"||status>=500)console.error(fields);
+    else console.log(fields);
+  }catch{}
+}
+async function dirtInvoke(operation,handler,args){
+  const start=Date.now();
+  try{
+    const result=await handler(...args);
+    dirtLog(operation,"complete",result instanceof Response?result.status:0,Date.now()-start);
+    return result;
+  }catch{
+    dirtLog(operation,"error",0,Date.now()-start);
+    throw new Error("Worker invocation failed");
+  }
+}
+export default {
+  fetch(...args){return dirtInvoke("edge_fetch",dirtHandlers.fetch,args)},
+  scheduled(...args){return dirtInvoke("edge_scheduled",dirtHandlers.scheduled,args)}
+};
+"#)
+}
+
+@public fn Cf.Provider.unmanaged()->Option<Cf.Provider.Observability> { None }
+
+fn Test.Cf.observed_worker(logs:u64,traces:u64)->Cf.Provider.Worker {
+    let w=Test.Cf.fixture();
+    let o=Cf.Provider.Observability{logs_percent:logs,traces_percent:traces,invocation_logs:true,persist:false};
+    Cf.Provider.Worker {stage:w.stage,account:w.account,name:w.name,date:w.date,workers_dev:w.workers_dev,observability:Some(o),
+        databases:w.databases,buckets:w.buckets,vars:w.vars,crons:w.crons,secret_name:w.secret_name}
+}
+
+fn Cf.Provider.Wire.switches(v:Cf.Provider.Observability)->(String,String,String,String) {
+    (Cf.Provider.Wire.flag(v.logs_percent>0 || v.traces_percent>0),
+     Cf.Provider.Wire.flag(v.logs_percent>0),Cf.Provider.Wire.flag(v.traces_percent>0),
+     Cf.Provider.Wire.flag(v.logs_percent>0 && v.invocation_logs))
 }
 
 law Ui.Dom.diff_same_tag_and_key_reuses(same_tag: bool, same_key: bool) -> {
@@ -7834,6 +7906,30 @@ law Verify.Laws.replayed_discard(tape: Vec<u64>, t: Verify.Trial) -> { if t.disc
 
 law Verify.Laws.replayed_unchecked(tape: Vec<u64>, t: Verify.Trial) -> { if t.failed == "" && t.reach.checked == false { Verify.ok(Verify.Run.replayed(tape, t)) == false } else { true } }
 
+law Cf.Provider.valid_rates(logs:u64,traces:u64,invocation:bool,persist:bool)->{
+    Cf.Provider.rates(Some(Cf.Provider.Observability{logs_percent:logs,traces_percent:traces,invocation_logs:invocation,persist:persist})) == (logs<=100 && traces<=100)
+}
+
+law Cf.Provider.Wire.boolean_literal(v:bool)->{ Cf.Provider.Wire.flag(v)==(if v {"true"} else {"false"}) }
+
+law Cf.Provider.Wire.full_rate(n:u64)->{ n<100 || Cf.Provider.Wire.rate(n)=="1" }
+
+law Cf.Provider.Wire.fraction(n:u64)->{
+    n==0 || n>=100 || Cf.Provider.Wire.rate(n)==(if n<10 {f"0.0${n}"} else {f"0.${n}"})
+}
+
+law Cf.Provider.Wire.redacts(v:Cf.Provider.Observability)->{
+    Cf.Provider.Wire.observability(Some(v)).contains(r#""redact_query_string":true"#)
+}
+
+law Cf.Provider.Wire.signals(v:Cf.Provider.Observability)->{
+    let s=Cf.Provider.Wire.switches(v);
+    ((s.0=="true")== (v.logs_percent>0 || v.traces_percent>0))
+    && ((s.1=="true")== (v.logs_percent>0))
+    && ((s.2=="true")== (v.traces_percent>0))
+    && ((s.3=="true")== (v.logs_percent>0 && v.invocation_logs))
+}
+
 host_test Test.Bags.selftest_ui_and_uidev() {
     let +btn = Ui.button("Save", UiTone::Primary, UiSize::Md, false, "save");
     let +html = Ui.Dom.render_html(btn);
@@ -8350,6 +8446,38 @@ host_test Test.Verify.selftest_model() {
             +| Test.Verify.says(provide { Test.Verify.Buffer(3), Test.Verify.Counter(0) } { Verify.conform(1, 0) }, "Unknown: no action was compared within the limits")
             +| Test.Verify.says(provide { Test.Verify.Buffer(0), Test.Verify.Counter(0) } { Verify.conform(9, 9) }, "Unknown: no action was compared within the limits")
             +| Test.Verify.says(provide { Test.Verify.Buffer(3), Test.Verify.Counter(3) } { Verify.conform(2, 9) }, "Sampled(3)")
+    }
+}
+
+host_test Test.Cf.observability(){
+    let o=Some(Cf.Provider.Observability{logs_percent:100,traces_percent:5,invocation_logs:false,persist:true});
+    let v=Cf.Provider.Wire.observability(o);
+
+    let w=Test.Cf.fixture();
+    let js=Cf.Host.observed("DB","BUCKET");
+    assert(v==r#","observability":{"enabled":true,"redact_query_string":true,"logs":{"enabled":true,"invocation_logs":false,"head_sampling_rate":1,"persist":true},"traces":{"enabled":true,"head_sampling_rate":0.05,"persist":true}}"#,"sampling metadata")
+    .wrap_add(assert(!Cf.Provider.Wire.metadata(w).contains("observability") && Cf.Provider.Wire.rate(25)=="0.25","optional configuration"))
+    .wrap_add(assert(Cf.Provider.compatible(w,js) && !Cf.Provider.compatible(w,js.concat("x")) && js.contains("dirtInvoke"),"only exact hosts"))
+}
+
+host_test Test.Cf.observed_plan(){
+    provide {MemHttp,MemTestCtl}{
+        let w=Test.Cf.observed_worker(25,0);
+        let b=Cf.Provider.Bundle{js:Cf.Host.observed("DB","BUCKET"),wasm:Test.Cf.bundle().wasm};
+        let _init=Test.Cf.stub(w);
+        let p=Cf.Provider.review(Test.Cf.fixture(),b,"prev","");
+        let q=Cf.Provider.review(w,b,"prev","");
+        let meta=Cf.Provider.Wire.metadata(w);
+        let sent=match Cf.Provider.plan(w,b,"token",""){
+            Err(_)=>false,Ok(plan)=>match Cf.Provider.apply(w,b,"token","",plan.token){Ok(v)=>v,Err(_)=>false}
+        };
+        let rejected=match Cf.Provider.check(Test.Cf.observed_worker(101,1),b){Err(_)=>true,_=>false};
+        let rejected_trace=match Cf.Provider.check(Test.Cf.observed_worker(1,101),b){Err(_)=>true,_=>false};
+        let off=Cf.Provider.Wire.metadata(Test.Cf.observed_worker(0,0));
+        assert(p.token!=q.token && meta.contains(r#""invocation_logs":true,"head_sampling_rate":0.25,"persist":false"#),"review binds settings")
+        .wrap_add(assert(sent && rejected && rejected_trace,"apply exact host and reject invalid rates"))
+        .wrap_add(assert(off.contains(r#""observability":{"enabled":false"#) && off.contains(r#""logs":{"enabled":false,"invocation_logs":false"#),"zero turns off both signals"))
+        .wrap_add(assert(b.js.split("export default {").len()==2 && b.js.split("const dirtHandlers={").len()==2,"single handler export"))
     }
 }
 
