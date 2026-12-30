@@ -1,3 +1,22 @@
+fn Emit.Space.decl_heads_ts(+src: String, +ts: TokStream) -> String {
+    let +n = ts.kinds.len();
+    let +slen = src.len();
+    let (sb, _last) = for (buf, prev) = (StrBuf::new(), slen +| 1); i in 0..n {
+        if ts.kinds.get_u64(i) != 1 { (buf, prev) } else {
+            let +w = ts.texts.get_str(i);
+            if w != "error" && w != "struct" && w != "enum" && w != "effect" && w != "layer" { (buf, prev) } else {
+                let +off = ts.offsets.get_u64(i);
+                let +ls = Emit.Space.line_start(off +| 1, src, off);
+                if ls == prev { (buf, prev) } else {
+                    let +le = Emit.Space.line_end(slen -| off +| 1, src, off);
+                    (buf.push(src.slice(ls, le)).push("\n"), ls)
+                }
+            }
+        }
+    };
+    sb.finish()
+}
+
 fn Emit.Space.declares(+src: String, +decl: String) -> bool {
     // WHY: Text directly after a quote or an escaped newline sits in a string literal, not in a declaration.
     src.contains(decl) && src.replace("\"".concat(decl), "").replace("\\n".concat(decl), "").contains(decl)
@@ -14,6 +33,18 @@ fn Emit.Space.is_decl_line(+line: String) -> bool {
     line.contains("error ") || line.contains("struct ") || line.contains("enum ") || line.contains("effect ") || line.contains("layer ")
 }
 
+fn Emit.Space.line_end(rem: u64, +src: String, pos: u64) -> u64 {
+    if rem == 0 || pos >= src.len() { pos }
+    else if src.byte_at(pos) == 10 { pos }
+    else { Emit.Space.line_end(rem.sat_sub(1), src, pos +| 1) }
+}
+
+fn Emit.Space.line_start(rem: u64, +src: String, pos: u64) -> u64 {
+    if rem == 0 || pos == 0 { 0 }
+    else if src.byte_at(pos -| 1) == 10 { pos }
+    else { Emit.Space.line_start(rem.sat_sub(1), src, pos -| 1) }
+}
+
 fn Emit.Space.only_if(keep: bool, +text: String) -> String { if keep { text } else { "" } }
 
 fn Emit.Space.prelude(+src: String, +acc: String) -> String {
@@ -23,6 +54,28 @@ fn Emit.Space.prelude(+src: String, +acc: String) -> String {
         let +s3 = if src.contains("Bounded.append") && src.contains("fn Bounded.append") == false { s2.concat("\nfn Bounded.append(sb: StrBuf, text: String, max_bytes: u64) -> Result<StrBuf, CapacityExceeded> {\n    if sb.len() > max_bytes || text.len() > max_bytes.sat_sub(sb.len()) { Err(CapacityExceeded { limit: max_bytes }) }\n    else { Ok(sb.push(text)) }\n}") } else { s2 };
         Emit.Core.std_prelude_err_entry(src, s3, "CapacityExceeded", "error CapacityExceeded { limit: u64 }")
     }
+}
+
+fn Emit.Space.prelude_ctx_raw(+src: String, +acc: String, +prov: Map<String, u64>, +e_clock: String, +e_fs: String, +e_ops: String, json_needed: bool) -> String {
+    let +e_trace = "effect Trace { @infallible fn current() -> String; @infallible fn trace_id() -> String; @infallible fn span_id() -> String; }";
+    let +e_rng = "effect Rng { @infallible fn next(step: u64) -> u64; }";
+    let +l_sfs = "extern layer ScopedFs(root_dir: String) : Fs { }";
+    let +l_rops = "extern layer RealOps(traceparent: String) : Ops { }";
+    let +l_mops = "extern layer MemOps(traceparent: String) : Ops { }";
+    let +l_rtr = "extern layer RealTrace(traceparent: String) : Trace { }";
+    let +l_mtr = "extern layer MemTrace(traceparent: String) : Trace { }";
+    let +l_fclk = "layer FixedClock(now_ms: u64) : Clock { fn now() -> u64 { now_ms } fn sleep_ms(ms: u64) -> bool { true } fn now_rfc3339() -> String { \"\" } fn format_rfc3339(epoch_s: u64) -> String { \"\" } }";
+    let +l_srng = "layer SeededRng(seed: u64) : Rng { fn next(step: u64) -> u64 { seed.wrap_add(step.wrap_mul(6364136223846793005)).wrap_mul(2862933555777941757).wrap_add(3037000493) } }";
+    let +a1 = Emit.Core.prelude_entry_p(src, acc, prov, "ScopedFs", "Fs", e_fs, l_sfs);
+    let +a2 = Emit.Core.prelude_entry_p(src, a1, prov, "RealOps", "Ops", e_ops, l_rops);
+    let +a3 = Emit.Core.prelude_entry_p(src, a2, prov, "MemOps", "Ops", e_ops, l_mops);
+    let +a4 = Emit.Core.prelude_entry_p(src, a3, prov, "RealTrace", "Trace", e_trace, l_rtr);
+    let +a5 = Emit.Core.prelude_entry_p(src, a4, prov, "MemTrace", "Trace", e_trace, l_mtr);
+    let +a6 = Emit.Core.prelude_entry_p(src, a5, prov, "FixedClock", "Clock", e_clock, l_fclk);
+    let +a7 = Emit.Core.prelude_entry_p(src, a6, prov, "SeededRng", "Rng", e_rng, l_srng);
+    let +a8 = Emit.Core.implicit_effect(src, a7, "Trace", e_trace);
+    let +a9 = Emit.Core.implicit_effect(src, a8, "Rng", e_rng);
+    if json_needed { a9.concat(Emit.Json.recognizer(Ir.RtBundle.tier_src(16))) } else { a9 }
 }
 
 law Emit.Space.declares_spec(+src: String, +decl: String) -> {

@@ -30,6 +30,22 @@ fn Ir.EffectLaws.effect_laws(+src:String,+ts:TokStream) -> String {
     Ir.EffectLaws.scope_scan(ts.kinds.len(),src,ts,0,0,"",0,"","")
 }
 
+fn Ir.EffectLaws.has_raw(+ts: TokStream) -> bool {
+    let +n = ts.kinds.len();
+    let (hit, _end) = for (found, eff_end) = (false, 0.to_u64()); i in 0..n {
+        if found { break (true, eff_end) }
+        else if i < eff_end && ts.kinds.get_u64(i) == 1 && ts.texts.get_str(i) == "law" && ts.kinds.get_u64(i +| 1) == 1 {
+            break (true, eff_end)
+        } else if i >= eff_end && ts.kinds.get_u64(i) == 1 && ts.texts.get_str(i) == "effect" && ts.kinds.get_u64(i +| 1) == 1 {
+            let +after = Ir.EffectLaws.skip_dotted(16, ts, i +| 2);
+            if ts.kinds.get_u64(after) == 6 {
+                (false, Core.Ast.skip_braced(n, ts, after +| 1, 1))
+            } else { (false, eff_end) }
+        } else { (false, eff_end) }
+    };
+    hit
+}
+
 fn Ir.EffectLaws.header(i:u64,end:u64,offset:u64,size:u64,+word:String,kind:u64) -> bool {
     i >= end && offset < size && word == "effect" && kind == 6
 }
@@ -78,6 +94,13 @@ fn Ir.EffectLaws.scope_scan(rem:u64,+src:String,+ts:TokStream,i:u64,end:u64,+own
         let +c = Ir.EffectLaws.advance_scope(src,ts,Ir.EffectLaws.Cursor { i:i,end:end,owner:owner,start:start,body:body,extra:extra });
         Ir.EffectLaws.scope_scan(rem.sat_sub(1),src,ts,c.i,c.end,c.owner,c.start,c.body,c.extra)
     }
+}
+
+fn Ir.EffectLaws.skip_dotted(rem: u64, +ts: TokStream, i: u64) -> u64 {
+    if rem == 0 || i >= ts.kinds.len() { i }
+    else if ts.kinds.get_u64(i) == 14 && ts.kinds.get_u64(i +| 1) == 1 {
+        Ir.EffectLaws.skip_dotted(rem.sat_sub(1), ts, i +| 2)
+    } else { i }
 }
 
 law Ir.EffectLaws.declaration_spec(s:String) -> {

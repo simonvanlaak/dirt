@@ -4,16 +4,7 @@ fn Cli.NavIndex.add(+raw: String, +name: String, +kind: String, +why: String) ->
 }
 
 fn Cli.NavIndex.bindings(+d: Cli.Nav.Defs) -> Cli.Nav.Defs {
-    let +empty = Core.Str.empty_str_map();
-    let (layers, groups) = for state = (empty, empty); name in d.names {
-        let (ls, gs) = state;
-        let +kind = d.kinds.get_str(name);
-        let +src = d.sources.get_str(name);
-        let +l = if kind == "layer" || kind == "extern" { ls.insert(name, Cli.NavIndex.layer(Syntax.Lex.lex_source_unexpanded(src))) } else { ls };
-        let +g = if src.contains("register") { Cli.NavIndex.registrations(gs, name, Syntax.Lex.lex_source_unexpanded(src)) } else { gs };
-        (l, g)
-    };
-    Cli.Nav.Defs { names: d.names, kinds: d.kinds, hashes: d.hashes, sources: d.sources, layers: layers, groups: groups, error: d.error }
+    Cli.NavIndex.resolve(d, true)
 }
 
 fn Cli.NavIndex.build(+d: Cli.Nav.Defs) -> Cli.Nav.Graph {
@@ -52,6 +43,15 @@ fn Cli.NavIndex.crosses_method(+g: Cli.Nav.Graph, +q: Cli.Nav.Request, +extra: S
     }
 }
 
+fn Cli.NavIndex.current(+db: String, +branch: String, +wanted: String) -> Cli.Nav.Defs needs { Sqlite } {
+    // WHY: Separate headers from bodies before splitting columns. Ordinary multiline source needs no escaping or decoding.
+    let +src = Cli.NavIndex.framed("src");
+    let +body = if wanted == "" { src } else { f"CASE WHEN ${wanted} THEN ${src} ELSE char(13) END" };
+    let +cols = f"name || '|' || kind || '|' || hash || ${body} || char(13)";
+    let +raw = Core.Sql.run_ro(db, Core.Sql.from("defs").select(cols).where_eq("branch", branch).order_by("name", ""));
+    Cli.NavIndex.unpack(raw)
+}
+
 fn Cli.NavIndex.declaration(+kind: String, +src: String, +ts: TokStream) -> String {
     if kind != "fn" && kind != "host_test" && kind != "law" { src } else {
         let +start = Db.Canon.canon_skip_attrs_pos(16, ts, 0);
@@ -66,10 +66,8 @@ fn Cli.NavIndex.decode(+raw: String, historical: bool) -> Cli.Nav.Defs {
 }
 
 fn Cli.NavIndex.direct(cmd: String, depth: u64) -> bool {
-    depth == 1 && (cmd == "deps" || cmd == "callers")
+    depth == 1 && Cli.NavCache.supports(cmd)
 }
-
-fn Cli.NavIndex.empty_buffers() -> Map<String, StrBuf> { Map::new() }
 
 fn Cli.NavIndex.empty_streams() -> Map<String, TokStream> { Map::new() }
 
@@ -114,6 +112,16 @@ fn Cli.NavIndex.for_query(+d: Cli.Nav.Defs, +q: Cli.Nav.Request, +extra: String)
 
 fn Cli.NavIndex.forward(cmd: String, reverse: bool) -> bool {
     reverse == false && (cmd == "deps" || cmd == "path" || cmd == "effects")
+}
+
+fn Cli.NavIndex.framed(+src: String) -> String {
+    f"CASE WHEN instr(${src}, char(13)) THEN '|r' || char(13) || replace(replace(${src}, '%', '%25'), char(13), '%0D') ELSE char(13) || ${src} END"
+}
+
+fn Cli.NavIndex.has_remote(+d: Cli.Nav.Defs) -> bool {
+    for hit = false; n in d.names {
+        if d.kinds.get_str(n) == "effect" && d.sources.get_str(n).contains("remote") && d.sources.get_str(n).contains("@") { break true } else { hit }
+    }
 }
 
 fn Cli.NavIndex.history(+db: String, +root: String, +d: Cli.Nav.Defs, ranked: bool) -> String needs { Sqlite } {
@@ -194,33 +202,17 @@ fn Cli.NavIndex.layer(+ts: TokStream) -> String {
 }
 
 fn Cli.NavIndex.materialize(+d: Cli.Nav.Defs, +sources: Vec<String>, +ordinary: Map<String, String>, +candidates: Map<String, TokStream>, +syms: SymTables) -> Cli.Nav.Graph {
-    // WHY: Copying the full reverse list on every append is quadratic for common effects and utilities.
-    let (outgoing, buffers, targets) = for state = (Core.Str.empty_str_map(), Cli.NavIndex.empty_buffers(), Core.Str.empty_strs()); name in sources {
-        let (out, rev, seen) = state;
-        let +raw = Cli.Remote.navigation(d, name, ordinary.get_str(name));
+    let +remote = Cli.NavIndex.has_remote(d);
+    let +out = for m = Core.Str.empty_str_map(); name in sources {
+        let +plain = ordinary.get_str(name);
+        let +raw = if remote { Cli.Remote.navigation(d, name, plain) } else { plain };
         let +links = match candidates.get(name) {
             Some(ts) => Cli.NavIndex.method_links(d, name, ts, syms, raw),
             None => raw,
         };
-        let (by_to, names) = for acc = (rev, seen); row in links.split("\n") {
-            if row == "" { acc } else {
-                let (m, keys) = acc;
-                let +cut = Core.Str.find_sub_loop(row.len() +| 1, row, "|", 0);
-                let +to = if cut < row.len() { row.slice(0, cut) } else { row };
-                let +suffix = row.slice(to.len(), row.len());
-                let (b, next) = match m.get(to) {
-                    Some(buf) => (buf, keys),
-                    None => (StrBuf::new(), keys.push(to)),
-                };
-                (m.insert(to, b.push(name).push(suffix).push("\n")), next)
-            }
-        };
-        (out.insert(name, links), by_to, names)
+        m.insert(name, links)
     };
-    let +incoming = for m = Core.Str.empty_str_map(); target in targets {
-        match buffers.get(target) { Some(b) => m.insert(target, b.finish()), None => m }
-    };
-    Cli.Nav.Graph { defs: d, outgoing: outgoing, incoming: incoming }
+    Cli.Nav.Graph { defs: d, outgoing: out, incoming: Cli.NavIndex.reverse(sources, out) }
 }
 
 fn Cli.NavIndex.method_links(+d: Cli.Nav.Defs, +name: String, +ts: TokStream, +syms: SymTables, +raw: String) -> String {
@@ -246,8 +238,9 @@ fn Cli.NavIndex.method_symbols(+d: Cli.Nav.Defs, +prelude: String, +headers: Map
         let +buf = for b = StrBuf::new(); name in d.names {
             let +kind = d.kinds.get_str(name);
             let +src = d.sources.get_str(name);
-            if needed.contains(name) || (kind != "fn" && kind != "host_test" && kind != "law") || src.contains("register") && src.contains("@") {
-                let +decl = if headers.contains(name) { headers.get_str(name) } else { Cli.NavIndex.declaration(kind, src, Syntax.Lex.lex_source(src)) };
+            let +whole = (kind != "fn" && kind != "host_test" && kind != "law") || src.contains("register") && src.contains("@");
+            if needed.contains(name) || whole {
+                let +decl = if headers.contains(name) { headers.get_str(name) } else if whole { src } else { Cli.NavIndex.declaration(kind, src, Syntax.Lex.lex_source(src)) };
                 b.push(decl).push("\n")
             } else { b }
         };
@@ -350,6 +343,45 @@ fn Cli.NavIndex.registrations(+groups: Map<String, String>, +name: String, +ts: 
     }
 }
 
+fn Cli.NavIndex.resolve(+d: Cli.Nav.Defs, dispatches: bool) -> Cli.Nav.Defs {
+    let +empty = Core.Str.empty_str_map();
+    let (layers, groups) = for state = (empty, empty); name in d.names {
+        let (ls, gs) = state;
+        let +kind = d.kinds.get_str(name);
+        let +src = d.sources.get_str(name);
+        let +l = if kind == "layer" || kind == "extern" { ls.insert(name, Cli.NavIndex.layer(Syntax.Lex.lex_source_unexpanded(src))) } else { ls };
+        let +g = if dispatches && src.contains("register") && src.contains("@") { Cli.NavIndex.registrations(gs, name, Syntax.Lex.lex_source_unexpanded(src)) } else { gs };
+        (l, g)
+    };
+    Cli.Nav.Defs { names: d.names, kinds: d.kinds, hashes: d.hashes, sources: d.sources, layers: layers, groups: groups, error: d.error }
+}
+
+fn Cli.NavIndex.reverse(+sources: Vec<String>, +out: Map<String, String>) -> Map<String, String> {
+    // WHY: Prepend in reverse source and edge order, then drain each chain once in the original order.
+    let (heads, keys, rows, prev) = for state = (Core.Util.empty_u64_map(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s()); i in 0..sources.len() {
+        let +name = sources.get_str(sources.len() -| i -| 1);
+        let +links = out.get_str(name).split("\n");
+        for acc = state; j in 0..links.len() {
+            let +row = links.get_str(links.len() -| j -| 1);
+            if row == "" { acc } else {
+                let (m, ns, rs, ps) = acc;
+                let +cut = Core.Str.find_sub_loop(row.len() +| 1, row, "|", 0);
+                let +to = if cut < row.len() { row.slice(0, cut) } else { row };
+                let +id = m.get_u64(to);
+                let +next = if id == 0 { ns.push(to) } else { ns };
+                (m.insert(to, rs.len() +| 1), next, rs.push(name.concat(row.slice(to.len(), row.len()))), ps.push(id))
+            }
+        }
+    };
+    for m = Core.Str.empty_str_map(); target in keys {
+        let (buf, _) = for state = (StrBuf::new(), heads.get_u64(target)); _i in 0..rows.len() {
+            let (b, id) = state;
+            if id == 0 { break state } else { (b.push(rows.get_str(id -| 1)).push("\n"), prev.get_u64(id -| 1)) }
+        };
+        m.insert(target, buf.finish())
+    }
+}
+
 fn Cli.NavIndex.rows(+raw: String, historical: bool) -> Cli.Nav.Defs {
     let +err = if raw.starts_with("ERROR") { "DbReadFailed" } else if historical && (raw.is_empty() || raw == "OK") { "SnapshotNotFound" } else { "" };
     let +empty = Core.Str.empty_str_map();
@@ -427,6 +459,21 @@ fn Cli.NavIndex.tokens(+src: String, +effects: Map<String, u64>, +defs: Map<Stri
     if ts.err != "" || (impl_only && Cli.NavIndex.candidate(ts, methods) == false) { ts } else {
         Syntax.Names.merge_ns_loop(ts.kinds.len() +| 1, ts, 0, effects, defs, v, Core.Str.empty_strs(), v, v, v)
     }
+}
+
+fn Cli.NavIndex.unpack(+raw: String) -> Cli.Nav.Defs {
+    let +items = raw.split("\r");
+    let +empty = Core.Str.empty_str_map();
+    let (names, kinds, hashes, sources) = for state = (Core.Str.empty_strs(), empty, empty, empty); i in 0..items.len().wrap_div(2) {
+        let (ns, ks, hs, ss) = state;
+        let +header = items.get_str(i *% 2).strip_prefix("\n").split("|");
+        let +name = header.get_str(0);
+        let +text = items.get_str(i *% 2 +| 1);
+        let +src = if header.len() > 3 { text.replace("%0D", "\r").replace("%25", "%") } else { text };
+        (ns.push(name), ks.insert(name, header.get_str(1)), hs.insert(name, header.get_str(2)), if src == "" { ss } else { ss.insert(name, src) })
+    };
+    let +err = if raw.starts_with("ERROR") { "DbReadFailed" } else { "" };
+    Cli.Nav.Defs { names: names, kinds: kinds, hashes: hashes, sources: sources, layers: empty, groups: empty, error: err }
 }
 
 law Cli.NavIndex.direct_scope(cmd: String, depth: u64) -> {

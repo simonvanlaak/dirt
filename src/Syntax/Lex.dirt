@@ -1,3 +1,22 @@
+struct Syntax.Lex.RawRes {
+    ts: TokStream,
+    line: u64,
+    col: u64,
+}
+
+fn Syntax.Lex.finish_raw(+src: String, +ts0: TokStream) -> TokStream {
+    if ts0.err != "" {
+        ts0
+    } else {
+        let +derr = Core.Doc.validate_structured_comments(src);
+        if derr != "" {
+            TokStream { kinds: ts0.kinds, texts: ts0.texts, lines: ts0.lines, cols: ts0.cols, offsets: ts0.offsets, err: derr }
+        } else {
+            Syntax.Names.merge_ns_tokens(Syntax.Test.mark(ts0))
+        }
+    }
+}
+
 fn Syntax.Lex.lex_loop_exp(
     rem: u64,
     +src: String,
@@ -10,42 +29,66 @@ fn Syntax.Lex.lex_loop_exp(
     +cols: Vec<u64>,
     +offsets: Vec<u64>,
 ) -> TokStream {
+    Syntax.Lex.lex_raw_loop(rem, src, pos, line, col, 0, true, kinds, texts, lines, cols, offsets).ts
+}
+
+fn Syntax.Lex.lex_raw_loop(
+    rem: u64,
+    +src: String,
+    pos: u64,
+    line: u64,
+    col: u64,
+    off_base: u64,
+    push_eof: bool,
+    +kinds: Vec<u64>,
+    +texts: Vec<String>,
+    +lines: Vec<u64>,
+    +cols: Vec<u64>,
+    +offsets: Vec<u64>,
+) -> Syntax.Lex.RawRes {
     if rem == 0 || pos >= src.len() {
-        TokStream { kinds: kinds.push(0), texts: texts.push(""), lines: lines.push(line), cols: cols.push(col), offsets: offsets.push(pos), err: "" }
+        let +ts = if push_eof {
+            TokStream { kinds: kinds.push(0), texts: texts.push(""), lines: lines.push(line), cols: cols.push(col), offsets: offsets.push(off_base.wrap_add(pos)), err: "" }
+        } else {
+            TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: "" }
+        };
+        Syntax.Lex.RawRes { ts: ts, line: line, col: col }
     } else {
         let +b = src.byte_at(pos);
         if Syntax.Ascii.is_ws(b) {
             let +wr = Core.Ast.scan_ws(src.len().sat_sub(pos).wrap_add(1), src, pos, line, col);
-            Syntax.Lex.lex_loop_exp(rem.sat_sub(1), src, wr.pos, wr.line, wr.col, kinds, texts, lines, cols, offsets)
+            Syntax.Lex.lex_raw_loop(rem.sat_sub(1), src, wr.pos, wr.line, wr.col, off_base, push_eof, kinds, texts, lines, cols, offsets)
         } else if b == 47 && pos.wrap_add(1) < src.len() && (src.byte_at(pos.wrap_add(1)) == 47 || src.byte_at(pos.wrap_add(1)) == 42) {
             let +cs = Core.Doc.scan_comment_step(src, pos, line, col);
             if cs.err != "" {
-                TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: cs.err }
+                Syntax.Lex.RawRes { ts: TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: cs.err }, line: line, col: col }
             } else {
                 let +nl = cs.counter.bit_and(4294967295);
                 let +nc = cs.counter.shr(32);
-                Syntax.Lex.lex_loop_exp(rem.sat_sub(1), src, cs.pos, nl, nc, kinds, texts, lines, cols, offsets)
+                Syntax.Lex.lex_raw_loop(rem.sat_sub(1), src, cs.pos, nl, nc, off_base, push_eof, kinds, texts, lines, cols, offsets)
             }
         } else {
             let +st = Syntax.Scan.step_token(src, pos, line, col);
             if st.err != "" {
-                TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: st.err }
+                Syntax.Lex.RawRes { ts: TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: st.err }, line: line, col: col }
             } else {
                 let +kd = st.counter.bit_and(255);
                 let +nl = st.counter.shr(8).bit_and(1048575);
                 let +nc = st.counter.shr(28);
+                let +off = off_base.wrap_add(pos);
                 if kd == 36 {
-                    Syntax.Lex.lex_loop_exp(rem.sat_sub(1), src, st.pos, nl, nc, kinds.push(3), texts.push(Core.Fmt.dirt_quote(st.expr)), lines.push(line), cols.push(col), offsets.push(pos))
+                    Syntax.Lex.lex_raw_loop(rem.sat_sub(1), src, st.pos, nl, nc, off_base, push_eof, kinds.push(3), texts.push(Core.Fmt.dirt_quote(st.expr)), lines.push(line), cols.push(col), offsets.push(off))
                 } else if kd == 35 {
                     let +t = st.expr;
                     let +raw = t.starts_with("R");
                     let +content = if raw { t.slice(1, t.len()) } else { Core.Fmt.dirt_unescape(t.slice(1, t.len())) };
                     let +parts = Core.Str.fstr_parts_loop(content.len().wrap_add(2), content, 0, Core.Str.empty_strs());
                     let +acc = TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offsets, err: "" };
-                    let +a = Syntax.Interpolation.fstr_emit(parts.len().wrap_add(2), acc, parts, 0, true, line, col, pos);
-                    if a.err != "" { a } else { Syntax.Lex.lex_loop_exp(rem.sat_sub(1), src, st.pos, nl, nc, a.kinds, a.texts, a.lines, a.cols, a.offsets) }
+                    let +a = Syntax.Interpolation.fstr_emit(parts.len().wrap_add(2), acc, parts, 0, true, line, col, off);
+                    if a.err != "" { Syntax.Lex.RawRes { ts: a, line: line, col: col } }
+                    else { Syntax.Lex.lex_raw_loop(rem.sat_sub(1), src, st.pos, nl, nc, off_base, push_eof, a.kinds, a.texts, a.lines, a.cols, a.offsets) }
                 } else {
-                    Syntax.Lex.lex_loop_exp(rem.sat_sub(1), src, st.pos, nl, nc, kinds.push(kd), texts.push(st.expr), lines.push(line), cols.push(col), offsets.push(pos))
+                    Syntax.Lex.lex_raw_loop(rem.sat_sub(1), src, st.pos, nl, nc, off_base, push_eof, kinds.push(kd), texts.push(st.expr), lines.push(line), cols.push(col), offsets.push(off))
                 }
             }
         }

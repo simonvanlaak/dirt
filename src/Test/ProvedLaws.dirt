@@ -193,6 +193,36 @@ host_test Test.ProvedLaws.selftest_only_whole_and_current_runs_are_recorded() {
     }
 }
 
+host_test Test.ProvedLaws.selftest_seal_ignores_mismatched_seed_hash() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-seal-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-seal-") == false { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _seed = Db.Vcs.db_branch_create(db, "seed");
+            let +base = for sb = StrBuf::new().push("@@tee\nfn Emit.Build.compile_dirt_source(x: u64) -> u64 { x }\nfn inc(x: u64) -> u64 { x +| 1 }\n"); i in 0..33 {
+                sb.push(f"law inc_${i}(x: u64) -> { inc(x) >= x }\n")
+            }.finish();
+            let _s = Db.Store.db_batch_core(db, "seed", base, "seed", false, false);
+            let _pm = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("seed", "seed", "_m0_seed", Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+            let _meta = Db.Schema.ensure_meta(db);
+            let +other = Core.Hash.content_hash("other-seed-hash");
+            let _sh = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "seed_hash").set("value", other));
+            let +inputs = Db.Identity.check_inputs(db, "main");
+            let +key = Db.ProvedLaws.key(db, "main", inputs);
+            let +other_key = Db.ProvedLaws.digest(inputs.replace("\"compiler_build\":\"", "\"compiler_build\":\"other-"), Db.ProvedLaws.state(db, "main"), false);
+            let _foreign = Db.Ops.branch_check_record(db, "main", other_key);
+            let +cross = Db.ProvedLaws.reuse(db, "main", other_key, false, false);
+            let +sealed = Db.ProvedLaws.seal(db, "main", key, "33");
+            let +reused = Db.ProvedLaws.reuse(db, "main", key, false, false);
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(Db.Policy.is_self_hosting(db), "fixture is self-hosting")
+                .wrap_add(assert(other_key != key && cross == false, "stored foreign compiler_build record is refused"))
+                .wrap_add(assert(sealed && reused, f"same compiler seals and reuses despite mismatched seed_hash: ${sealed} ${reused}"))
+        }
+    }
+}
+
 host_test Test.ProvedLaws.selftest_small_programs_notice_main() {
     provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo, RealArena } {
         let +job = Test.Upgrade.fixture();

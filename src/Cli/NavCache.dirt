@@ -5,7 +5,15 @@ struct Cli.NavCache.Snapshot {
 
 fn Cli.NavCache.graph(+db: String, +branch: String, +d: Cli.Nav.Defs, +q: Cli.Nav.Request, +extra: String) -> Cli.Nav.Graph needs { Sqlite } {
     let +direct = Cli.NavIndex.direct(q.cmd, q.depth);
-    if direct || Cli.NavIndex.forward(q.cmd, q.reverse) { Cli.NavIndex.for_query(Cli.NavIndex.bindings(d), q, extra) } else {
+    if Cli.NavIndex.forward(q.cmd, q.reverse) {
+        let +base = Cli.NavIndex.resolve(d, false);
+        let +g = Cli.NavIndex.for_query(base, q, extra);
+        // WHY: Until the first dispatch, registrations cannot change the forward reachable set.
+        let +dispatches = for hit = false; n in d.names {
+            if g.outgoing.contains(n) && d.sources.get_str(n).contains("dispatch") { break true } else { hit }
+        };
+        if dispatches { Cli.NavIndex.for_query(Cli.NavIndex.bindings(d), q, extra) } else { g }
+    } else if direct { Cli.NavIndex.for_query(Cli.NavIndex.bindings(d), q, extra) } else {
         let +snap = Cli.NavCache.snapshot(d);
         let +meta = Core.Sql.run_ro(db, Core.Sql.from("nav_cache").select("payload").where_eq("branch", branch.blake3().concat("#")));
         let +prior = if meta.len() == 128 { meta.slice(64, meta.len()) } else { "" };
@@ -17,19 +25,58 @@ fn Cli.NavCache.graph(+db: String, +branch: String, +d: Cli.Nav.Defs, +q: Cli.Na
     }
 }
 
-fn Cli.NavCache.load(+db: String, +branch: String, +key: String, +ids: Map<String, String>) -> Map<String, String> needs { Sqlite } {
-    let +raw = Core.Sql.run_ro(db, Core.Sql.from("nav_cache").select("payload").where_starts_with("branch", branch.blake3().concat(":")));
-    let +pages = for buf = StrBuf::new(); page in raw.split("\n") {
-        if page.len() < 65 { buf } else {
-            let +body = page.slice(64, page.len());
-            if key.concat(body).blake3() == page.slice(0, 64) { buf.push(body) } else { buf }
-        }
+fn Cli.NavCache.identify(+d: Cli.Nav.Defs, compact: bool) -> Cli.NavCache.Snapshot {
+    let (buf, ids) = for state = (StrBuf::new().push("nav5").push(Core.Identity.build()), Core.Str.empty_str_map()); name in d.names {
+        let (b, m) = state;
+        let +id = if compact && d.hashes.get_str(name) != "" { d.hashes.get_str(name) } else { d.sources.get_str(name).blake3() };
+        (b.push("\n").push(name).push("|").push(d.kinds.get_str(name)).push("|").push(id), m.insert(name, id))
     };
-    for m = Core.Str.empty_str_map(); line in pages.finish().split("~") {
-        let +parts = line.split("\t");
-        let +name = parts.get_str(0);
-        if parts.len() != 4 || ids.contains(name) == false || parts.get_str(1) != ids.get_str(name) { m } else {
-            m.insert(name, parts.get_str(2).concat("\t").concat(parts.get_str(3).replace(";", "\n")))
+    Cli.NavCache.Snapshot { stamp: buf.finish().blake3(), ids: ids }
+}
+
+fn Cli.NavCache.load(+db: String, +branch: String, +key: String, +ids: Map<String, String>) -> Map<String, String> needs { Sqlite } {
+    Cli.NavCache.read(db, branch, key, ids, false)
+}
+
+fn Cli.NavCache.project(+db: String, +branch: String, +q: Cli.Nav.Request) -> Option<Cli.Nav.Result> needs { Sqlite } {
+    let +meta = Core.Sql.run_ro(db, Core.Sql.from("nav_cache").select("payload").where_eq("branch", branch.blake3().concat("#")));
+    let +has_blobs = Core.Sql.run_ro(db, Core.Sql.from("sqlite_master").select("1").where_eq("type", "table").where_eq("name", "defs_rows").limit(1)) == "1";
+    if !has_blobs { None } else {
+        // WHY: The compact store addresses immutable blobs by source digest. Inline rows still need hashing.
+        let +d = Cli.NavSlice.read(db, branch);
+        let +snap = Cli.NavCache.identify(d, true);
+        let +key = if meta.len() == 128 { meta.slice(64, 128) } else { "" };
+        if d.error != "" || !d.kinds.contains(q.root) || (q.cmd == "path" && !d.kinds.contains(q.target)) || Cli.NavIndex.has_remote(d) { None }
+        else if meta.len() != 128 || snap.stamp.concat(key).blake3() != meta.slice(0, 64) {
+            // WHY: A single page is cheaper to rebuild in full and then reuse across roots.
+            if d.names.len() <= 128 || d.kinds.get_str(q.root) != "fn" { None }
+            else { Cli.NavSlice.cached(db, branch, d, q, snap.stamp) }
+        } else {
+            let +entries = Cli.NavCache.read(db, branch, key, snap.ids, true);
+            if entries.len() != d.names.len() { None } else { Cli.NavCache.project_graph(d, q, entries) }
+        }
+    }
+}
+
+fn Cli.NavCache.project_graph(+d: Cli.Nav.Defs, +q: Cli.Nav.Request, +entries: Map<String, String>) -> Option<Cli.Nav.Result> {
+    Cli.NavSlice.render(d, q, entries, false)
+}
+
+fn Cli.NavCache.read(+db: String, +branch: String, +key: String, +ids: Map<String, String>, plain: bool) -> Map<String, String> needs { Sqlite } {
+    let +raw = Core.Sql.run_ro(db, Core.Sql.from("nav_cache").select("payload").where_starts_with("branch", branch.blake3().concat(":")));
+    for saved = Core.Str.empty_str_map(); page in raw.split("\n") {
+        if page.len() < 65 { saved } else {
+            let +body = page.slice(64, page.len());
+            if key.concat(body).blake3() != page.slice(0, 64) { saved } else {
+                for m = saved; line in body.split("~") {
+                    let +parts = line.split("\t");
+                    let +name = parts.get_str(0);
+                    if parts.len() != 4 || !ids.contains(name) || parts.get_str(1) != ids.get_str(name) { m } else {
+                        let +edges = parts.get_str(3).replace(";", "\n");
+                        m.insert(name, if plain { edges } else { parts.get_str(2).concat("\t").concat(edges) })
+                    }
+                }
+            }
         }
     }
 }
@@ -74,13 +121,10 @@ fn Cli.NavCache.save(+db: String, +branch: String, +key: String, +d: Cli.Nav.Def
 }
 
 fn Cli.NavCache.snapshot(+d: Cli.Nav.Defs) -> Cli.NavCache.Snapshot {
-    let (buf, ids) = for state = (StrBuf::new().push("nav5").push(Core.Identity.build()), Core.Str.empty_str_map()); name in d.names {
-        let (b, m) = state;
-        let +id = d.sources.get_str(name).blake3();
-        (b.push("\n").push(name).push("|").push(d.kinds.get_str(name)).push("|").push(id), m.insert(name, id))
-    };
-    Cli.NavCache.Snapshot { stamp: buf.finish().blake3(), ids: ids }
+    Cli.NavCache.identify(d, false)
 }
+
+fn Cli.NavCache.supports(cmd: String) -> bool { cmd == "deps" || cmd == "callers" }
 
 fn Cli.NavCache.walk(+d: Cli.Nav.Defs, +q: Cli.Nav.Request, +extra: String, +entries: Map<String, String>) -> Cli.Nav.Graph {
     let (ordinary, sites) = for state = (Core.Str.empty_str_map(), Core.Util.empty_u64_map()); name in d.names {

@@ -1,0 +1,182 @@
+fn Cli.NavSlice.cached(+db: String, +branch: String, +d: Cli.Nav.Defs, +q: Cli.Nav.Request, +stamp: String) -> Option<Cli.Nav.Result> needs { Sqlite } {
+    // WHY: One bounded slot per branch. The build, complete source snapshot, branch, root and all edges are authenticated.
+    let +slot = branch.blake3().concat("!");
+    let +key = stamp.concat(slot).concat(q.root.blake3());
+    let +page = Core.Sql.run_ro(db, Core.Sql.from("nav_cache").select("payload").where_eq("branch", slot));
+    let +body = if page.len() > 64 { page.slice(64, page.len()) } else { "" };
+    if body != "" && key.concat(body).blake3() == page.slice(0, 64) {
+        let +entries = for m = Core.Str.empty_str_map(); line in body.split("~") {
+            let +parts = line.split("\t");
+            if parts.len() != 2 { m } else { m.insert(parts.get_str(0), parts.get_str(1).replace(";", "\n")) }
+        };
+        Cli.NavSlice.render(d, q, entries, true)
+    } else {
+        let +bound = Cli.NavIndex.bindings(d);
+        let +edges = Cli.NavSlice.edges(bound, q.root);
+        match Cli.NavSlice.render(bound, q, edges, true) {
+            None => None,
+            Some(result) => {
+                let _write = Cli.NavSlice.save(db, slot, key, d.names, edges);
+                Some(result)
+            },
+        }
+    }
+}
+
+fn Cli.NavSlice.callable(+kind: String) -> bool {
+    kind == "fn" || kind == "law" || kind == "host_test"
+}
+
+fn Cli.NavSlice.edges(+d: Cli.Nav.Defs, +root: String) -> Map<String, String> {
+    let +methods = Cli.NavIndex.method_names(d);
+    let (_prelude, effects, defs) = Cli.NavIndex.environment(d, methods);
+    let +index = Cli.NavSlice.postings(d, effects, defs, methods);
+    // WHY: Verify before enqueueing. A common local variable may look like a function with many callers.
+    let (_queue, _seen, edges) = for state = (Core.Str.empty_strs().push(root), Core.Util.empty_u64_map().insert(root, 1), Core.Str.empty_str_map()); i in 0..d.names.len() {
+        let (ns, seen, known) = state;
+        if i >= ns.len() { break state } else {
+            let +target = ns.get_str(i);
+            let +needle = f"\n${target}|";
+            let +raw = index.get_str(target);
+            let +candidates = if d.sources.get_str(target).contains("register") || target == "dispatch" { raw.concat(index.get_str("!")) } else { raw };
+            let +list = if i == 0 { candidates.concat(root) } else { candidates };
+            for acc = (ns, seen, known); name in list.split("\n") {
+                let (queue, visited, links) = acc;
+                if name == "" || visited.contains(name) && links.contains(name) { acc } else {
+                    let +next = if links.contains(name) { links } else {
+                        let +ts = Cli.NavIndex.tokens(d.sources.get_str(name), effects, defs, false, methods);
+                        links.insert(name, Cli.NavIndex.scan(d, name, ts))
+                    };
+                    if !visited.contains(name) && next.get_str(name).contains(needle) {
+                        (queue.push(name), visited.insert(name, 1), next)
+                    } else { (queue, visited, next) }
+                }
+            }
+        }
+    };
+    edges
+}
+
+fn Cli.NavSlice.end(rem: u64, +src: String, i: u64) -> u64 {
+    let +c = src.byte_at(i);
+    if rem == 0 || !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || (c >= 48 && c <= 57)) { i }
+    else { Cli.NavSlice.end(rem -| 1, src, i +| 1) }
+}
+
+fn Cli.NavSlice.interesting(+s: String) -> bool {
+    // WHY: Interpolation is parenthesized. A call or an effect list in it must supply its own opening token.
+    s.contains("(") || s.contains("<") || s.contains("dispatch") || s.contains("needs") || s.contains("provide")
+}
+
+fn Cli.NavSlice.postings(+d: Cli.Nav.Defs, +effects: Map<String, u64>, +defs: Map<String, u64>, +methods: Map<String, u64>) -> Map<String, String> {
+    // WHY: Folding initials modulo 64 may add candidates. Every retained link is checked with the full lexer.
+    let +initials = for keys = 0.to_u64(); n in d.names {
+        if n.contains(".") || !Cli.NavSlice.callable(d.kinds.get_str(n)) { keys } else { keys.bit_or(1.to_u64().shl(n.byte_at(0).bit_and(63))) }
+    };
+    let +links = for index = Core.Str.empty_str_map(); name in d.names {
+        let +src = d.sources.get_str(name);
+        let (result, _) = for state = (StrBuf::new(), 0); _i in 0..src.len() {
+            let (m, pos) = state;
+            let +i = Cli.NavSlice.skip(src.len(), src, pos);
+            if i >= src.len() { break state } else {
+                let +c = src.byte_at(i);
+                let +n = src.byte_at(i +| 1);
+                if c == 34 {
+                    let +end = Core.Str.scan_str(src.len(), src, i +| 1, false);
+                    if end == 0 { break (m.push("!\n"), src.len()) } else { (m, end) }
+                } else if (c == 114 && (n == 34 || n == 35 && src.byte_at(i +| 2) == 34))
+                    || (c == 102 && (n == 34 || n == 114 && (src.byte_at(i +| 2) == 34 || src.byte_at(i +| 2) == 35))) {
+                    let +st = Syntax.Scan.step_token(src, i, 1, 1);
+                    if st.err != "" { break (m.push("!\n"), src.len()) }
+                    else if c != 102 || !Cli.NavSlice.interesting(st.expr) { (m, st.pos) } else {
+                        // WHY: Only interpolation can join nonadjacent names. Preserve its synthetic offsets.
+                        let +ts = Cli.NavIndex.tokens(src.slice(i, st.pos), effects, defs, false, methods);
+                        let +next = for acc = m; t in ts.texts { Cli.NavSlice.word(acc, d.kinds, name, t) };
+                        (next, st.pos)
+                    }
+                } else if c == 47 { (m, if n == 47 { Core.Doc.line_end(src, i) } else { i +| 1 }) }
+                else {
+                    let +end = Cli.NavSlice.end(src.len(), src, i);
+                    let +next = if c != 100 && initials.shr(c.bit_and(63)).bit_and(1) == 0 { m }
+                        else { Cli.NavSlice.word(m, d.kinds, name, src.slice(i, end)) };
+                    (if src.byte_at(end) == 46 && Syntax.Ascii.is_upper(c) { Cli.NavSlice.qualified(16, src, i, end, next, d.kinds, name) } else { next }, end)
+                }
+            }
+        };
+        index.insert(name, result.finish())
+    };
+    Cli.NavIndex.reverse(d.names, links)
+}
+
+fn Cli.NavSlice.qualified(rem: u64, +src: String, start: u64, end: u64, buf: StrBuf, +kinds: Map<String, String>, +name: String) -> StrBuf {
+    if rem == 0 || src.byte_at(end) != 46 || !Syntax.Ascii.is_ident_start(src.byte_at(end +| 1)) { buf } else {
+        let +stop = Cli.NavSlice.end(src.len(), src, end +| 1);
+        let +next = Cli.NavSlice.word(buf, kinds, name, src.slice(start, stop));
+        Cli.NavSlice.qualified(rem -| 1, src, start, stop, next, kinds, name)
+    }
+}
+
+fn Cli.NavSlice.read(+db: String, +branch: String) -> Cli.Nav.Defs needs { Sqlite } {
+    let +src = "COALESCE(b.src, d.src_inline)";
+    let +body = Cli.NavIndex.framed(src);
+    let +cols = f"d.name || '|' || d.kind || '|' || COALESCE(b.hash, '') || ${body} || char(13)";
+    Cli.NavIndex.unpack(Core.Sql.run_ro(db, Core.Sql.from_as("defs_rows", "d").select(cols)
+        .left_join("blobs", "b", "b.hash = d.blob_hash AND d.blob_hash != ''").where_eq("d.branch", branch).order_by("d.name", "")))
+}
+
+fn Cli.NavSlice.render(+d: Cli.Nav.Defs, +q: Cli.Nav.Request, +entries: Map<String, String>, narrow: bool) -> Option<Cli.Nav.Result> {
+    let +incoming = Cli.NavIndex.reverse(d.names, entries);
+    let +g = Cli.Nav.Graph { defs: d, outgoing: Core.Str.empty_str_map(), incoming: incoming };
+    let +w = Cli.NavWalk.walk(g, q, "");
+    // WHY: Methods and providers can link impls or effects implicitly. Defer those walks to the full graph.
+    let +resolve = for hit = false; name in w.names {
+        let +kind = d.kinds.get_str(name);
+        if kind == "impl" || (narrow && (!Cli.NavSlice.callable(kind) || (!name.contains(".") && Syntax.Ascii.is_upper(name.byte_at(0))))) { break true } else { hit }
+    };
+    let +implicit = if !narrow || resolve { false } else {
+        for hit = false; name in d.names {
+            if d.layers.contains(name) && w.paths.contains(d.layers.get_str(name)) { break true } else { hit }
+        }
+    };
+    if resolve || implicit { None } else { Some(Cli.NavSelect.graph(q, g, w)) }
+}
+
+fn Cli.NavSlice.save(+db: String, +slot: String, +key: String, +names: Vec<String>, +edges: Map<String, String>) -> String needs { Sqlite } {
+    let +buf = for b = StrBuf::new(); n in names {
+        if edges.contains(n) { b.push("~").push(n).push("\t").push(edges.get_str(n).replace("\n", ";")) } else { b }
+    };
+    let +body = buf.finish();
+    let +table = Core.Sql.create_table("nav_cache").col("branch", "TEXT", "PRIMARY KEY").col("payload", "TEXT", "NOT NULL");
+    let +row = Core.Sql.insert_or_replace("nav_cache").set("branch", slot).set("payload", key.concat(body).blake3().concat(body));
+    Core.Sql.run_tx(db, Core.Sql.tx().push(table).push(row))
+}
+
+fn Cli.NavSlice.skip(rem: u64, +src: String, i: u64) -> u64 {
+    if rem == 0 || i >= src.len() { i } else {
+        let +c = src.byte_at(i);
+        if c == 34 || c == 47 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 { i }
+        else { Cli.NavSlice.skip(rem -| 1, src, i +| 1) }
+    }
+}
+
+fn Cli.NavSlice.supports(cmd: String) -> bool {
+    Cli.NavCache.supports(cmd) || cmd == "path"
+}
+
+fn Cli.NavSlice.word(buf: StrBuf, +kinds: Map<String, String>, +name: String, +word: String) -> StrBuf {
+    if word == "dispatch" { buf.push("!\n") }
+    else if word == name || !kinds.contains(word) { buf }
+    else {
+        let +kind = kinds.get_str(word);
+        if Cli.NavSlice.callable(kind) { buf.push(word).push("\n") } else { buf }
+    }
+}
+
+law Cli.NavSlice.callable_scope(kind: String) -> {
+    Cli.NavSlice.callable(kind) == (kind == "fn" || kind == "law" || kind == "host_test")
+}
+
+law Cli.NavSlice.command_scope(cmd: String) -> {
+    Cli.NavSlice.supports(cmd) == (cmd == "deps" || cmd == "callers" || cmd == "path")
+}
+

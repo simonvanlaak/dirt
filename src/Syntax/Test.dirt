@@ -10,6 +10,24 @@ fn Syntax.Test.copy(+acc: TokStream, +ts: TokStream, from: u64, to: u64) -> TokS
     for out = acc; j in from..to { Core.Fmt.ts_tok(out, ts.kinds.get_u64(j), ts.texts.get_str(j), ts.lines.get_u64(j), ts.cols.get_u64(j), ts.offsets.get_u64(j)) }
 }
 
+fn Syntax.Test.copy_flat(
+    rem: u64,
+    +ts: TokStream,
+    j: u64,
+    to: u64,
+    +kinds: Vec<u64>,
+    +texts: Vec<String>,
+    +lines: Vec<u64>,
+    +cols: Vec<u64>,
+    +offs: Vec<u64>,
+) -> TokStream {
+    if rem == 0 || j >= to {
+        TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offs, err: "" }
+    } else {
+        Syntax.Test.copy_flat(rem.sat_sub(1), ts, j +| 1, to, kinds.push(ts.kinds.get_u64(j)), texts.push(ts.texts.get_str(j)), lines.push(ts.lines.get_u64(j)), cols.push(ts.cols.get_u64(j)), offs.push(ts.offsets.get_u64(j)))
+    }
+}
+
 fn Syntax.Test.csv(+ts: TokStream, from: u64, to: u64) -> String {
     // WHY: A space keeps two words apart, so together they do not read as an effect.
     let +all = for out = ""; j in from..to {
@@ -19,9 +37,29 @@ fn Syntax.Test.csv(+ts: TokStream, from: u64, to: u64) -> String {
 }
 
 fn Syntax.Test.expand(+ts: TokStream, +at: Vec<u64>) -> TokStream {
-    let +none = TokStream { kinds: Core.Util.empty_u64s(), texts: Core.Str.empty_strs(), lines: Core.Util.empty_u64s(), cols: Core.Util.empty_u64s(), offsets: Core.Util.empty_u64s(), err: "" };
-    let (out, from) = for (acc, next) = (none, 0); i in at { Syntax.Test.head(Syntax.Test.copy(acc, ts, next, i), ts, i) };
-    Syntax.Test.copy(out, ts, from, ts.kinds.len())
+    Syntax.Test.expand_loop(at.len().wrap_add(1), ts, at, 0, 0, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s())
+}
+
+fn Syntax.Test.expand_loop(
+    rem: u64,
+    +ts: TokStream,
+    +at: Vec<u64>,
+    ai: u64,
+    next: u64,
+    +kinds: Vec<u64>,
+    +texts: Vec<String>,
+    +lines: Vec<u64>,
+    +cols: Vec<u64>,
+    +offs: Vec<u64>,
+) -> TokStream {
+    if rem == 0 || ai >= at.len() {
+        Syntax.Test.copy_flat(ts.kinds.len().sat_sub(next).wrap_add(1), ts, next, ts.kinds.len(), kinds, texts, lines, cols, offs)
+    } else {
+        let +i = at.get_u64(ai);
+        let +pre = Syntax.Test.copy_flat(i.sat_sub(next).wrap_add(1), ts, next, i, kinds, texts, lines, cols, offs);
+        let (mid, body) = Syntax.Test.head(pre, ts, i);
+        Syntax.Test.expand_loop(rem.sat_sub(1), ts, at, ai +| 1, body, mid.kinds, mid.texts, mid.lines, mid.cols, mid.offsets)
+    }
 }
 
 fn Syntax.Test.head(+acc: TokStream, +ts: TokStream, i: u64) -> (TokStream, u64) {

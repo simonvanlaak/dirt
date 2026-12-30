@@ -1,5 +1,11 @@
 struct Syntax.List.State { out: TokStream, frames: Vec<u64>, parents: Vec<u64>, top: u64 }
 
+struct Syntax.List.Stack {
+    frames: Vec<u64>,
+    parents: Vec<u64>,
+    top: u64,
+}
+
 fn Syntax.List.advance(frame: u64, kind: u64, +word: String) -> u64 {
     // WHY: Frame 4 is an element whose loop header still needs its semicolon.
     if frame == 0 { 0 } else if kind == 10 { 3 } else if (kind == 1 && word == "for" && frame != 2) || (frame == 4 && kind != 13) { 4 } else { 2 }
@@ -61,7 +67,7 @@ fn Syntax.List.enter(+st: Syntax.List.State, parent: u64, frame: u64) -> Syntax.
 }
 
 fn Syntax.List.expand(+ts: TokStream) -> TokStream {
-    if ts.err != "" { ts } else {
+    if ts.err != "" || Syntax.List.has_bracket(ts.kinds) == false { ts } else {
         let +at = Syntax.List.discarded(ts.kinds.len(), 0, ts.kinds, 0);
         if at == 0 { Syntax.List.rewrite(ts) } else {
             let +err = f"SyntaxError at ${ts.lines.get_u64(at.sat_sub(1)).to_string()}:${ts.cols.get_u64(at.sat_sub(1)).to_string()}: this list is never used | hint: bind it with 'let xs = [a, b];' or build it with Vec::new().push(a)";
@@ -90,9 +96,44 @@ fn Syntax.List.frame(+st: Syntax.List.State) -> u64 {
     if st.top == 0 { 0 } else { st.frames.get_u64(st.top.sat_sub(1)) }
 }
 
+fn Syntax.List.has_bracket(+kinds: Vec<u64>) -> bool {
+    Syntax.List.has_bracket_loop(kinds.len(), kinds, 0)
+}
+
+fn Syntax.List.has_bracket_loop(rem: u64, +kinds: Vec<u64>, i: u64) -> bool {
+    if rem == 0 || i >= kinds.len() { false }
+    else {
+        let +k = kinds.get_u64(i);
+        if k == 42 || k == 43 { true }
+        else { Syntax.List.has_bracket_loop(rem.sat_sub(1), kinds, i.sat_add(1)) }
+    }
+}
+
 fn Syntax.List.lex(+src: String) -> TokStream {
     // WHY: Only the parser needs lists expanded. Tools that rewrite source text keep the brackets as written.
     Syntax.List.expand_in(src, Syntax.Lex.lex_source(src))
+}
+
+fn Syntax.List.next_stack(+st: Syntax.List.Stack, kind: u64, +word: String) -> Syntax.List.Stack {
+    let +frame = if st.top == 0 { 0 } else { st.frames.get_u64(st.top.sat_sub(1)) };
+    let +parent = if st.top == 0 { 0 } else { st.parents.get_u64(st.top.sat_sub(1)) };
+    if kind == 43 || kind == 5 || kind == 7 {
+        Syntax.List.Stack { frames: st.frames, parents: st.parents, top: parent }
+    } else {
+        let +now = Syntax.List.advance(frame, kind, word);
+        let +f1 = if now == frame { st.frames } else { st.frames.push(now) };
+        let +p1 = if now == frame { st.parents } else { st.parents.push(parent) };
+        let +t1 = if now == frame { st.top } else { f1.len() };
+        if kind == 42 {
+            let +f2 = f1.push(1);
+            Syntax.List.Stack { frames: f2, parents: p1.push(t1), top: f2.len() }
+        } else if kind == 4 || kind == 6 {
+            let +f2 = f1.push(0);
+            Syntax.List.Stack { frames: f2, parents: p1.push(t1), top: f2.len() }
+        } else {
+            Syntax.List.Stack { frames: f1, parents: p1, top: t1 }
+        }
+    }
 }
 
 fn Syntax.List.parent(+st: Syntax.List.State) -> u64 {
@@ -100,9 +141,64 @@ fn Syntax.List.parent(+st: Syntax.List.State) -> u64 {
 }
 
 fn Syntax.List.rewrite(+ts: TokStream) -> TokStream {
-    let +none = Core.Util.empty_u64s();
-    let +init = Syntax.List.State { out: TokStream { kinds: none, texts: Core.Str.empty_strs(), lines: none, cols: none, offsets: none, err: ts.err }, frames: none, parents: none, top: 0 };
-    Syntax.List.rewrite_loop(ts.kinds.len(), init, ts, 0)
+    if ts.err != "" { ts } else {
+        let +st = Syntax.List.Stack { frames: Core.Util.empty_u64s(), parents: Core.Util.empty_u64s(), top: 0 };
+        Syntax.List.rewrite_flat(ts.kinds.len(), ts, 0, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), st)
+    }
+}
+
+fn Syntax.List.rewrite_flat(
+    rem: u64,
+    +ts: TokStream,
+    i: u64,
+    +kinds: Vec<u64>,
+    +texts: Vec<String>,
+    +lines: Vec<u64>,
+    +cols: Vec<u64>,
+    +offs: Vec<u64>,
+    +st: Syntax.List.Stack,
+) -> TokStream {
+    if rem == 0 || i >= ts.kinds.len() {
+        TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offs, err: "" }
+    } else {
+        let +kind = ts.kinds.get_u64(i);
+        let +word = ts.texts.get_str(i);
+        let +line = ts.lines.get_u64(i);
+        let +col = ts.cols.get_u64(i);
+        let +off = ts.offsets.get_u64(i);
+        let +frame = if st.top == 0 { 0 } else { st.frames.get_u64(st.top.sat_sub(1)) };
+        if frame == 0 && kind != 42 && kind != 43 && kind != 4 && kind != 5 && kind != 6 && kind != 7 {
+            Syntax.List.rewrite_flat(rem.sat_sub(1), ts, i.sat_add(1), kinds.push(kind), texts.push(word), lines.push(line), cols.push(col), offs.push(off), st)
+        } else {
+            let +fault = Syntax.List.fault(frame, kind, ts.kinds.get_u64(i.sat_add(1)), word, Syntax.List.after_value(ts.kinds.get_u64(i.sat_sub(1)), ts.texts.get_str(i.sat_sub(1))));
+            if fault != "" {
+                TokStream { kinds: kinds, texts: texts, lines: lines, cols: cols, offsets: offs, err: f"SyntaxError at ${line.to_string()}:${col.to_string()}: ${fault}" }
+            } else {
+                let +st2 = Syntax.List.next_stack(st, kind, word);
+                if kind == 43 {
+                    if frame == 2 || frame == 4 {
+                        Syntax.List.rewrite_flat(rem.sat_sub(1), ts, i.sat_add(1), kinds.push(5), texts.push(")"), lines.push(line), cols.push(col), offs.push(off), st2)
+                    } else {
+                        Syntax.List.rewrite_flat(rem.sat_sub(1), ts, i.sat_add(1), kinds, texts, lines, cols, offs, st2)
+                    }
+                } else if kind == 10 && frame != 0 {
+                    Syntax.List.rewrite_flat(rem.sat_sub(1), ts, i.sat_add(1), kinds.push(5), texts.push(")"), lines.push(line), cols.push(col), offs.push(off), st2)
+                } else {
+                    let +pre = frame == 1 || frame == 3;
+                    let +k0 = if pre { kinds.push(14).push(1).push(4) } else { kinds };
+                    let +t0 = if pre { texts.push(".").push("push").push("(") } else { texts };
+                    let +l0 = if pre { lines.push(line).push(line).push(line) } else { lines };
+                    let +c0 = if pre { cols.push(col).push(col).push(col) } else { cols };
+                    let +o0 = if pre { offs.push(off).push(off).push(off) } else { offs };
+                    if kind == 42 {
+                        Syntax.List.rewrite_flat(rem.sat_sub(1), ts, i.sat_add(1), k0.push(1).push(12).push(1).push(4).push(5), t0.push("Vec").push("::").push("new").push("(").push(")"), l0.push(line).push(line).push(line).push(line).push(line), c0.push(col).push(col).push(col).push(col).push(col), o0.push(off).push(off).push(off).push(off).push(off), st2)
+                    } else {
+                        Syntax.List.rewrite_flat(rem.sat_sub(1), ts, i.sat_add(1), k0.push(kind), t0.push(word), l0.push(line), c0.push(col), o0.push(off), st2)
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn Syntax.List.rewrite_loop(rem: u64, +st: Syntax.List.State, +ts: TokStream, i: u64) -> TokStream {

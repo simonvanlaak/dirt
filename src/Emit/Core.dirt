@@ -215,24 +215,7 @@ fn Emit.Core.std_prelude_coro_m(+src: String, +heads: String, +acc: String, +pro
 }
 
 fn Emit.Core.std_prelude_ctx_m(+src: String, +acc: String, +prov: Map<String, u64>, +e_clock: String, +e_fs: String, +e_ops: String) -> String {
-    let +e_trace = "effect Trace { @infallible fn current() -> String; @infallible fn trace_id() -> String; @infallible fn span_id() -> String; }";
-    let +e_rng = "effect Rng { @infallible fn next(step: u64) -> u64; }";
-    let +l_sfs = "extern layer ScopedFs(root_dir: String) : Fs { }";
-    let +l_rops = "extern layer RealOps(traceparent: String) : Ops { }";
-    let +l_mops = "extern layer MemOps(traceparent: String) : Ops { }";
-    let +l_rtr = "extern layer RealTrace(traceparent: String) : Trace { }";
-    let +l_mtr = "extern layer MemTrace(traceparent: String) : Trace { }";
-    let +l_fclk = "layer FixedClock(now_ms: u64) : Clock { fn now() -> u64 { now_ms } fn sleep_ms(ms: u64) -> bool { true } fn now_rfc3339() -> String { \"\" } fn format_rfc3339(epoch_s: u64) -> String { \"\" } }";
-    let +l_srng = "layer SeededRng(seed: u64) : Rng { fn next(step: u64) -> u64 { seed.wrap_add(step.wrap_mul(6364136223846793005)).wrap_mul(2862933555777941757).wrap_add(3037000493) } }";
-    let +a1 = Emit.Core.prelude_entry_p(src, acc, prov, "ScopedFs", "Fs", e_fs, l_sfs);
-    let +a2 = Emit.Core.prelude_entry_p(src, a1, prov, "RealOps", "Ops", e_ops, l_rops);
-    let +a3 = Emit.Core.prelude_entry_p(src, a2, prov, "MemOps", "Ops", e_ops, l_mops);
-    let +a4 = Emit.Core.prelude_entry_p(src, a3, prov, "RealTrace", "Trace", e_trace, l_rtr);
-    let +a5 = Emit.Core.prelude_entry_p(src, a4, prov, "MemTrace", "Trace", e_trace, l_mtr);
-    let +a6 = Emit.Core.prelude_entry_p(src, a5, prov, "FixedClock", "Clock", e_clock, l_fclk);
-    let +a7 = Emit.Core.prelude_entry_p(src, a6, prov, "SeededRng", "Rng", e_rng, l_srng);
-    let +a8 = Emit.Core.implicit_effect(src, a7, "Trace", e_trace);
-    Emit.Json.prelude(src,Emit.Core.implicit_effect(src, a8, "Rng", e_rng))
+    Emit.Space.prelude_ctx_raw(src, acc, prov, e_clock, e_fs, e_ops, src.contains("Json.valid") && Emit.Json.needed(src))
 }
 
 fn Emit.Core.std_prelude_err_entry(+src: String, +acc: String, +ename: String, +edecl: String) -> String {
@@ -255,6 +238,11 @@ fn Emit.Core.std_prelude_errs(+src: String, +heads: String, +acc: String) -> Str
 }
 
 fn Emit.Core.std_prelude_for(+src: String) -> String {
+    let +ts = Syntax.Lex.lex_raw_loop(src.len().wrap_add(4), src, 0, 1, 1, 0, false, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s()).ts;
+    Emit.Core.std_prelude_for_ts(src, ts)
+}
+
+fn Emit.Core.std_prelude_for_raw(+src: String, +prov: Map<String, u64>, +heads: String, json_needed: bool) -> String {
     let +e_clock = "effect Clock { @infallible fn now() -> u64; @infallible fn sleep_ms(ms: u64) -> bool; @infallible fn now_rfc3339() -> String; @infallible fn format_rfc3339(epoch_s: u64) -> String; }";
     let +e_env = "effect Env { @infallible fn get(key: String) -> String; }";
     let +e_crypto = "effect Crypto { fn sha256_init() -> Result<u64, CryptoErr>; fn sha256_update(id: u64, chunk: Bytes) -> Result<bool, CryptoErr>; fn sha256_finish(id: u64) -> Result<String, CryptoErr>; fn sha256_abort(id: u64) -> Result<bool, CryptoErr>; @infallible fn blake3(data: String) -> String; @infallible fn sha256(data: String) -> String; @infallible fn hmac_sha256(key: String, data: String) -> String; @infallible fn hmac_sha256_hex(secret: String, msg: String) -> String; @infallible fn hmac_sha256_verify(secret: String, msg: String, expected_hex: String) -> bool; @infallible fn hmac_sha256_hex_key(key_hex: String, data: String) -> String; @infallible fn aws_sigv4_headers(method: String, url: String, region: String, service: String, access_key: String, secret_key: String, payload_sha256: String, amz_date: String) -> String; @infallible fn random_u64() -> u64; @infallible fn uuid_v4() -> String; @infallible fn jwt_sign_hs256(payload: String, secret: String) -> String; @infallible fn jwt_verify_hs256(token: String, secret: String) -> String; @infallible fn jwt_sign_rs256(pem_privkey: String, payload_json: String) -> String; @infallible fn jwt_verify_rs256(pem_pubkey: String, token: String) -> String; @infallible fn pw_hash(pw: String, salt: String) -> String; @infallible fn pw_verify(pw: String, stored: String) -> bool; @infallible fn url_encode(s: String) -> String; @infallible fn regex_match(pat: String, text: String) -> bool; }";
@@ -270,13 +258,7 @@ fn Emit.Core.std_prelude_for(+src: String) -> String {
     let +e_pool = "effect DbPool { fn open(url: String, max_conns: u64) -> Result<u64, DbErr>; fn query(pid: u64, sql: String, p1: String, p2: String, p3: String) -> Result<String, DbErr>; fn query_params(pid: u64, sql: String, params: Vec<String>) -> Result<String, DbErr>; fn tx_begin(pid: u64) -> Result<bool, DbErr>; fn tx_commit(pid: u64) -> Result<bool, DbErr>; fn tx_rollback(pid: u64) -> Result<bool, DbErr>; fn migrate(pid: u64, version: String, ddl: String) -> Result<bool, DbErr>; @infallible fn active(pid: u64) -> u64; fn close(pid: u64) -> Result<bool, DbErr>; }";
     let +e_ops = "effect Ops { @infallible fn log_json(level: String, msg: String, fields_json: String) -> bool; @infallible fn span_start(name: String, parent_trace: String) -> String; @infallible fn span_end(traceparent: String, status: String) -> bool; @infallible fn metric_inc(name: String, delta: u64, labels: String) -> u64; @infallible fn install_shutdown() -> bool; @infallible fn is_shutting_down() -> bool; @infallible fn trigger_shutdown() -> bool; }";
     let +e_queue = "effect Queue { fn init(db_url: String) -> Result<bool, QueueErr>; fn enqueue(db_url: String, queue: String, handler: String, payload_json: String) -> Result<u64, QueueErr>; fn claim(db_url: String, queue: String) -> Result<String, QueueErr>; fn claim_lease(db_url: String, queue: String, lease_secs: u64) -> Result<String, QueueErr>; fn reclaim_expired(db_url: String, queue: String) -> Result<u64, QueueErr>; fn ack(db_url: String, job_id: u64) -> Result<bool, QueueErr>; fn fail(db_url: String, job_id: u64, err: String) -> Result<bool, QueueErr>; fn cron_register(db_url: String, name: String, expr: String, handler: String) -> Result<bool, QueueErr>; @infallible fn cron_matches(expr: String, epoch_s: u64) -> bool; @infallible fn pending_count(db_url: String, queue: String) -> u64; }";
-    let +prov = Emit.Core.collect_provided_layers(src);
-    // WHY: Every declaration marker fits on one line, so these few lines answer each lookup like the whole program does.
-    let +kept = for sb = StrBuf::new(); line in src.split("\n") {
-        let +hit = Emit.Space.is_decl_line(line);
-        sb.push(Emit.Space.only_if(hit, line)).push(Emit.Space.only_if(hit, "\n"))
-    };
-    let +heads = kept.finish();
+
     let +a1 = Emit.Core.prelude_entry_m(src, heads, "", prov, "RealClock", "Clock", e_clock);
     let +a2 = Emit.Core.prelude_entry_m(src, heads, a1, prov, "RealEnv", "Env", e_env);
     let +a3 = Emit.Core.prelude_entry_m(src, heads, a2, prov, "RealCrypto", "Crypto", e_crypto);
@@ -293,7 +275,7 @@ fn Emit.Core.std_prelude_for(+src: String) -> String {
     let +a16 = Emit.Core.prelude_entry_m(src, heads, a14, prov, "RealAsync", "Async", e_async);
     let +a17 = Emit.Core.prelude_entry_m(src, heads, a16, prov, "MemAsync", "Async", e_async);
     let +a18 = Emit.Core.prelude_entry_m(src, heads, a17, prov, "RealDbPool", "DbPool", e_pool);
-    let +a20 = Emit.Core.std_prelude_ctx_m(src, Emit.Fault.prelude(src, a18, prov, e_hcli, e_fs), prov, e_clock, e_fs, e_ops);
+    let +a20 = Emit.Space.prelude_ctx_raw(src, Emit.Fault.prelude(src, a18, prov, e_hcli, e_fs), prov, e_clock, e_fs, e_ops, json_needed);
     let +e_archive = "effect Archive { fn gzip_compress_file(in_path: String, out_path: String) -> Result<bool, ArchiveErr>; fn gzip_decompress_file(in_path: String, out_path: String) -> Result<bool, ArchiveErr>; fn tar_create_gz(src_dir: String, out_tar_gz: String) -> Result<bool, ArchiveErr>; fn tar_extract_gz(tar_gz_path: String, dest_dir: String) -> Result<bool, ArchiveErr>; fn zip_extract(zip_path: String, dest_dir: String) -> Result<bool, ArchiveErr>; }";
     let +e_proc = "effect Process { fn compile_c(c_path: String, out_path: String) -> Result<i64, ProcErr>; fn compile_c_fast(c_path: String, out_path: String) -> Result<i64, ProcErr>; fn compile_wasm(c_path: String, out_path: String) -> Result<i64, ProcErr>; fn run_z3(smt_path: String) -> Result<String, ProcErr>; fn run_bin_out(bin: String, a1: String, a2: String, a3: String, a4: String, a5: String) -> Result<String, ProcErr>; fn run_bin_env(bin: String, env_k: String, env_v: String, a1: String, a2: String) -> Result<String, ProcErr>; fn run_bin_stdin(bin: String, a1: String, a2: String, stdin_data: String) -> Result<String, ProcErr>; fn git_mirror(path: String, msg: String, remote: String, branch: String) -> Result<i64, ProcErr>; fn run_to_files(bin: String, a1: String, a2: String, a3: String, stdout_path: String, stderr_path: String) -> Result<i64, ProcErr>; fn exec(argv: Vec<String>, env_lines: Vec<String>, clear_env: bool, cwd: String, timeout_ms: u64, stdout_path: String, stderr_path: String) -> Result<i64, ProcErr>; }";
     let +a21 = Emit.Core.prelude_entry_m(src, heads, a20, prov, "RealQueue", "Queue", e_queue);
@@ -321,6 +303,15 @@ fn Emit.Core.std_prelude_for(+src: String) -> String {
     let +sqlite = query && (base.contains("effect Sqlite ") || src.contains("effect Sqlite "));
     base.concat(Emit.Space.only_if(query, Ir.RtBundle.tier_src(51))).concat(Emit.Space.only_if(pool, Ir.RtBundle.tier_src(52)))
         .concat(Emit.Space.only_if(sqlite, Ir.RtBundle.tier_src(53))).concat(Emit.Space.only_if(query, "\n"))
+}
+
+fn Emit.Core.std_prelude_for_ts(+src: String, +ts: TokStream) -> String {
+    let +prov = if src.contains("provide") == false { Core.Util.empty_u64_map() } else {
+        for m = Core.Util.empty_u64_map(); name in Emit.Core.provided_names(ts.texts.len(), ts, 0, 0, Core.Util.empty_u64s(), Core.Str.empty_strs()) { m.insert(name, 1) }
+    };
+    let +heads = Emit.Space.decl_heads_ts(src, ts);
+    let +jn = src.contains("Json.valid") && Emit.Json.needed_raw(ts);
+    Emit.Core.std_prelude_for_raw(src, prov, heads, jn)
 }
 
 law Emit.Core.coverage_name(+s: String) -> { Emit.Core.cov_mark_c(s).contains(s) }

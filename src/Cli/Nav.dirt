@@ -71,7 +71,7 @@ struct Cli.Nav.Relation {
 }
 
 fn Cli.Nav.complete(+db: String, +branch: String, +since: String, +q: Cli.Nav.Request) -> Cli.Nav.Result needs { Sqlite } {
-    let +d = Cli.NavIndex.rows(Cli.NavIndex.read(db, branch, ""), false);
+    let +d = if db.starts_with("postgres") { Cli.NavIndex.rows(Cli.NavIndex.read(db, branch, ""), false) } else { Cli.NavIndex.current(db, branch, "") };
     let +delta = since != "";
     let +old = if delta { Cli.NavIndex.decode(Cli.NavIndex.read(db, branch, since), true) } else { d };
     if d.error != "" { Cli.Nav.fail(d.error) }
@@ -109,6 +109,11 @@ fn Cli.Nav.query(+db: String, +branch: String, +cmd: String, +names: Vec<String>
 fn Cli.Nav.run(+db: String, +branch: String, +since: String, +q: Cli.Nav.Request) -> Cli.Nav.Result needs { Sqlite } {
     if q.cmd == "context" && q.depth == 1 && since == "" && db.starts_with("postgres") == false {
         Cli.NavLocal.context(db, branch, q)
+    } else if q.reverse && Cli.NavSlice.supports(q.cmd) && q.depth != 1 && since == "" && !db.starts_with("postgres") {
+        match Cli.NavCache.project(db, branch, q) {
+            Some(result) => result,
+            None => Cli.Nav.complete(db, branch, since, q),
+        }
     } else { Cli.Nav.complete(db, branch, since, q) }
 }
 

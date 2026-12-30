@@ -190,22 +190,50 @@ fn Emit.Remote.index(+ts:TokStream,+parts:SplitRes) -> Emit.Remote.Index {
     Emit.Remote.Index { records:records,functions:fns,attrs:attrs }
 }
 
-fn Emit.Remote.input(+src0:String,web:bool) -> (String,TokStream) {
-    let +base = Ir.LawPattern.expand(Ir.Coro.expand_source(src0));
-    let +src = base.concat(Emit.Core.std_prelude_for(base));
-    let +ts = Syntax.Lex.lex_source(src);
-    if ts.err != "" || !base.contains("remote") || !Emit.Remote.marked(ts) { (src,ts) } else {
-        let +raw = Syntax.Lex.lex_source(base);
-        let +parts = Ir.Split.split_decls_loop(raw.kinds.len().wrap_add(2),base,raw,0,0,false,Core.Str.empty_strs(),Core.Str.empty_strs(),Core.Str.empty_strs(),Core.Util.empty_u64s(),Core.Util.empty_u64s(),Core.Util.empty_u64_map());
-        if parts.err != "" { Emit.Remote.failure(base,raw,parts.err) }
-        else { match Emit.Remote.project(base,raw,parts,web) {
-            Err(e) => Emit.Remote.failure(base,raw,e.message),
-            Ok(expanded) => {
-                let +input = expanded.concat(Emit.Core.std_prelude_for(expanded));
-                // WHY: Projection keeps the user source at its byte offsets and appends its own code after it.
-                (input,Ir.Origin.stamp(Syntax.Lex.lex_source(input),base.len(),expanded.len()))
-            },
-        } }
+fn Emit.Remote.input(+src0: String, web: bool) -> (String, TokStream) {
+    let +raw0 = Syntax.Lex.lex_raw_loop(src0.len().wrap_add(4), src0, 0, 1, 1, 0, false, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s());
+    if raw0.ts.err != "" { (src0, raw0.ts) } else {
+        let +s1 = if src0.contains("effect") && src0.contains("law") && Ir.EffectLaws.has_raw(raw0.ts) {
+            Ir.EffectLaws.effect_laws(src0, Syntax.Lex.lex_source(src0))
+        } else { src0 };
+        let +s2 = if !Ir.Coro.has_attribute(s1) { s1 } else {
+            let (clean, gen) = Ir.Coro.expand_loop(64, s1, 0, StrBuf::new(), StrBuf::new());
+            clean.concat(Ir.Coro.step_decl(s1)).concat(gen)
+        };
+        let +s3 = if !s2.contains("Transition") || s2.contains("struct Transition<") { s2 }
+            else if s2 == src0 && Ir.Transition.has_raw(raw0.ts) == false { s2 }
+            else { Ir.Transition.expand(s2) };
+        let +base = if !s3.contains("Law.") { s3 }
+            else if s3 == src0 && Ir.LawPattern.has_pattern_raw(raw0.ts) == false { s3 }
+            else { Ir.LawPattern.expand(s3) };
+        let +raw = if base == src0 { raw0 } else {
+            Syntax.Lex.lex_raw_loop(base.len().wrap_add(4), base, 0, 1, 1, 0, false, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s())
+        };
+        let +pre = Emit.Core.std_prelude_for_ts(base, raw.ts);
+        let +src = if pre == "" { base } else { base.concat(pre) };
+        let +ts_raw = if raw.ts.err != "" { raw.ts }
+            else if pre == "" {
+                TokStream { kinds: raw.ts.kinds.push(0), texts: raw.ts.texts.push(""), lines: raw.ts.lines.push(raw.line), cols: raw.ts.cols.push(raw.col), offsets: raw.ts.offsets.push(base.len()), err: "" }
+            } else if pre.byte_at(0) == 10 {
+                // WHY: A leading newline ends any trailing comment in base so incremental lexing matches whole-source lexing.
+                Syntax.Lex.lex_raw_loop(pre.len().wrap_add(4), pre, 0, raw.line, raw.col, base.len(), true, raw.ts.kinds, raw.ts.texts, raw.ts.lines, raw.ts.cols, raw.ts.offsets).ts
+            } else {
+                Syntax.Lex.lex_loop_exp(src.len().wrap_add(4), src, 0, 1, 1, Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s())
+            };
+        let +ts = Syntax.Lex.finish_raw(src, ts_raw);
+        if ts.err != "" || !base.contains("remote") || !Emit.Remote.marked(ts) { (src, ts) } else {
+            let +raw_b = Syntax.Lex.lex_source(base);
+            let +parts = Ir.Split.split_decls_loop(raw_b.kinds.len().wrap_add(2), base, raw_b, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+            if parts.err != "" { Emit.Remote.failure(base, raw_b, parts.err) }
+            else { match Emit.Remote.project(base, raw_b, parts, web) {
+                Err(e) => Emit.Remote.failure(base, raw_b, e.message),
+                Ok(expanded) => {
+                    let +input = expanded.concat(Emit.Core.std_prelude_for(expanded));
+                    // WHY: Projection keeps the user source at its byte offsets and appends its own code after it.
+                    (input, Ir.Origin.stamp(Syntax.Lex.lex_source(input), base.len(), expanded.len()))
+                },
+            } }
+        }
     }
 }
 
@@ -374,20 +402,8 @@ fn Emit.Remote.require(+ts:TokStream,p:u64,ok:bool,+reason:String) -> Result<boo
     if ok { Ok(true) } else { Err(Emit.Remote.problem(ts,p,reason)) }
 }
 
-fn Emit.Remote.scoped_input(+raw: String) -> (String, TokStream) needs { Arena } {
-    // WHY: Expansion can tokenize the entire program. Only a boolean may escape this scratch region.
-    if !raw.contains("effect") || !raw.contains("law") { Emit.Remote.parsed(raw, false) } else {
-        let mark = Arena.mark();
-        let same = Ir.LawPattern.expand(Ir.Coro.expand_source(raw)) == raw;
-        let _reset = Arena.reset(mark);
-        if !same { Emit.Remote.parsed(raw, false) } else {
-            let src = raw.concat(Emit.Core.std_prelude_for(raw));
-            let ts = Syntax.List.lex(src);
-            if ts.err == "" && raw.contains("remote") && Emit.Remote.marked(ts) {
-                Emit.Remote.parsed(raw, false)
-            } else { (src, ts) }
-        }
-    }
+fn Emit.Remote.scoped_input(+raw: String) -> (String, TokStream) {
+    Emit.Remote.parsed(raw, false)
 }
 
 fn Emit.Remote.server_prelude() -> String {

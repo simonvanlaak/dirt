@@ -40,7 +40,19 @@ fn Ir.LawPattern.expand(+src: String) -> String {
             let +name = "Law.".concat(n);
             if Ir.LawPattern.declared(ts, name) { f"${names}${name}|" } else { names }
         };
-        Ir.LawPattern.scan(8, src, own)
+        Ir.LawPattern.scan_with_ts(8, src, ts, own)
+    }
+}
+
+fn Ir.LawPattern.has_pattern_raw(+ts: TokStream) -> bool {
+    for hit = false; i in 0..ts.kinds.len() {
+        if ts.kinds.get_u64(i) == 1 && ts.texts.get_str(i) == "Law"
+            && ts.kinds.get_u64(i +| 1) == 14 && ts.kinds.get_u64(i +| 3) == 4 {
+            let +n = ts.texts.get_str(i +| 2);
+            if n == "in_range" || n == "keeps_order" || n == "same_twice" || n == "undoes" || n == "same_items" || n == "sorted" {
+                break true
+            } else { hit }
+        } else { hit }
     }
 }
 
@@ -71,6 +83,23 @@ fn Ir.LawPattern.scan(fuel: u64, +src: String, +own: String) -> String {
         };
         out.push(src.slice(from, src.len())).finish()
     }
+}
+
+fn Ir.LawPattern.scan_with_ts(fuel: u64, +src: String, +ts: TokStream, +own: String) -> String {
+    let (out, from, _) = for (sb, at, skip) = (StrBuf::new(), 0.to_u64(), 0.to_u64()); i in 0..ts.kinds.len() {
+        let +name = ts.texts.get_str(i);
+        let +want = if i < skip || ts.kinds.get_u64(i) != 1 || ts.kinds.get_u64(i +% 1) != 4 || own.contains(f"|${name}|") { 0 } else { Ir.LawPattern.arity(name) };
+        if want == 0 { (sb, at, skip) } else {
+            let (raw, stop) = Ir.LawPattern.args(src, ts, i +% 1);
+            if stop == 0 || raw.len() != want { (sb, at, skip) } else {
+                let +a = Ir.LawPattern.scan(fuel -| 1, raw.get_str(0), own);
+                let +b = Ir.LawPattern.scan(fuel -| 1, raw.get_str(1), own);
+                let +c = if want == 3 { Ir.LawPattern.scan(fuel -| 1, raw.get_str(2), own) } else { "" };
+                (sb.push(src.slice(at, ts.offsets.get_u64(i))).push(Ir.LawPattern.render(name, a, b, c)), ts.offsets.get_u64(stop) +% 1, stop)
+            }
+        }
+    };
+    if from == 0 { src } else { out.push(src.slice(from, src.len())).finish() }
 }
 
 law Ir.LawPattern.apply_name(+f: String, +x: String) -> { f != "low" || Ir.LawPattern.apply(f, x) == f"low(${x})" }

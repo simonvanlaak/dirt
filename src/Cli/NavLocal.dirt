@@ -1,7 +1,9 @@
 fn Cli.NavLocal.context(+db: String, +branch: String, +q: Cli.Nav.Request) -> Cli.Nav.Result needs { Sqlite } {
     let +parts = q.root.split(".");
     let +leaf = parts.get_str(parts.len() -| 1);
-    let +d = Cli.NavLocal.read(db, branch, leaf);
+    let +rows = Cli.NavLocal.read(db, branch, leaf);
+    let +src = rows.sources.get_str(q.root);
+    let +d = Cli.NavIndex.resolve(rows, src.contains("dispatch") || src.contains("register"));
     if d.error != "" || leaf == "" || d.kinds.get_str(q.root) != "fn" || d.sources.get_str(q.root) == "" {
         Cli.Nav.complete(db, branch, "", q)
     } else {
@@ -35,9 +37,7 @@ fn Cli.NavLocal.read(+db: String, +branch: String, +leaf: String) -> Cli.Nav.Def
     let +valid = Syntax.Scan.Util.scan_ident(leaf.len() +| 1, leaf, 0) == leaf.len();
     let +token = if valid { Core.Query.sql_quote(leaf) } else { "''" };
     let +wanted = f"kind NOT IN ('fn','law','host_test') OR instr(src,${token}) OR instr(src,'dispatch') OR instr(src,'register') OR instr(src,'provide') OR instr(src,'Bounded') OR instr(src,'::from_json(')";
-    let +cols = f"name || '|' || kind || '|' || hash || '|' || CASE WHEN ${wanted} THEN replace(replace(src, '%', '%25'), char(10), '%0A') ELSE '' END";
-    let +raw = Core.Sql.run_ro(db, Core.Sql.from("defs").select(cols).where_eq("branch", branch).order_by("name", ""));
-    Cli.NavIndex.decode(raw, false)
+    Cli.NavIndex.current(db, branch, wanted)
 }
 
 fn Cli.NavLocal.render(+db: String, +branch: String, +q: Cli.Nav.Request, +d: Cli.Nav.Defs, +walk: Cli.Nav.Walk) -> Cli.Nav.Result needs { Sqlite } {

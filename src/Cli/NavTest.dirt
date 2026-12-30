@@ -106,6 +106,38 @@ fn Cli.NavTest.neighborhood(+db: String) -> u64 needs { Sqlite } {
     }
 }
 
+fn Cli.NavTest.projection(+db: String) -> u64 needs { Sqlite, Io } {
+    let _sid = Cli.NavTest.seed(db);
+    let _pad = for ok = true; i in 0..128 {
+        let +name = f"Padding.n${i}";
+        let +src = f"fn ${name}() -> u64 { 0 }";
+        let +op = Core.Sql.run_tx(db, Db.Compact.upsert_def_tx("dev", name, "fn", src.blake3(), (i +| 100).to_string(), src, true));
+        ok && !op.starts_with("ERROR")
+    };
+    let +q = Cli.Nav.Request { cmd: "callers", root: "Demo.root", target: "", task: "", depth: 0, reverse: true, tree: true, contracts: false, budget: 1200 };
+    let +slot = "dev".blake3().concat("!");
+    let +lookup = Core.Sql.from("nav_cache").select("payload").where_eq("branch", slot);
+    let +cold = Cli.Nav.run(db, "dev", "", q);
+    let +page = Core.Sql.run_ro(db, lookup);
+    let +warm = Cli.Nav.run(db, "dev", "", q);
+    let +route = Cli.NavTest.text(Cli.Nav.query(db, "dev", "path", "Demo.root Demo.end".split(" "), "", "", 0, true, false, false, 1200));
+    let +missing = Cli.Nav.query(db, "dev", "path", "Demo.root Demo.missing".split(" "), "", "", 0, true, false, false, 1200);
+    let +corrupt = Core.Sql.run(db, Core.Sql.update("nav_cache").set("payload", page.concat("~Demo.unused\t;Demo.root|calls|;")).where_eq("branch", slot));
+    let +fixed = Cli.Nav.run(db, "dev", "", q);
+    let +restored = Core.Sql.run_ro(db, lookup);
+    let +other = Cli.NavTest.text(Cli.NavTest.query(db, "callers", "Demo.route", 0));
+    let +prior = Cli.Nav.run(db, "dev", "", q);
+    let +full = Cli.Nav.complete(db, "dev", "", q);
+    let _edit = Db.Store.db_tee_src_core(db, "dev", "Demo.end", "fn Demo.end() -> u64 { 1 }", "remove edge");
+    let +changed = Cli.Nav.run(db, "dev", "", q);
+    let +expected = Cli.NavTest.text(full);
+    assert(page.len() > 64 && Cli.NavTest.text(cold) == expected && Cli.NavTest.text(warm) == expected, "cold and warm reverse tree")
+        .wrap_add(assert(route.contains("Demo.end") && missing.code == "DefNotFound", "reverse paths validate their destination"))
+        .wrap_add(assert(!corrupt.starts_with("ERROR") && restored == page && Cli.NavTest.text(fixed) == expected, "reject and repair changed payload"))
+        .wrap_add(assert(other.contains("Demo.run") && Cli.NavTest.text(prior) == expected, "isolate roots and retain dispatch"))
+        .wrap_add(assert(expected.contains("Demo.end") && !Cli.NavTest.text(changed).contains("Demo.end"), "source edits invalidate reverse projection"))
+}
+
 fn Cli.NavTest.query(+db: String, +cmd: String, +name: String, depth: u64) -> Cli.Nav.Result needs { Sqlite } {
     Cli.Nav.query(db, "dev", cmd, Core.Str.empty_strs().push(name).push("Demo.end"), "edit", "", depth, false, false, false, 1200)
 }
@@ -143,6 +175,18 @@ fn Cli.NavTest.seed(+db: String) -> String needs { Sqlite, Io } {
 
 fn Cli.NavTest.text(+r: Cli.Nav.Result) -> String {
     Core.Str.join_strs_loop(r.lines.len(), r.lines, 0, "\n", r.code)
+}
+
+host_test Cli.NavTest.lexical_candidates() {
+    let +src = "Demo.hit|fn|1|fn Demo.hit() -> u64 { Demo.hit() }\nDemo.lit|fn|2|fn Demo.lit() -> String { r#\"Demo.hit()\"# }\nDemo.msg|fn|3|fn Demo.msg() -> String { f\"x ${Demo . hit()}\" }\nDemo.raw|fn|4|fn Demo.raw() -> String { fr#\"${Demo.hit()}\"# }\nDemo.gen|fn|5|fn Demo.gen() -> u64 { Demo.hit<u64>() }\nDemo.prop|law|6|law Demo.prop() -> { Demo.hit() == 0 }\ncheck|host_test|7|host_test check() { Demo.gen() }\nDemo.decoy|fn|8|fn Demo.decoy() -> String { // WHY: Demo.hit()%0A \"Demo.hit()\" }";
+    let +d = Cli.NavIndex.decode(src, false);
+    let +edges = Cli.NavSlice.edges(d, "Demo.hit");
+    let +rev = Cli.NavIndex.reverse(d.names, edges);
+    let +full = Cli.NavIndex.build(d);
+    let +direct = rev.get_str("Demo.hit");
+    assert(direct == full.incoming.get_str("Demo.hit") && rev.get_str("Demo.gen") == full.incoming.get_str("Demo.gen"), "recursive and transitive callers match full graph")
+        .wrap_add(assert(direct.contains("Demo.msg|") && direct.contains("Demo.raw|") && direct.contains("Demo.prop|law|") && direct.contains("Demo.gen|"), "synthetic offsets, raw interpolation, laws and generics"))
+        .wrap_add(assert(!direct.contains("Demo.lit") && !direct.contains("Demo.decoy"), "ignore literals and comments"))
 }
 
 host_test Cli.NavTest.methods() {
@@ -184,5 +228,27 @@ host_test Cli.NavTest.navigation() {
             a +| b +| c +| cached +| assert(Cli.Nav.guide().contains("--since"), "snapshot discovery")
         }
     }
+}
+
+host_test Cli.NavTest.projected_cache() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +tmp = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-navslice-XXXXXX", "", "", "");
+        if !tmp.starts_with("0\n/tmp/apparent-dev-navslice-") { assert(false, "private fixture setup") } else {
+            let +dir = tmp.slice(2, tmp.len()).trim();
+            let +db = dir.concat("/test.db");
+            let +result = Cli.NavTest.projection(db);
+            let _clean = Core.Proc.run_out("rm", "-f", db, "", "", "");
+            let _dir = Core.Proc.run_out("rmdir", dir, "", "", "", "");
+            result
+        }
+    }
+}
+
+host_test Cli.NavTest.reverse_order() {
+    let +names = Core.Str.empty_strs().push("A").push("B").push("C");
+    let +edges = Core.Str.empty_str_map().insert("A", "\nX|calls|\n\nX|dispatch|Group\n")
+        .insert("B", "\nY|calls|\n\nX|tests|\n").insert("C", "\nX|law|\n");
+    let +rev = Cli.NavIndex.reverse(names, edges);
+    assert(rev.len() == 2 && rev.get_str("X") == "A|calls|\nA|dispatch|Group\nB|tests|\nC|law|\n" && rev.get_str("Y") == "B|calls|\n", "preserve caller order and distinct relations")
 }
 
