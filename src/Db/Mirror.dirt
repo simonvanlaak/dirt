@@ -25,42 +25,38 @@ gate() {
 const Db.Mirror.HIDE: String = r#"REPO="$(printf '%s\n' "$1" | sed -n '1p')"
 REL="$(printf '%s\n' "$1" | sed -n '2p')"
 IS_DIR="$(printf '%s\n' "$1" | sed -n '3p')"
-[ -n "$REPO" ] && [ -n "$REL" ] || exit 1
-git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 1
-GD="$(git -C "$REPO" rev-parse --git-dir 2>/dev/null)" || exit 1
-case "$GD" in /*) ;; *) GD="$REPO/$GD" ;; esac
-SC="$GD/info/sparse-checkout"
-if [ "$IS_DIR" = "1" ]; then
-  PAT="!/$REL/"
-  P2=""
+set -eu
+cd -- "$REPO"
+REPO=.
+case "$REL" in ""|/*|*..*|*[!A-Za-z0-9_./-]*) exit 1;; esac
+SC=$(git rev-parse --path-format=absolute --git-path info/sparse-checkout)
+if [ "${2:-}" = clone ]; then
+  git cat-file -e HEAD:src/_manifest.txt 2>/dev/null || exit 0
+  files=$(owned HEAD)
 else
-  PAT="!/$REL"
-  P2="!/$REL.why"
-fi
-P3=""
-if [ "$IS_DIR" = "1" ] && [ -f "$REPO/$REL/dirt.dirt" ] && ! git -C "$REPO" ls-files --error-unmatch -- "$REL/dirt.dirt" >/dev/null 2>&1; then
-  chmod u+w "$REPO/$REL/dirt.dirt" 2>/dev/null || true
-  rm -f "$REPO/$REL/dirt.dirt" 2>/dev/null || true
-fi
-ENABLED="$(git -C "$REPO" config --bool core.sparseCheckout 2>/dev/null || echo false)"
-if [ "$ENABLED" = "true" ] && [ -f "$SC" ] && grep -Fxq -- "$PAT" "$SC"; then
-  if { [ -z "$P2" ] || grep -Fxq -- "$P2" "$SC"; } && { [ -z "$P3" ] || grep -Fxq -- "$P3" "$SC"; }; then
-    if [ "$IS_DIR" = "1" ] && [ -d "$REPO/$REL" ]; then
-      rmdir "$REPO/$REL" 2>/dev/null || true
-    fi
-    if [ -n "$P3" ] && [ -d "$REPO/bags" ]; then
-      rmdir "$REPO/bags" 2>/dev/null || true
-    fi
-    exit 0
+  files=$(owned "${2:-HEAD}")
+  edits=$(git status --porcelain --no-renames --untracked-files=all -- "$REL" "$REL.why")
+  if [ -n "$edits" ]; then
+    old=$(owned HEAD)
+    if printf '%s\n' "$edits" | cut -c4- | grep -Fxq -e "$old" -e "$files"; then exit 2; fi
   fi
 fi
-{ [ -f "$SC" ] && cat "$SC" || printf '/*\n'; printf '%s\n' "$PAT"; [ -n "$P2" ] && printf '%s\n' "$P2"; [ -n "$P3" ] && printf '%s\n' "$P3"; } | awk '!seen[$0]++' | git -C "$REPO" sparse-checkout set --no-cone --stdin >/dev/null 2>&1 || exit 1
-if [ "$IS_DIR" = "1" ] && [ -d "$REPO/$REL" ]; then
-  rmdir "$REPO/$REL" 2>/dev/null || true
+if [ "$(git config --bool core.sparseCheckout 2>/dev/null || echo false)" = true ]; then
+  [ "$(git config --bool core.sparseCheckoutCone 2>/dev/null || echo false)" != true ] || exit 3
+  [ -f "$SC" ] || exit 3
+  before=$(cat "$SC")
+else
+  before='/*'
 fi
-if [ -n "$P3" ] && [ -d "$REPO/bags" ]; then
-  rmdir "$REPO/bags" 2>/dev/null || true
+rules=$(printf '%s\n' "$files" | sed '/^$/d;s|^|!/|')
+[ -n "$rules" ] || exit 0
+after=$(printf '%s\n%s\n' "$before" "$rules" | awk -v n="$(printf '%s\n' "$before" | wc -l)" 'NR<=n {print; seen[$0]=1; next} !seen[$0]++')
+if [ "$before" != "$after" ]; then
+  printf '%s\n' "$after" | git sparse-checkout set --no-cone --stdin >/dev/null 2>&1
+elif [ -e "$REL" ]; then
+  git sparse-checkout reapply >/dev/null 2>&1
 fi
+if [ "$IS_DIR" = 1 ]; then rmdir -- "$REL" 2>/dev/null || true; fi
 exit 0"#;
 
 fn Db.Mirror.added_needs_shift(+db: String, +base_br: String, +nm: String, +s1: String) -> bool needs { Sqlite } {
@@ -443,12 +439,12 @@ fn Db.Mirror.extract_needs_loop(rem: u64, +ts: TokStream, idx: u64, bi: u64) -> 
 }
 
 fn Db.Mirror.git_hide_mirror_path(+repo_dir: String, +mirror_rel: String, is_dir: bool) -> bool needs { Process } {
-    if repo_dir == "" || mirror_rel == "" {
+    if repo_dir == "" || mirror_rel == "" || repo_dir.contains("\n") || mirror_rel.contains("\n") {
         false
     } else {
         let +flag = if is_dir { "1" } else { "0" };
         let +args = f"${repo_dir}\n${mirror_rel}\n${flag}";
-        let +out = Core.Proc.run_out("sh", "-c", Db.Mirror.HIDE, "_", args, "");
+        let +out = Core.Proc.run_out("sh", "-c", Db.Managed.PATHS.concat(Db.Mirror.HIDE), "_", args, "");
         out.starts_with("0\n")
     }
 }
@@ -489,12 +485,12 @@ fn Db.Mirror.git_mirror_ephemeral(+repo_dir: String, +stage_dir: String, +mirror
         let +is_s = if is_dir { "1" } else { "0" };
         let +w1 = Core.Fs.write_ok(f"${stage_dir}/msg.txt", m.concat("\n"));
         let +w2 = Core.Fs.write_ok(f"${stage_dir}/meta.txt", f"${repo_dir}\n${mirror_rel}\n${is_s}\n${remote}\n${branch}\n");
-        let +w3 = Core.Fs.write_ok(f"${stage_dir}/hide.sh", Db.Mirror.HIDE);
+        let +w3 = Core.Fs.write_ok(f"${stage_dir}/hide.sh", Db.Managed.PATHS.concat(Db.Mirror.HIDE));
         if w1 == false || w2 == false || w3 == false {
             let _rm = Core.Proc.run_out("rm", "-rf", stage_dir, "", "", "");
             2
         } else {
-            let +script = Db.Mirror.GATE.concat(r#"STAGE="$1"
+            let +script = Db.Mirror.GATE.concat(Db.Managed.PATHS).concat(r#"STAGE="$1"
 HOST_GATE="$2"
 TREE_DIR="$STAGE/tree"
 MSG_FILE="$STAGE/msg.txt"
@@ -506,6 +502,11 @@ BRANCH="$(sed -n '5p' "$STAGE/meta.txt")"
 IDX_LOCK=""
 cleanup() { [ -z "$IDX_LOCK" ] || rm -f "$IDX_LOCK"; chmod -R u+w "$STAGE" 2>/dev/null || true; rm -rf "$STAGE"; }
 trap cleanup EXIT
+BASE=""
+if [ -e "$STAGE/feature" ]; then
+  BASE=$(cat "$STAGE/feature") || exit 2
+  [ -n "$BASE" ] && git check-ref-format "refs/heads/$BRANCH" || exit 2
+fi
 
 COMMON="$(git -C "$REPO" rev-parse --git-common-dir 2>/dev/null)" || exit 2
 case "$COMMON" in /*) ;; *) COMMON="$REPO/$COMMON" ;; esac
@@ -523,7 +524,8 @@ run_locked() {
     return 4
   fi
   [ "$RC" = 0 ] || return "$RC"
-  sh "$STAGE/hide.sh" "$(printf '%s\n%s\n%s' "$REPO" "$REL" "$IS_DIR")" >/dev/null 2>&1 || true
+  [ -z "$BASE" ] || return 0
+  sh "$STAGE/hide.sh" "$(printf '%s\n%s\n%s' "$REPO" "$REL" "$IS_DIR")" "$NEW_COMMIT" >/dev/null 2>&1 || { echo "pushed; local edits or sparse checkout settings prevented checkout refresh"; return 0; }
   [ "$NEW_COMMIT" = "$LOCAL" ] || advance || echo "pushed, but local $BRANCH stays behind because of local changes in $REPO"
   return 0
 }
@@ -536,12 +538,18 @@ publish() {
 
   LOCAL="$(git -C "$REPO" rev-parse --verify --quiet "refs/heads/$BRANCH" || true)"
   TIP="$(git -C "$REPO" ls-remote "$REMOTE" "refs/heads/$BRANCH" 2>"$STAGE/remote.err")" || { tail -n 1 "$STAGE/remote.err"; return 4; }
+  if [ -n "$BASE" ]; then
+    [ -z "$TIP" ] && [ -z "$LOCAL" ] || { echo "choose a new Git feature branch"; return 4; }
+    [ "$(git -C "$REPO" rev-parse HEAD)" = "$BASE" ] || { echo "Git HEAD changed"; return 4; }
+  fi
   if [ -n "$TIP" ]; then
     git -C "$REPO" fetch -q --no-tags "$REMOTE" "+refs/heads/$BRANCH:refs/dirt/mirror-tip" >/dev/null 2>"$STAGE/remote.err" || { tail -n 1 "$STAGE/remote.err"; return 4; }
     TIP="$(git -C "$REPO" rev-parse refs/dirt/mirror-tip)" || return 2
   fi
 
-  if [ -z "$LOCAL" ] && [ -z "$TIP" ]; then
+  if [ -n "$BASE" ]; then
+    PARENT="$BASE"
+  elif [ -z "$LOCAL" ] && [ -z "$TIP" ]; then
     PARENT="$(git -C "$REPO" rev-parse --verify --quiet HEAD || true)"
   elif [ -z "$TIP" ] || { [ -n "$LOCAL" ] && git -C "$REPO" merge-base --is-ancestor "$TIP" "$LOCAL"; }; then
     PARENT="$LOCAL"
@@ -558,12 +566,17 @@ publish() {
     GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" read-tree "$PARENT" || return 2
   fi
 
-  if [ "$IS_DIR" = "1" ]; then
-    GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" rm --sparse -rf --cached --quiet --ignore-unmatch -- "$REL" || return 2
-  else
-    GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" rm --sparse -f --cached --quiet --ignore-unmatch -- "$REL" "$REL.why" || return 2
+  if [ -n "$PARENT" ]; then
+    owned "$PARENT" > "$STAGE/owned" || return 2
+    GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" update-index --force-remove --stdin < "$STAGE/owned" || return 2
   fi
 
+  if [ "$IS_DIR" = 1 ]; then
+    GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" ls-files -- "$REL" > "$STAGE/unowned" || return 2
+    while IFS= read -r path; do
+      if [ -e "$TREE_DIR/$path" ]; then echo "unmanaged file collides with export: $path"; return 2; fi
+    done < "$STAGE/unowned"
+  fi
   INDEX_INFO="$STAGE/.index_info"
   : > "$INDEX_INFO"
   (cd "$TREE_DIR" && find . -type f | LC_ALL=C sort) | while IFS= read -r f; do
@@ -590,6 +603,11 @@ publish() {
   fi
   [ "$NEW_COMMIT" != "$TIP" ] || return 0
   gate "$NEW_COMMIT" || return 5
+  if [ -n "$BASE" ]; then
+    git -C "$REPO" push -q --force-with-lease="refs/heads/$BRANCH:" "$REMOTE" "$NEW_COMMIT:refs/heads/$BRANCH" 2>&1 || return 4
+    echo "$NEW_COMMIT"
+    return 0
+  fi
   PUSH_ERR="$(git -C "$REPO" push "$REMOTE" "$NEW_COMMIT:refs/heads/$BRANCH" 2>&1)" && return 0
   if printf '%s' "$PUSH_ERR" | grep -Eqi "non-fast-forward|fetch first|cannot lock ref"; then return 6; fi
   printf '%s\n' "$PUSH_ERR"
@@ -626,16 +644,10 @@ advance() {
   return 1
 }
 
-# Take the exported files from the new commit in the locked index. Dirt writes
-# them, so they are never a reason to keep the checkout behind.
+# Let sparse read-tree advance source. Reconcile only the auxiliary files already written by Dirt.
 stage_generated() {
   if [ -f "$IDX" ]; then cp "$IDX" "$IDX_LOCK" || return 1
   else rm -f "$IDX_LOCK"; GIT_INDEX_FILE="$IDX_LOCK" git -C "$REPO" read-tree --empty || return 1; fi
-  WHY="$REL.why"
-  [ "$IS_DIR" = "0" ] || WHY="$REL"
-  GIT_INDEX_FILE="$IDX_LOCK" git -C "$REPO" rm --sparse -rf --cached --quiet --ignore-unmatch -- "$REL" "$WHY" || return 1
-  git -C "$REPO" ls-tree -r "$NEW_COMMIT" -- "$REL" "$WHY" > "$STAGE/.owned" || return 1
-  GIT_INDEX_FILE="$IDX_LOCK" git -C "$REPO" update-index --index-info < "$STAGE/.owned" || return 1
   for aux in VERSION dirt.toml .agents/skills/dirt/SKILL.md; do
     new="$(git -C "$REPO" rev-parse --verify --quiet "$NEW_COMMIT:$aux")" || continue
     [ -f "$REPO/$aux" ] && [ "$(git -C "$REPO" hash-object -- "$aux")" = "$new" ] || continue
@@ -810,8 +822,8 @@ fn Db.Mirror.reset_conflicts_loop(rem: u64, +db: String, +branch: String, +cs: V
 }
 
 fn Db.Mirror.resolve_git_mirror(+db: String, +exp_raw: String) -> String needs { Process } {
-    let +exp_path = Core.Util.resolve_rel_to_db(db, exp_raw);
-    if exp_path == "" || exp_path == "OK" || exp_path.starts_with("ERROR") {
+    let +exp_path = if db.ends_with("/.git/dirt.db") { Core.Util.resolve_rel_to_db(Db.Repo.repo_root_of(db).concat("dirt.db"), exp_raw) } else { Core.Util.resolve_rel_to_db(db, exp_raw) };
+    if exp_path.contains("\n") || exp_path == "" || exp_path == "OK" || exp_path.starts_with("ERROR") {
         ""
     } else {
         let +n = exp_path.len();

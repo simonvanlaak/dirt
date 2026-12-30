@@ -1,3 +1,5 @@
+enum Cli.Ops.ExportTarget { Directory, File, Ambiguous }
+
 @register(CliCmdClass, "branch")
 fn Cli.Ops.class_branch() -> u64 {
     3
@@ -257,8 +259,7 @@ fn Cli.Ops.cmd_remote(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process, S
         } else if sub == "bundle" {
             if sc < 5 { let _p = Io.println("usage: dirt remote bundle [db] [branch] <out.dirt.bundle>"); 1 } else { Db.Query.db_bundle(sav.get_str(2), sav.get_str(3), sav.get_str(4)) }
         } else if sub == "export" {
-            let +bad = Core.Commands.legacy_flag("remote export", sav, 4);
-            if bad != "" { let _e = Io.println(f"error: UnknownFlag (${bad}) | usage: dirt remote export [db] [branch] <out.dirt> | <dir/>"); 1 } else if sc < 5 { let _p = Io.println("usage: dirt remote export [db] [branch] <out.dirt> | <dir/>"); 1 } else if sav.get_str(4).slice(sav.get_str(4).len().sat_sub(1), sav.get_str(4).len()) == "/" { Db.Vcs.db_export_dir(sav.get_str(2), sav.get_str(3), sav.get_str(4)) } else { Db.Vcs.db_export(sav.get_str(2), sav.get_str(3), sav.get_str(4)) }
+            Cli.Ops.remote_export(sav)
         } else {
             let _e = Io.println(f"error: UnknownSubcommand (remote ${sub}) | usage: dirt remote list|set|rm|clone|pull|sync|bundle|export ...");
             1
@@ -346,8 +347,50 @@ fn Cli.Ops.cmd_vis(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process, Sqli
     }
 }
 
+fn Cli.Ops.export_directory(+db: String, +branch: String, +path: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let rc = Db.Vcs.db_export_dir(db, branch, path);
+    if rc == 7 { Db.Interop.refuse(path) } else {
+        let _note = if rc == 0 { Io.println(f"exported_dir: ${path}") } else { Io.println(f"error: DirectoryExportFailed (${path})") };
+        rc
+    }
+}
+
+fn Cli.Ops.export_target(+path: String, directory: bool) -> Cli.Ops.ExportTarget {
+    if directory || path.ends_with("/") { Cli.Ops.ExportTarget::Directory }
+    else if path.ends_with(".dirt") { Cli.Ops.ExportTarget::File }
+    else { Cli.Ops.ExportTarget::Ambiguous }
+}
+
 fn Cli.Ops.pr_flag_model(+av: Vec<String>) -> String {
     let +m1 = Core.Args.flag_value(av, "--model");
     if m1 != "" { m1 } else { Core.Args.flag_value(av, "--reviewer") }
+}
+
+fn Cli.Ops.remote_export(+av: Vec<String>) -> u64 needs { Fs, Process, Sqlite, Io } {
+    let bad = Core.Commands.legacy_flag("remote export", av, 4);
+    let path = av.get_str(4);
+    if bad != "" || av.len() != 5 || path == "" {
+        let issue = if bad == "" { "InvalidArguments" } else { f"UnknownFlag (${bad})" };
+        let _e = Io.println(f"error: ${issue} | ${Core.Docs.export_usage()}");
+        1
+    } else {
+        match Cli.Ops.export_target(path, Fs.exists(path.concat("/."))) {
+            Cli.Ops.ExportTarget::Directory => Cli.Ops.export_directory(av.get_str(2), av.get_str(3), path),
+            Cli.Ops.ExportTarget::File => Db.Vcs.db_export(av.get_str(2), av.get_str(3), path),
+            Cli.Ops.ExportTarget::Ambiguous => {
+                let _e = Io.println(f"error: AmbiguousExportPath (${path}) | ${Core.Docs.export_usage()}");
+                1
+            },
+        }
+    }
+}
+
+law Cli.Ops.export_target_spec(+path: String, directory: bool) -> {
+    let target = Cli.Ops.export_target(path, directory);
+    (!directory || target == Cli.Ops.ExportTarget::Directory)
+    && (!path.ends_with("/") || target == Cli.Ops.ExportTarget::Directory)
+    && (directory || path.ends_with("/") || (if path.ends_with(".dirt") {
+        target == Cli.Ops.ExportTarget::File
+    } else { target == Cli.Ops.ExportTarget::Ambiguous }))
 }
 

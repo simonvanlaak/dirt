@@ -1,0 +1,97 @@
+struct Db.Feature.Destination {
+    repo: String, rel: String, head: String, remote: String, directory: bool
+}
+
+fn Db.Feature.allowed(+branch: String, +target: String, +trunk: String) -> bool {
+    branch != "" && branch != "main" && trunk != "" && target != "" && target != trunk && target != "main" && target != "master" && target != "HEAD"
+}
+
+fn Db.Feature.capture(+db: String, +br: String, +base: String, +snapshot: String, +target: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let (rc, hint, _dest) = Db.Feature.preflight(db, br, base, snapshot, target);
+    if rc != 0 {
+        let _e = Io.println(hint);
+        rc
+    } else {
+        let (listed, _weaker) = Db.Shift.print(db, br, "");
+        let checked = if listed == 0 { Db.Ops.branch_check_or_cached(db, br, br) } else { listed };
+        if checked == 0 { Db.Asset.merge_gates(db, br, "") } else { checked }
+    }
+}
+
+fn Db.Feature.current(+db: String, +br: String, +base: String, +snapshot: String) -> bool needs { Sqlite } {
+    base != "" && snapshot != "" && Db.Identity.base(db, "main") == base && Db.Identity.base(db, br) == base && Db.Identity.source(db, br) == snapshot
+}
+
+fn Db.Feature.freeze(+db: String, +br: String, +snapshot: String, +stage: String, +rel: String, directory: bool) -> bool needs { Fs, Process, Sqlite } {
+    if !Core.Sql.Internal.read_boundary(db, true) { false } else {
+        let src = Db.Store.db_load_branch_src(db, br);
+        let ready = !src.starts_with("ERROR") && Core.Hash.content_hash(src) == snapshot && Db.Managed.materialize(db, br, stage.concat("/tree"), rel, directory, src);
+        let closed = Core.Sql.Internal.read_boundary(db, false);
+        ready && closed
+    }
+}
+
+fn Db.Feature.preflight(+db: String, +br: String, +base: String, +snapshot: String, +target: String) -> (u64, String, Db.Feature.Destination) needs { Fs, Process, Sqlite } {
+    let trunk = Core.Sql.run_ro(db, Core.Sql.from("remotes").select("git_branch").where_eq("name", "main"));
+    let remote = Core.Sql.run_ro(db, Core.Sql.from("remotes").select("git_remote").where_eq("name", "main"));
+    let raw = Core.Sql.run_ro(db, Core.Sql.from("remotes").select("export_path").where_eq("name", "main"));
+    let mirror = Db.Mirror.resolve_git_mirror(db, raw).split("\n");
+    let repo = mirror.get_str(0);
+    let rel = mirror.get_str(1);
+    let head = if repo != "" { Db.Repo.git_head_sha(repo) } else { "" };
+    let dest = Db.Feature.Destination{repo:repo, rel:rel, head:head, remote:remote, directory:raw.ends_with("/")};
+    if Db.Literal.blank(trunk) || trunk.starts_with("ERROR") || Db.Literal.blank(remote) || remote.starts_with("ERROR") || head.is_empty() || rel.is_empty() {
+        (1, "error: RemoteNotConfigured | configure a Git mirror with dirt remote set", dest)
+    } else if !Db.Feature.allowed(br, target, trunk) {
+        (7, "error: ProtectedBranch | select a work branch and a new Git feature branch", dest)
+    } else if Db.Workspace.refresh_blocked(db) || Db.Repo.meta_or(db, "git_head", "") != head || !Db.Feature.current(db, br, base, snapshot) {
+        (9, "error: SnapshotChanged | refresh main and rebase your Dirt branch before publishing", dest)
+    } else if !Db.Control.branch_has_any_change(db, br) {
+        (1, "error: NoChanges", dest)
+    } else if !Db.Feature.reviewed(db, br, snapshot, Db.Shift.weakens(db, br)) {
+        (7, "error: ReviewRequired | use dirt pr open and obtain approval for this snapshot", dest)
+    } else { (0, "", dest) }
+}
+
+fn Db.Feature.publish(+repo: String, +stage: String, +head: String, +rel: String, directory: bool, +remote: String, +target: String, +message: String) -> (u64, String) needs { Fs, Process } {
+    let pinned = head != "" && Core.Fs.write_ok(stage.concat("/feature"), head);
+    let rc = if pinned { Db.Mirror.git_mirror_ephemeral(repo, stage, rel, directory, message, remote, target) } else { 2 };
+    let detail = Core.Fs.read_or(stage.concat(".err"), "").trim();
+    let _err = Core.Fs.rm_quiet(stage.concat(".err"));
+    let _clean = Db.Asset.clean(stage);
+    if rc == 0 {
+        (0, f"published: ${remote}/${target}\n${detail}")
+    } else {
+        (if rc == 5 { 5 } else { 8 }, f"error: GitPublicationFailed (${target}) ${detail}")
+    }
+}
+
+fn Db.Feature.push(+db: String, +br: String, +base: String, +snapshot: String, +target: String, +msg: String) -> (u64, String) needs { Fs, Process, Sqlite } {
+    let (rc, hint, dest) = Db.Feature.preflight(db, br, base, snapshot, target);
+    if rc != 0 { (rc, hint) } else {
+        let stage = Db.Managed.stage(dest.rel, dest.remote, target);
+        if stage.is_empty() {
+            (3, "error: InvalidGitDestination (check branch name, remote and temporary storage)")
+        } else {
+            let prepared = Db.Feature.freeze(db, br, snapshot, stage, dest.rel, dest.directory);
+            let ready = prepared && Db.Feature.current(db, br, base, snapshot) && !Db.Workspace.refresh_blocked(db) && Db.Feature.reviewed(db, br, snapshot, Db.Shift.weakens(db, br));
+            let message = if msg == "" { f"dirt: ${br} (${snapshot})" } else { msg };
+            if ready { Db.Feature.publish(dest.repo, stage, dest.head, dest.rel, dest.directory, dest.remote, target, message) } else {
+                let _clean = Db.Asset.clean(stage);
+                (if prepared { 9 } else { 3 }, "error: PublicationAborted (export failed or reviewed snapshot changed)")
+            }
+        }
+    }
+}
+
+fn Db.Feature.reviewed(+db: String, +br: String, +snapshot: String, weaker: bool) -> bool needs { Fs, Sqlite } {
+    let (held, level) = Db.Control.needs_pr_gate(db, br);
+    if !held && !(level == 1 && weaker) { true } else {
+        Core.Sql.run_ro(db, Core.Sql.from_as("proposals", "p").select("1").join("pr_approvals", "a", "a.pr_id = p.id").where_eq("p.src_branch", br).where_eq("p.status", "approved").where_eq("a.branch_hash", snapshot).limit(1)) == "1"
+    }
+}
+
+law Db.Feature.protect_trunk(branch: String, target: String, trunk: String) -> {
+    !Db.Feature.allowed(branch, target, trunk) || (branch != "" && target != "" && trunk != "" && target != "HEAD" && branch != "main" && target != "main" && target != trunk && target != "master")
+}
+

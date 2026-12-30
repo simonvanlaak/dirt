@@ -1,0 +1,41 @@
+fn Cli.Reconcile.flags(+op:String,preview:bool,confirm:bool,reason:bool,+token:String,+why:String)->bool {
+    if op!="reconcile" {!preview && !confirm && !reason}
+    else if preview {!confirm && !reason}
+    else {confirm && reason && token.len()==64 && why.trim()!=""}
+}
+
+fn Cli.Reconcile.mode(+op:String,+opts:Map<String,String>)->bool {
+    let preview=opts.contains("--preview");
+    let confirm=opts.contains("--confirm");
+    let reason=opts.contains("--reason");
+    Cli.Reconcile.flags(op,preview,confirm,reason,opts.get_str("--confirm"),opts.get_str("--reason"))
+}
+
+fn Cli.Reconcile.run(+call:Cli.Contract.Call,+s:Workspace.Infra.Snapshot)->Cli.Contract.Result needs {Process,Sqlite}{
+    let dir=call.options.get_str("--state-repo");
+    let preview=call.options.contains("--preview");
+    let head=if dir=="" {""} else {Workspace.Infra.head(dir)};
+    if dir!="" && head.is_empty() {
+        Cli.Result.failure("InfraState","State checkout changed while observing. Refresh and preview again.")
+    } else {
+        let scope=head.concat(call.branch.blake3()).concat(call.options.get_str("--executable").blake3());
+        let req=Workspace.Reconcile.Request{preview:preview,confirm:call.options.get_str("--confirm"),reason:call.options.get_str("--reason"),
+            source:call.context.snapshot,actor:call.context.actor,scope:scope};
+        let decision=Workspace.Reconcile.evaluate(Cli.Infra.store(call),s,req);
+        if decision.code!="" {Cli.Result.failure(decision.code,decision.body)}
+        else if !preview && !Workspace.Infra.publish(dir) {
+            Cli.Result.failure("InfraJournal","Reconciliation recorded locally but publication failed. Inspect the state checkout and remote before retrying.")
+        } else {Cli.Result.text(0,"",decision.body)}
+    }
+}
+
+fn Cli.Reconcile.usage()->String {
+    "\n  dirt infra check STAGE  # validate the project\n  dirt infra plan STAGE  # observe and review the deployment token\n  dirt infra apply STAGE PLAN_TOKEN\n  dirt infra promote STAGE PLAN_TOKEN  # requires this artifact applied in staging\n  dirt infra status STAGE  # inspect state, pending and pending_id\n  dirt infra history STAGE  # newest 100 receipts\n  dirt infra recover STAGE PENDING_ID  # or interrupted plan token, only after the publisher stopped and its outcome is known\n  dirt infra reconcile STAGE --preview\n  dirt infra reconcile STAGE --confirm TOKEN --reason 'authorization or evidence'\nUse the same --state-repo DIR (default workspace journal) and project or --executable PATH throughout.\nPending publication takes priority. Inspect history before recover. Stop on untracked or different-target and verify the journal and resource.\nFor drift, verify the external version change and obtain authorization. Preview only observes. Confirmation rechecks the preview token and appends a receipt without deploying or qualifying an artifact for promotion. Reasons are recorded in history. Omit secrets.\nChanged means the desired configuration or artifact still differs. Review a new plan through normal approval. Current needs no reconciliation."
+}
+
+law Cli.Reconcile.exclusive(op:String,preview:bool,confirm:bool,reason:bool,token:String,why:String)->{
+    Cli.Reconcile.flags(op,preview,confirm,reason,token,why)==
+        ((op!="reconcile" && !preview && !confirm && !reason) || (op=="reconcile" &&
+        ((preview && !confirm && !reason) || (!preview && confirm && reason && token.len()==64 && why.trim()!=""))))
+}
+

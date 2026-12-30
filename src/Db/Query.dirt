@@ -166,16 +166,19 @@ fn Db.Query.db_check(+db: String, +branch: String) -> u64 needs { Fs, Process, S
 
 fn Db.Query.db_check_mirror_guard(+db: String, strict: bool) -> u64 needs { Fs, Sqlite, Io } {
     let +exp_raw = Core.Sql.run_ro(db, Core.Sql.from("remotes").select("export_path").where_eq("name", "main"));
-    let +exp_path = Core.Util.resolve_rel_to_db(db, exp_raw);
+    let +exp_path = Core.Util.resolve_rel_to_db(Db.Repo.repo_root_of(db).concat("dirt.db"), exp_raw);
     let +mh = Db.Schema.get_meta(db, "mirror_hash");
-    if exp_path == "" || exp_path == "OK" || exp_path.starts_with("ERROR") || mh == "" || mh == "OK" || mh.starts_with("ERROR") || (exp_path.len() > 0 && exp_path.slice(exp_path.len().sat_sub(1), exp_path.len()) == "/") {
+    if exp_path.ends_with("/") && Fs.exists(exp_path.concat("_manifest.txt")) {
+        let _note = Io.println(Db.Managed.HINT);
+        if strict { 7 } else { 0 }
+    } else if exp_path.is_empty() || exp_path == "OK" || exp_path.starts_with("ERROR") || mh.is_empty() || mh == "OK" || mh.starts_with("ERROR") || (exp_path.ends_with("/")) {
         0
     } else {
         let +disk = Core.Fs.read_or(exp_path, "");
         if disk != "" && Core.Hash.content_hash(disk) == mh {
             0
         } else {
-            let +msg = f"MirrorDriftDetected (${exp_path} was edited directly on disk outside dirt) | hint: NEVER edit read-only .dirt mirror files directly; mutate dirt.db via 'dirt put', 'dirt patch', 'dirt fill', or 'dirt batch' (or run 'dirt merge' on main to resync mirror)";
+            let +msg = f"MirrorDriftDetected (${exp_path} was edited directly on disk outside dirt) | hint: preserve edits and import them on a work branch with 'dirt tee' or 'dirt patch'";
             if strict { let _e = Io.println(f"error: ${msg}"); 7 } else { let _w = Io.println(f"warn: ${msg}"); 0 }
         }
     }

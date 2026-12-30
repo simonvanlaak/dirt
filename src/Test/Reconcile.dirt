@@ -1,0 +1,163 @@
+fn Test.Reconcile.call(+db:String,+bin:String,+options:Map<String,String>)->Cli.Contract.Result needs {Fs,Process,Sqlite}{
+    let c=Cli.Contract.Call{context:Cli.Execution.empty(),db:db,branch:"main",path:"infra",
+        operands:"reconcile staging".split(" "),options:options.insert("--executable",bin)};
+    Cli.Infra.command(c)
+}
+
+fn Test.Reconcile.flow(+db:String,+bin:String)->u64 needs {Io,Fs,Process,Sqlite}{
+    let saved=Test.Reconcile.plan("account/worker","one","deployed");
+    let live=Test.Reconcile.plan("account/worker","two","candidate");
+    let start=Workspace.Infra.prepare(db) && Workspace.Infra.begin(db,saved,"release-source") && Workspace.Infra.finish(db,saved,saved.token,"applied","release-source");
+    let history=Workspace.Infra.history(db,"staging");
+    let applied=Workspace.Infra.latest(db,"staging");
+    let opts=Core.Str.empty_str_map();
+    let preview=opts.insert("--preview","true");
+    let invalid=Test.Reconcile.call(db,bin,opts).code=="InfraUsage" &&
+        Test.Reconcile.call(db,bin,preview.insert("--confirm",live.token)).code=="InfraUsage" &&
+        Test.Reconcile.call(db,bin,opts.insert("--confirm",live.token).insert("--reason","  ")).code=="InfraUsage";
+    let p=Test.Reconcile.call(db,bin,preview);
+    let body=p.lines.get_str(0);
+    let token=Test.Reconcile.token(body);
+    let safe=history==Workspace.Infra.history(db,"staging") && p.status==0 && token.len()==64 && token!=live.token && body.contains("changed") && !body.contains("account/worker");
+    let confirm=opts.insert("--confirm",token).insert("--reason","owner's ticket #42");
+    let stale=Core.Fs.write_ok(bin.concat(".plan"),live.to_json().replace("two","three")) && Test.Reconcile.call(db,bin,confirm).code=="StaleReconciliation" && history==Workspace.Infra.history(db,"staging");
+    let restored=Core.Fs.write_ok(bin.concat(".plan"),live.to_json());
+    let done=Test.Reconcile.call(db,bin,confirm);
+    let updated=Workspace.Infra.history(db,"staging");
+    let audit=done.status==0 && updated.ends_with(history) && updated.split("\n").len()==3 && updated.contains("reconciled") &&
+        updated.contains("owner's ticket #42") && !updated.contains(token) && !updated.contains(live.artifact) && applied==Workspace.Infra.latest(db,"staging");
+    let compare=Workspace.Reconcile.status(db,live)=="changed" && Workspace.Reconcile.status(db,Test.Reconcile.plan("account/worker","two","deployed"))=="current" &&
+        Workspace.Reconcile.status(db,saved)=="drift" && Workspace.Reconcile.status(db,Test.Reconcile.plan("other","two","candidate"))=="different-target";
+    let replay=Test.Reconcile.call(db,bin,confirm).status!=0 && updated==Workspace.Infra.history(db,"staging");
+    let refused=Test.Reconcile.ineligible(db,bin,live);
+    let calls=Core.Fs.read_or(bin.concat(".calls"),"");
+    assert(start && invalid && restored,"setup and explicit flags") +| assert(safe,body) +| assert(stale,"changed observation") +| assert(audit,done.lines.get_str(0)) +|
+        assert(compare && replay && refused,"status, replay and promotion") +| assert(calls=="plan\nplan\nplan\nplan\nplan\n","only fresh plan calls")
+}
+
+fn Test.Reconcile.ineligible(+db:String,+bin:String,+live:Workspace.Infra.Snapshot)->bool needs {Process,Sqlite}{
+    let target=Workspace.Infra.parse(live.to_json().replace("staging","production"));
+    let c=Cli.Contract.Call{context:Cli.Execution.empty(),db:db,branch:"main",path:"infra",
+        operands:"promote production".split(" ").push(target.token),options:Core.Str.empty_str_map()};
+    Cli.Infra.apply(c,bin,target,"").code=="ArtifactMismatch" && Workspace.Infra.history(db,"production")==""
+}
+
+fn Test.Reconcile.plan(+identity:String,+version:String,+artifact:String)->Workspace.Infra.Snapshot {
+    Workspace.Infra.Snapshot{stage:"staging",identity:identity,artifact:artifact.blake3(),desired:"desired".blake3(),previous:version,token:"plan".blake3()}
+}
+
+fn Test.Reconcile.race(+db:String)->u64 needs {Io,Sqlite}{
+    let saved=Test.Reconcile.plan("worker","one","deployed");
+    let live=Test.Reconcile.plan("worker","two","candidate");
+    let other=Workspace.Infra.parse(live.to_json().replace("staging","production"));
+    let old=Workspace.Infra.parse(saved.to_json().replace("staging","production"));
+    let ready=Workspace.Infra.prepare(db) && Workspace.Infra.begin(db,saved,"source") && Workspace.Infra.finish(db,saved,saved.token,"applied","source") &&
+        Workspace.Infra.begin(db,old,"source") && Workspace.Infra.finish(db,old,old.token,"applied","source");
+    let preview=Test.Reconcile.request("");
+    let req=Test.Reconcile.request(Test.Reconcile.token(Workspace.Reconcile.evaluate(db,live,preview).body));
+    let moved=Workspace.Reconcile.Request{preview:false,confirm:req.confirm,reason:req.reason,source:req.source,actor:req.actor,scope:"another checkout"};
+    let bound=Workspace.Reconcile.evaluate(db,other,req).code=="StaleReconciliation" && Workspace.Reconcile.evaluate(db,live,moved).code=="StaleReconciliation";
+    let rows=Workspace.Reconcile.read(db,live.stage);
+    let (log,head)=Workspace.Reconcile.decode(live.stage,rows);
+    let updated=Workspace.Infra.begin(db,live,"competing") && Workspace.Infra.finish(db,live,live.token,"failed","competing");
+    let before=Workspace.Infra.history(db,live.stage);
+    let race=Workspace.Reconcile.record(db,rows,head,log,live,req).code=="InfraJournal" && Workspace.Infra.history(db,live.stage)==before;
+    let fresh=Test.Reconcile.request(Test.Reconcile.token(Workspace.Reconcile.evaluate(db,live,preview).body));
+    let ok=Workspace.Reconcile.evaluate(db,live,fresh).code=="";
+    let next=Test.Reconcile.plan("worker","three","candidate");
+    let second=Test.Reconcile.request(Test.Reconcile.token(Workspace.Reconcile.evaluate(db,next,preview).body));
+    let again=Workspace.Reconcile.evaluate(db,next,second).code=="" && Workspace.Reconcile.status(db,next)=="changed" &&
+        Workspace.Reconcile.status(db,live)=="drift" && Workspace.Reconcile.status(db,other)=="drift";
+    let history=Workspace.Reconcile.read(db,live.stage);
+    let (edited,_digest)=Workspace.Reconcile.decode(live.stage,history.replace("competing","altered"));
+    assert(ready && bound,"stage and checkout binding") +| assert(updated && race,"atomic append against stale history") +|
+        assert(ok && again && !edited.valid,"chained observation receipts retain provenance")
+}
+
+fn Test.Reconcile.refusals(+db:String)->u64 needs {Io,Sqlite}{
+    let saved=Test.Reconcile.plan("worker","one","deployed");
+    let live=Test.Reconcile.plan("worker","two","candidate");
+    let preview=Test.Reconcile.request("");
+    let missing=Workspace.Reconcile.evaluate(db,live,preview).code=="InfraJournal";
+    let setup=Workspace.Infra.prepare(db) && Workspace.Reconcile.evaluate(db,live,preview).code=="InfraUntracked" &&
+        Workspace.Infra.begin(db,saved,"source") && Workspace.Infra.finish(db,saved,saved.token,"applied","source");
+    let original=Workspace.Infra.history(db,"staging");
+    let denied=Workspace.Reconcile.evaluate(db,Test.Reconcile.plan("other","two","deployed"),preview).code=="InfraTarget" &&
+        Workspace.Reconcile.evaluate(db,Test.Reconcile.plan("worker","","deployed"),preview).code=="InfraContract" &&
+        Workspace.Reconcile.evaluate(db,Test.Reconcile.plan("worker","one","candidate"),preview).code=="InfraNoDrift" &&
+        Workspace.Reconcile.evaluate(db,saved,preview).code=="InfraNoDrift";
+    let p=Workspace.Reconcile.evaluate(db,live,preview);
+    let req=Test.Reconcile.request(Test.Reconcile.token(p.body));
+    let stale=Workspace.Reconcile.evaluate(db,Test.Reconcile.plan("worker","two","another"),req).code=="StaleReconciliation" &&
+        Workspace.Reconcile.evaluate(db,live,Test.Reconcile.request(live.token)).code=="StaleReconciliation";
+    let intact=original==Workspace.Infra.history(db,"staging");
+    let blocked=Workspace.Infra.begin(db,live,"new") && Workspace.Reconcile.evaluate(db,live,preview).code=="InfraPending" &&
+        Workspace.Reconcile.evaluate(db,live,req).code=="InfraPending" && Workspace.Infra.pending(db,"staging")==live.token.blake3();
+    let closed=Workspace.Infra.finish(db,live,live.token,"failed","new");
+    let later=Workspace.Infra.history(db,"staging");
+    let raced=Workspace.Reconcile.evaluate(db,live,req).code=="StaleReconciliation" && later==Workspace.Infra.history(db,"staging");
+    let fresh=Test.Reconcile.request(Test.Reconcile.token(Workspace.Reconcile.evaluate(db,live,preview).body));
+    let ok=Workspace.Reconcile.evaluate(db,live,fresh).code=="" && Workspace.Reconcile.status(db,live)=="changed";
+    let deployed=Workspace.Infra.begin(db,live,"next") && Workspace.Infra.finish(db,live,live.token,"applied","next") && Workspace.Reconcile.status(db,live)=="current";
+    let malformed=Workspace.Infra.begin(db,saved,"bad") && Workspace.Infra.finish(db,saved,saved.token,"unknown","bad") &&
+        Workspace.Reconcile.evaluate(db,saved,preview).code=="InfraJournal" && Workspace.Reconcile.status(db,live)=="invalid-journal";
+    assert(missing && setup && denied && intact,"untracked, wrong target, missing version and no drift") +|
+        assert(stale && blocked && closed && raced,"plan inputs, pending and changed journal") +|
+        assert(ok && deployed && malformed,"fresh review, superseding deployment and malformed history")
+}
+
+fn Test.Reconcile.request(+token:String)->Workspace.Reconcile.Request {
+    Workspace.Reconcile.Request{preview:token=="",confirm:token,reason:if token=="" {""} else {"ticket 45"},source:"review",actor:"operator",scope:"workspace"}
+}
+
+fn Test.Reconcile.token(+body:String)->String {
+    match Json::get_str(body,"token"){Some(v)=>v,None=>""}
+}
+
+host_test Test.Reconcile.command() {
+    provide {RealIo,RealFs,RealProcess,RealSqlite} {
+        let mk=Core.Proc.run_out("mktemp","-d","/tmp/apparent-dev-infra-command-XXXXXX","","","");
+        let dir=Core.Text.first_out_line(mk);
+        if !mk.starts_with("0\n") || !dir.starts_with("/tmp/apparent-dev-infra-command-") {1} else {
+            let bin=dir.concat("/observer");
+            let live=Test.Reconcile.plan("account/worker","two","candidate");
+            let script=r#"#!/bin/sh
+echo "$2" >> "$0.calls"
+[ "$1" = "--infra" ] && [ "$2" = "plan" ] && [ "$3" = "staging" ] && [ "$4" = "-" ] || exit 1
+cat "$0.plan"
+"#;
+            let made=Core.Fs.write_ok(bin,script) && Core.Fs.write_ok(bin.concat(".plan"),live.to_json()) && Core.Proc.run_out("chmod","700",bin,"","","").starts_with("0\n");
+            let missing=dir.concat("/absent.db");
+            let untouched=made && Test.Reconcile.call(missing,bin,Core.Str.empty_str_map().insert("--preview","true")).code=="InfraJournal" && !Fs.exists(missing);
+            let rc=if untouched {Test.Reconcile.flow(dir.concat("/journal.db"),bin)} else {1};
+            let _clean=Core.Proc.run_out("rm","-rf",dir,"","","");
+            rc
+        }
+    }
+}
+
+host_test Test.Reconcile.guards(){
+    provide {RealIo,RealFs,RealProcess,RealSqlite} {
+        let mk=Core.Proc.run_out("mktemp","-d","/tmp/apparent-dev-infra-guards-XXXXXX","","","");
+        let dir=Core.Text.first_out_line(mk);
+        if !mk.starts_with("0\n") || !dir.starts_with("/tmp/apparent-dev-infra-guards-") {1} else {
+            let rc=Test.Reconcile.refusals(dir.concat("/journal.db")) +| Test.Reconcile.race(dir.concat("/race.db"));
+            let _clean=Core.Proc.run_out("rm","-rf",dir,"","","");
+            rc
+        }
+    }
+}
+
+host_test Test.Reconcile.syntax(){
+    provide {RealIo} {
+        let spec=Cli.Registry.lookup("infra");
+        let preview=Cli.Parse.call(spec,"db","main","reconcile staging".split(" "),"--preview".split(" "));
+        let confirm=Cli.Parse.call(spec,"db","main",preview.operands,Core.Str.empty_strs().push("--confirm").push("review".blake3()).push("--reason").push("authorization"));
+        let help=Cli.Registry.join(Cli.Result.help("infra",false).lines,"\n");
+        let valid=Cli.Reconcile.mode("reconcile",preview.options) && Cli.Reconcile.mode("reconcile",confirm.options) &&
+            !Cli.Reconcile.mode("apply",preview.options) && !Cli.Reconcile.mode("apply",confirm.options) &&
+            help.contains("reconcile STAGE --preview") && help.contains("--confirm TOKEN --reason") && help.contains("recover STAGE PENDING_ID");
+        if valid {0} else {1}
+    }
+}
+

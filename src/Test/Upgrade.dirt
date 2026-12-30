@@ -35,14 +35,15 @@ fn Test.Upgrade.promote_source(+job: String, +ver: String) -> (String, String) n
 host_test Test.Upgrade.compiler_inputs() {
     provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
         let job = Test.Upgrade.fixture();
-        if job == "" { 1 } else {
+        let copy = Test.Managed.scratch();
+        if job == "" || copy == "" { let _a = Db.Asset.clean(job); let _b = Db.Asset.clean(copy); 1 } else {
             let original = job.concat("/dirt.db");
             let _fn = Db.Store.db_tee_src_core(original, "seed", "Outside.helper", "fn Outside.helper(n: u64) -> u64 { n }", "function");
-            let dir = job.concat("/copy/src/");
+            let dir = copy.concat("/src/");
             let _mk = Core.Proc.run_out("mkdir", "-p", dir, "", "", "");
             let exported = Db.Vcs.db_export_dir(original, "seed", dir);
-            let db = job.concat("/copy/dirt.db");
-            let hydrated = Db.Repo.hydrate_main_from_src(db, job.concat("/copy/"), true);
+            let db = copy.concat("/dirt.db");
+            let hydrated = Db.Repo.hydrate_main_from_src(db, copy.concat("/"), true);
             let _br = Db.Vcs.db_branch_create(db, "dev");
             let law_rc = Db.Store.db_tee_src_core(db, "dev", "Syntax.id", "law Syntax.id(n: u64) -> { n == n }", "law");
             let ht_rc = Db.Store.db_tee_src_core(db, "dev", "Syntax.sample", "host_test Syntax.sample() { assert(true, \"sample\") }", "test");
@@ -51,6 +52,7 @@ host_test Test.Upgrade.compiler_inputs() {
             let changed = Db.Runner.branch_touches_compiler(db, "dev");
             let _del = Db.Vcs.db_rm(db, "dev", "Outside.helper");
             let removed = Db.Runner.branch_touches_compiler(db, "dev");
+            let _cleanup = Db.Asset.clean(copy);
             let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
             assert(exported == 0 && hydrated == 0 && !law_rc.starts_with("error") && !ht_rc.starts_with("error") && same && changed && _del == 0 && removed, f"same=${same} changed=${changed} removed=${removed} law=${law_rc} host=${ht_rc}")
         }

@@ -1,3 +1,48 @@
+host_test Test.Cli.remote_export_paths() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let bin = Env.get("DIRT_BRANCH_BIN");
+        let mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-export-XXXXXX", "", "", "");
+        let root = Core.Text.first_out_line(mk);
+        if !mk.starts_with("0\n") || !root.starts_with("/tmp/apparent-dev-dirt-export-") {
+            assert(false, f"private export fixture: ${mk}")
+        } else {
+            let script = r#"set -eu
+unset DIRT_BRANCH DIRT_HOST_TESTS DIRT_EXPECT_BASE DIRT_EXPECT_SNAPSHOT
+cd "$1"
+mkdir author existing existing.dirt
+cd author
+export DIRT_DB="$PWD/dirt.db"
+"$0" -b main init
+"$0" -b main switch --create work
+printf '%s\n' 'fn Example.id(n: u64) -> u64 { n }' | "$0" -b work tee - --msg seed
+for dir in ../existing ../existing.dirt ../new/; do
+    "$0" -b work remote export "$dir"
+    test -s "$dir/_manifest.txt"
+    test -s "$dir/Example.dirt"
+done
+"$0" -b work remote export ../one.dirt
+test -s ../one.dirt
+"$0" -b work export ../plain.dirt
+cmp ../one.dirt ../plain.dirt
+printf keep > ../notes
+for dest in ../missing ../notes; do
+    if out=$("$0" -b work remote export "$dest" 2>&1); then exit 1; fi
+    printf '%s' "$out" | grep -F 'AmbiguousExportPath'
+    printf '%s' "$out" | grep -F 'DIR/'
+done
+test ! -e ../missing
+test "$(cat ../notes)" = keep
+"$0" -b work guide syntax > syntax.txt
+grep -F 'dirt remote export DIR' syntax.txt
+if grep -F 'dirt export dir/' syntax.txt; then exit 1; fi
+"$0" -b work remote export --help | grep -F 'dirt remote export DIR'"#;
+            let result = Core.Proc.run_out("sh", "-c", script, bin, root, "");
+            let _clean = Core.Proc.run_out("rm", "-rf", "--", root, "", "");
+            assert(result.starts_with("0\n"), f"remote export paths and guidance: ${result}")
+        }
+    }
+}
+
 host_test Test.Cli.selftest_ax5_lifecycle_and_selfdoc_drift() {
     provide { RealFs, RealSqlite, RealEnv, RealIo, RealProcess, RealArena } {
         let +b0 = Env.get("DIRT_BRANCH_BIN");

@@ -5,6 +5,14 @@
     !Core.Sql.run(db,Core.Sql.tx().push(q).push(Workspace.Infra.event(s,"applying",revision))).starts_with("ERROR")
 }
 
+fn Workspace.Infra.classify(tracked:bool,target:bool,+old:String,+live:String,changed:bool)->String {
+    if !tracked {"untracked"}
+    else if !target {"different-target"}
+    else if old!=live {"drift"}
+    else if changed {"changed"}
+    else {"current"}
+}
+
 fn Workspace.Infra.event(+s:Workspace.Infra.Snapshot,+event:String,+revision:String)->DbQuery needs { Sqlite }{
     let now=Db.Version.gh_now_secs();
     let data=fr#"{"event":"${event}","time":${now.to_string()},"source":"${revision.json_escape()}","stage":"${s.stage.json_escape()}","identity":"${if s.identity=="" {""} else {s.identity.blake3()}}","artifact":"${s.artifact.json_escape()}","desired":"${s.desired.json_escape()}","previous":"${s.previous.json_escape()}"}"#;
@@ -19,6 +27,18 @@ fn Workspace.Infra.field(+body:String,+key:String)->String {
     let key=if event=="abandoned" && ticket.len()==64 && ticket==Workspace.Infra.pending(db,s.stage) {ticket}else{ticket.blake3()};
     let q=Core.Sql.delete_from("infra_pending").where_eq("stage",s.stage).where_eq("ticket",key);
     Workspace.Infra.pending(db,s.stage)==key && !Core.Sql.run(db,Core.Sql.tx().push(q).push(Workspace.Infra.event(s,event,revision))).starts_with("ERROR")
+}
+
+@public fn Workspace.Infra.head(+dir:String)->String needs {Process}{
+    let branch=Core.Proc.run_out("git","-C",dir,"branch","--show-current","");
+    let local=Core.Proc.run_out("git","-C",dir,"rev-parse","HEAD","");
+    let remote=Core.Proc.run_out("git","-C",dir,"ls-remote","origin","refs/heads/dirt-infra-state");
+    let head=Core.Text.first_out_line(local);
+    let file=Core.Proc.run_out("git","-C",dir,"ls-files","--error-unmatch","releases.db");
+    let status=Core.Proc.run_out("git","-C",dir,"status","--porcelain","");
+    let ready=Core.Text.first_out_line(branch)=="dirt-infra-state" && local.starts_with("0\n") && head.len()==40 && remote.starts_with("0\n") &&
+        Core.Text.first_out_line(remote).starts_with(head.concat("\t")) && file.starts_with("0\n") && status.trim()=="0";
+    if ready {head} else {""}
 }
 
 @public fn Workspace.Infra.history(+db:String,+stage:String)->String needs {Sqlite}{
@@ -60,23 +80,21 @@ fn Workspace.Infra.field(+body:String,+key:String)->String {
 }
 
 @public fn Workspace.Infra.ready(+dir:String)->bool needs {Process}{
-    let branch=Core.Proc.run_out("git","-C",dir,"branch","--show-current","");
-    let local=Core.Proc.run_out("git","-C",dir,"rev-parse","HEAD","");
-    let remote=Core.Proc.run_out("git","-C",dir,"ls-remote","origin","refs/heads/dirt-infra-state");
-    let head=Core.Text.first_out_line(local);
-    let file=Core.Proc.run_out("git","-C",dir,"ls-files","--error-unmatch","releases.db");
-    let status=Core.Proc.run_out("git","-C",dir,"status","--porcelain","");
-    Core.Text.first_out_line(branch)=="dirt-infra-state" && local.starts_with("0\n") && head.len()==40 && remote.starts_with("0\n") &&
-        Core.Text.first_out_line(remote).starts_with(head.concat("\t")) && file.starts_with("0\n") && status.trim()=="0"
+    Workspace.Infra.head(dir)!=""
 }
 
 @public fn Workspace.Infra.state(+last:String,+s:Workspace.Infra.Snapshot)->String {
     let saved=Workspace.Infra.parse(last);
-    if saved.identity=="" { "untracked" }
-    else if saved.identity!=s.identity && saved.identity!=s.identity.blake3() { "different-target" }
-    else if saved.previous!=s.previous { "drift" }
-    else if saved.artifact!=s.artifact || saved.desired!=s.desired { "changed" }
-    else { "current" }
+    let same=saved.identity==s.identity || saved.identity==s.identity.blake3();
+    Workspace.Infra.classify(saved.identity!="",same,saved.previous,s.previous,saved.artifact!=s.artifact || saved.desired!=s.desired)
+}
+
+law Workspace.Infra.external_version_only(tracked:bool,target:bool,old:String,live:String,changed:bool)->{
+    (Workspace.Infra.classify(tracked,target,old,live,changed)=="drift")==(tracked && target && old!=live)
+}
+
+law Workspace.Infra.observation_preserves_changes(observed:String,changed:bool)->{
+    Workspace.Infra.classify(true,true,observed,observed,changed)==(if changed {"changed"} else {"current"})
 }
 
 law Workspace.Infra.stage_bound(stage:String, other:String) -> {

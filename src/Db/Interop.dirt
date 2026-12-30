@@ -1,0 +1,97 @@
+fn Db.Interop.external(+path: String, directory: bool) -> bool needs { Process } {
+    let guard = r#"set -eu
+outside() {
+  case "$1" in /*) p=$1;; *) return 1;; esac
+  while [ "$p" != / ] && [ "$p" != /tmp ] && [ "$p" != /var/tmp ]; do
+    [ ! -f "$p/dirt.db" ] && [ ! -f "$p/dirt.toml" ] && [ ! -f "$p/.git/dirt.db" ] && [ ! -f "$p/src/_manifest.txt" ] || return 1
+    if [ -e "$p/.git" ]; then
+      scope=$1
+      while :; do
+        if [ "$scope" = "$p" ]; then prefix=""; else prefix="${scope#"$p"/}/"; fi
+        if git -C "$p" cat-file -e "HEAD:${prefix}src/_manifest.txt" 2>/dev/null || git -C "$p" cat-file -e "HEAD:${prefix}dirt.toml" 2>/dev/null; then return 1; fi
+        [ "$scope" != "$p" ] || break
+        scope=$(dirname -- "$scope")
+      done
+      common=$(git -C "$p" rev-parse --path-format=absolute --git-common-dir)
+      [ ! -f "$common/dirt.db" ] && [ ! -f "$common/../dirt.db" ] || return 1
+    fi
+    p=$(dirname -- "$p")
+  done
+}
+[ -n "$1" ]
+target=$(realpath -m -- "$1")
+[ "$target" != / ]
+outside "$target"
+outside "$(realpath -ms -- "$1")"
+if [ "$2" = dir ]; then
+  if [ -e "$target" ]; then
+    test -d "$target"
+    unsafe=$(cd -- "$target" && find . -path './.git' -prune -o \( -type l -o -name .git -o -name dirt.db -o -name dirt.toml -o -path '*/src/_manifest.txt' -o \( -type f -links +1 \) \) -print -quit)
+    test -z "$unsafe"
+  fi
+else
+  outside "$(realpath -m -- "$1.why")"
+  for f in "$1" "$1.why"; do
+    [ ! -f "$f" ] || [ "$(stat -Lc %h -- "$f")" = 1 ] || exit 1
+  done
+fi"#;
+    !path.contains("\n") && Core.Proc.run_out("sh", "-c", guard, "_", path, if directory { "dir" } else { "file" }).starts_with("0\n")
+}
+
+fn Db.Interop.prepare(+dir: String, +manifest: String) -> bool needs { Process } {
+    // WHY: Validate ownership before making legacy read-only output writable. Never prune on a failed write.
+    let script = r#"set -eu
+[ -d "$1" ] || exit 0
+cd -- "$1"
+if [ -e _manifest.txt ]; then
+  test -f _manifest.txt
+  awk '!/^[a-zA-Z0-9_-]+(\/[a-zA-Z0-9_-]+)*\.dirt$/ {exit 1}' _manifest.txt
+fi
+printf '%s' "$2" | while IFS= read -r file; do
+  [ ! -e "$file" ] || { test -f "$file" && grep -Fxq -- "$file" _manifest.txt; } || exit 1
+done
+if [ -f _manifest.txt ]; then
+  chmod u+w _manifest.txt
+  printf '%s' "$2" | while IFS= read -r file; do
+    [ ! -e "$file" ] || chmod u+w -- "$file"
+  done
+fi"#;
+    Core.Proc.run_out("sh", "-c", script, "_", dir, manifest).starts_with("0\n")
+}
+
+fn Db.Interop.prune(+dir: String, +previous: String) -> bool needs { Process } {
+    let script = r#"set -eu
+cd -- "$1"
+printf '%s\n' "$2" | while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  if grep -Fxq -- "$file" _manifest.txt; then continue; else test "$?" = 1; fi
+  rm -f -- "$file"
+done"#;
+    previous.is_empty() || Core.Proc.run_out("sh", "-c", script, "_", dir, previous).starts_with("0\n")
+}
+
+fn Db.Interop.refuse(+path: String) -> u64 needs { Io } {
+    let _e = Io.println(f"error: UnsafeSourceExport (${path}) | hint: export to an independent folder outside managed workspaces. Edit a Dirt branch with dirt tee or dirt patch.");
+    7
+}
+
+fn Db.Interop.write_dir(+db: String, +branch: String, +dir0: String) -> u64 needs { Fs, Process, Sqlite } {
+    let +d = if dir0.len() > 0 && dir0.slice(dir0.len().sat_sub(1), dir0.len()) == "/" { dir0 } else { dir0.concat("/") };
+    let +rows = Core.Sql.run_ro(db, Core.Sql.from("defs").select("name").where_eq("branch", branch).order_by("CASE WHEN kind IN ('struct','enum','effect','extern','layer','type','const') THEN 0 WHEN kind = 'law' THEN 2 WHEN kind = 'host_test' THEN 3 ELSE 1 END", "").order_by("CASE WHEN kind IN ('struct','enum','effect','extern','layer','type','const') THEN ord ELSE 0 END", "").order_by("name", ""));
+    if rows.is_empty() || rows == "OK" || rows.starts_with("ERROR") {
+        3
+    } else {
+        let +names = rows.split("\n");
+        let +nss = Db.Vcs.ns_collect_list(names.len().wrap_add(1), names, 0, Core.Util.empty_u64_map(), Core.Str.empty_strs());
+        let manifest = Db.Mirror.ns_manifest_loop(nss.len().wrap_add(1), nss, 0, StrBuf::new());
+        if !Db.Interop.prepare(d, manifest) { 7 } else {
+            let previous = Core.Fs.read_or(d.concat("_manifest.txt"), "");
+            let n = Db.Vcs.ns_export_loop(nss.len().wrap_add(1), db, branch, d, names, nss, 0, 0);
+            let written = n == nss.len() && Db.Asset.export(db, branch, d) && Core.Fs.write_ok(d.concat("_manifest.txt"), manifest);
+            if !written || !Db.Interop.prune(d, previous) { 3 } else {
+                0
+            }
+        }
+    }
+}
+

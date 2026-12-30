@@ -130,51 +130,31 @@ fn Db.Vcs.db_drop_branch_quiet(+db: String, +b: String) -> u64 needs { Sqlite, I
     if r.starts_with("ERROR") { 3 } else { let _p = Io.println(f"branch_removed: ${b} (merged; pass --keep to retain)"); 0 }
 }
 
-fn Db.Vcs.db_export(+db: String, +branch: String, +out_path: String) -> u64 needs { Fs, Sqlite, Io } {
-    let +src = Db.Store.db_load_branch_src(db, branch);
-    if src.starts_with("ERROR") {
-        let _e = Io.println("error: DbReadFailed");
-        3
-    } else if Core.Fs.write_ok(out_path, src.concat("\n")) {
-        let _wy = Db.Vcs.db_export_why(db, branch, out_path);
-        let _p = Io.println(f"exported: ${branch} -> ${out_path}");
-        0
-    } else {
-        let _e = Io.println(f"error: IoFailed (${out_path}) | reason: ${Db.Vcs.write_reason(out_path)}");
-        3
-    }
-}
-
-fn Db.Vcs.db_export_dir(+db: String, +branch: String, +dir0: String) -> u64 needs { Fs, Process, Sqlite, Io } {
-    let +d = if dir0.len() > 0 && dir0.slice(dir0.len().sat_sub(1), dir0.len()) == "/" { dir0 } else { dir0.concat("/") };
-    let +rows = Core.Sql.run(db, Core.Sql.from("defs").select("name").where_eq("branch", branch).order_by("CASE WHEN kind IN ('struct','enum','effect','extern','layer','type','const') THEN 0 WHEN kind = 'law' THEN 2 WHEN kind = 'host_test' THEN 3 ELSE 1 END", "").order_by("CASE WHEN kind IN ('struct','enum','effect','extern','layer','type','const') THEN ord ELSE 0 END", "").order_by("name", ""));
-    if rows.is_empty() || rows == "OK" || rows.starts_with("ERROR") {
-        let _e = Io.println(f"error: BranchEmpty (${branch})");
-        3
-    } else {
-        let _cl = Core.Proc.run_out("sh", "-c", f"chmod -R u+w '${d}' 2>/dev/null; find '${d}' -name '*.dirt' -delete 2>/dev/null; find '${d}' -mindepth 1 -type d -empty -delete 2>/dev/null || true", "", "", "");
-        let +names = rows.split("\n");
-        let +nss = Db.Vcs.ns_collect_list(names.len().wrap_add(1), names, 0, Core.Util.empty_u64_map(), Core.Str.empty_strs());
-        let +n = Db.Vcs.ns_export_loop(nss.len().wrap_add(1), db, branch, d, names, nss, 0, 0);
-        let _ro = Core.Proc.run_out("sh", "-c", f"find '${d}' -name '*.dirt' -exec chmod 444 {} + 2>/dev/null || true", "", "", "");
-        let +manifest = Db.Mirror.ns_manifest_loop(nss.len().wrap_add(1), nss, 0, StrBuf::new());
-        let +written = Db.Asset.export(db, branch, d) && Core.Fs.write_ok(d.concat("_manifest.txt"), manifest);
-        let _meta = if written && branch == "main" {
-            Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "src_hash").set("value", Core.Hash.content_hash(Db.Mirror.read_dirt_dir(d))))
+fn Db.Vcs.db_export(+db: String, +branch: String, +out_path: String) -> u64 needs { Fs, Process, Sqlite, Io } {
+    if !Db.Interop.external(out_path, false) { Db.Interop.refuse(out_path) } else {
+        let +src = Db.Store.db_load_branch_src(db, branch);
+        if src.starts_with("ERROR") {
+            let _e = Io.println("error: DbReadFailed");
+            3
+        } else if Core.Fs.write_ok(out_path, src.concat("\n")) {
+            let _wy = Db.Vcs.db_export_why(db, branch, out_path);
+            let _p = Io.println(f"exported: ${branch} -> ${out_path}");
+            0
         } else {
-            "OK"
-        };
-        if written == false { 3 } else {
-        let _p = Io.println(f"exported_dir: ${d} (${n.to_string()} namespace files)");
-        0
+            let _e = Io.println(f"error: IoFailed (${out_path}) | reason: ${Db.Vcs.write_reason(out_path)}");
+            3
         }
     }
 }
 
+fn Db.Vcs.db_export_dir(+db: String, +branch: String, +dir0: String) -> u64 needs { Fs, Process, Sqlite } {
+    if !Db.Interop.external(dir0, true) { 7 } else { Db.Interop.write_dir(db, branch, dir0) }
+}
+
 fn Db.Vcs.db_export_why(+db: String, +branch: String, +out_path: String) -> u64 needs { Fs, Sqlite } {
-    let +wrows = Core.Sql.run(db, Core.Sql.from("rationale").select("def_name || ': ' || msg").where_eq("branch", branch).order_by("def_name", ""));
-    let _w = if wrows != "" && wrows != "OK" && wrows.starts_with("ERROR") == false { Core.Fs.write_ok(out_path.concat(".why"), wrows.concat("\n")) } else { true };
-    0
+    let +wrows = Core.Sql.run_ro(db, Core.Sql.from("rationale").select("def_name || ': ' || msg").where_eq("branch", branch).order_by("def_name", ""));
+    let ok = if wrows != "" && wrows != "OK" && wrows.starts_with("ERROR") == false { Core.Fs.write_ok(out_path.concat(".why"), wrows.concat("\n")) } else { true };
+    if ok && !wrows.starts_with("ERROR") { 0 } else { 3 }
 }
 
 fn Db.Vcs.db_merge(+db: String, +src_branch: String, do_push: bool, keep: bool) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena } {
@@ -311,65 +291,58 @@ fn Db.Vcs.db_pull(+db: String, +branch: String, +in_path: String) -> u64 needs {
 fn Db.Vcs.db_push_mirror(+db: String, +commit_msg: String) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
     let +exp_raw = Core.Sql.run(db, Core.Sql.from("remotes").select("export_path").where_eq("name", "main"));
     let +exp_path = Core.Util.resolve_rel_to_db(db, exp_raw);
-    if exp_path == "" || exp_path == "OK" || exp_path.starts_with("ERROR") {
+    if exp_path.is_empty() || exp_path == "OK" || exp_path.starts_with("ERROR") {
         0
     } else {
         let +grem = Core.Sql.run(db, Core.Sql.from("remotes").select("git_remote").where_eq("name", "main"));
         let +gbr = Core.Sql.run(db, Core.Sql.from("remotes").select("git_branch").where_eq("name", "main"));
         let +src = Db.Store.db_load_branch_src(db, "main");
-        let +is_dir = exp_path.len() > 0 && exp_path.slice(exp_path.len().sat_sub(1), exp_path.len()) == "/";
+        let +is_dir = exp_path.ends_with("/");
         let +gm = Db.Mirror.resolve_git_mirror(db, exp_raw);
         let +gm_parts = gm.split("\n");
         let +repo_dir = if gm_parts.len() >= 2 { gm_parts.get_str(0) } else { "" };
         let +mirror_rel = if gm_parts.len() >= 2 { gm_parts.get_str(1) } else { "" };
         if src.starts_with("ERROR") {
             Db.Vcs.mirror_failed(db, 3, "could not read main from the database")
-        } else if repo_dir == "" || mirror_rel == "" {
+        } else if repo_dir.is_empty() || mirror_rel.is_empty() {
             Db.Vcs.mirror_failed(db, 8, f"no Git repository for ${exp_path}")
         } else {
-            let +sk = f"${db}|${src}|${gbr}";
-            let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/dirt_mirror_XXXXXX", "", "", "");
-            let +stage = if mk.starts_with("0\n") { Core.Text.first_out_line(mk).trim() } else { f"/tmp/dirt_mirror_${Core.Hash.content_hash(sk)}" };
-            let _cl = if mk.starts_with("0\n") { "0\n" } else { Core.Proc.run_out("rm", "-rf", stage, "", "", "") };
-            let +tree_dir = f"${stage}/tree";
-            let +st_target = f"${tree_dir}/${mirror_rel}";
-            let _mk = Core.Proc.run_out("mkdir", "-p", if is_dir { st_target } else { Core.Str.path_dir(st_target) }, "", "", "");
-            let +ok_exp = if is_dir {
-                Db.Vcs.db_export_dir(db, "main", f"${st_target}/") == 0
-            } else if Core.Fs.write_ok(st_target, src.concat("\n")) {
-                let _wy = Db.Vcs.db_export_why(db, "main", st_target);
-                true
+            let stage = Db.Managed.stage(mirror_rel, grem, gbr);
+            if stage.is_empty() {
+                Db.Vcs.mirror_failed(db, 3, "invalid mirror path or temporary directory unavailable")
             } else {
-                false
-            };
-            if ok_exp == false {
-                let _rm = Core.Proc.run_out("rm", "-rf", stage, "", "", "");
-                Db.Vcs.mirror_failed(db, 3, "could not export main to files")
-            } else {
-                let _pr = if Db.Vcs.seed_is_stale(db) { Db.Ops.cmd_promote(db) } else { 0 };
-                let _aux = if is_dir {
-                    let _mk2 = Core.Proc.run_out("mkdir", "-p", f"${tree_dir}/.agents/skills/dirt", "", "", "");
-                    let _ws = Core.Fs.write_ok(f"${tree_dir}/.agents/skills/dirt/SKILL.md", Core.Docs.dirt_skill_md().concat("\n"));
-                    let _wv = Core.Fs.write_ok(f"${tree_dir}/VERSION", Db.Pkg.db_version_get(db).concat("\n"));
-                    let _sc = Db.Control.sync_from_toml(db);
-                    let _wt = Core.Fs.write_ok(f"${tree_dir}/dirt.toml", Db.Repo.dirt_toml_text(db));
-                    0
+                let +tree_dir = f"${stage}/tree";
+                let +ok_exp = Db.Managed.materialize(db, "main", tree_dir, mirror_rel, is_dir, src);
+                if ok_exp == false {
+                    let _rm = Core.Proc.run_out("rm", "-rf", stage, "", "", "");
+                    Db.Vcs.mirror_failed(db, 3, "could not export main to files")
                 } else {
-                    0
-                };
-                let +rc = Db.Mirror.git_mirror_ephemeral(repo_dir, stage, mirror_rel, is_dir, commit_msg, grem, gbr);
-                let +perr = Core.Fs.read_or(f"${stage}.err", "").trim();
-                let _rm_err = Core.Fs.rm_quiet(f"${stage}.err");
-                if rc == 0 {
-                    let _dm = Core.Sql.run(db, Core.Sql.delete_from("meta").where_in("key", Core.Str.empty_strs().push("mirror_hash").push("mirror_gate_error")));
-                    let +gh = Db.Repo.git_head_sha(repo_dir);
-                    let _mgh = if gh != "" { Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "git_head").set("value", gh)) } else { "OK" };
-                    let _s = Core.Sql.run(db, Core.Sql.insert_into("snapshots").set("branch", "main").set("action", "git-push").set("detail", f"${grem}/${gbr}"));
-                    let _p = Io.println(f"mirrored: ${exp_path} -> ${grem}/${gbr}");
-                    let _n = if perr.is_empty() { true } else { Io.println(f"note: ${perr}") };
-                    0
-                } else {
-                    Db.Vcs.mirror_failed(db, if rc == 5 { 5 } else { 8 }, perr)
+                    let _pr = if Db.Vcs.seed_is_stale(db) { Db.Ops.cmd_promote(db) } else { 0 };
+                    let _aux = if is_dir {
+                        let _mk2 = Core.Proc.run_out("mkdir", "-p", f"${tree_dir}/.agents/skills/dirt", "", "", "");
+                        let _ws = Core.Fs.write_ok(f"${tree_dir}/.agents/skills/dirt/SKILL.md", Core.Docs.dirt_skill_md().concat("\n"));
+                        let _wv = Core.Fs.write_ok(f"${tree_dir}/VERSION", Db.Pkg.db_version_get(db).concat("\n"));
+                        let _sc = Db.Control.sync_from_toml(db);
+                        let _wt = Core.Fs.write_ok(f"${tree_dir}/dirt.toml", Db.Repo.dirt_toml_text(db));
+                        0
+                    } else {
+                        0
+                    };
+                    let +rc = Db.Mirror.git_mirror_ephemeral(repo_dir, stage, mirror_rel, is_dir, commit_msg, grem, gbr);
+                    let _clean = Db.Asset.clean(stage);
+                    let +perr = Core.Fs.read_or(f"${stage}.err", "").trim();
+                    let _rm_err = Core.Fs.rm_quiet(f"${stage}.err");
+                    if rc == 0 {
+                        let _dm = Core.Sql.run(db, Core.Sql.delete_from("meta").where_in("key", Core.Str.empty_strs().push("mirror_hash").push("mirror_gate_error")));
+                        let +gh = Db.Repo.git_head_sha(repo_dir);
+                        let _mgh = if gh != "" { Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "git_head").set("value", gh)) } else { "OK" };
+                        let _s = Core.Sql.run(db, Core.Sql.insert_into("snapshots").set("branch", "main").set("action", "git-push").set("detail", f"${grem}/${gbr}"));
+                        let _p = Io.println(f"mirrored: ${exp_path} -> ${grem}/${gbr}");
+                        let _n = if perr.is_empty() { true } else { Io.println(f"note: ${perr}") };
+                        0
+                    } else {
+                        Db.Vcs.mirror_failed(db, if rc == 5 { 5 } else { 8 }, perr)
+                    }
                 }
             }
         }
@@ -386,6 +359,7 @@ fn Db.Vcs.db_remote_set(+db: String, +export_path: String, +git_remote: String, 
         let +is_dir = export_path.len() > 0 && export_path.slice(export_path.len().sat_sub(1), export_path.len()) == "/";
         let +gm_parts = Db.Mirror.resolve_git_mirror(db, export_path).split("\n");
         let _hd = if gm_parts.len() >= 2 && gm_parts.get_str(0) != "" && gm_parts.get_str(1) != "" { Db.Mirror.git_hide_mirror_path(gm_parts.get_str(0), gm_parts.get_str(1), is_dir) } else { false };
+        let _note = if gm_parts.len() >= 2 && !_hd { Io.println(Db.Managed.HINT) } else { true };
         let _p = Io.println(f"remote_set: main -> ${export_path} (${git_remote}/${git_branch})");
         0
     }
@@ -505,7 +479,7 @@ fn Db.Vcs.ns_file_body(rem: u64, +db: String, +branch: String, +names: Vec<Strin
         buf.finish()
     } else {
         let +n = names.get_str(idx);
-        let +nb = if Db.Vcs.ns_of(n) == ns { buf.push(Db.Schema.get_def_src(db, branch, n)).push("\n\n") } else { buf };
+        let +nb = if Db.Vcs.ns_of(n) == ns { buf.push(Core.Sql.run_ro(db, Core.Sql.from("defs").select("src").where_eq("branch", branch).where_eq("name", n))).push("\n\n") } else { buf };
         Db.Vcs.ns_file_body(rem.sat_sub(1), db, branch, names, idx.wrap_add(1), ns, nb)
     }
 }
@@ -589,7 +563,7 @@ fn Db.Vcs.worktree_git_dir() -> String needs { Process, Fs, Env } {
 fn Db.Vcs.write_reason(+path: String) -> String needs { Fs } {
     let parts = path.split("/");
     let parent = path.slice(0, path.len().sat_sub(parts.get_str(parts.len().sat_sub(1)).len()));
-    if path.ends_with("/") || Fs.exists(path.concat("/.")) { "it names a folder | hint: pass a file path, or use dirt remote export DIR/ for one file per namespace" }
+    if path.ends_with("/") || Fs.exists(path.concat("/.")) { "folder | hint: use a file or dirt remote export DIR (external, DIR/ to create)" }
     else if parent != "" && Fs.exists(parent) == false { f"folder ${parent} does not exist" }
     else { "permission or disk error" }
 }

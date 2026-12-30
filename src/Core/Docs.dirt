@@ -1,3 +1,13 @@
+fn Core.Docs.branch_guide() -> String {
+    r#"Git branches point to commits. Dirt branches store definitions in dirt.db. A Git switch does not create one.
+dirt branch list
+dirt switch --create work copies Dirt main and selects work for this session. dirt branch create work does the same. To copy another Dirt branch and its base use dirt switch --create work --from other.
+dirt switch work selects an existing branch (an empty main permits implicit creation).
+Use -b or a supported positional branch, never both. Without explicit selection Dirt tries DIRT_BRANCH, the session (DIRT_SESSION sets its identity), a matching worktree branch, then main.
+dirt -b work status --json reports execution.database, branch, branch_origin, base and snapshot. Set DIRT_EXPECT_BASE or DIRT_EXPECT_SNAPSHOT to reject stale inputs.
+dirt --version identifies this compiler. dirt release version identifies the workspace."#
+}
+
 fn Core.Docs.contracts_example() -> String {
     r#"effect Identity {
     fn id(x:u64) -> u64;
@@ -52,18 +62,18 @@ law observer(x:u64) -> { provide { ClockModel } { ClockObservation.check(x) } ==
 }
 
 fn Core.Docs.dirt_ebnf_text() -> String {
+    // WHY: The self-check strips lines beginning with test or host_test before parsing raw strings.
+    let tests = "test      := test QIdent() (needs { Ident,* })? block\nhost_test := host_test QIdent() block\n";
     r#"# Dirt EBNF
 program   := decl*
 decl      := fn | law | test | host_test | struct | enum | error | effect | layer | const | type
 fn        := fn QIdent generics? (params) -> type (needs { Ident,* })? block
-test      := test QIdent() (needs { Ident,* })? block
-host_test := host_test QIdent() block
-law       := law QIdent (params) -> { expr } (proof block)?
+"#.concat(tests).concat(r#"law       := law QIdent (params) -> { expr } (proof block)?
 effect    := effect Ident { (@infallible? fn Ident (params) -> type; | law Ident (params) -> { expr })* }
 layer     := extern? layer Ident (params)? : Ident { fn* }
 type      := u8|u32|u64|i64|f64|bool|String|Unit|Bytes|StrBuf|Vec<T>|Map<K,V>|Option<T>|Result<T,E>|(A,B)|Ident
 expr      := let +? Ident = e; e | if e block else (block | if) | match e { Enum::V => e, _ => e } | provide { Ident args?,* } block | for (a,b)|acc = e; i in e..e|arr block | break e? | while e block | ?Ident | e? | e.Ident args? | e op e | Lit | [e, ...] | r"..." | f"...${e}..." | QIdent args?
-"#
+"#)
 }
 
 fn Core.Docs.dirt_skill_md() -> String {
@@ -79,65 +89,78 @@ or Dirt versions. If the command fails, report the error before proceeding."#
 }
 
 fn Core.Docs.dirt_skill_text() -> String {
-    let +intro = r#"# Efficient reads
-Select a branch with -b.
-dirt find 'App.*' [--kind fn] [--ns Ns] [--names --full|--count]
-dirt status --short | dirt diff --names | dirt cat 'Foo.*' --signatures
-dirt find --changed --names | dirt cat --changed --kind fn
-dirt reset --changed --kind host_test --dry-run
-dirt grep PATTERN -C 2 --limit 4 (-l names)
+    let intro = r#"# Efficient reads
+dirt find 'App.*' --kind fn --ns App --names --full
+dirt cat Foo.a Foo.b:1..12 Bar.c:1..8
+dirt grep PATTERN -C 2 --limit 4
 dirt context NAME --for debug
+dirt status --short | dirt diff --names
+dirt find --changed --names
+dirt cat --changed --kind fn
 Dirt.defs → name, kind, hash, bytes (source size)
 dirt script -e 'len(Dirt.defs("App."))'
 dirt script -e '[d.name for d in Dirt.defs("App.") if d.kind == "fn"].filter(lambda n: n.ends_with("_test"))'
 Python-style len, lambda or simple list comprehensions echo normalized Dirt. See dirt guide script.
-Batch: `dirt cat Foo.a Foo.b:1..12 Bar.c:1..8`
 
 "#;
-    let +ebnf = intro.concat(Core.Docs.dirt_ebnf_text());
-    let +body = r#"
-# Examples
-fn clamp_add(x: u8, y: u8) -> u8 { x +| y }
-law clamp_monotone(x: u8, y: u8) -> { clamp_add(x, y) >= x }
+    let body = r#"
 @register(HttpRoute, "GET /health") fn Api.health() -> String { "ok" }
 fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
+Only /// on boundaries and // WHY: reason. Reuse bindings. Match Some/None, Ok/Err or use ?. Integers +% -% *% wrap, +| -| saturate. StrBuf::new().push(s).finish()
+Use types and effects first, law for all inputs, test for examples. In host_test return 0 for pass or use assert_eq(got, expected, "label"). See dirt guide contracts.
+RealIo Io.println(s: String) -> bool | ScopedFs(dir) | RealTrace(tp)
+MyStruct::from_json(s: String) -> Result<MyStruct, JsonErr>
 
-# Syntax
-- Only /// on boundary decls and // WHY: reason. No plain // or /* */. Use --msg.
-- NO &mut lifetimes .clone(): reuse let x and params (+x ok).
-- NO unwrap expect ignored Result: bare Some None Ok Err (or Option::/Result::), match or ?; e.trace().
-- NO bare +-*/ on fixed ints: +% -% *% wrap, +| -| sat, or wrap_* sat_* checked_*.
-- NO macros pub impl trait mod use async await null: dot namespaces; Io.println(f"${x}"); .is_empty() .ends_with() .get()->Option<T>; StrBuf::new().push(s).finish(); test: assert assert_eq.
-- Termination: bounded for (a,b) = init; x in arr { ... break e }, or rem -| 1, or needs { Diverge }.
-- Effects: needs { .. } or provide { A, B(x) } { .. } per-fiber; extern ops return Result or @infallible. See dirt guide contracts.
-- Topology: topology Ns = stream platform subsystem enabling (+ @public).
-
-# Verify
-1. Use types, refinements or effects first.
-2. All inputs: law (dirt proof explain NAME).
-3. Specific behavior: test.
-
-# Workflow
-1. dirt status | dirt log | dirt switch [--create] BRANCH
-   dirt toolchain status | pin | upgrade --from PATH --sha256 DIGEST --dry-run.
-2. dirt tee | cp a.png Ui.PIC | patch | mv | rm | batch --msg "why"
-   dirt checkpoint NAME | dirt restore NAME (same base)
-3. dirt batch --dry-run | dirt reset A B C (atomic)
-4. dirt check | dirt test --only T | dirt build (--jobs 1 --memory-mb N).
-   Compare dirt -b main check --no-tests first.
-5. dirt merge (0=all-pr 1=contract 2=yolo). auto_pr_opened: different-model dirt pr approve/reject N --model M.
-
-# Effects
-- RealIo Io.println(s: String) -> bool
-- RealFs ScopedFs(dir) MemFs | RealHttp MemHttp | RealAsync MemAsync
-- RealDbPool RealSqlite | RealQueue MemQueue | RealArchive RealProcess
-- Crypto RealOps(tp?) RealTrace(tp) RealClock SeededRng(seed) Web Yaml
-- JSON: val.to_json() -> String; MyStruct::from_json(s: String) -> Result<MyStruct, JsonErr>
-
-# Exit Codes
-0=ok 1=usage 2=syntax 3=io/db 4=compile 5=type/cap 6=law/test 7=budget/protected 9=conflict
+# Workspace
+Git selects commits. Worktrees share Dirt branches in dirt.db. dirt branch list
+dirt switch --create work copies Dirt main. dirt switch work selects it. -b work overrides session and DIRT_BRANCH.
+Edit via dirt -b work tee - --msg "why" or patch | mv | rm | batch. Never edit mirrors.
+For trunk, check and review then dirt -b work merge. For GitHub PRs follow the steps below.
 "#;
-    ebnf.concat(body).concat("\n").concat("dirt schema [verb] --json | capabilities | VERB --help\n").concat(Core.Commands.options()).concat("\n")
+    let commands = r#"
+# Reference
+dirt guide laws | contracts | ci
+dirt checkpoint NAME | dirt restore NAME
+Conflict exits 9. Use --json for diagnostics.
+dirt check --help
+dirt -b work test --only T
+dirt toolchain status
+dirt schema --json
+"#;
+    intro.concat(Core.Docs.dirt_ebnf_text()).concat(body).concat(Core.Docs.refresh_guide()).concat(Core.Docs.github_pr_guide()).concat(commands).concat(Core.Commands.options()).concat("\n")
+}
+
+fn Core.Docs.export_usage() -> String {
+    "Export outside managed workspaces. dirt export out.dirt writes one source file (plus .why for rationale). dirt remote export DIR writes one file per namespace in an existing directory. Use DIR/ to create one or dirt remote export out.dirt for a file."
+}
+
+fn Core.Docs.github_pr_guide() -> String {
+    r#"
+# GitHub PR (origin/main)
+Check dirt remote list. Stop on failure or snapshot change.
+HASH=$(dirt -b work status --json | jq -er .execution.snapshot)
+dirt -b work diff --names --full
+dirt -b work diff --src --full
+DIRT_EXPECT_SNAPSHOT=${HASH:?} dirt -b work check --gates
+Have a different model review the diff and edited or removed laws/tests. If required, dirt -b work pr open --model AUTHOR then eligible reviewer runs dirt pr approve ID --model REVIEWER.
+DIRT_EXPECT_SNAPSHOT=${HASH:?} dirt -b work remote push feature
+Use a fresh Git branch (feature). Skip dirt merge.
+gh pr create --base main --head feature --title TITLE --body REVIEW
+Verify the pushed commit with pinned CI. Require gh pr checks feature to pass. Refresh after merge.
+"#
+}
+
+fn Core.Docs.refresh_guide() -> String {
+    r#"
+# Refresh
+Keep dirt.db. Require clean Git main tracking origin/main (git status -sb), no unpublished commits, pending merges or mirror writes.
+For pending Dirt edits, pick a fresh backup name and run
+dirt switch --create backup --from work && dirt switch work
+dirt -b main remote pull
+Stop on failure or skipped hydration. Verify dirt -b main cat NAME and dirt -b main status --json.
+If continuing work, run dirt -b work rebase
+Resolve conflicts before continuing. Review and recheck.
+"#
 }
 
 law Core.Docs.contracts_page_spec(after: String) -> {
@@ -164,5 +187,14 @@ law Core.Docs.test_declarations(+rule: String) -> {
         || rule == "test      := test QIdent() (needs { Ident,* })? block"
         || rule == "host_test := host_test QIdent() block";
     !required || Core.Docs.dirt_ebnf_text().contains(rule)
+}
+
+law Core.Docs.workspace_guidance(+term: String) -> {
+    let required = term == "dirt switch --create work" || term == "dirt -b main remote pull"
+        || term == "dirt -b work rebase" || term == "dirt -b work check --gates"
+        || term == "edited or removed" || term == "dirt -b work remote push feature"
+        || term == "gh pr create --base main --head feature" || term == "dirt -b work merge"
+        || term == "dirt -b work diff --names --full";
+    !required || Core.Docs.dirt_skill_text().contains(term)
 }
 

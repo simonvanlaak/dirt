@@ -43,41 +43,46 @@ fn Cli.Infra.command(+call:Cli.Contract.Call)->Cli.Contract.Result needs {Fs,Pro
     let stage=a.get_str(1);
     let dir=call.options.get_str("--state-repo");
     let db=Cli.Infra.store(call);
-    let allowed=Core.Args.has_flag("check plan apply status history recover promote".split(" "),op);
+    let allowed=Core.Args.has_flag("check plan apply status history recover promote reconcile".split(" "),op);
     let write=Core.Args.has_flag("apply recover promote".split(" "),op);
-    if !allowed || stage=="" || stage.starts_with("-") || a.len()!=(if write {3}else{2}) {
-        Cli.Result.failure("InfraUsage","dirt infra <check|plan|status|history|apply|recover|promote> <stage> [plan-token]")
+    if !allowed || !Cli.Reconcile.mode(op,call.options) || stage.is_empty() || stage.starts_with("-") || a.len()!=(if write {3}else{2}) {
+        Cli.Result.failure("InfraUsage",Cli.Reconcile.usage())
     } else if dir!="" && !Workspace.Infra.ready(dir) {
         Cli.Result.failure("InfraState","Expected a clean, current dirt-infra-state checkout. Refresh before retrying.")
-    } else if !Workspace.Infra.prepare(db) {
+    } else if op=="reconcile" { Cli.Infra.run(call) }
+    else if !Workspace.Infra.prepare(db) {
         Cli.Result.failure("InfraJournal","Cannot initialize deployment journal")
     } else if op=="history" {
         Cli.Result.text(0,"",Workspace.Infra.history(db,stage))
     } else if op=="recover" {
         let s=Workspace.Infra.Snapshot{stage:stage,identity:"",artifact:"",desired:"",previous:"",token:a.get_str(2)};
         if Workspace.Infra.finish(db,s,s.token,"abandoned",call.context.snapshot) && Workspace.Infra.publish(dir) {Cli.Result.text(0,"","Closed pending release. Inspect live state and plan again.")}
-        else {Cli.Result.failure("InfraPending","Expected the interrupted plan token")}
+        else {Cli.Result.failure("InfraPending","Expected the interrupted plan token or pending_id from status")}
     } else { Cli.Infra.run(call) }
 }
 
 fn Cli.Infra.invoke(+call:Cli.Contract.Call,+bin:String,+dist:String)->Cli.Contract.Result needs {Process,Sqlite}{
     let op=call.operands.get_str(0);
     let stage=call.operands.get_str(1);
-    let cmd=if call.operands.get_str(0)=="check" {"check"}else{"plan"};
+    let checking=op=="check";
+    let cmd=if checking {"check"}else{"plan"};
     let raw=Core.Proc.run_out(bin,"--infra",cmd,stage,"-",dist);
     let body=Core.Text.first_out_line(raw);
     let s=Workspace.Infra.parse(body);
     if !raw.starts_with("0\n") { Cli.Result.failure("InfraCommand",body) }
-    else if cmd=="check" { Cli.Result.text(0,"",body) }
+    else if checking { Cli.Result.text(0,"",body) }
     else if !Workspace.Infra.matches(s,stage) {Cli.Result.failure("InfraContract","Incomplete or wrong-stage release plan")}
     else if op=="plan" { Cli.Result.text(0,"",body) }
-    else if op=="status" {
+    else if op=="reconcile" {
+        if Cli.Render.valid(body) {Cli.Reconcile.run(call,s)} else {Cli.Result.failure("InfraContract","Invalid plan JSON")}
+    } else if Core.Args.has_flag("apply promote".split(" "),op) { Cli.Infra.apply(call,bin,s,dist) }
+    else {
         let db=Cli.Infra.store(call);
-        let state=Workspace.Infra.state(Workspace.Infra.latest(db,stage),s);
+        let state=Workspace.Reconcile.status(db,s);
         let ticket=Workspace.Infra.pending(db,stage);
         let pending=ticket.len()==64;
         Cli.Result.text(0,"",fr#"{"state":"${state}","pending":${if pending {"true"}else{"false"}},"pending_id":"${if pending {ticket}else{""}}","observed":"${s.previous.json_escape()}"}"#)
-    } else { Cli.Infra.apply(call,bin,s,dist) }
+    }
 }
 
 fn Cli.Infra.run(+call:Cli.Contract.Call)->Cli.Contract.Result needs {Fs,Process,Sqlite}{

@@ -1,0 +1,207 @@
+@public struct Workspace.Reconcile.Decision { code:String, body:String }
+
+struct Workspace.Reconcile.Log {
+    applied:String, observed:String, open:String, valid:bool
+}
+
+struct Workspace.Reconcile.Receipt {
+    event:String, time:u64, source:String, stage:String, identity:String,
+    old:String, observed:String, reason:String, actor:String, deployment:String, journal:String
+}
+
+struct Workspace.Reconcile.Release {
+    event:String, time:u64, source:String, stage:String, identity:String,
+    artifact:String, desired:String, previous:String
+}
+
+@public struct Workspace.Reconcile.Request {
+    preview:bool, confirm:String, reason:String, source:String, actor:String, scope:String
+}
+
+fn Workspace.Reconcile.accepted(+log:Workspace.Reconcile.Log,+stage:String,+raw:String,+head:String)->Workspace.Reconcile.Log {
+    match Workspace.Reconcile.Receipt::from_json(raw) {
+        Err(_)=>Workspace.Reconcile.invalid(),
+        Ok(r)=>{
+            let applied=Workspace.Infra.parse(log.applied);
+            let matches=r.event=="reconciled" && r.stage==stage && r.identity==applied.identity &&
+                r.deployment==log.applied.blake3() && r.time>0 && r.to_json()==raw;
+            Workspace.Reconcile.adopt(log,matches,r.old,r.observed,r.reason,r.journal,head)
+        }
+    }
+}
+
+fn Workspace.Reconcile.adopt(+log:Workspace.Reconcile.Log,matches:bool,+old:String,+observed:String,+reason:String,+journal:String,+head:String)->Workspace.Reconcile.Log {
+    if log.valid && matches && log.open=="" && log.applied!="" && old==log.observed && observed.trim()!="" && old!=observed && reason.trim()!="" && journal==head {
+        Workspace.Reconcile.Log{applied:log.applied,observed:observed,open:"",valid:true}
+    } else {Workspace.Reconcile.invalid()}
+}
+
+fn Workspace.Reconcile.append(+db:String,+stage:String,+rows:String,+receipt:String)->bool needs {Sqlite}{
+    // WHY: The compare and append must share one SQLite statement, including the absence of a pending publisher.
+    let matching=Core.Sql.from_sub(Workspace.Reconcile.rows(stage))
+        .select("stage, 'reconciled', ".concat(Core.Query.sql_quote(receipt)))
+        .where_eq("journal",rows).where_not_exists(Workspace.Reconcile.pending(stage));
+    let insert=Core.Sql.insert_into("infra_events").from_select("stage,event,receipt",matching).returning("event");
+    Core.Sql.run(db,insert)=="reconciled"
+}
+
+fn Workspace.Reconcile.authorized(preview:bool,+confirm:String,+expected:String,+reason:String)->bool {
+    !preview && confirm!="" && confirm==expected && reason.trim()!=""
+}
+
+fn Workspace.Reconcile.classify(+stage:String,+target:String,+identity:String,+fingerprint:String,+observed:String,+live:String,changed:bool)->String {
+    Workspace.Infra.classify(identity!="",stage==target && identity==fingerprint,observed,live,changed)
+}
+
+fn Workspace.Reconcile.close(+log:Workspace.Reconcile.Log,+event:String,aligned:bool,abandoned:bool,+previous:String,+raw:String)->Workspace.Reconcile.Log {
+    let deploy=event=="applied" && aligned && previous.trim()!="";
+    let cancel=(event=="failed" && aligned) || (event=="abandoned" && abandoned);
+    Workspace.Reconcile.Log{valid:log.valid && log.open!="" && (deploy || cancel),open:"",
+        applied:if deploy {raw} else {log.applied},observed:if deploy {previous} else {log.observed}}
+}
+
+fn Workspace.Reconcile.compare(+saved:Workspace.Infra.Snapshot,+observed:String,+live:Workspace.Infra.Snapshot)->String {
+    Workspace.Reconcile.classify(saved.stage,live.stage,saved.identity,live.identity.blake3(),observed,live.previous,saved.artifact!=live.artifact || saved.desired!=live.desired)
+}
+
+fn Workspace.Reconcile.decode(+stage:String,+rows:String)->(Workspace.Reconcile.Log,String) {
+    let empty=Workspace.Reconcile.Log{applied:"",observed:"",open:"",valid:true};
+    if rows=="" {(empty,"")} else {
+        for (log,head)=(empty,""); row in rows.split("\n") {
+            let v=row.split("\t");
+            let kind=v.get_str(1);
+            let raw=v.get_str(2);
+            if !log.valid || v.len()!=3 {break (Workspace.Reconcile.invalid(),"")}
+            else {
+                let next=if kind=="reconciled" {Workspace.Reconcile.accepted(log,stage,raw,head)}
+                    else {Workspace.Reconcile.release(log,stage,kind,raw)};
+                (next,head.concat(row).blake3())
+            }
+        }
+    }
+}
+
+fn Workspace.Reconcile.digest(+s:String)->bool {
+    s.len()==64 && (for ok=true; i in 0..s.len() {
+        let c=s.byte_at(i);
+        ok && ((c>=48 && c<=57) || (c>=97 && c<=102))
+    })
+}
+
+@public fn Workspace.Reconcile.evaluate(+db:String,+s:Workspace.Infra.Snapshot,+req:Workspace.Reconcile.Request)->Workspace.Reconcile.Decision needs {Sqlite}{
+    let rows=Workspace.Reconcile.read(db,s.stage);
+    let pending=Core.Sql.run_ro(db,Workspace.Reconcile.pending(s.stage));
+    let (log,head)=Workspace.Reconcile.decode(s.stage,rows);
+    let state=Workspace.Reconcile.compare(Workspace.Infra.parse(log.applied),log.observed,s);
+    if pending=="1" {Workspace.Reconcile.reject("InfraPending","Inspect status and history. Use recover only after verifying the publisher stopped.")}
+    else if pending!="" || !log.valid || log.open!="" {
+        Workspace.Reconcile.reject("InfraJournal","Missing, invalid or incomplete release journal. Check --state-repo and history.")
+    } else if !Workspace.Infra.matches(s,s.stage) || s.stage.trim()=="" || s.identity.trim()=="" || s.previous.trim()=="" {
+        Workspace.Reconcile.reject("InfraContract","Reconciliation requires a complete plan and a live version.")
+    } else if state=="untracked" {Workspace.Reconcile.reject("InfraUntracked","No applied release for this stage. Verify the journal and target.")}
+    else if state=="different-target" {Workspace.Reconcile.reject("InfraTarget","Target identity changed. Verify the account, resource and stage.")}
+    else if state!="drift" {Workspace.Reconcile.reject("InfraNoDrift",f"Observed version already recorded (${state}). Review desired changes with plan.")}
+    else {Workspace.Reconcile.record(db,rows,head,log,s,req)}
+}
+
+fn Workspace.Reconcile.finish(+log:Workspace.Reconcile.Log,+r:Workspace.Reconcile.Release,+raw:String)->Workspace.Reconcile.Log {
+    let start=Workspace.Infra.parse(log.open);
+    let aligned=start.identity==r.identity && start.artifact==r.artifact && start.desired==r.desired;
+    let abandoned=r.event=="abandoned" && r.identity.is_empty() && r.artifact.is_empty() && r.desired.is_empty() && r.previous.is_empty();
+    Workspace.Reconcile.close(log,r.event,aligned,abandoned,r.previous,raw)
+}
+
+fn Workspace.Reconcile.invalid()->Workspace.Reconcile.Log {
+    Workspace.Reconcile.Log{applied:"",observed:"",open:"",valid:false}
+}
+
+fn Workspace.Reconcile.pending(+stage:String)->DbQuery {
+    Core.Sql.from("infra_pending").select("ticket IS NOT NULL").where_eq("stage",stage)
+}
+
+fn Workspace.Reconcile.read(+db:String,+stage:String)->String needs {Sqlite}{
+    Core.Sql.run_ro(db,Core.Sql.from_sub(Workspace.Reconcile.rows(stage)).select("journal"))
+}
+
+fn Workspace.Reconcile.record(+db:String,+rows:String,+head:String,+log:Workspace.Reconcile.Log,+s:Workspace.Infra.Snapshot,+req:Workspace.Reconcile.Request)->Workspace.Reconcile.Decision needs {Sqlite}{
+    let token=Workspace.Reconcile.token(db,head,s,log.observed,req);
+    let identity=s.identity.blake3();
+    if req.preview {
+        let state=Workspace.Reconcile.compare(Workspace.Infra.parse(log.applied),s.previous,s);
+        let body=fr#"{"preview":true,"stage":"${s.stage.json_escape()}","identity":"${identity}","old":"${log.observed.json_escape()}","observed":"${s.previous.json_escape()}","journal":"${head}","after":"${state}","token":"${token}"}"#;
+        Workspace.Reconcile.Decision{code:"",body:body}
+    } else if !Workspace.Reconcile.authorized(req.preview,req.confirm,token,req.reason) {
+        Workspace.Reconcile.reject("StaleReconciliation","Review a fresh reconciliation preview and confirm its token with a reason.")
+    } else {
+        let now=Db.Version.gh_now_secs();
+        let receipt=Workspace.Reconcile.Receipt{event:"reconciled",time:now,source:req.source,stage:s.stage,identity:identity,
+            old:log.observed,observed:s.previous,reason:req.reason,actor:req.actor,deployment:log.applied.blake3(),journal:head};
+        if now>0 && Workspace.Reconcile.append(db,s.stage,rows,receipt.to_json()) {
+            Workspace.Reconcile.Decision{code:"",body:receipt.to_json()}
+        } else {Workspace.Reconcile.reject("InfraJournal","Journal changed or append failed. Inspect status and preview again.")}
+    }
+}
+
+fn Workspace.Reconcile.reject(+code:String,+message:String)->Workspace.Reconcile.Decision {
+    Workspace.Reconcile.Decision{code:code,body:message}
+}
+
+fn Workspace.Reconcile.release(+log:Workspace.Reconcile.Log,+stage:String,+kind:String,+raw:String)->Workspace.Reconcile.Log {
+    match Workspace.Reconcile.Release::from_json(raw) {
+        Err(_)=>Workspace.Reconcile.invalid(),
+        Ok(r)=>{
+            let fields=Workspace.Reconcile.digest(r.identity) && r.artifact.len()==64 && r.desired.len()==64;
+            if r.stage!=stage || r.event!=kind || r.time==0 || r.to_json()!=raw {Workspace.Reconcile.invalid()}
+            else if kind=="applying" && log.open.is_empty() && fields {
+                Workspace.Reconcile.Log{applied:log.applied,observed:log.observed,open:raw,valid:true}
+            } else {Workspace.Reconcile.finish(log,r,raw)}
+        }
+    }
+}
+
+fn Workspace.Reconcile.rows(+stage:String)->DbQuery {
+    // WHY: One ordered value binds every event, including failed attempts after the last deployment.
+    let cols="stage, CASE WHEN id>0 AND event IS NOT NULL AND json_valid(receipt) AND instr(receipt,char(0))=0 AND instr(receipt,char(9))=0 AND instr(receipt,char(10))=0 AND instr(event,char(9))=0 AND instr(event,char(10))=0 THEN id || char(9) || event || char(9) || receipt ELSE 'invalid' END AS entry";
+    let entries=Core.Sql.from("infra_events").select(cols).where_eq("stage",stage).order_by("id","ASC").limit(9223372036854775807);
+    Core.Sql.from_sub(entries).select("MAX(stage) AS stage, group_concat(entry,char(10)) AS journal")
+}
+
+@public fn Workspace.Reconcile.status(+db:String,+s:Workspace.Infra.Snapshot)->String needs {Sqlite}{
+    let (log,_head)=Workspace.Reconcile.decode(s.stage,Workspace.Reconcile.read(db,s.stage));
+    if !log.valid {"invalid-journal"}
+    else if log.applied.is_empty() {"untracked"}
+    else {Workspace.Reconcile.compare(Workspace.Infra.parse(log.applied),log.observed,s)}
+}
+
+fn Workspace.Reconcile.token(+db:String,+head:String,+s:Workspace.Infra.Snapshot,+old:String,+req:Workspace.Reconcile.Request)->String {
+    let store=db.blake3().concat(req.scope.blake3()).concat(head);
+    let plan=s.to_json().blake3().concat(old.blake3()).concat(req.source.blake3());
+    "dirt infra reconcile v1:".concat(store).concat(plan).blake3()
+}
+
+law Workspace.Reconcile.confirmation_required(preview:bool,confirm:String,expected:String,reason:String)->{
+    !Workspace.Reconcile.authorized(preview,confirm,expected,reason) ||
+        (!preview && confirm==expected && confirm!="" && reason.trim()!="")
+}
+
+law Workspace.Reconcile.deployment_only(applied:String,pending:String,observed:String,event:String,aligned:bool,abandoned:bool,previous:String,raw:String)->{
+    let log=Workspace.Reconcile.Log{applied:applied,observed:observed,open:pending,valid:true};
+    let next=Workspace.Reconcile.close(log,event,aligned,abandoned,previous,raw);
+    let deploy=event=="applied" && aligned && previous.trim()!="";
+    let cancel=(event=="failed" && aligned) || (event=="abandoned" && abandoned);
+    next.valid==(pending!="" && (deploy || cancel)) && next.open=="" &&
+        next.applied==(if deploy {raw} else {applied}) && next.observed==(if deploy {previous} else {observed})
+}
+
+law Workspace.Reconcile.drift_target(stage:String,target:String,identity:String,fingerprint:String,observed:String,live:String,changed:bool)->{
+    Workspace.Reconcile.classify(stage,target,identity,fingerprint,observed,live,changed)!="drift" ||
+        (stage==target && identity!="" && identity==fingerprint && observed!=live)
+}
+
+law Workspace.Reconcile.provenance(valid:bool,matches:bool,applied:String,pending:String,prior:String,old:String,observed:String,reason:String,journal:String,head:String)->{
+    let log=Workspace.Reconcile.Log{applied:applied,observed:prior,open:pending,valid:valid};
+    let next=Workspace.Reconcile.adopt(log,matches,old,observed,reason,journal,head);
+    !next.valid || (valid && matches && next.applied==applied && applied!="" && pending=="" && old==prior &&
+        next.observed==observed && observed.trim()!="" && old!=observed && reason.trim()!="" && journal==head)
+}
+

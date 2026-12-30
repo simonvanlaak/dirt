@@ -1,0 +1,191 @@
+fn Test.Managed.legacy_export(+db: String, +dir: String) -> bool needs { Fs, Process, Sqlite } {
+    let fixture = r#"set -eu
+cd -- "$1"
+echo Old.dirt >> _manifest.txt
+echo legacy > Old.dirt
+chmod 444 _manifest.txt Alpha.dirt
+echo blocked > Beta"#;
+    let made = Core.Proc.run_out("sh", "-c", fixture, "_", dir, "");
+    let _add = Db.Store.db_tee_src_core(db, "work", "Beta.Foo.f", "fn Beta.Foo.f() -> u64 { 2 }", "nested");
+    let failed = Db.Vcs.db_export_dir(db, "work", dir);
+    let kept = Fs.exists(dir.concat("Old.dirt")) && Core.Fs.read_or(dir.concat("_manifest.txt"), "").contains("Old.dirt");
+    let _remove = Core.Fs.rm_quiet(dir.concat("Beta"));
+    let retry = Db.Vcs.db_export_dir(db, "work", dir);
+    made.starts_with("0\n") && failed != 0 && kept && retry == 0 && !Fs.exists(dir.concat("Old.dirt")) && Fs.exists(dir.concat("Beta/Foo.dirt"))
+}
+
+fn Test.Managed.scratch() -> String needs { Process } {
+    Db.Asset.output(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-managed-XXXXXX", "", "", ""))
+}
+
+fn Test.Managed.seed(+base: String) -> bool needs { Process } {
+    let script = r#"set -eu
+cd -- "$1"
+git init -q -b main .
+git config user.name T
+git config user.email t@t
+echo 'dirt.db*' > .gitignore
+mkdir src
+echo 'Alpha.dirt' > src/_manifest.txt
+echo 'fn Alpha.value() -> u64 { 1 }' > src/Alpha.dirt
+echo keep > src/NOTES
+echo standalone > src/example.dirt
+git add -A
+git commit -qm seed"#;
+    Core.Proc.run_out("sh", "-c", script, "_", base, "").starts_with("0\n")
+}
+
+host_test Test.Managed.committed_source() {
+    provide { RealProcess, RealFs, RealSqlite, RealIo } {
+        let root = Test.Managed.scratch();
+        if root == "" { 1 } else {
+            let seeded = Test.Managed.seed(root);
+            let db = root.concat("/dirt.db");
+            let edits = r#"cd -- "$1" && echo 'fn Alpha.value() -> u64 { 2 }' > src/Alpha.dirt && git add src/Alpha.dirt && echo 'fn Alpha.value() -> u64 { 3 }' > src/Alpha.dirt"#;
+            let made = Core.Proc.run_out("sh", "-c", edits, "_", root, "");
+            let initial = Db.Repo.ensure_repo_db_synced(db);
+            let one = Db.Schema.get_def_src(db, "main", "Alpha.value");
+            let blocked = Db.Repo.cmd_git_pull(db);
+            let advanced = Core.Proc.run_out("git", "-C", root, "commit", "-qm", "staged");
+            let sync = Db.Repo.ensure_repo_db_synced(db);
+            let two = Db.Schema.get_def_src(db, "main", "Alpha.value");
+            let dirty = Core.Fs.read_or(root.concat("/src/Alpha.dirt"), "");
+            let fresh = root.concat("/fresh.db");
+            let again = Db.Repo.ensure_repo_db_synced(fresh);
+            let rebuilt = Db.Schema.get_def_src(fresh, "main", "Alpha.value");
+            let _cleanup = Db.Asset.clean(root);
+            assert(seeded && made.starts_with("0\n") && initial == 0 && one.contains("{ 1 }"), "initial source comes from HEAD")
+                .wrap_add(assert(blocked == 9 && dirty.contains("{ 3 }"), "pull refuses dirty source without overwriting it"))
+                .wrap_add(assert(advanced.starts_with("0\n") && sync == 0 && two.contains("{ 2 }"), "refresh imports only committed changes"))
+                .wrap_add(assert(again == 0 && rebuilt == two, "recreation reads the same snapshot"))
+        }
+    }
+}
+
+host_test Test.Managed.exports() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let root = Test.Managed.scratch();
+        if root == "" { 1 } else {
+            let db = root.concat("/work/dirt.db");
+            let setup = r#"set -eu
+cd -- "$1"
+mkdir -p work/src external
+echo keep > work/src/Alpha.dirt
+ln -s work link
+ln -s work/src/Alpha.dirt side.dirt.why
+ln -s work/src external/nested"#;
+            let made = Core.Proc.run_out("sh", "-c", setup, "_", root, "");
+            let _init = Db.Store.db_init(db);
+            let _d = Db.Store.db_tee_src_core(db, "work", "Alpha.value", "fn Alpha.value() -> u64 { 1 }", "seed");
+            let file = Db.Vcs.db_export(db, "work", root.concat("/work/src/../copy.dirt"));
+            let dir = Db.Vcs.db_export_dir(db, "work", root.concat("/link/src/"));
+            let nested = Db.Vcs.db_export_dir(db, "work", root.concat("/external/"));
+            let side = Db.Vcs.db_export(db, "work", root.concat("/side.dirt"));
+            let kept = Core.Fs.read_or(root.concat("/work/src/Alpha.dirt"), "").trim();
+            let clean = !Fs.exists(root.concat("/side.dirt")) && !Fs.exists(root.concat("/work/copy.dirt")) && !Fs.exists(root.concat("/work/src/_manifest.txt"));
+            let path = root.concat("/out.dirt");
+            let ok = Db.Vcs.db_export(db, "work", path);
+            let tree = Db.Vcs.db_export_dir(db, "work", root.concat("/out/"));
+            let retry = Test.Managed.legacy_export(db, root.concat("/out/"));
+            let source = Db.Mirror.read_dirt_dir(root.concat("/out/"));
+            let main = Db.Store.db_tee_batch_opt(db, "main", path, "import", false);
+            let imported = Db.Store.db_tee_batch_opt(db, "incoming", path, "import", false);
+            let copied = Db.Schema.get_def_src(db, "incoming", "Alpha.value");
+            let _cleanup = Db.Asset.clean(root);
+            assert(made.starts_with("0\n") && file == 7 && dir == 7 && side == 7 && nested == 7 && kept == "keep" && clean, "both writers refuse aliases before touching output")
+                .wrap_add(assert(retry && ok == 0 && tree == 0 && source.contains("Alpha.value"), "independent interop destinations work"))
+                .wrap_add(assert(main == 7 && imported == 0 && copied.contains("{ 1 }"), "explicit source import requires a work branch"))
+        }
+    }
+}
+
+host_test Test.Managed.feature_handoff() {
+    provide { RealProcess, RealFs, RealSqlite, RealIo, RealArena, RealEnv } {
+        let root = Test.Managed.scratch();
+        if root == "" { 1 } else {
+            let seeded = Test.Managed.seed(root);
+            let db = root.concat("/dirt.db");
+            let remote = root.concat("/.git/target.git");
+            let setup = r#"set -eu
+cd -- "$1"
+git init -q --bare -b main "$2"
+git remote add origin "$2"
+git push -q origin main
+echo staged > staged
+git add staged"#;
+            let made = Core.Proc.run_out("sh", "-c", setup, "_", root, remote);
+            let head = Db.Repo.git_head_sha(root);
+            let hydrated = Db.Repo.ensure_repo_db_synced(db);
+            let _create = Core.Sql.run_tx(db, Db.Schema.branch_create_full_tx_ex("work", "main", Db.Compact.has_defs_blobs(db)));
+            let base = Db.Identity.base(db, "work");
+            let main = Db.Identity.source(db, "main");
+            let _change = Db.Store.db_tee_src_core(db, "work", "Alpha.value", "fn Alpha.value() -> u64 { 2 }", "edit");
+            let src = Db.Identity.source(db, "work");
+            let stale = Db.Feature.capture(db, "work", base, main, "topic");
+            let _hold = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_level").set("value", "0"));
+            let held = !Db.Feature.reviewed(db, "work", src, false);
+            let _open = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "control_level").set("value", "2"));
+            let _unset = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "git_head").set("value", ""));
+            let missing = Db.Feature.capture(db, "work", base, src, "topic");
+            let _restore = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "git_head").set("value", head));
+            let pre = Db.Feature.capture(db, "work", base, src, "topic");
+            let c = Cli.Execution.bind(db, "work", "argument", "argument", "workspace", "", "", false);
+            let request = Cli.Contract.Call{context:c,db:db,branch:"work",path:"remote push",operands:"topic".split(" "),options:Core.Str.empty_str_map().insert("--msg","handoff")};
+            let reply = if pre == 0 { Cli.Feature.push(request) } else { Cli.Result.text(pre, "Gate", "preflight failed") };
+            let result = reply.status;
+            let detail = reply.lines.get_str(0);
+            let stage = Db.Managed.stage("src", "origin", "topic");
+            let refused = if stage == "" { 1 } else { Db.Feature.publish(root, stage, head, "src", true, "origin", "topic", "duplicate").0 };
+            let clean = !Fs.exists(stage) && !Fs.exists(stage.concat(".err"));
+            let verify = r#"set -eu
+cd -- "$1"
+[ "$(git rev-parse HEAD)" = "$(git --git-dir="$2" rev-parse topic^)" ]
+[ "$(git rev-parse HEAD)" = "$(git --git-dir="$2" rev-parse main)" ]
+[ "$(git diff --cached --name-only)" = staged ]
+! git show-ref --verify --quiet refs/heads/topic
+[ ! -e src/Alpha.dirt ] && [ ! -e src/_manifest.txt ]
+[ -e src/NOTES ] && [ -e src/example.dirt ]
+git --git-dir="$2" cat-file -e topic:src/example.dirt
+git --git-dir="$2" show topic:src/Alpha.dirt | grep -F '{ 2 }'"#;
+            let checked = Core.Proc.run_out("sh", "-c", verify, "_", root, remote);
+            let same = Db.Feature.current(db, "work", base, src) && Db.Identity.source(db, "main") == main && Db.Repo.git_head_sha(root) == head;
+            let _cleanup = Db.Asset.clean(root);
+            assert(seeded && made.starts_with("0\n") && hydrated == 0 && missing == 9 && stale == 9 && held, "stale or unapproved source cannot publish")
+                .wrap_add(assert(result == 0 && checked.starts_with("0\n") && same, f"feature handoff preserves source, main, checkout and index (${result}, ${detail}, ${checked})"))
+                .wrap_add(assert(refused == 8 && clean, "existing Git branch is protected and failure staging removed"))
+        }
+    }
+}
+
+host_test Test.Managed.first_mirror() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo, RealEnv } {
+        let root = Test.Managed.scratch();
+        if root == "" { 1 } else {
+            let seeded = Test.Managed.seed(root);
+            let prepare = r#"set -eu
+cd -- "$1"
+git rm -q src/_manifest.txt
+git commit -qm standalone
+git init -q --bare -b main .git/target.git
+git remote add origin "$1/.git/target.git"
+git push -q origin main"#;
+            let made = Core.Proc.run_out("sh", "-c", prepare, "_", root, "");
+            let db = root.concat("/dirt.db");
+            let _init = Db.Store.db_init(db);
+            let _def = Core.Sql.run(db, Core.Sql.insert_into("defs").set("branch","main").set("name","Beta.f").set("kind","fn").set("hash","h").set_int("ord","0").set("src","fn Beta.f() -> u64 { 2 }"));
+            let configured = Db.Vcs.db_remote_set(db,"src/","origin","main");
+            let pushed = Db.Vcs.db_push_mirror(db,"first publication");
+            let verify = r#"set -eu
+cd -- "$1"
+test -f src/Alpha.dirt
+test -f src/example.dirt
+test ! -e src/Beta.dirt
+git --git-dir=.git/target.git diff --exit-code main^ main -- src/Alpha.dirt src/example.dirt
+git --git-dir=.git/target.git cat-file -e main:src/Beta.dirt"#;
+            let result = Core.Proc.run_out("sh","-c",verify,"_",root,"");
+            let _cleanup = Db.Asset.clean(root);
+            assert(seeded && made.starts_with("0\n") && configured==0 && pushed==0 && result.starts_with("0\n"), "first publication preserves unowned sources in Git and checkout")
+        }
+    }
+}
+

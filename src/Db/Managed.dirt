@@ -1,0 +1,125 @@
+const Db.Managed.HINT: String = "MirrorVisible: Dirt uses committed source. Preserve local edits outside the workspace, import them with dirt -b BRANCH tee FILE.dirt and review dirt -b BRANCH diff. Check git status and sparse checkout settings before pulling.";
+
+const Db.Managed.PATHS: String = r#"owned() {
+  if [ "$IS_DIR" = 0 ]; then
+    printf '%s\n' "$REL" "$REL.why"
+  elif git -C "$REPO" cat-file -e "$1:$REL/_manifest.txt" 2>/dev/null; then
+    manifest=$(git -C "$REPO" show "$1:$REL/_manifest.txt") || return 1
+    printf '%s\n' "$REL/_manifest.txt"
+    printf '%s\n' "$manifest" | awk -v dir="$REL" '{sub(/^[[:space:]]+/,""); sub(/[[:space:]]+$/,"")} /^$/ {next} !/^[a-zA-Z0-9_-]+(\/[a-zA-Z0-9_-]+)*\.dirt$/ {exit 1} {print dir "/" $0}' || return 1
+    git -C "$REPO" ls-tree -r --name-only "$1" -- "$REL/_assets" | grep -E '/[0-9a-f]{64}\.(png|jpg|webp|svg|woff2|txt)$' || true
+  fi
+}
+"#;
+
+fn Db.Managed.apply_snapshot(+db: String, +repo_root: String, +gh0: String, +snapshot: String) -> (u64, String) needs { Fs, Process, Sqlite } {
+    let +combined = Db.Mirror.read_dirt_dir(snapshot.concat("src/"));
+    if combined == "" {
+        (1, f"error: SrcManifestMissing (${repo_root}src/_manifest.txt)")
+    } else {
+        let _in = Db.Repo.db_init_quiet(db);
+        let +ts = Syntax.Lex.lex_source_unexpanded(combined);
+        if ts.err != "" {
+            (5, "error: ".concat(ts.err))
+        } else {
+            let +sr = Ir.Split.split_decls_loop(ts.kinds.len().wrap_add(2), combined, ts, 0, 0, false, Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64_map());
+            if sr.err != "" {
+                (5, "error: ".concat(sr.err))
+            } else {
+                let +bad_sql = Db.SqlPolicy.check_batch_raw_sql_loop(sr.names.len().wrap_add(1), sr.names, sr.srcs, 0);
+                if bad_sql != "" {
+                    (7, Db.SqlPolicy.fmt_raw_sql_err(bad_sql))
+                } else {
+                let +files = Db.Asset.restore(db, snapshot, sr.names, sr.srcs);
+                let +gh = Db.Repo.git_head_sha(repo_root);
+                if Db.Workspace.refresh_blocked(db) {
+                    (9, "error: WorkspaceBusy (merge or mirror pending, preserving database main)")
+                } else if gh != gh0 {
+                    (9, "error: SnapshotChanged (HEAD moved during hydration, retry)")
+                } else if files != "" {
+                    (5, files)
+                } else {
+                    let +old_raw = Core.Sql.run(db, Core.Sql.from("defs").select("name || '\t' || hash").where_eq("branch", "main"));
+                    let +old_rows = if old_raw == "" || old_raw == "OK" || old_raw.starts_with("ERROR") { Vec::new() } else { old_raw.split("\n") };
+                    if old_rows.len() > 0 && sr.names.len() == 0 {
+                        (5, "error: HydrateEmptySrc")
+                    } else {
+                        let +sh = Core.Hash.content_hash(combined);
+                        let _sn = if old_rows.len() > 0 && (old_rows.len() != sr.names.len() || Db.Repo.meta_or(db, "src_hash", "") != sh) {
+                            Db.Ops.db_snapshot_main(db, "before hydrate")
+                        } else {
+                            "0"
+                        };
+                        let +old_hashes = Db.Repo.hydrate_load_hashes_loop(old_rows.len().wrap_add(1), old_rows, 0, Map::new());
+                        let +upd = Db.Repo.hydrate_apply_loop(sr.names.len().wrap_add(1), 0, db, ts, sr, old_hashes, 0);
+                        let +rem_n = Db.Repo.hydrate_prune_loop(old_rows.len().wrap_add(1), db, old_rows, 0, sr.name_set, 0);
+                        let _hs = if old_rows.len() > 0 && (upd > 0 || rem_n > 0) {
+                            Core.Sql.run(db, Core.Sql.insert_into("snapshots").set("branch", "main").set("action", "hydrate").set("detail", f"defs=${sr.names.len().to_string()} updated=${upd.to_string()} removed=${rem_n.to_string()}"))
+                        } else {
+                            "OK"
+                        };
+                        let _tl = Db.Repo.load_dirt_toml(db, repo_root);
+                        let _m1 = Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "src_hash").set("value", sh));
+                        let _m2 = if gh != "" { Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "git_head").set("value", gh)) } else { "OK" };
+                        let _m3 = if Db.Policy.is_self_hosting(db) {
+                            Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "seed_hash").set("value", Core.Hash.content_hash(Db.Store.db_load_branch_src(db, "main"))))
+                        } else {
+                            "OK"
+                        };
+                        (0, f"hydrated: ${db} from ${repo_root}src/ (defs=${sr.names.len().to_string()}, updated=${upd.to_string()}, removed=${rem_n.to_string()})")
+                    }
+                }
+                }
+            }
+        }
+    }
+}
+
+fn Db.Managed.bootstrap(+root: String) -> bool needs { Process } {
+    let script = r#"cd -- "$1" || exit 1
+if git rev-parse --git-dir >/dev/null 2>&1; then
+  tip=$(git rev-list --all --max-count=1) || exit 1
+  test -z "$tip"
+else
+  test ! -e .git
+fi"#;
+    Core.Proc.run_out("sh", "-c", script, "_", root, "").starts_with("0\n")
+}
+
+fn Db.Managed.hide(+root: String) -> bool needs { Process } {
+    if !Core.Proc.run_out("git", "-C", root, "cat-file", "-e", "HEAD:./src/_manifest.txt").starts_with("0\n") { true } else {
+        let parts = Db.Mirror.resolve_git_mirror("", root.concat("src/")).split("\n");
+        parts.len() == 2 && Db.Mirror.git_hide_mirror_path(parts.get_str(0), parts.get_str(1), true)
+    }
+}
+
+fn Db.Managed.materialize(+db: String, +branch: String, +tree: String, +rel: String, directory: bool, +src: String) -> bool needs { Fs, Process, Sqlite } {
+    let path = f"${tree}/${rel}";
+    let mk = Core.Proc.run_out("mkdir", "-p", if directory { path } else { Core.Str.path_dir(path) }, "", "", "");
+    if !mk.starts_with("0\n") { false }
+    else if directory {
+        let written = Db.Vcs.db_export_dir(db, branch, path) == 0;
+        let _meta = if written && branch == "main" {
+            Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "src_hash").set("value", Core.Hash.content_hash(Db.Mirror.read_dirt_dir(path))))
+        } else { "OK" };
+        written
+    }
+    else { Core.Fs.write_ok(path, src.concat("\n")) && Db.Vcs.db_export_why(db, branch, path) == 0 }
+}
+
+fn Db.Managed.source(+head: String, +checkout: String, +archive: String) -> String {
+    if head == "" { checkout } else { archive }
+}
+
+fn Db.Managed.stage(+rel: String, +remote: String, +target: String) -> String needs { Process } {
+    let safe = r#"case "$1" in ""|/*|*..*|*[!A-Za-z0-9_./-]*) exit 1;; esac
+git check-ref-format "refs/heads/$2" && mktemp -d /tmp/apparent-dev-dirt-publish-XXXXXX"#;
+    if remote == "" || remote.starts_with("-") || remote.contains("\n") || target == "" || target.starts_with("-") { "" }
+    else { Db.Asset.output(Core.Proc.run_out("sh", "-c", safe, "_", rel, target)) }
+}
+
+law Db.Managed.committed_source(head: String, checkout: String, archive: String) -> {
+    let source = Db.Managed.source(head, checkout, archive);
+    if head == "" { source == checkout } else { source == archive }
+}
+

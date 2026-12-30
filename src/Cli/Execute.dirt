@@ -61,16 +61,11 @@ fn Cli.Execute.diagnostic(+code: String, +message: String, +hint: String) -> Str
 }
 
 fn Cli.Execute.dispatch(+q: Cli.Contract.Request) -> Cli.Contract.Result needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
-    let path = q.spec.path;
     if q.spec.binding == "discovery" {
         let filter = Cli.Registry.join(Cli.Args.drop_prefix_loop(q.av.len(), q.av, 2, Core.Str.empty_strs()), " ");
-        Cli.Result.help(filter, path != "help")
-    } else {
-        if q.spec.binding == "command" {
-            let call = if path == "bench ax" { Cli.AxBench.inputs(q.call) } else { q.call };
-            dispatch CliCommand(path, call) else Cli.Result.failure("MissingHandler", path)
-        } else { Cli.Execute.builtin(q) }
-    }
+        Cli.Result.help(filter, q.spec.path != "help")
+    } else if q.spec.binding == "command" { Cli.Execute.typed(q.call) }
+    else { Cli.Execute.builtin(q) }
 }
 
 fn Cli.Execute.failure_code(rc: u64, +path: String, +raw: String) -> String {
@@ -273,6 +268,25 @@ fn Cli.Execute.test_slot(+av: Vec<String>) -> u64 needs { Fs, Process, Env, Sqli
         let exe = if slots > 0 { Db.Runner.self_exe_path() } else { "" };
         if exe != "" && Db.Runner.is_test_bin(exe) == false { Db.Runner.run_test_slotted(exe, db, av, slots) } else { 999 }
     } else { 999 }
+}
+
+fn Cli.Execute.typed(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
+    let path = call.path;
+    let input = if path == "bench ax" { Cli.AxBench.inputs(call) } else { call };
+    let feature = path == "remote push";
+    let c = input.context;
+    let rc = if feature {
+        let _start = IoCap.clear();
+        Db.Feature.capture(c.db, c.branch, c.base, c.snapshot, input.operands.get_str(0))
+    } else { 0 };
+    let output = if feature { IoCap.drain().trim() } else { "" };
+    if rc != 0 { Cli.Result.text(rc, Cli.Result.code(rc), output) } else {
+        let reply = dispatch CliCommand(path, input) else Cli.Result.failure("MissingHandler", path);
+        if output.is_empty() { reply } else {
+            let text = Cli.Registry.join(reply.lines, "\n");
+            Cli.Result.text(reply.status, reply.code, output.concat("\n").concat(text))
+        }
+    }
 }
 
 fn Cli.Execute.verify(+av: Vec<String>) -> (u64, String, String) needs { Fs, Process, Sqlite, Io, Arena } {
