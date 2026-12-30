@@ -54,9 +54,10 @@ law observer(x:u64) -> { provide { ClockModel } { ClockObservation.check(x) } ==
 fn Core.Docs.dirt_ebnf_text() -> String {
     r#"# Dirt EBNF
 program   := decl*
-decl      := fn | law | host_test | struct | enum | error | effect | layer | const | type
+decl      := fn | law | test | host_test | struct | enum | error | effect | layer | const | type
 fn        := fn QIdent generics? (params) -> type (needs { Ident,* })? block
-test := test QIdent() (needs { Effect })? block
+test      := test QIdent() (needs { Ident,* })? block
+host_test := host_test QIdent() block
 law       := law QIdent (params) -> { expr } (proof block)?
 effect    := effect Ident { (@infallible? fn Ident (params) -> type; | law Ident (params) -> { expr })* }
 layer     := extern? layer Ident (params)? : Ident { fn* }
@@ -79,7 +80,7 @@ or Dirt versions. If the command fails, report the error before proceeding."#
 
 fn Core.Docs.dirt_skill_text() -> String {
     let +intro = r#"# Efficient reads
-Run dirt directly; -b selects branch.
+Select a branch with -b.
 dirt find 'App.*' [--kind fn] [--ns Ns] [--names --full|--count]
 dirt status --short | dirt diff --names | dirt cat 'Foo.*' --signatures
 dirt find --changed --names | dirt cat --changed --kind fn
@@ -102,19 +103,19 @@ law clamp_monotone(x: u8, y: u8) -> { clamp_add(x, y) >= x }
 fn handle(r: String) -> String { dispatch HttpRoute(r) else "404" }
 
 # Syntax
-- COMMENTS: plain // and /* */ banned; only /// on boundary decls and // WHY: reason (else --msg).
+- Only /// on boundary decls and // WHY: reason. No plain // or /* */. Use --msg.
 - NO &mut lifetimes .clone(): reuse let x and params (+x ok).
 - NO unwrap expect ignored Result: bare Some None Ok Err (or Option::/Result::), match or ?; e.trace().
 - NO bare +-*/ on fixed ints: +% -% *% wrap, +| -| sat, or wrap_* sat_* checked_*.
-- NO macros pub impl trait mod use async await null: dot namespaces; Io.println(f"${x}"); .is_empty() .ends_with() .get()->Option<T>; StrBuf::new().push(s).finish(); host_test: assert assert_eq.
+- NO macros pub impl trait mod use async await null: dot namespaces; Io.println(f"${x}"); .is_empty() .ends_with() .get()->Option<T>; StrBuf::new().push(s).finish(); test: assert assert_eq.
 - Termination: bounded for (a,b) = init; x in arr { ... break e }, or rem -| 1, or needs { Diverge }.
 - Effects: needs { .. } or provide { A, B(x) } { .. } per-fiber; extern ops return Result or @infallible. See dirt guide contracts.
 - Topology: topology Ns = stream platform subsystem enabling (+ @public).
 
 # Verify
-1. Type, refinement or effect rules it out: use that.
-2. True for all inputs: law (dirt proof explain NAME).
-3. One behavior or real effect: test.
+1. Use types, refinements or effects first.
+2. All inputs: law (dirt proof explain NAME).
+3. Specific behavior: test.
 
 # Workflow
 1. dirt status | dirt log | dirt switch [--create] BRANCH
@@ -156,5 +157,12 @@ law Core.Docs.script_discovery(+term: String) -> {
 
 law Core.Docs.skill_budget(limit: u64) -> {
     limit < 4095 || Core.Docs.dirt_skill_text().len() <= limit
+}
+
+law Core.Docs.test_declarations(+rule: String) -> {
+    let required = rule == "decl      := fn | law | test | host_test |"
+        || rule == "test      := test QIdent() (needs { Ident,* })? block"
+        || rule == "host_test := host_test QIdent() block";
+    !required || Core.Docs.dirt_ebnf_text().contains(rule)
 }
 
