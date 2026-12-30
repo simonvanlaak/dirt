@@ -1,10 +1,50 @@
 DIRT_BAG_V1
 PKG:@dirt/cf
-VER:0.1.4
-ROOT:d65e1238cd83f51c5d0866e34fcca3a89a9df707a5dec839242c6e364bb58928
+VER:0.1.7
+ROOT:0fa1720cfecd74a3e2696e5fe0e542296a530907e6f985d5ec2e8791b82284e8
 NEEDS:Fs,Http,HttpClient,DbPool,Clock,Env,Crypto,Async
 FFI:
 ---BODY---
+@public struct Cf.Provider.Worker {
+    stage: String, account: String, name: String, date: String, workers_dev: bool,
+    observability: Option<Cf.Provider.Observability>,
+    databases: Vec<Cf.Provider.Database>, buckets: Vec<Cf.Provider.Bucket>,
+    vars: Vec<Cf.Provider.Variable>, crons: Vec<String>, secret_name: String
+}
+
+@public struct Cf.Provider.Variable { name: String, value: String }
+
+@public struct Cf.Provider.Bundle { js: String, wasm: String }
+
+@public struct Cf.Provider.Plan {
+    worker: Cf.Provider.Worker, js_hash: String, wasm_hash: String,
+    previous: String, action: String, set_secret: bool, token: String
+}
+
+struct Cf.Provider.Api.Accepted { success: bool }
+
+struct Cf.Provider.Api.Database { name: String, uuid: String }
+
+struct Cf.Provider.Api.D1Reply { result: Cf.Provider.Api.Database }
+
+struct Cf.Provider.Api.Bucket { name: String }
+
+struct Cf.Provider.Api.R2Reply { result: Cf.Provider.Api.Bucket }
+
+struct Cf.Provider.Api.Code { code:u64 }
+
+struct Cf.Provider.Api.Errors { success:bool, errors:Vec<Cf.Provider.Api.Code> }
+
+@public struct Cf.Resource.D1 { binding:String }
+
+@public struct Cf.Resource.R2 { binding:String }
+
+@public struct Cf.Provider.Database { ref:Cf.Resource.D1, name:String, uuid:String }
+
+@public struct Cf.Provider.Bucket { ref:Cf.Resource.R2, name:String }
+
+@public error Cf.Provider.Fault { reason: String }
+
 fn Cf.op_env_get() -> String { "CfEnv.get" }
 
 fn Cf.op_d1_query() -> String { "CfD1.query" }
@@ -102,33 +142,6 @@ fn Cf.assets_passthrough_json(+path: String) -> String {
     "{\"assets_passthrough\":".concat(Cf.jstr(path)).concat("}")
 }
 
-@public struct Cf.Provider.Worker {
-    stage: String, account: String, name: String, date: String, workers_dev: bool,
-    databases: Vec<Cf.Provider.Database>, buckets: Vec<Cf.Provider.Bucket>,
-    vars: Vec<Cf.Provider.Variable>, crons: Vec<String>, secret_name: String
-}
-
-@public struct Cf.Provider.Variable { name: String, value: String }
-
-@public struct Cf.Provider.Bundle { js: String, wasm: String }
-
-@public struct Cf.Provider.Plan {
-    worker: Cf.Provider.Worker, js_hash: String, wasm_hash: String,
-    previous: String, action: String, set_secret: bool, token: String
-}
-
-@public error Cf.Provider.Fault { reason: String }
-
-struct Cf.Provider.Api.Accepted { success: bool }
-
-struct Cf.Provider.Api.Database { name: String, uuid: String }
-
-struct Cf.Provider.Api.D1Reply { result: Cf.Provider.Api.Database }
-
-struct Cf.Provider.Api.Bucket { name: String }
-
-struct Cf.Provider.Api.R2Reply { result: Cf.Provider.Api.Bucket }
-
 fn Cf.Provider.fault(reason:String) -> Cf.Provider.Fault { Cf.Provider.Fault {reason:reason} }
 
 fn Cf.Provider.chars(s:String, alphabet:String) -> bool {
@@ -163,7 +176,7 @@ fn Cf.Provider.bindings(w:Cf.Provider.Worker) -> bool {
 
 fn Cf.Provider.valid(w:Cf.Provider.Worker)->bool {
     let schedules=for ok=true; c in w.crons { ok && c.split(" ").len()==5 && Cf.Provider.chars(c,"0123456789*,-/ ") };
-    Cf.Provider.hex(w.account) && Cf.Provider.resource(w.stage)
+    Cf.Provider.rates(w.observability) && Cf.Provider.hex(w.account) && Cf.Provider.resource(w.stage)
       && Cf.Provider.resource(w.name) && Cf.Provider.bindings(w)
       && (for ok=true; d in w.databases {ok && Cf.Provider.uuid(d.uuid) && Cf.Provider.resource(d.name)})
       && (for ok=true; b in w.buckets {ok && b.name.len()>=3 && Cf.Provider.resource(b.name)})
@@ -220,7 +233,7 @@ fn Cf.Provider.Wire.metadata(w:Cf.Provider.Worker)->String {
         text.concat(fr#",{"type":"plain_text","name":"${v.name}","text":${Cf.Provider.Wire.quote(v.value)}}"#)
     };
     let bindings=vars.strip_prefix(",");
-    fr#"{"main_module":"worker.js","compatibility_date":"${w.date}","compatibility_flags":["fetch_redirect_error"],"keep_bindings":["secret_text"],"bindings":[${bindings}]}"#
+    fr#"{"main_module":"worker.js","compatibility_date":"${w.date}","compatibility_flags":["fetch_redirect_error"],"keep_bindings":["secret_text"],"bindings":[${bindings}]${Cf.Provider.Wire.observability(w.observability)}}"#
 }
 
 fn Cf.Provider.Wire.schedules(w:Cf.Provider.Worker)->String {
@@ -328,10 +341,6 @@ fn Cf.Provider.Api.snapshot(w:Cf.Provider.Worker,key:String)->Result<String,Cf.P
     }
 }
 
-struct Cf.Provider.Api.Code { code:u64 }
-
-struct Cf.Provider.Api.Errors { success:bool, errors:Vec<Cf.Provider.Api.Code> }
-
 fn Cf.Provider.Api.absent(raw:String)->bool {
     let cut=for pos=0; i in 1..raw.len() { if raw.byte_at(i)==10 && raw.byte_at(i -| 1)==10 { break i +| 1 } else { pos } };
     match Cf.Provider.Api.Errors::from_json(raw.slice(cut,raw.len())) {
@@ -402,14 +411,6 @@ fn Cf.Provider.Api.configure(w:Cf.Provider.Worker,key:String,secret:String)->Res
             if bucket==name { Ok(bucket) } else { Err(Cf.Provider.fault("R2 creation unconfirmed")) }
         } else { Err(Cf.Provider.fault("Expected d1 or r2")) }
     }
-}
-
-law Cf.Provider.endpoint(w:Cf.Provider.Worker) -> {
-    Cf.Provider.Api.script(w)=="workers/scripts/".concat(w.name)
-}
-
-law Cf.Provider.exposure(w:Cf.Provider.Worker) -> {
-    Cf.Provider.Wire.subdomain(w)==if w.workers_dev { r#"{"enabled":true,"previews_enabled":false}"# } else { r#"{"enabled":false,"previews_enabled":false}"# }
 }
 
 fn Cf.Host.template()->String {
@@ -716,10 +717,6 @@ export default {
     Cf.Host.render(if db {Cf.Host.db()} else {""},if bucket {Cf.Host.bucket()} else {""})
 }
 
-@public struct Cf.Resource.D1 { binding:String }
-
-@public struct Cf.Resource.R2 { binding:String }
-
 @public fn Cf.Resource.database()->Cf.Resource.D1 { Cf.Resource.D1{binding:Cf.Host.db()} }
 
 @public fn Cf.Resource.artifacts()->Cf.Resource.R2 { Cf.Resource.R2{binding:Cf.Host.bucket()} }
@@ -740,17 +737,14 @@ fn Cf.Host.bridge(d:String,b:String)->String {
     f"// dirt-worker-v2 d1=${d} r2=${b}\n".concat(Cf.Host.bridge(d,b))
 }
 
-@public struct Cf.Provider.Database { ref:Cf.Resource.D1, name:String, uuid:String }
-
-@public struct Cf.Provider.Bucket { ref:Cf.Resource.R2, name:String }
-
 fn Cf.Provider.compatible(w:Cf.Provider.Worker,js:String)->bool {
     let line=js.split("\n").get_str(0).split(" ");
     let db=line.get_str(2).strip_prefix("d1=");
     let bucket=line.get_str(3).strip_prefix("r2=");
     let ds=for keys=Vec::new(); d in w.databases { keys.push(d.ref.binding) };
     let bs=for keys=Vec::new(); b in w.buckets { keys.push(b.ref.binding) };
-    Cf.Provider.exact(ds,db) && Cf.Provider.exact(bs,bucket) && js==Cf.Host.render(db,bucket)
+    let host=Cf.Host.render(db,bucket);
+    Cf.Provider.exact(ds,db) && Cf.Provider.exact(bs,bucket) && (js==host || js==Cf.Host.observed(db,bucket))
 }
 
 fn Cf.Provider.exact(names:Vec<String>,csv:String)->bool {
@@ -760,4 +754,99 @@ fn Cf.Provider.exact(names:Vec<String>,csv:String)->bool {
             ok && for seen=false; item in list {seen || item==name}
         }
     }
+}
+
+law Cf.Provider.endpoint(w:Cf.Provider.Worker) -> {
+    Cf.Provider.Api.script(w)=="workers/scripts/".concat(w.name)
+}
+
+law Cf.Provider.exposure(w:Cf.Provider.Worker) -> {
+    Cf.Provider.Wire.subdomain(w)==if w.workers_dev { r#"{"enabled":true,"previews_enabled":false}"# } else { r#"{"enabled":false,"previews_enabled":false}"# }
+}
+
+/// Rates are integer percentages. Zero disables the corresponding signal.
+@public struct Cf.Provider.Observability {
+    logs_percent:u64, traces_percent:u64, invocation_logs:bool, persist:bool
+}
+
+fn Cf.Provider.rates(o:Option<Cf.Provider.Observability>)->bool {
+    match o { None=>true, Some(v)=>v.logs_percent<=100 && v.traces_percent<=100 }
+}
+
+law Cf.Provider.valid_rates(logs:u64,traces:u64,invocation:bool,persist:bool)->{
+    Cf.Provider.rates(Some(Cf.Provider.Observability{logs_percent:logs,traces_percent:traces,invocation_logs:invocation,persist:persist})) == (logs<=100 && traces<=100)
+}
+
+fn Cf.Provider.Wire.rate(n:u64)->String {
+    if n==0 {"0"} else if n>=100 {"1"} else if n<10 {f"0.0${n}"} else {f"0.${n}"}
+}
+
+fn Cf.Provider.Wire.flag(v:bool)->String { if v {"true"} else {"false"} }
+
+fn Cf.Provider.Wire.observability(o:Option<Cf.Provider.Observability>)->String {
+    match o {
+        None=>"",
+        Some(v)=>{
+            let (enabled,logs,traces,invocation)=Cf.Provider.Wire.switches(v);
+            let persist=Cf.Provider.Wire.flag(v.persist);
+            fr#","observability":{"enabled":${enabled},"redact_query_string":true,"logs":{"enabled":${logs},"invocation_logs":${invocation},"head_sampling_rate":${Cf.Provider.Wire.rate(v.logs_percent)},"persist":${persist}},"traces":{"enabled":${traces},"head_sampling_rate":${Cf.Provider.Wire.rate(v.traces_percent)},"persist":${persist}}}"#
+        }
+    }
+}
+
+/// Wrap a generated Worker with fixed-field logging. No event, URL, headers or error text crosses this boundary.
+@public fn Cf.Host.observed(db:String,bucket:String)->String {
+    let js=Cf.Host.render(db,bucket);
+    js.replace("export default {","const dirtHandlers={").concat(r#"
+function dirtLog(operation,phase,status=0,duration_ms=0){
+  try{
+    const fields={operation,phase,status,duration_ms};
+    if(phase==="error"||status>=500)console.error(fields);
+    else console.log(fields);
+  }catch{}
+}
+async function dirtInvoke(operation,handler,args){
+  const start=Date.now();
+  try{
+    const result=await handler(...args);
+    dirtLog(operation,"complete",result instanceof Response?result.status:0,Date.now()-start);
+    return result;
+  }catch{
+    dirtLog(operation,"error",0,Date.now()-start);
+    throw new Error("Worker invocation failed");
+  }
+}
+export default {
+  fetch(...args){return dirtInvoke("edge_fetch",dirtHandlers.fetch,args)},
+  scheduled(...args){return dirtInvoke("edge_scheduled",dirtHandlers.scheduled,args)}
+};
+"#)
+}
+
+@public fn Cf.Provider.unmanaged()->Option<Cf.Provider.Observability> { None }
+
+law Cf.Provider.Wire.boolean_literal(v:bool)->{ Cf.Provider.Wire.flag(v)==(if v {"true"} else {"false"}) }
+
+law Cf.Provider.Wire.full_rate(n:u64)->{ n<100 || Cf.Provider.Wire.rate(n)=="1" }
+
+law Cf.Provider.Wire.fraction(n:u64)->{
+    n==0 || n>=100 || Cf.Provider.Wire.rate(n)==(if n<10 {f"0.0${n}"} else {f"0.${n}"})
+}
+
+law Cf.Provider.Wire.redacts(v:Cf.Provider.Observability)->{
+    Cf.Provider.Wire.observability(Some(v)).contains(r#""redact_query_string":true"#)
+}
+
+law Cf.Provider.Wire.signals(v:Cf.Provider.Observability)->{
+    let s=Cf.Provider.Wire.switches(v);
+    ((s.0=="true")== (v.logs_percent>0 || v.traces_percent>0))
+    && ((s.1=="true")== (v.logs_percent>0))
+    && ((s.2=="true")== (v.traces_percent>0))
+    && ((s.3=="true")== (v.logs_percent>0 && v.invocation_logs))
+}
+
+fn Cf.Provider.Wire.switches(v:Cf.Provider.Observability)->(String,String,String,String) {
+    (Cf.Provider.Wire.flag(v.logs_percent>0 || v.traces_percent>0),
+     Cf.Provider.Wire.flag(v.logs_percent>0),Cf.Provider.Wire.flag(v.traces_percent>0),
+     Cf.Provider.Wire.flag(v.logs_percent>0 && v.invocation_logs))
 }
