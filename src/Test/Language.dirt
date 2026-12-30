@@ -294,6 +294,48 @@ fn main() -> String {
     } }
 }
 
+host_test Test.Language.selftest_standalone_output() {
+    provide { RealProcess, RealFs, RealEnv } {
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-output-XXXXXX", "", "", ""));
+        if job.starts_with("/tmp/apparent-dev-dirt-output-") == false { 1 } else {
+            let +copy = Core.Proc.run_out("cp", Test.SuiteLang.suite_dirt_bin(), job.concat("/dirt"), "", "", "");
+            let +src = "fn main() -> u64 { 42 }\n";
+            let +path = job.concat("/demo.dirt");
+            let +bin = job.concat("/demo.bin");
+            let +ready = copy.starts_with("0\n") && Core.Fs.write_ok(path, src);
+            let +cd = "-C".concat(job);
+            let +plain = Core.Proc.run_out("env", "-uDIRT_HOST_TESTS", cd, "./dirt", "demo.dirt", "");
+            let +ran = Core.Proc.run_out(bin, "", "", "", "", "");
+            let +clear = Core.Fs.rm_quiet(bin);
+            let +stats = Core.Proc.run_out("env", "-uDIRT_HOST_TESTS", cd, "./dirt", "demo.dirt", "--stats");
+            let +again = Core.Proc.run_out(bin, "", "", "", "", "");
+            let +clean = Core.Fs.read_or(path, "") == src && Fs.exists(job.concat("/--stats")) == false;
+            let +removed = Core.Fs.rm_quiet(bin);
+            let +inspect = Core.Proc.run_out("env", "-uDIRT_HOST_TESTS", cd, "./dirt", "demo.dirt", "--rc");
+            let +only = Fs.exists(bin) == false && Fs.exists(job.concat("/--rc")) == false;
+            let +dirt = job.concat("/dirt");
+            let +custom = job.concat("/custom");
+            let +both = Core.Proc.run_out("env", "-uDIRT_HOST_TESTS", dirt, path, custom, "--rc=main");
+            let +explicit = Core.Proc.run_out(custom, "", "", "", "", "");
+            let +db = job.concat("/safe.db");
+            let +seed = Core.Fs.write_ok(db, "keep");
+            let +deny = Core.Proc.run_out("env", "-uDIRT_HOST_TESTS", dirt, path, db, "--rc");
+            let +safe = seed && Core.Fs.read_or(db, "") == "keep";
+            let +args = Vec::new().push("/usr/bin/env").push("-uDIRT_HOST_TESTS").push(dirt).push(path).push("").push("--rc").push("main");
+            let +log = job.concat("/log");
+            let +empty = match Process.exec(args, Vec::new(), false, "", 0, log, log) { Ok(code) => code == 1 && Core.Fs.read_or(log, "").contains("InvalidArguments"), Err(_e) => false };
+            let +absent = Fs.exists(bin) == false;
+            let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+            assert(ready && plain.starts_with("0\n") && ran.starts_with("42\n"), f"implicit output runs: ${plain} ${ran}")
+                .wrap_add(assert(clear && clean && stats.starts_with("0\n") && again.starts_with("42\n"), f"stats keeps the default path: ${stats} ${again}"))
+                .wrap_add(assert(removed && only && inspect.starts_with("0\n") && inspect.contains("summary:"), f"inspect without compiling: ${inspect}"))
+                .wrap_add(assert(both.starts_with("0\n") && both.contains("fn main") && explicit.starts_with("42\n"), f"compile and inspect: ${both}"))
+                .wrap_add(assert(safe && deny.starts_with("1\n") && deny.contains("RefusingToOverwriteDb"), f"protect existing database: ${deny}"))
+                .wrap_add(assert(absent && empty, "reject empty output and leave the default untouched"))
+        }
+    }
+}
+
 host_test Test.Language.selftest_typed_ir_pipeline() {
     provide { RealFs } { provide { RealProcess } { provide { RealSqlite } { provide { RealIo } {
         let +prog = "fn pick3<A, B, C>(a: A, b: B, c: C) -> A { a }\nfn add_clo(x: u64, y: u64, z: u64) -> u64 {\n    let f = |p, q, r| p.wrap_add(q).wrap_add(r);\n    f(x, y, z)\n}\nlaw pick3_law(x: u64, y: u64, z: u64) -> { pick3<u64, u64, u64>(x, y, z) == x }\nlaw clo3_law(x: u32, y: u32, z: u32) -> { add_clo(x.to_u64(), y.to_u64(), z.to_u64()) == x.to_u64().wrap_add(y.to_u64()).wrap_add(z.to_u64()) }\nfn main() -> u64 { pick3<u64, u64, u64>(add_clo(10, 20, 12), 1, 2) }\n";

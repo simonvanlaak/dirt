@@ -1,30 +1,32 @@
-fn Cli.Compile.file(+av: Vec<String>, +cmd: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+fn Cli.Compile.destination(+stem: String, +output: String, inspect: bool) -> Option<String> {
+    if output != "" { Some(output) } else if inspect { None } else { Some(stem.concat(".bin")) }
+}
+
+fn Cli.Compile.file(+av: Vec<String>, +call: Cli.Contract.Call) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let +cmd = av.get_str(1);
     let +src = Db.Identity.stamp(Core.Fs.read_or(cmd, ""), "");
     if src == "" {
         let _e = Io.println(f"error: FileNotFound (${cmd}) | hint: run 'dirt guide' for CLI syntax");
         1
     } else {
-        let +out_path = av.get_str(2);
-        let +want_rc = Core.Args.has_flag(av, "--dump-rc") || Core.Args.has_flag(av, "--rc");
-        let +want_stats = Core.Args.has_flag(av, "--stats");
+        let +output = call.operands.get_str(0);
+        let +opts = call.options;
+        let +want_rc = opts.contains("--dump-rc") || opts.contains("--rc");
+        let +arg = if opts.contains("--rc") { opts.get_str("--rc") } else { opts.get_str("--dump-rc") };
+        let +filter = if arg.starts_with("-") { "" } else { arg };
         let +as_json = Core.Args.has_flag(av, "--json");
-        let +no_laws = Core.Args.has_flag(av, "--no-laws");
-        let +no_budgets = Core.Args.has_flag(av, "--no-budgets");
-        if want_rc && out_path.starts_with("-") {
-            Compiler.Inspect.dump_rc(src, Db.Stats.rc_filter_arg(av.len().wrap_add(1), av, 2), as_json)
-        } else if out_path.len() >= 3 && out_path.slice(out_path.len().sat_sub(3), out_path.len()) == ".db" {
-            let _e = Io.println(f"error: RefusingToOverwriteDb (${out_path})");
-            1
-        } else {
-            let +rc = if want_stats {
-                Compiler.File.compile_with_stats(src, cmd, out_path, as_json)
+        match Cli.Compile.destination(cmd.strip_suffix(".dirt"), output, want_rc) {
+            None => Compiler.Inspect.dump_rc(src, filter, as_json),
+            Some(out_path) => if out_path.ends_with(".db") {
+                let _e = Io.println(f"error: RefusingToOverwriteDb (${out_path})");
+                1
             } else {
-                Compiler.File.compile_with_options(src, cmd, out_path, no_budgets == false, no_laws == false)
-            };
-            if rc != 0 || want_rc == false {
-                rc
-            } else {
-                Compiler.Inspect.dump_rc(src, Db.Stats.rc_filter_arg(av.len().wrap_add(1), av, 3), as_json)
+                let +rc = if opts.contains("--stats") {
+                    Compiler.File.compile_with_stats(src, cmd, out_path, as_json)
+                } else {
+                    Compiler.File.compile_with_options(src, cmd, out_path, !opts.contains("--no-budgets"), !opts.contains("--no-laws"))
+                };
+                if rc == 0 && want_rc { Compiler.Inspect.dump_rc(src, filter, as_json) } else { rc }
             }
         }
     }
@@ -50,6 +52,14 @@ fn Cli.Compile.run_test_standalone(+src: String) -> u64 needs { Fs, Process, Sql
         let +line = if rc == 0 { Db.TestKey.label(Db.TestKey.sampled(Syntax.Lex.lex_source_unexpanded(src)), "") } else { "" };
         let _label = if line == "" { true } else { Io.println(line) };
         rc
+    }
+}
+
+law Cli.Compile.destination_spec(+stem: String, +output: String, inspect: bool) -> {
+    match Cli.Compile.destination(stem, output, inspect) {
+        None => inspect && output == "",
+        Some(path) => (!output.ends_with(".db") || path.ends_with(".db"))
+            && (output != "" || !inspect) && (output == "" || path == output) && (output != "" || path == stem.concat(".bin"))
     }
 }
 
