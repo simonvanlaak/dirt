@@ -29,7 +29,8 @@ def main(bundle: Path, receipt: Path) -> None:
             )
             assert run.returncode == code and label in run.stdout, (run.stdout, run.stderr)
             if expected is not None:
-                score = float(run.stdout.split("DirtScore ")[1].split()[0])
+                metric = "MemoryScore " if base["profile"] == "memory" else "DirtScore "
+                score = float(run.stdout.split(metric)[1].split()[0])
                 assert math.isclose(score, expected, abs_tol=0.01), (score, expected)
 
         judge(base, 1, "TIE", 1000)
@@ -37,6 +38,42 @@ def main(bundle: Path, receipt: Path) -> None:
         fast["compiler"] = "a" * 64
         for row in fast["rows"]:
             row["wall_ms"] = 75
+        if base["profile"] == "memory":
+            ids = [row["id"] for row in base["rows"][:width]]
+            assert ids == (
+                "init branch tee cold warm explain hermetic edit incremental break_edit counterexample "
+                "status find grep cat context deps callers log repo_types recursive"
+            ).split()
+            judge(fast, 1, "TIE", 1000)
+            for pillar in ("tooling", "verifier"):
+                lean = copy.deepcopy(fast)
+                for row in lean["rows"]:
+                    if row["pillar"] == pillar:
+                        row["rss_kb"] = 6400
+                judge(lean, 0, "PROMOTE", 1250)
+                for field, value in [("wall_ms", 110), ("rss_kb", 11000)]:
+                    blocked = copy.deepcopy(lean)
+                    for row in blocked["rows"]:
+                        if row["pillar"] != pillar:
+                            row[field] = value
+                    judge(blocked, 2, "REJECT")
+            # Repo-scale rows allow up to 12 GiB; small-DB rows stay capped at 3.5 GiB.
+            repo_high = copy.deepcopy(base)
+            for row in repo_high["rows"]:
+                if row["id"] == "repo_types":
+                    row["rss_kb"] = 6000000
+            left.write_text(json.dumps(repo_high, separators=(",", ":")))
+            judge(repo_high, 1, "TIE", 1000)
+            small_high = copy.deepcopy(repo_high)
+            for row in small_high["rows"]:
+                if row["id"] == "cold":
+                    row["rss_kb"] = 3600000
+            judge(small_high, 2, "REJECT")
+            left.write_text(json.dumps(base, separators=(",", ":")))
+            judge(dict(lean, rows=lean["rows"][:-1]), 2, "REJECT")
+            judge(dict(lean, profile="fast"), 2, "REJECT")
+            print("Memory plan, RSS weights, split RSS caps, time gates and receipt validation passed.")
+            return
         # The fast profile renormalizes the 84% non-swarm weights.
         exponent = 38 / 84 if base["profile"] == "fast" else 0.42
         judge(fast, 0, "PROMOTE", 1000 * (100 / 75) ** exponent)

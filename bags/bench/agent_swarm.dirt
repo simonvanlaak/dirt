@@ -394,10 +394,12 @@ fn Swarm.Db.snapshot(+src_db: String, +dst_db: String, do_vacuum: bool) -> bool 
 }
 
 fn Swarm.Db.orphan_count(+db: String) -> u64 needs { Sqlite } {
-    let +c1 = Swarm.Util.parse_u64(Swarm.Db.sql_or(db, "SELECT COUNT(*) FROM check_snap WHERE branch != '$shared' AND branch NOT IN (SELECT name FROM branches)"));
-    let +c2 = Swarm.Util.parse_u64(Swarm.Db.sql_or(db, "SELECT COUNT(*) FROM def_iface WHERE branch != '$shared' AND branch NOT IN (SELECT name FROM branches)"));
-    let +c3 = Swarm.Util.parse_u64(Swarm.Db.sql_or(db, "SELECT COUNT(*) FROM test_cov_b WHERE branch != '$shared' AND branch NOT IN (SELECT name FROM branches)"));
-    c1.wrap_add(c2).wrap_add(c3)
+    let +c1 = Swarm.Util.parse_u64(Swarm.Db.sql_or(db, "SELECT COUNT(*) FROM check_snap WHERE branch != '$shared' AND branch != '' AND branch NOT IN (SELECT name FROM branches)"));
+    let +c2 = Swarm.Util.parse_u64(Swarm.Db.sql_or(db, "SELECT COUNT(*) FROM def_iface WHERE branch != '$shared' AND branch != '' AND branch NOT IN (SELECT name FROM branches)"));
+    let +c3 = Swarm.Util.parse_u64(Swarm.Db.sql_or(db, "SELECT COUNT(*) FROM verdicts WHERE branch != '$shared' AND branch != '' AND branch NOT IN (SELECT name FROM branches)"));
+    let +c4 = Swarm.Util.parse_u64(Swarm.Db.sql_or(db, "SELECT COUNT(*) FROM def_attrs WHERE branch != '$shared' AND branch != '' AND branch NOT IN (SELECT name FROM branches)"));
+    let +c5 = Swarm.Util.parse_u64(Swarm.Db.sql_or(db, "SELECT COUNT(*) FROM cov_edges e JOIN cov_syms b ON b.id = e.branch_id WHERE b.val != '$shared' AND b.val != '$previous' AND b.val != '' AND b.val NOT IN (SELECT name FROM branches)"));
+    c1.wrap_add(c2).wrap_add(c3).wrap_add(c4).wrap_add(c5)
 }
 
 fn Swarm.Db.pick_query_defs(+db: String, +dirt_bin: String, +sandbox_dir: String) -> String needs { Sqlite, Sys, Fs } {
@@ -746,13 +748,13 @@ fn Swarm.Sample.poll_loop(
 fn Swarm.Agent.batch_src(+mod_name: String, mul_c: u64, add_c: u64, nonce: u64) -> String {
     let +m1 = mul_c.wrap_mul(2).wrap_add(5).wrap_add(add_c);
     let +m2 = add_c.wrap_add(1);
-    let +nl = if nonce > 0 { f"        let nonce = ${nonce.to_string()};\n" } else { "" };
-    let +ns = if nonce > 0 { "        let +e6 = e5.wrap_add(assert(nonce > 0, \"run nonce\"));\n        e6\n" } else { "        e5\n" };
+    let +nl = if nonce > 0 { f"    let nonce = ${nonce.to_string()};\n" } else { "" };
+    let +ns = if nonce > 0 { "    let +e6 = e5.wrap_add(assert(nonce > 0, \"run nonce\"));\n    e6\n" } else { "    e5\n" };
     let +p1 = f"fn ${mod_name}.clamp_step(x: u64, hi: u64) -> u64 {\n    if x < hi { x.wrap_add(1) } else { hi }\n}\n\n";
     let +p2 = f"fn ${mod_name}.mix_step(acc: u64, x: u64) -> u64 {\n    acc.wrap_mul(${mul_c.to_string()}).wrap_add(x).wrap_add(${add_c.to_string()})\n}\n\n";
     let +p3 = f"law ${mod_name}.clamp_step_spec(x: u64, hi: u64) -> {\n    (if x < hi { ${mod_name}.clamp_step(x, hi) == x.wrap_add(1) } else { ${mod_name}.clamp_step(x, hi) == hi })\n        && ${mod_name}.clamp_step(10, 30) == 11\n        && ${mod_name}.clamp_step(30, 30) == 30\n        && ${mod_name}.clamp_step(50, 30) == 30\n}\n\n";
     let +p4 = f"law ${mod_name}.mix_step_exact(a: u64, x: u64) -> {\n    ${mod_name}.mix_step(a, x) == a.wrap_mul(${mul_c.to_string()}).wrap_add(x).wrap_add(${add_c.to_string()})\n}\n\n";
-    let +p5 = f"host_test ${mod_name}.selftest_ops() {\n    provide { RealEnv } {\n        let +_actor = Env.get(\"DIRT_ACTOR\");\n${nl}        let a = ${mod_name}.clamp_step(10, 100);\n        let b = ${mod_name}.clamp_step(130, 100);\n        let c = ${mod_name}.clamp_step(30, 30);\n        let d = ${mod_name}.clamp_step(0, 0);\n        let r1 = ${mod_name}.mix_step(2, 5);\n        let r2 = ${mod_name}.mix_step(0, 1);\n        let +e0 = assert_eq(a, 11, \"below cap\");\n        let +e1 = e0.wrap_add(assert_eq(b, 100, \"above cap\"));\n        let +e2 = e1.wrap_add(assert_eq(c, 30, \"at cap\"));\n        let +e3 = e2.wrap_add(assert_eq(d, 0, \"zero cap\"));\n        let +e4 = e3.wrap_add(assert_eq(r1, ${m1.to_string()}, \"mix_step 2,5\"));\n        let +e5 = e4.wrap_add(assert_eq(r2, ${m2.to_string()}, \"mix_step 0,1\"));\n${ns}    }\n}\n";
+    let +p5 = f"test ${mod_name}.selftest_ops() {\n${nl}    let a = ${mod_name}.clamp_step(10, 100);\n    let b = ${mod_name}.clamp_step(130, 100);\n    let c = ${mod_name}.clamp_step(30, 30);\n    let d = ${mod_name}.clamp_step(0, 0);\n    let r1 = ${mod_name}.mix_step(2, 5);\n    let r2 = ${mod_name}.mix_step(0, 1);\n    let +e0 = assert_eq(a, 11, \"below cap\");\n    let +e1 = e0.wrap_add(assert_eq(b, 100, \"above cap\"));\n    let +e2 = e1.wrap_add(assert_eq(c, 30, \"at cap\"));\n    let +e3 = e2.wrap_add(assert_eq(d, 0, \"zero cap\"));\n    let +e4 = e3.wrap_add(assert_eq(r1, ${m1.to_string()}, \"mix_step 2,5\"));\n    let +e5 = e4.wrap_add(assert_eq(r2, ${m2.to_string()}, \"mix_step 0,1\"));\n${ns}}\n";
     StrBuf::new().push(p1).push(p2).push(p3).push(p4).push(p5).finish()
 }
 
@@ -762,7 +764,7 @@ fn Swarm.Agent.find_pat(idx: u64) -> String {
     else if k == 1 { "Ir.EmitSmt" }
     else if k == 2 { "Rt.Core" }
     else if k == 3 { "Emit.Core" }
-    else if k == 4 { "Parse.Decls" }
+    else if k == 4 { "Syntax." }
     else { "Test.Self" }
 }
 
@@ -827,10 +829,10 @@ fn Swarm.Agent.run_writer_round(
     let _wb = Swarm.Util.write_ok(batch_p, Swarm.Agent.batch_src(mod_name, mul_c, add_c0, nonce));
     let +r8 = Swarm.Proc.run_cmd(spec.dirt_bin, Vec::new().push("tee").push("-").push("--msg").push(f"bench ${mod_name} init"), spec.db_path, br, spec.role, "tee_batch", spec.sandbox_dir, batch_p, tp, 60000);
     let _rb = Swarm.Util.rm_quiet(batch_p);
-    let +r9 = Swarm.Proc.run_cmd(spec.dirt_bin, Vec::new().push("check").push("--no-tests"), spec.db_path, br, spec.role, "check", spec.sandbox_dir, "", tp, 300000);
+    let +r9 = Swarm.Proc.run_cmd(spec.dirt_bin, Vec::new().push("check").push("--no-tests").push("--memory-mb").push("12288"), spec.db_path, br, spec.role, "check", spec.sandbox_dir, "", tp, 300000);
     let +sb2 = Swarm.Agent.run_writer_patches(spec, br, mod_name, mul_c, add_c0, add_c1, tp, sb1.push(r8).push("\n").push(r9).push("\n"));
-    let +r10 = Swarm.Proc.run_cmd(spec.dirt_bin, Vec::new().push("check").push("--no-tests"), spec.db_path, br, spec.role, "check", spec.sandbox_dir, "", tp, 300000);
-    let +r11 = Swarm.Proc.run_cmd(spec.dirt_bin, Vec::new().push("test").push("--only").push(f"${mod_name}.selftest_ops"), spec.db_path, br, spec.role, "test_only", spec.sandbox_dir, "", tp, 300000);
+    let +r10 = Swarm.Proc.run_cmd(spec.dirt_bin, Vec::new().push("check").push("--no-tests").push("--memory-mb").push("12288"), spec.db_path, br, spec.role, "check", spec.sandbox_dir, "", tp, 300000);
+    let +r11 = Swarm.Proc.run_cmd(spec.dirt_bin, Vec::new().push("test").push("--only").push(f"${mod_name}.selftest_ops").push("--memory-mb").push("12288"), spec.db_path, br, spec.role, "test_only", spec.sandbox_dir, "", tp, 300000);
     let +sb3 = sb2.push(r10).push("\n").push(r11).push("\n");
     if spec.do_merge {
         let _jit = Clock.sleep_ms(w.wrap_mul(37).wrap_rem(120));
@@ -935,7 +937,7 @@ fn Swarm.Run.probes(+dirt_bin: String, +sandbox_dir: String, +db_path: String) -
     let +comp_bin = f"${sandbox_dir}/probe_main_bin";
     let +exp_line = Swarm.Proc.run_cmd(dirt_bin, Vec::new().push("export").push(db_path).push("main").push(exp_src), db_path, "main", "probe", "probe_export", sandbox_dir, "", tp, 120000);
     let +exp_ok = exp_line.split("\t").get_str(2) == "0";
-    let +cmp_line = Swarm.Proc.run_cmd(dirt_bin, Vec::new().push(exp_src).push(comp_bin), db_path, "main", "probe", "probe_compile", sandbox_dir, "", tp, 300000);
+    let +cmp_line = Swarm.Proc.run_cmd(dirt_bin, Vec::new().push(exp_src).push(comp_bin).push("--memory-mb").push("12288"), db_path, "main", "probe", "probe_compile", sandbox_dir, "", tp, 300000);
     let +cp = cmp_line.split("\t");
     let +cmp_ok = cp.get_str(2) == "0";
     let +cmp_ms = Swarm.Util.parse_u64(cp.get_str(3));
@@ -946,7 +948,9 @@ fn Swarm.Run.probes(+dirt_bin: String, +sandbox_dir: String, +db_path: String) -
     let _d1 = Swarm.Db.sql_or(cold_db, "DELETE FROM check_snap");
     let _d2 = Swarm.Db.sql_or(cold_db, "DELETE FROM verdicts");
     let _d3 = Swarm.Db.sql_or(cold_db, "DELETE FROM action_cache");
-    let +chk_line = Swarm.Proc.run_cmd(dirt_bin, Vec::new().push("check").push(cold_db).push("main").push("--no-gates"), cold_db, "main", "probe", "probe_check", sandbox_dir, "", tp, 300000);
+    let _d4 = Swarm.Db.sql_or(cold_db, "DELETE FROM proof_certificates");
+    let _d5 = Swarm.Db.sql_or(cold_db, "DELETE FROM proof_hints");
+    let +chk_line = Swarm.Proc.run_cmd(dirt_bin, Vec::new().push("check").push(cold_db).push("main").push("--no-cache").push("--no-tests").push("--no-gates").push("--memory-mb").push("12288"), cold_db, "main", "probe", "probe_check", sandbox_dir, "", tp, 300000);
     let +kp = chk_line.split("\t");
     let +chk_ok = kp.get_str(2) == "0";
     let +chk_ms = Swarm.Util.parse_u64(kp.get_str(3));
@@ -1334,7 +1338,7 @@ fn Swarm.Report.print(+r: SwarmReport) -> bool needs { Io } {
     let _sw = if r.writers > 0 || r.readers > 0 {
         let _a = Io.println(f"  Swarm makespan:                ${Swarm.Util.pad_left(Swarm.Util.fmt_dec2(r.makespan_ms, 1000), 8)} s");
         let _b = Io.println(f"  Peak aggregate RSS (swarm):    ${Swarm.Util.pad_left(Swarm.Util.fmt_dec1(r.peak_agg_rss_kb, 1024), 8)} MB  (mean: ${Swarm.Util.fmt_dec1(r.mean_agg_rss_kb, 1024)} MB, peak procs: ${r.peak_active_procs.to_string()})");
-        let _c = Io.println(f"  Peak single-proc RSS:          ${Swarm.Util.pad_left(Swarm.Util.fmt_dec1(r.peak_single_rss_kb, 1024), 8)} MB  (cap: 4096 MB)");
+        let _c = Io.println(f"  Peak single-proc RSS:          ${Swarm.Util.pad_left(Swarm.Util.fmt_dec1(r.peak_single_rss_kb, 1024), 8)} MB  (cap: 3500 MB)");
         let _d = Io.println(f"  Total CPU time:                ${Swarm.Util.pad_left(Swarm.Util.fmt_dec2(r.total_cpu_ms, 1000), 8)} s");
         let _e = if r.writers > 0 {
             Io.println(f"  Writer cycle p50 / p95:        ${Swarm.Util.pad_left(Swarm.Util.fmt_dec2(r.writer_cycle_p50_ms, 1000), 8)} s / ${Swarm.Util.fmt_dec2(r.writer_cycle_p95_ms, 1000)} s")

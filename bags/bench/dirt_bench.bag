@@ -1,7 +1,7 @@
 DIRT_BAG_V1
 PKG:@dirt/bench
-VER:0.1.4
-ROOT:5e431198509329a9286f0e1e61e8a8d32eb1e298ff0918c88352eceb91669746
+VER:0.1.13
+ROOT:9b142e925dd89c5acea746124308fd1bdf05a236dd60427db05c0c6ec5a39b93
 NEEDS:Fs,Process,Env,Io
 FFI:
 ---BODY---
@@ -198,21 +198,23 @@ fn Bench.Files.measure(+c: BenchCall) -> Vec<String> needs { Fs, Process } {
 }
 
 fn Bench.Plan.make(+profile: String) -> Vec<String> needs { Fs } {
-    let tier = if profile == "full" { "A" } else if profile == "stress" { "S" } else { "F" };
+    let tier = if profile == "memory" { "M" } else if profile == "full" { "A" } else if profile == "stress" { "S" } else { "F" };
     let lines = Bench.Files.read_text("omni/plan.tsv").trim().split("\n");
     let runs = Bench.Files.read_text("omni/runtime.tsv").trim().split("\n");
     let initial = for rows = Vec::new(); i in 0..lines.len() {
         let line = lines.get_str(i);
         if line.starts_with("#") || line.split("\t").get_str(0).contains(tier) == false { rows } else { rows.push(line) }
     };
-    for rows = initial; j in 0..runs.len() {
-        let parts = runs.get_str(j).split("\t");
-        let name = parts.get_str(0);
-        let id = name.replace("omni/", "");
-        let golden = parts.get_str(1);
-        rows.push(f"*\tcompiler\tbuild_${id}\tmain\t@/${name}.dirt ${id}\tcompiled_by_dirtc: ok\t${id}\t-")
-            .push(f"*\tsetup\tparity_${id}\trun\t${id}\t=${golden}\t-\t-")
-            .push(f"*\truntime\t${id}\trun\t${id}\t=${golden}\t-\t-")
+    if tier == "M" { initial } else {
+        for rows = initial; j in 0..runs.len() {
+            let parts = runs.get_str(j).split("\t");
+            let name = parts.get_str(0);
+            let id = name.replace("omni/", "");
+            let golden = parts.get_str(1);
+            rows.push(f"*\tcompiler\tbuild_${id}\tmain\t@/${name}.dirt ${id}\tcompiled_by_dirtc: ok\t${id}\t-")
+                .push(f"*\tsetup\tparity_${id}\trun\t${id}\t=${golden}\t-\t-")
+                .push(f"*\truntime\t${id}\trun\t${id}\t=${golden}\t-\t-")
+        }
     }
 }
 
@@ -234,7 +236,7 @@ fn Bench.Plan.call(+job: BenchJob, +fields: Vec<String>) -> BenchCall {
         let arg = args.get_str(i).replace("~", " ").replace("#", count).replace("@/", f"${job.home}/").replace("%/", f"${job.dir}/");
         a.push(if db == "run" { f"${job.dir}/${arg}" } else { arg })
     };
-    let env = if db == "swarm" { Vec::new().push(f"TMPDIR=${job.dir}") } else { Vec::new().push(f"DIRT_DB=${job.dir}/${file}").push(f"DIRT_BRANCH=${branch}").push(f"TMPDIR=${job.dir}").push("DIRT_TELEMETRY=0") };
+    let env = if db == "swarm" { Vec::new().push(f"TMPDIR=${job.dir}").push("DIRT_MAX_MEM_MB=12288") } else { Vec::new().push(f"DIRT_DB=${job.dir}/${file}").push(f"DIRT_BRANCH=${branch}").push(f"TMPDIR=${job.dir}").push("DIRT_TELEMETRY=0") };
     BenchCall { cwd: job.dir, argv: argv, env: env, input: if input == "-" { "" } else { f"${job.home}/${input}" }, log: f"${job.dir}/${fields.get_str(2)}" }
 }
 
@@ -274,7 +276,7 @@ fn Bench.Run.probe(+job: BenchJob, +f: Vec<String>) -> Option<BenchRow> needs { 
         && (Bench.Plan.matches(out, f.get_str(5)) || (id.starts_with("stats_") && out.contains(f.get_str(5).json_escape()))) && (artifact == "-" || bytes > 0)
         && out.contains("SQLITE_BUSY") == false && err.contains("SQLITE_BUSY") == false
         && out.contains("database is locked") == false && err.contains("database is locked") == false
-        && err.contains("OutOfMemory") == false && Bench.num(raw.get_str(3)) < 3584000;
+        && err.contains("OutOfMemory") == false && Bench.num(raw.get_str(3)) < Bench.Score.rss_cap_kb(id);
     if valid == false {
         let _e = Io.println(f"failed ${call.log} (exit ${raw.get_str(0)}, expected ${expected}, marker ${f.get_str(5)}, bytes ${bytes.to_string()}, RSS KiB ${raw.get_str(3)})");
         None
@@ -327,14 +329,17 @@ fn Bench.Score.valid(+rep: BenchReceipt, +plan: Vec<String>) -> bool {
             let f = ids.get_str(i.wrap_rem(ids.len())).split("\t");
             match rep.rows.get(i) {
                 None => false,
-                Some(r) => ok && r.id == f.get_str(2) && r.pillar == f.get_str(1)
-                    && r.wall_ms > 0 && r.wall_ms <= 600000 && r.bytes <= 1099511627776
-                    && (r.bytes > 0) == (f.get_str(6) != "-")
-                    && (r.rss_kb > 0 || r.pillar == "runtime")
-                    && (if r.pillar == "swarm" {
-                        r.rss_kb <= 1073741824 && r.single_kb > 0 && r.single_kb < 3584000
-                            && r.reader_p95_ms > 0 && r.reader_p95_ms <= 600000 && r.wal_kb <= 1099511627776
-                    } else { r.rss_kb < 3584000 }),
+                Some(r) => {
+                    let cap = Bench.Score.rss_cap_kb(r.id);
+                    ok && r.id == f.get_str(2) && r.pillar == f.get_str(1)
+                        && r.wall_ms > 0 && r.wall_ms <= 600000 && r.bytes <= 1099511627776
+                        && (r.bytes > 0) == (f.get_str(6) != "-")
+                        && (r.rss_kb > 0 || r.pillar == "runtime")
+                        && (if r.pillar == "swarm" {
+                            r.rss_kb <= 1073741824 && r.single_kb > 0 && r.single_kb < cap
+                                && r.reader_p95_ms > 0 && r.reader_p95_ms <= 600000 && r.wal_kb <= 1099511627776
+                        } else { r.rss_kb < cap })
+                },
             }
         }
     }
@@ -387,7 +392,8 @@ fn Bench.Score.compare(+a: BenchReceipt, +b: BenchReceipt, pct: u64) -> u64 need
         let code = Bench.Score.verdict(points, fail, eligible);
         let label = if code == 0 { "PROMOTE" } else if code == 1 { "TIE" } else { "REJECT" };
         let decimal = points.wrap_rem(1000).wrap_add(1000).to_string().slice(1, 4);
-        let _p = Io.println(f"DirtScore ${points.wrap_div(1000).to_string()}.${decimal} (baseline 1000) ${label}");
+        let label_score = if a.profile == "memory" { "MemoryScore" } else { "DirtScore" };
+        let _p = Io.println(f"${label_score} ${points.wrap_div(1000).to_string()}.${decimal} (baseline 1000) ${label}");
         code
     }
 }
@@ -451,8 +457,8 @@ fn Bench.Run.diagnostics(+cfg: BenchConfig, +tag: String, +bin: String) -> bool 
     let probes = Vec::new()
         .push("*\tsetup\tstats_cli\tmain\t@/agent_swarm.dirt diagnostic --stats --json\t\"codegen\"\tdiagnostic\t-")
         .push("*\tsetup\tstats_proof\tmain\t@/omni/proofs.dirt proof --stats --json\t\"laws\"\tproof\t-")
-        .push("*\tsetup\tstats_check\tmain\tcheck --no-tests --stats --json\t\"check\"\t-\t-");
-    let n = if cfg.profile == "fast" { 2 } else { 3 };
+        .push("*\tsetup\tstats_check\tmain\tcheck --no-tests --memory-mb 12288 --stats --json\t\"check\"\t-\t-");
+    let n = if cfg.profile == "fast" || cfg.profile == "memory" { 2 } else { 3 };
     for ok = true; i in 0..n {
         match Bench.Run.probe(job, probes.get_str(i).split("\t")) {
             Some(_) => ok, None => false,
@@ -506,30 +512,52 @@ fn Bench.Cli.dispatch() -> u64 needs { Fs, Process, Sys, Args, Io, Env } {
         && pct <= 100 && cfg.fixture.len() == 64 && Bench.Plan.known(profile) {
         Bench.Run.execute(cfg)
     } else {
-        let _p = Io.println("usage: run --base-bin /a [--cand-bin /b] --out /new-dir [--profile fast|full|stress] [--repeats N] | run --compare /a.json /b.json");
+        let _p = Io.println("usage: run --base-bin /a [--cand-bin /b] --out /new-dir [--profile fast|full|stress|memory] [--repeats N] | run --compare /a.json /b.json");
         2
     }
 }
 
 fn Bench.Plan.known(+profile: String) -> bool {
-    profile == "fast" || profile == "full" || profile == "stress"
+    profile == "memory" || profile == "fast" || profile == "full" || profile == "stress"
 }
 
 law Bench.Plan.profiles(+p: String) -> {
-    Bench.Plan.known(p) == (p == "fast" || p == "full" || p == "stress")
-        && Bench.Plan.known("fast") && Bench.Plan.known("full") && Bench.Plan.known("stress")
+    Bench.Plan.known(p) == (p == "memory" || p == "fast" || p == "full" || p == "stress")
+        && Bench.Plan.known("memory") && Bench.Plan.known("fast") && Bench.Plan.known("full") && Bench.Plan.known("stress")
         && Bench.Plan.known("other") == false
 }
 
 fn Bench.Score.total(+a: BenchReceipt, +b: BenchReceipt, pct: u64, pair: u64) -> (u64, bool) needs { Io } {
-    let specs = "compiler:22:50,50 verifier:24:50,50 runtime:20:50,50 tooling:10:50,50 footprint:8:0,0,100 swarm:16:25,25,0,20,20,10".split(" ");
-    let n = if a.profile == "fast" { 5 } else { 6 };
-    let (sx, sy, sum, fail) = for (x, y, w, bad) = (0, 0, 0, false); i in 0..n {
-        let p = specs.get_str(i).split(":");
-        let weight = Bench.num(p.get_str(1));
-        let axis = Bench.Score.panel(a, b, p.get_str(0), p.get_str(2), pct, pair);
-        (x.wrap_add(axis.base.wrap_mul(weight)), y.wrap_add(axis.cand.wrap_mul(weight)), w.wrap_add(weight), bad || axis.bad)
-    };
-    let points = Bench.Score.points(sx.wrap_div(sum), sy.wrap_div(sum));
-    (points, fail)
+    if a.profile == "memory" {
+        let read = Bench.Score.panel(a, b, "tooling", "0,100", pct, pair);
+        let check = Bench.Score.panel(a, b, "verifier", "0,100", pct, pair);
+        let t = Bench.Score.panel(a, b, "tooling", "100", pct, pair);
+        let v = Bench.Score.panel(a, b, "verifier", "100", pct, pair);
+        let points = Bench.Score.points(read.base.wrap_add(check.base).wrap_div(2), read.cand.wrap_add(check.cand).wrap_div(2));
+        (points, read.bad || check.bad || t.bad || v.bad)
+    } else {
+        let specs = "compiler:22:50,50 verifier:24:50,50 runtime:20:50,50 tooling:10:50,50 footprint:8:0,0,100 swarm:16:25,25,0,20,20,10".split(" ");
+        let n = if a.profile == "fast" { 5 } else { 6 };
+        let (sx, sy, sum, fail) = for (x, y, w, bad) = (0, 0, 0, false); i in 0..n {
+            let p = specs.get_str(i).split(":");
+            let weight = Bench.num(p.get_str(1));
+            let axis = Bench.Score.panel(a, b, p.get_str(0), p.get_str(2), pct, pair);
+            (x.wrap_add(axis.base.wrap_mul(weight)), y.wrap_add(axis.cand.wrap_mul(weight)), w.wrap_add(weight), bad || axis.bad)
+        };
+        let points = Bench.Score.points(sx.wrap_div(sum), sy.wrap_div(sum));
+        (points, fail)
+    }
+}
+
+fn Bench.Score.rss_cap_kb(+id: String) -> u64 {
+    if id == "repo_types" || id == "repo_cold" || id == "self" || id == "stats_check" {
+        12582912
+    } else {
+        3584000
+    }
+}
+
+law Bench.Score.rss_cap_spec(+id: String) -> {
+    let high = id == "repo_types" || id == "repo_cold" || id == "self" || id == "stats_check";
+    Bench.Score.rss_cap_kb(id) == (if high { 12582912 } else { 3584000 })
 }

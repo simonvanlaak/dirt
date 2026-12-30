@@ -4,13 +4,42 @@ set -euo pipefail
 umask 077
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-dirt=$(realpath -e -- "${DIRT_BIN:-$root/bin/dirt}")
-source_db=$(realpath -e -- "${1:-$root/dirt.db}")
+common_root="$root"
+if git_common=$(git -C "$root" rev-parse --git-common-dir 2>/dev/null); then
+  common_root=$(cd "$root" && cd "$git_common/.." && pwd)
+fi
+if [[ ! -f "$here/run" || ! -f "$here/agent_swarm.dirt" ]]; then
+  echo "Missing bags/bench fixtures (run git sparse-checkout to materialize bags/bench/)." >&2
+  exit 2
+fi
+if [[ -n ${DIRT_BIN:-} ]]; then
+  dirt=$(realpath -e -- "$DIRT_BIN")
+elif [[ -x "$root/bin/dirt" ]]; then
+  dirt=$(realpath -e -- "$root/bin/dirt")
+elif [[ -x "$common_root/bin/dirt" ]]; then
+  dirt=$(realpath -e -- "$common_root/bin/dirt")
+else
+  dirt=$(realpath -e -- "$(command -v dirt)")
+fi
+if [[ -n ${1:-} ]]; then
+  source_db=$(realpath -e -- "$1")
+elif [[ -f "$root/dirt.db" ]]; then
+  source_db=$(realpath -e -- "$root/dirt.db")
+else
+  source_db=$(realpath -e -- "$common_root/dirt.db")
+fi
+bags_db="$root/bags/dirt.db"
+[[ -f "$bags_db" ]] || bags_db="$common_root/bags/dirt.db"
 bundle=$(mktemp -d /tmp/apparent-dev-dirt-bench-XXXXXX)
 export TMPDIR="$bundle" DIRT_DB="$bundle/build.db" DIRT_BAGS_DIR="$root/bags"
 unset DIRT_BRANCH DIRT_HOST_TESTS DIRT_BRANCH_BIN DIRT_SELF_BIN DIRT_TELEMETRY_LOG
 cd "$bundle"
 {
+  if [[ -n ${DIRT_BENCH_BRANCH:-} ]]; then
+    export DIRT_BAGS_DIR="$bundle/bags"
+    mkdir -p "$DIRT_BAGS_DIR/bench"
+    "$dirt" -b "$DIRT_BENCH_BRANCH" bag publish "$bags_db" @dirt/bench Bench "$DIRT_BAGS_DIR/bench/dirt_bench.bag"
+  fi
   "$dirt" init "$DIRT_DB"
   "$dirt" -b main branch create runner
   "$dirt" -b runner bag add @dirt/bench

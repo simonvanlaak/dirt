@@ -33,11 +33,12 @@ A successful single measurement exits 0. Comparisons exit 0 for **PROMOTE**, 1 f
 
 | Profile | Measured work |
 | --- | --- |
-| `fast` | 49 rows. Standalone compilation, evaluation, 13 runtime programs, proof and mutation fixtures, host test, budget check, cold and warm checks, equivalent and falsified edits, DB reads and writes, emitted sizes |
+| `memory` | 21 rows. Workspace setup, edits, proof checks and `proof explain`, hermetic `MemFs` test, navigation, history, an uncached repository lowering/type check (`--no-laws --no-tests`) and a recursive proof |
+| `fast` | 51 rows. Standalone compilation, evaluation, 13 runtime programs, proof and mutation fixtures, `proof explain`, hermetic and host-effect tests, budget check, cold and warm checks, equivalent and falsified edits, DB reads and writes, emitted sizes |
 | `full` | Fast plus cold and warm repository verification, self-compilation, emitted compiler smoke test, merge, prune, and two concurrent workloads with two writers and two readers |
 | `stress` | Full plus four writers and four readers per workload, another mutation target, WASM, TypeScript and ARM64 emission |
 
-The [plan](omni/plan.tsv) lists exact commands and success markers. The [runtime registry](omni/runtime.tsv) pins stdout, including the final newline. Each executable must match before and during timing. YAML exercises scalar and key parsing using definitions from the snapshot. The [proof fixture](omni/proofs.dirt) covers branching, arithmetic, algebraic data types, manual proofs, vector and map lengths and a refinement boundary. The negative edit must produce the expected counterexample and exit 6. Skipped mutations fail the required kill counts.
+The [plan](omni/plan.tsv) lists exact commands and success markers. The [runtime registry](omni/runtime.tsv) pins stdout, including the final newline. Each executable must match before and during timing. YAML exercises scalar and key parsing using definitions from the snapshot. The [proof fixture](omni/proofs.dirt) covers branching, arithmetic, algebraic data types, manual proofs, vector and map lengths, a refinement boundary, a hermetic `MemFs` `test`, and a host-effect `test ... needs { Clock }`. The negative edit must produce the expected counterexample and exit 6. Skipped mutations fail the required kill counts.
 
 Full and stress require a successful uncached proof check and a confirmed cache hit before compiling the same source with `build self --no-laws`. This separates compiler and prover memory peaks. The check omits host tests, which run as explicit targeted probes. A combined cold self-build can exceed Dirt's memory limit and is a distinct workload. Cross-target checks measure emission and nonempty output. They do not execute foreign targets.
 
@@ -47,9 +48,19 @@ Concurrent edits, checks and targeted tests run against an isolated copy of the 
 
 The runner alternates A/B then B/A across repeats. Each trial starts from a fresh SQLite backup. A fresh native meter collects wall time, CPU, peak RSS and page faults via `Sys.exec_metrics`. The output directory holds individual stdout and stderr logs, A/B JSON receipts, emitted binaries and private trial databases. One extra untimed pass per side writes `stats_cli.out`, `stats_proof.out` and, on larger profiles, `stats_check.out`. Read phase metrics in `data.details`. Some standalone build commands return them as JSON text in `data.items[].text`. Phase peak RSS is a running high-water mark. The two swarm JSON files also retain reader latency, aggregate RSS, WAL and merge counters.
 
+### Agent memory
+
+Run the same comparison with `--profile memory --repeats 5`. **MemoryScore** starts at 1000 and gives equal weight to tooling and verification. Each group uses the geometric mean of per-command median peak RSS ratios. A score of 1250 means the weighted peak RSS fell by 20%. Faster commands cannot offset higher memory consumption. Both groups retain their wall-time regression gates, and each command retains its RSS gate. Inspect `A.json` and `B.json` for the individual peaks in KiB.
+
+To test a local benchmark branch before publishing, run `bundle=$(DIRT_BENCH_BRANCH=<branch> bags/bench/freeze)` from the repository root. This builds a private copy of the runner from the bags database and leaves the packaged runner unchanged.
+
+The `recursive` row compiles the compiler’s `Ir.Coro.attribute` law with its dependencies as a small standalone recursive-proof probe (around 10 MiB RSS today). The repository type check (`repo_types`) isolates lowering with `--no-cache --no-laws --no-tests --memory-mb 12288`. Because `MemoryScore` weights all 8 verifier rows equally in log space, a 20% drop in `repo_types` alone moves `MemoryScore` by ~14 points (a tie); inspect `repo_types` and `repo_cold` KiB directly in `A.json` and `B.json` alongside `MemoryScore` when targeting repo-scale peak memory. The small proof fixture separately measures cold, warm, `proof explain`, hermetic `MemFs`, incremental and failing verification. Use `full` for repository proof verification and self-compilation. Run `python3 bags/bench/test_score.py "$bundle" "$bundle/paired/A.json"` against a measured memory receipt to test the judge.
+
+### DirtScore
+
 The score is 1000 times the weighted geometric mean of baseline-to-candidate ratios. It uses medians per row and dimension, averaged in fixed-point log space. Compiler, verifier, runtime, tooling, footprint and swarm weights are 22, 24, 20, 10, 8 and 16 percent. Fast renormalizes the first five. The first four split weight equally between wall time and RSS. Footprint uses emitted bytes. Swarm uses 25% makespan, 25% aggregate RSS, 20% reader p95, 20% maximum single-process RSS and 10% WAL. The RSS floor is 1024 KiB because Linux can report zero for tiny executables. The WAL floor is 1 KiB.
 
-- Reject failed commands, mismatched output, missing samples, incompatible inputs, or single-process peak RSS at or above 3,584,000 KiB. Tool failures leave logs and no promotable receipt.
+- Reject failed commands, mismatched output, missing samples, incompatible inputs, or single-process peak RSS at or above the cap (`3,584,000 KiB` for small-DB/tooling/standalone rows, `repo_warm`, and swarm workers; `12,582,912 KiB` for repo-scale rows `repo_types`, `repo_cold`, `self`, and `stats_check`). Tool failures leave logs and no promotable receipt.
 - Reject a regression above the limit on any pillar dimension or any individual memory, size, reader p95 or WAL row. Reject scores at or below 985.
 - Promote at 1015 or more only for distinct compiler hashes with at least three repeats, at least two-thirds of pairs at 1015 or more and no pair at or below 985. Otherwise tie. One repeat is useful for smoke testing.
 
