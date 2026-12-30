@@ -1,6 +1,8 @@
 # @dirt/cf
 
-A Worker declares zero or more `Cf.Provider.Database` and `Cf.Provider.Bucket` values in `databases` and `buckets`. Each database carries a typed `ref`, a name and a UUID. Each bucket carries a typed `ref` and its name. Share the references with the runtime calls `Cf.Resource.open` and `Cf.Resource.url`. The built-in constructors `Cf.Resource.database()` and `Cf.Resource.artifacts()` select DB and BUCKET.
+A Worker declares zero or more `Cf.Provider.Database`, `Cf.Provider.Bucket` and `Cf.Provider.Workflow` values in `databases`, `buckets` and `workflows`. Each database carries a typed `ref`, a name and a UUID. Each bucket carries a typed `ref` and its name. Each workflow carries a typed `ref`, a workflow name and an exported `WorkflowEntrypoint` class name (e.g. `DirtWorkflow`). Share the references with the runtime calls `Cf.Resource.open`, `Cf.Resource.url` and `Cf.Resource.workflow_url`. The built-in constructors `Cf.Resource.database()`, `Cf.Resource.artifacts()` and `Cf.Resource.workflow()` select DB, BUCKET and WORKFLOW.
+
+Use `Cf.Provider.render_worker(worker)` or `Cf.Provider.bundle(worker, dist)` to pair the compiled WASM module with the matching `worker.js` host adapter directly from `@dirt/cf` (including `DirtWorkflow` and `workflow://` calls when workflows are declared). `Cf.Provider.apply` registers or updates declared Cloudflare Workflows via `PUT /accounts/{account}/workflows/{workflow_name}` after uploading the Worker script.
 
 For additional bindings, use constant-returning functions named `Bindings.D1.NAME` or `Bindings.R2.NAME`. Match the suffix to the binding exactly. Use uppercase letters, digits and underscores. For example, define the following in the application database.
 

@@ -58,6 +58,11 @@ fn Ir.Worker.compile(+im: IrMod, +syms: SymTables) -> (String, String) {
     }
 }
 
+fn Ir.Worker.extra_export(kind:String,exported:u64,ret:String,ptys:String,effs:String,name:String)->bool {
+    kind == "fn" && exported == 1 && ret == "String" && ptys == "String" && effs == ""
+        && name != "edge_fetch" && name != "edge_scheduled"
+}
+
 fn Ir.Worker.host_call(fuel:u64,+ar:IrArena,a:u64,+syms:SymTables,ctx:DirectCtx,depth:u64,+op:String)->DirectCtx {
     if fuel == 0 { Ir.Bin.set_err(ctx,"FuelExhausted") } else {
         let +n = Ir.Bin.list_len(ar.list_val.len().wrap_add(1),ar,a,0);
@@ -73,6 +78,11 @@ fn Ir.Worker.host_call(fuel:u64,+ar:IrArena,a:u64,+syms:SymTables,ctx:DirectCtx,
 }
 
 fn Ir.Worker.slice(+im:IrMod,+syms:SymTables)->IrMod {
+    let (out, err) = Ir.Worker.slice_run(im, syms);
+    IrMod { arena:im.arena, decls:out, used_rt:im.used_rt, err:err }
+}
+
+fn Ir.Worker.slice_run(+im:IrMod,+syms:SymTables)->(IrDecls,String) {
     let +ds = im.decls;
     let +n = ds.kinds.len();
     let (base,_count) = Ir.Bin.index_decls(n.wrap_add(1),ds,0,Ir.Bin.ctx_new(),0);
@@ -80,7 +90,12 @@ fn Ir.Worker.slice(+im:IrMod,+syms:SymTables)->IrMod {
     let +index = for m = Core.Util.empty_u64_map(); i in 0..n {
         if "|fn|mono_fn|layer_method|impl_method|".contains(f"|${ds.kinds.get_str(i)}|") { m.insert(Ir.Bin.decl_cname(ds,i),i) } else { m }
     };
-    let +roots = Core.Str.empty_strs().push("edge_fetch").push("edge_scheduled").push("dirt_wasm_alloc").push("dirt_wasm_str_len");
+    let +base_roots = Core.Str.empty_strs().push("edge_fetch").push("edge_scheduled").push("dirt_wasm_alloc").push("dirt_wasm_str_len");
+    let +roots = for rs = base_roots; i in 0..n {
+        let +src_name = ds.names.get_str(i);
+        let +cname = Ir.Bin.decl_cname(ds,i);
+        if Ir.Worker.extra_export(ds.kinds.get_str(i),syms.fn_export.get_u64(src_name),syms.fn_ret.get_str(src_name),syms.struct_fields.get_str("$fn_ptys:".concat(src_name)),syms.fn_needs.get_str(src_name),src_name) { rs.push(cname) } else { rs }
+    };
     let +initial = for m = Core.Util.empty_u64_map(); root in roots { m.insert(root,1) };
     let (live,queue,err) = for (seen,todo,msg) = (initial,roots,""); j in 0..n.wrap_mul(64).wrap_add(4) {
         if j >= todo.len() { break (seen,todo,msg) } else {
@@ -106,7 +121,7 @@ fn Ir.Worker.slice(+im:IrMod,+syms:SymTables)->IrMod {
         let +key = sym.split("@").get_str(0);
         if index.contains(key) { Ir.WorkerScope.copy(ds,index.get_u64(key),sym,syms,acc) } else { acc }
     };
-    IrMod { arena:im.arena, decls:out, used_rt:im.used_rt, err:err }
+    (out, err)
 }
 
 fn Ir.Worker.trace(+im:IrMod,+syms:SymTables,+ctx:DirectCtx,i:u64)->DirectCtx {
@@ -128,6 +143,10 @@ law Ir.Worker.capture_spec(+name:String)->{
         && Ir.Worker.capture_args(1,c,name,0).err == "MissingLayerArgument"
 }
 
+law Ir.Worker.extra_export_spec(kind:String,exported:u64,ret:String,ptys:String,effs:String,name:String) -> {
+    Ir.Worker.extra_export(kind,exported,ret,ptys,effs,name) == (kind == "fn" && exported == 1 && ret == "String" && ptys == "String" && effs == "" && name != "edge_fetch" && name != "edge_scheduled")
+}
+
 law Ir.Worker.key_mode_spec(+ty:String,+key:String)->{
     Ir.WasmExt.key_mode(ty,key) == (if ty.starts_with("Map<String") || (ty == "Map" && key == "String") { 1 } else { 0 })
 } proof { {==} }
@@ -139,5 +158,12 @@ law Ir.Worker.lookup_spec(+symbol:String)->{
         && Ir.WasmExt.lookup(c,"get_str","Vec").err == "DirectWasmUnsupported: missing rt fn 'rt__coll_get'"
         && Ir.WasmExt.lookup(c,"contains","Map").err == "DirectWasmUnsupported: missing rt fn 'rt__coll_contains'"
         && Ir.WasmExt.lookup(c,"contains","Vec").err == "DirectWasmUnsupported: Vec.contains"
+}
+
+law Ir.Worker.slice_preserves_used_rt(+im: IrMod, +syms: SymTables) -> {
+    Ir.Worker.slice(im, syms).used_rt == im.used_rt
+} proof {
+    opaque Ir.Worker.slice_run;
+    {==}
 }
 

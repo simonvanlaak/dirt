@@ -106,6 +106,45 @@ fn main()->String {provide {RealFs}{if Fs.exists("unreachable-marker") {"yes"}el
     }
 }
 
+host_test Rt.Worker.selftest_extra_exports() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +bin = Env.get("DIRT_BRANCH_BIN");
+        let +probe = r#"import os,subprocess as sp,sys,tempfile
+with tempfile.TemporaryDirectory(prefix="apparent-dev-worker-exp-",dir="/tmp") as tmp:
+ os.chdir(tmp)
+ def cli(*args,src=None,fail=False):
+  p=sp.run([sys.argv[1],*args],input=src,text=True,stdout=sp.PIPE,stderr=sp.STDOUT)
+  assert (p.returncode!=0)==fail,p.stdout
+  return p.stdout
+ cli('init')
+ cli('branch','create','app')
+ src='''fn double(s:String)->String { s.concat(s) }
+@export fn edge_fetch(input:String)->String { input }
+@export fn edge_scheduled(input:String)->String { input }
+@export fn custom_entry(input:String)->String { double(input) }
+@export fn Foo.dotted(input:String)->String { input.concat("!") }
+@export fn wrong_sig(n:u64)->u64 { n }
+@export fn with_needs(input:String)->String needs { Env } { Env.get(input) }
+'''
+ cli('-b','app','tee','--no-check','--msg','extra export',src=src)
+ cli('-b','app','build','dist','--target','cf-worker')
+ sp.run(['node','-e','''const fs=require("fs"),assert=require("assert");
+ const ex=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync("dist/app.wasm")),{env:{call:()=>{throw Error()}}}).exports;
+ assert(typeof ex.custom_entry==="function");
+ assert(typeof ex.Foo__dotted==="function");
+ assert(!ex.wrong_sig);
+ assert(!ex.with_needs);
+ const p=ex.dirt_wasm_alloc(4n);
+ new Uint8Array(ex.memory.buffer,Number(p),3).set([97,98,99]);
+ const read=q=>Buffer.from(ex.memory.buffer,Number(q),Number(ex.dirt_wasm_str_len(q))).toString();
+ assert.equal(read(ex.custom_entry(p)),"abcabc");
+ assert.equal(read(ex.Foo__dotted(p)),"abc!");'''],check=True)
+"#;
+        let +out = Core.Proc.run_out("python3","-c",probe,bin,"","");
+        assert(out.starts_with("0\n"),out)
+    }
+}
+
 host_test Rt.Worker.selftest_json_parity() {
     provide { RealProcess, RealEnv, RealIo } {
         let +bin = Env.get("DIRT_BRANCH_BIN");

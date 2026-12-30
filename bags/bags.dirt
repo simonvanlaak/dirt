@@ -243,6 +243,7 @@ struct Infra.Model.Plan { stage: String, base: String, revision: u64, steps: Vec
 @public struct Cf.Provider.Worker {
     stage: String, account: String, name: String, date: String, workers_dev: bool,
     databases: Vec<Cf.Provider.Database>, buckets: Vec<Cf.Provider.Bucket>,
+    workflows: Vec<Cf.Provider.Workflow>,
     vars: Vec<Cf.Provider.Variable>, crons: Vec<String>, secret_name: String
 }
 
@@ -285,6 +286,14 @@ struct Cf.Provider.Api.Errors { success:bool, errors:Vec<Cf.Provider.Api.Code> }
 @public struct Cf.Provider.Database { ref:Cf.Resource.D1, name:String, uuid:String }
 
 @public struct Cf.Provider.Bucket { ref:Cf.Resource.R2, name:String }
+
+@public struct Cf.Resource.Workflow { binding:String }
+
+@public struct Cf.Provider.Workflow { ref:Cf.Resource.Workflow, name:String, class_name:String }
+
+struct Cf.Provider.Api.WorkflowInfo { name: String, script_name: String, class_name: String }
+
+struct Cf.Provider.Api.WorkflowReply { result: Cf.Provider.Api.WorkflowInfo }
 
 error UiValidationErr {
     field: String,
@@ -5719,7 +5728,8 @@ fn Cf.Provider.resource(s:String) -> bool {
 fn Cf.Provider.bindings(w:Cf.Provider.Worker) -> bool {
     let extra=if w.secret_name=="" { Vec::new() } else { Vec::new().push(w.secret_name) };
     let dbs=for keys=extra; d in w.databases {keys.push(d.ref.binding)};
-    let all=for keys=dbs; b in w.buckets {keys.push(b.ref.binding)};
+    let r2s=for keys=dbs; b in w.buckets {keys.push(b.ref.binding)};
+    let all=for keys=r2s; wf in w.workflows {keys.push(wf.ref.binding)};
     let names=for keys=all; v in w.vars { keys.push(v.name) };
     for unique=true; name in names {
         let n=for count=0; other in names { if other==name { count +| 1 } else { count } };
@@ -5733,6 +5743,7 @@ fn Cf.Provider.valid(w:Cf.Provider.Worker)->bool {
       && Cf.Provider.resource(w.name) && Cf.Provider.bindings(w)
       && (for ok=true; d in w.databases {ok && Cf.Provider.uuid(d.uuid) && Cf.Provider.resource(d.name)})
       && (for ok=true; b in w.buckets {ok && b.name.len()>=3 && Cf.Provider.resource(b.name)})
+      && Cf.Provider.unique_workflows(w)
       && w.date.len()==10 && Cf.Provider.chars(w.date,"0123456789-") && schedules
 }
 
@@ -5782,7 +5793,10 @@ fn Cf.Provider.Wire.metadata(w:Cf.Provider.Worker)->String {
     let r2=for text=d1; b in w.buckets {
         text.concat(fr#",{"type":"r2_bucket","name":"${b.ref.binding}","bucket_name":"${b.name}"}"#)
     };
-    let vars=for text=r2; v in w.vars {
+    let wfs=for text=r2; wf in w.workflows {
+        text.concat(fr#",{"type":"workflow","name":"${wf.ref.binding}","workflow_name":"${wf.name}","class_name":"${wf.class_name}"}"#)
+    };
+    let vars=for text=wfs; v in w.vars {
         text.concat(fr#",{"type":"plain_text","name":"${v.name}","text":${Cf.Provider.Wire.quote(v.value)}}"#)
     };
     let bindings=vars.strip_prefix(",");
@@ -5838,14 +5852,180 @@ fn Cf.Provider.Wire.valid(b:Cf.Provider.Bundle)->bool {
 }
 
 @public fn Cf.Provider.check(w:Cf.Provider.Worker,b:Cf.Provider.Bundle)->Result<bool,Cf.Provider.Fault>{
+    let wf_exports=w.workflows.len()==0 || (b.wasm.contains("edge_workflow_step") && b.wasm.contains("edge_workflow_do"));
     if !Cf.Provider.valid(w) { Err(Cf.Provider.fault("Invalid Worker declaration or binding")) }
     else if !Cf.Provider.compatible(w,b.js) { Err(Cf.Provider.fault("Worker binding requirements or host ABI mismatch")) }
     else if !Cf.Provider.Wire.valid(b) { Err(Cf.Provider.fault("Expected Dirt Worker modules")) }
+    else if !wf_exports { Err(Cf.Provider.fault("Worker WASM missing edge_workflow_step or edge_workflow_do exports")) }
     else {
         let mark=Cf.Provider.Wire.boundary(b);
         let meta=Cf.Provider.Wire.metadata(w);
         if meta.len()>65536 || meta.contains(mark) || b.js.contains(mark) || b.wasm.contains(mark) { Err(Cf.Provider.fault("Invalid multipart payload")) }
         else { Ok(true) }
+    }
+}
+
+@public fn Cf.Host.workflow()->String { "WORKFLOW" }
+
+@public fn Cf.Resource.workflow()->Cf.Resource.Workflow { Cf.Resource.Workflow{binding:Cf.Host.workflow()} }
+
+@public fn Cf.Resource.workflow_url(wf:Cf.Resource.Workflow,path:String)->String {
+    f"workflow://${wf.binding}/${path}"
+}
+
+fn Cf.Provider.unique_workflows(w:Cf.Provider.Worker)->bool {
+    for ok=true; wf in w.workflows {
+        let count=for n=0; other in w.workflows { if other.name==wf.name { n +| 1 } else { n } };
+        ok && count==1 && Cf.Provider.resource(wf.name) && wf.class_name=="DirtWorkflow"
+    }
+}
+
+fn Cf.Provider.Api.workflow_info(body:String)->Result<Cf.Provider.Api.WorkflowInfo,Cf.Provider.Fault> {
+    match Cf.Provider.Api.WorkflowReply::from_json(body) {
+        Ok(r)=>Ok(r.result),
+        Err(_)=>Err(Cf.Provider.fault("Invalid Workflow response")),
+    }
+}
+
+fn Cf.Provider.Api.workflows_hash(w:Cf.Provider.Worker,key:String)->Result<String,Cf.Provider.Fault> needs { HttpClient } {
+    let headers=f"Authorization: Bearer ${key}";
+    for acc=Ok(""); wf in w.workflows {
+        match acc {
+            Err(e)=>Err(e),
+            Ok(h)=>{
+                let path="workflows/".concat(wf.name);
+                match HttpClient.request_ex("GET",Cf.Provider.Api.url(w.account,path),headers,"",60000,0) {
+                    Err(_)=>Err(Cf.Provider.fault("Workflow lookup failed")),
+                    Ok(raw)=>if raw.starts_with("404\n") { Ok(h.concat("absent:").concat(wf.name).blake3()) } else {
+                        match Cf.Provider.Api.decode(raw,path) {
+                            Err(e)=>Err(e),
+                            Ok(body)=>match Cf.Provider.Api.workflow_info(body) {
+                                Err(e)=>Err(e),
+                                Ok(info)=>if info.script_name!="" && info.script_name!=w.name {
+                                    Err(Cf.Provider.fault("Workflow belongs to another Worker"))
+                                } else {
+                                    let stable=f"${info.name}|${info.script_name}|${info.class_name}";
+                                    Ok(h.concat(stable.blake3()).blake3())
+                                },
+                            },
+                        }
+                    },
+                }
+            },
+        }
+    }
+}
+
+fn Cf.Provider.Api.register_workflows(w:Cf.Provider.Worker,key:String)->Result<bool,Cf.Provider.Fault> needs { HttpClient } {
+    for acc=Ok(true); wf in w.workflows {
+        match acc {
+            Err(e)=>Err(e),
+            Ok(_)=>{
+                let path="workflows/".concat(wf.name);
+                let data=fr#"{"script_name":"${w.name}","class_name":"${wf.class_name}"}"#;
+                match Cf.Provider.Api.request(w.account,key,"PUT",path,data) {
+                    Err(e)=>Err(e),
+                    Ok(_)=>Ok(true),
+                }
+            },
+        }
+    }
+}
+
+fn Cf.Host.workflow_helpers()->String {
+    r#"async function workflowRequest(wf,rest,method,body){
+  const reply=(status,data)=>new Response(data??null,{status,headers:data?{"content-type":"application/json"}:{}});
+  if(method==="POST"&&rest==="create"){
+    const spec=JSON.parse(dec.decode(body));
+    try{const inst=await wf.create({id:spec.id,params:spec.params});return reply(201,JSON.stringify({id:inst.id}))}
+    catch(err){return reply(/already[ _]exists/i.test(String(err))?409:500,JSON.stringify({error:String(err)}))}
+  }
+  if(method==="GET"&&rest.startsWith("instances/")){
+    const id=rest.slice(10);
+    if(!id||id.includes("/"))return reply(400);
+    try{const inst=await wf.get(id);return reply(200,JSON.stringify(await inst.status()))}
+    catch(err){return reply(/not[ _]found|does not exist|404/i.test(String(err))?404:500)}
+  }
+  if(method==="POST"&&rest.startsWith("instances/")&&rest.endsWith("/terminate")){
+    const id=rest.slice(10,-10);
+    if(!id||id.includes("/"))return reply(400);
+    try{await (await wf.get(id)).terminate();return reply(200,'{"ok":true}')}
+    catch(err){return reply(/not[ _]found|does not exist|404/i.test(String(err))?404:500)}
+  }
+  return reply(405);
+}
+"#
+}
+
+fn Cf.Host.workflow_class()->String {
+    r#"
+export class DirtWorkflow extends WorkflowEntrypoint {
+  async run(event,step){
+    let state=JSON.stringify({instanceId:event.instanceId,payload:event.payload??{},cursor:"",step:"",output:""});
+    for(let i=0;i<512;i++){
+      const plan=JSON.parse(await invoke("edge_workflow_step",{state},this.env));
+      if(plan.kind==="done")return plan.value;
+      if(plan.kind==="sleep"){
+        const until=Number(plan.untilMs),ms=Number(plan.ms);
+        if(Number.isFinite(until)&&until>0)await step.sleepUntil(plan.name,until);
+        else if(Number.isFinite(ms)&&ms>0)await step.sleep(plan.name,Math.max(1,Math.ceil(ms/1000))+" seconds");
+        else throw new Error("Invalid workflow sleep duration");
+        state=JSON.stringify({instanceId:event.instanceId,payload:event.payload??{},cursor:plan.cursor??"",step:plan.name,output:""});
+        continue;
+      }
+      if(plan.kind!=="do")throw new Error("Invalid workflow plan kind");
+      const opts=plan.retries!==undefined||plan.timeout?{...(plan.retries!==undefined?{retries:plan.retries}:{}),...(plan.timeout?{timeout:plan.timeout}:{})}:undefined;
+      const runDo=async()=>{
+        const res=await invoke("edge_workflow_do",{instanceId:event.instanceId,name:plan.name,input:plan.input??""},this.env);
+        if(res.startsWith('{"__retry":'))throw new Error(JSON.parse(res).__retry||"retry");
+        return res;
+      };
+      const out=opts?await step.do(plan.name,opts,runDo):await step.do(plan.name,runDo);
+      state=JSON.stringify({instanceId:event.instanceId,payload:event.payload??{},cursor:plan.cursor??"",step:plan.name,output:out});
+    }
+    throw new Error("Workflow step limit exceeded");
+  }
+}
+"#
+}
+
+@public fn Cf.Host.render_workflows(d:String,b:String,w:String)->String {
+    if d.contains("\n") || b.contains("\n") || w.contains("\n") { "" } else {
+        let head=f"// dirt-worker-v3 d1=${d} r2=${b} wf=${w} entry=1\n";
+        let pairs=Vec::new()
+            .push(("const pools=new Map(),d1Names=",f"const wfNames=\"${w.json_escape()}\".split(\",\").filter(Boolean);\n  const pools=new Map(),d1Names="))
+            .push(("if(data.length>=1048576)throw RangeError(\"Worker string limit\");","if(data.length>=16777216)throw RangeError(\"Worker string limit\");"))
+            .push(("if(!upload&&Number(req.headers.get(\"content-length\"))>524288)","if(!upload&&Number(req.headers.get(\"content-length\"))>4194304)"))
+            .push(("await limited(req.body,524288)","await limited(req.body,4194304)"))
+            .push(("await limited(res.body,1048575)","await limited(res.body,4194304)"))
+            .push(("        const r2=url.startsWith(\"r2://\");\n        if(r2){","        const r2=url.startsWith(\"r2://\"),wf=url.startsWith(\"workflow://\");\n        if(wf){\n          const end=url.indexOf(\"/\",11),name=url.slice(11,end);\n          if(end<12||!wfNames.includes(name)||!Object.hasOwn(env,name)||!env[name]||op!==\"HttpClient.request_ex\")return fail(op);\n          res=await workflowRequest(env[name],url.slice(end+1),method,body);\n        }else if(r2){"));
+        let base=for s=Cf.Host.bridge(d,b); pair in pairs { s.replace(pair.0, pair.1) };
+        head.concat("import { WorkflowEntrypoint } from \"cloudflare:workers\";\n").concat(Cf.Host.workflow_helpers()).concat(base).concat(Cf.Host.workflow_class())
+    }
+}
+
+@public fn Cf.Provider.render_worker(w:Cf.Provider.Worker)->String {
+    let db=for s=""; d in w.databases { if s=="" { d.ref.binding } else { s.concat(",").concat(d.ref.binding) } };
+    let r2=for s=""; b in w.buckets { if s=="" { b.ref.binding } else { s.concat(",").concat(b.ref.binding) } };
+    let wf=for s=""; item in w.workflows { if s=="" { item.ref.binding } else { s.concat(",").concat(item.ref.binding) } };
+    if wf=="" { Cf.Host.render(db,r2) } else { Cf.Host.render_workflows(db,r2,wf) }
+}
+
+@public fn Cf.Provider.bundle(w:Cf.Provider.Worker,dir:String)->Result<Cf.Provider.Bundle,Cf.Provider.Fault> needs { Fs } {
+    let compiled=Cf.Provider.load(dir)?;
+    if w.workflows.len()==0 {
+        Ok(compiled)
+    } else {
+        let line=compiled.js.split("\n").get_str(0).split(" ");
+        let db=if line.len()>=4 { line.get_str(2).strip_prefix("d1=") } else { "" };
+        let bucket=if line.len()>=4 { line.get_str(3).strip_prefix("r2=") } else { "" };
+        let ds=for keys=Vec::new(); d in w.databases { keys.push(d.ref.binding) };
+        let bs=for keys=Vec::new(); b in w.buckets { keys.push(b.ref.binding) };
+        if line.len()<4 || !Cf.Provider.exact(ds,db) || !Cf.Provider.exact(bs,bucket) {
+            Err(Cf.Provider.fault("Worker D1/R2 binding requirements mismatch"))
+        } else {
+            Ok(Cf.Provider.Bundle { js:Cf.Provider.render_worker(w), wasm:compiled.wasm })
+        }
     }
 }
 
@@ -5880,6 +6060,7 @@ fn Cf.Provider.Api.storage(w:Cf.Provider.Worker,key:String)->Result<bool,Cf.Prov
 
 fn Cf.Provider.Api.snapshot(w:Cf.Provider.Worker,key:String)->Result<String,Cf.Provider.Fault> needs { HttpClient } {
     let _ok=Cf.Provider.Api.storage(w,key)?;
+    let wfh=Cf.Provider.Api.workflows_hash(w,key)?;
     let script=Cf.Provider.Api.script(w);
     let path=script.concat("/deployments");
     let headers=f"Authorization: Bearer ${key}";
@@ -5889,7 +6070,8 @@ fn Cf.Provider.Api.snapshot(w:Cf.Provider.Worker,key:String)->Result<String,Cf.P
             let current=Cf.Provider.Api.decode(raw,path)?;
             let cron=Cf.Provider.Api.request(w.account,key,"GET",script.concat("/schedules"),"")?;
             let sub=Cf.Provider.Api.request(w.account,key,"GET",script.concat("/subdomain"),"")?;
-            Ok(current.blake3().concat(cron.blake3()).concat(sub.blake3()).blake3())
+            let base=current.blake3().concat(cron.blake3()).concat(sub.blake3());
+            Ok(if wfh=="" { base.blake3() } else { base.concat(wfh).blake3() })
         },
     }
 }
@@ -5938,7 +6120,7 @@ fn Cf.Provider.Api.configure(w:Cf.Provider.Worker,key:String,secret:String)->Res
     }?;
     let _sub=Cf.Provider.Api.request(w.account,key,"POST",path.concat("/subdomain"),Cf.Provider.Wire.subdomain(w))?;
     let _cron=Cf.Provider.Api.request(w.account,key,"PUT",path.concat("/schedules"),Cf.Provider.Wire.schedules(w))?;
-    Ok(true)
+    Cf.Provider.Api.register_workflows(w,key)
 }
 
 @public fn Cf.Provider.apply(w:Cf.Provider.Worker,b:Cf.Provider.Bundle,key:String,secret:String,token:String)->Result<bool,Cf.Provider.Fault> needs { HttpClient } {
@@ -5970,6 +6152,7 @@ fn Cf.Provider.Api.configure(w:Cf.Provider.Worker,key:String,secret:String)->Res
     Cf.Provider.Worker { stage:"staging",account:"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",name:"demo",date:"2026-12-07",workers_dev:true,
         databases:Vec::new().push(Cf.Provider.Database{ref:Cf.Resource.database(),name:"demo",uuid:"11111111-2222-3333-4444-555555555555"}),
         buckets:Vec::new().push(Cf.Provider.Bucket{ref:Cf.Resource.artifacts(),name:"demo-artifacts"}),
+        workflows:Vec::new(),
         vars:Vec::new().push(Cf.Provider.Variable{name:"ORIGIN",value:"https://demo.example"}),crons:Vec::new().push("* * * * *"),secret_name:"TICK" }
 }
 
@@ -6364,11 +6547,21 @@ fn Cf.Host.bridge(d:String,b:String)->String {
 
 fn Cf.Provider.compatible(w:Cf.Provider.Worker,js:String)->bool {
     let line=js.split("\n").get_str(0).split(" ");
-    let db=line.get_str(2).strip_prefix("d1=");
-    let bucket=line.get_str(3).strip_prefix("r2=");
     let ds=for keys=Vec::new(); d in w.databases { keys.push(d.ref.binding) };
     let bs=for keys=Vec::new(); b in w.buckets { keys.push(b.ref.binding) };
-    Cf.Provider.exact(ds,db) && Cf.Provider.exact(bs,bucket) && js==Cf.Host.render(db,bucket)
+    if w.workflows.len()==0 && line.len()==4 && line.get_str(1)=="dirt-worker-v2" {
+        let db=line.get_str(2).strip_prefix("d1=");
+        let bucket=line.get_str(3).strip_prefix("r2=");
+        Cf.Provider.exact(ds,db) && Cf.Provider.exact(bs,bucket) && js==Cf.Host.render(db,bucket)
+    } else if w.workflows.len()>0 && line.len()==6 && line.get_str(1)=="dirt-worker-v3" {
+        let db=line.get_str(2).strip_prefix("d1=");
+        let bucket=line.get_str(3).strip_prefix("r2=");
+        let wf=line.get_str(4).strip_prefix("wf=");
+        let entry=line.get_str(5).strip_prefix("entry=");
+        let wfs=for keys=Vec::new(); item in w.workflows { keys.push(item.ref.binding) };
+        entry=="1" && Cf.Provider.exact(ds,db) && Cf.Provider.exact(bs,bucket)
+          && Cf.Provider.exact(wfs,wf) && js==Cf.Host.render_workflows(db,bucket,wf)
+    } else { false }
 }
 
 fn Cf.Provider.exact(names:Vec<String>,csv:String)->bool {
@@ -6382,7 +6575,40 @@ fn Cf.Provider.exact(names:Vec<String>,csv:String)->bool {
 
 fn Test.Cf.profile(dbs:Vec<Cf.Provider.Database>,buckets:Vec<Cf.Provider.Bucket>)->Cf.Provider.Worker {
     let w=Test.Cf.fixture();
-    Cf.Provider.Worker {stage:w.stage,account:w.account,name:w.name,date:w.date,workers_dev:w.workers_dev,databases:dbs,buckets:buckets,vars:w.vars,crons:w.crons,secret_name:w.secret_name}
+    Cf.Provider.Worker {stage:w.stage,account:w.account,name:w.name,date:w.date,workers_dev:w.workers_dev,databases:dbs,buckets:buckets,workflows:Vec::new(),vars:w.vars,crons:w.crons,secret_name:w.secret_name}
+}
+
+host_test Test.Cf.workflows(){
+    provide {RealIo,MemHttp,MemTestCtl,MemFs}{
+        let base=Test.Cf.fixture();
+        let wf=Cf.Provider.Workflow{ref:Cf.Resource.workflow(),name:"demo-optimization",class_name:"DirtWorkflow"};
+        let w=Cf.Provider.Worker{stage:base.stage,account:base.account,name:base.name,date:base.date,workers_dev:base.workers_dev,
+            databases:base.databases,buckets:base.buckets,workflows:Vec::new().push(wf),vars:base.vars,crons:base.crons,secret_name:base.secret_name};
+        let wasm=Test.Cf.bundle().wasm.concat("edge_workflow_step\0edge_workflow_do");
+        let _w1=match Fs.write_file("dist/app.wasm",wasm){Ok(v)=>v,_=>false};
+        let _w2=match Fs.write_file("dist/worker.js",Cf.Host.emit(true,true)){Ok(v)=>v,_=>false};
+        let bundled=match Cf.Provider.bundle(w,"dist"){Ok(b)=>b,Err(_)=>Cf.Provider.Bundle{js:"",wasm:""}};
+        let _init=Test.Cf.stub(base);
+        let wf_url=Cf.Provider.Api.url(w.account,"workflows/demo-optimization");
+        let _wf1=TestCtl.stub_http(wf_url,r#"{"success":true,"result":{"name":"demo-optimization","script_name":"demo","class_name":"DirtWorkflow","instances":{"complete":5}}}"#);
+        let plan1=Cf.Provider.plan(w,bundled,"token","");
+        let _wf2=TestCtl.stub_http(wf_url,r#"{"success":true,"result":{"name":"demo-optimization","script_name":"demo","class_name":"DirtWorkflow","instances":{"complete":99}}}"#);
+        let applied=match plan1{
+            Err(_)=>false,
+            Ok(p)=>match Cf.Provider.apply(w,bundled,"token","",p.token){Ok(v)=>v,Err(_)=>false}
+        };
+        let _wf_foreign=TestCtl.stub_http(wf_url,r#"{"success":true,"result":{"name":"demo-optimization","script_name":"other-worker","class_name":"DirtWorkflow"}}"#);
+        let foreign_refused=match Cf.Provider.plan(w,bundled,"token",""){Err(e)=>e.reason=="Workflow belongs to another Worker",_=>false};
+        let missing_exports=match Cf.Provider.check(w,Cf.Provider.Bundle{js:bundled.js,wasm:Test.Cf.bundle().wasm}){Err(_)=>true,_=>false};
+        let bad_cls=Cf.Provider.Worker{stage:base.stage,account:base.account,name:base.name,date:base.date,workers_dev:base.workers_dev,
+            databases:base.databases,buckets:base.buckets,workflows:Vec::new().push(Cf.Provider.Workflow{ref:Cf.Resource.workflow(),name:"demo-optimization",class_name:"OtherClass"}),vars:base.vars,crons:base.crons,secret_name:base.secret_name};
+        let dup_wf=Cf.Provider.Worker{stage:base.stage,account:base.account,name:base.name,date:base.date,workers_dev:base.workers_dev,
+            databases:base.databases,buckets:base.buckets,workflows:Vec::new().push(wf).push(Cf.Provider.Workflow{ref:Cf.Resource.Workflow{binding:"OTHER"},name:"demo-optimization",class_name:"DirtWorkflow"}),vars:base.vars,crons:base.crons,secret_name:base.secret_name};
+        let js_ok=bundled.js.starts_with("// dirt-worker-v3 d1=DB r2=BUCKET wf=WORKFLOW entry=1\n") && bundled.js.contains("export class DirtWorkflow") && bundled.js.contains("workflowRequest(");
+        let url_ok=Cf.Resource.workflow_url(Cf.Resource.workflow(),"create")=="workflow://WORKFLOW/create";
+        assert(js_ok && url_ok && applied,"workflow bundle, stable plan and apply")
+          .wrap_add(assert(foreign_refused && missing_exports && !Cf.Provider.valid(bad_cls) && !Cf.Provider.valid(dup_wf),"fail closed checks"))
+    }
 }
 
 fn Infra.remove(path: String, key: String) -> Result<bool, Infra.Model.Error> needs { Fs } {
