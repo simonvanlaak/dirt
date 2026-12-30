@@ -43,7 +43,7 @@ dirt release log                       # Inspect replayable SemVer history (manu
 
 ## Capabilities
 
-- **Formal Verification & Types (100% Native, Zero Z3):** Built-in self-hosted QF_LIA + Boolean prover, polynomial ring & inductive manual `proof` kernel, native counterexample finder, refinement types (`type Port = u64 where self >= 1`), exhaustive enum/option/result matching, structural & `sat_sub` termination checking, array-length reasoning, and a merge gate on law strength (`VacuousLaw` blocks, a law that stops fixing one result is a contract shift). `dirt test mutate` audits laws on demand.
+- **Formal Verification & Types (100% Native, Zero Z3):** Built-in self-hosted QF_LIA + Boolean prover, polynomial ring & inductive manual `proof` kernel, native counterexample finder, refinement types (`type Port = u64 where self >= 1`), exhaustive enum/option/result matching, structural & `sat_sub` termination checking, array-length reasoning, and a merge gate that blocks unproved and vacuous laws and lists edited or removed laws. `dirt proof strength` and `dirt test mutate` audit law strength on demand. See the [verification trial](verification-trial.md).
 - **Explicit Capabilities (`needs` / `provide`):** Static effect tracking with swappable real & deterministic in-memory test layers (`Fs`/`ScopedFs`/`MemFs`, `Http`/`RealHttp`/`MemHttp`, `DbPool`/`RealDbPool`, `Queue`/`RealQueue`/`MemQueue`, `Ops`/`RealOps`/`MemOps`, `Async`/`RealAsync`/`MemAsync`, `Arena`/`RealArena`, `Archive`/`RealArchive`, `Crypto`/`RealCrypto`, `Process`, `Clock`, `Env`, `Tasks`).
 - **Backend & Web Ready:**
   - HTTP/HTTPS server & streaming client (`GET`/`POST`/`PUT`/`PATCH`/`DELETE`, custom headers, chunked decoding, RFC 6455 WebSockets, zero-RAM `Http.request_stream`).
