@@ -563,13 +563,18 @@ fn Cli.Cmd.run_unified_check(+av: Vec<String>, +db: String, +br: String) -> (u64
     // WHY: An edit after any one step, also during the host tests, must not leave a success for the new source.
     let +run = if mgr == 0 && Db.BagDeps.ensure(db, br) { Db.CheckDrift.start(db, br) } else { "" };
     let +began = if run == "" { "unavailable" } else { Db.Identity.check_inputs(db, br) };
+    let mk_chk = Arena.mark();
     let (crc, diagnostics, cached) = if mgr != 0 { (mgr, "", false) } else if Core.Args.has_flag(av, "--helper") { (Cli.Execute.checked(av, db, br), "", false) } else { Db.Query.check_result(db, br, false, reuse, Core.Args.has_flag(av, "--stats") && !Core.Args.has_flag(av, "--json")) };
+    let _r_chk = if crc == 0 { Arena.reset(mk_chk) } else { false };
+    let +diags = if crc == 0 { "" } else { diagnostics };
+    let mk_bud = Arena.mark();
     let +brc = if crc == 0 { Db.Policy.budget_mode(db, br, as_json, reuse) } else { crc };
+    let _r_bud = Arena.reset(mk_bud);
+    let mk_top = Arena.mark();
     let +trc = if brc == 0 { Db.Topology.db_check_topology(db, br) } else { brc };
+    let _r_top = Arena.reset(mk_top);
     let skip = Core.Args.has_flag(av, "--no-tests");
-    let tests = if trc != 0 || skip { "0" } else {
-        Db.HostTests.available(db,br)
-    };
+    let tests = if trc != 0 || skip { "0" } else { Db.HostTests.available(db,br) };
     let ran = if tests.starts_with("ERROR") { 3 } else if tests != "0" { Db.Query.db_test_mode(db, br, reuse) } else { trc };
     let rc = if ran == 0 { Db.CheckDrift.settle(db, br, run, began, 0, false) } else {
         let _drop = Db.TestInputs.drop(db, run);
@@ -577,6 +582,6 @@ fn Cli.Cmd.run_unified_check(+av: Vec<String>, +db: String, +br: String) -> (u64
     };
     let state = if skip { "skipped" } else if trc != 0 { "blocked" } else if tests == "0" { "none" } else if ran == 0 { "passed" } else { "failed" };
     let hit = if cached { "true" } else { "false" };
-    (rc, diagnostics, f"\"cached\":${hit},\"host_tests\":\"${state}\"")
+    (rc, diags, f"\"cached\":${hit},\"host_tests\":\"${state}\"")
 }
 

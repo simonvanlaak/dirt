@@ -87,7 +87,7 @@ fn Db.LawReq.check_gates_with_ir(
     +syms_in: SymTables,
     has_ir: bool,
     only_changed: bool,
-) -> String needs { Sqlite } {
+) -> String needs { Sqlite, Arena } {
     let _marks = Db.Store.ensure_def_attrs(db, st);
     let hosts = Db.TestKey.judged(db, st, if only_changed && st != "main" { Db.Strict.changed_hosts(db, st) } else {
         Core.Sql.run_ro(db, Core.Sql.from("defs").select("name").where_eq("branch", st).where_eq("kind", "host_test").order_by("name", ""))
@@ -174,11 +174,12 @@ fn Db.LawReq.fn_is_provable(+m: IrMod, +syms: SymTables, +fname: String) -> bool
     }
 }
 
-fn Db.LawReq.ht_boundary_loop(rem: u64, +db: String, +st: String, +m: IrMod, +syms: SymTables, +names: Vec<String>, idx: u64, +acc: String) -> String needs { Sqlite } {
+fn Db.LawReq.ht_boundary_loop(rem: u64, +db: String, +st: String, +m: IrMod, +syms: SymTables, +names: Vec<String>, idx: u64, +acc: String) -> String needs { Sqlite, Arena } {
     if rem == 0 || idx >= names.len() {
         acc
     } else {
         let +nm = names.get_str(idx);
+        let mk = Arena.mark();
         let +bad = if nm != "" && nm != "OK" && nm.contains(".") && nm.starts_with("Rt.") == false {
             let +dot = Core.Str.find_sub_loop(nm.len().wrap_add(1), nm, ".", 0);
             let +top = nm.slice(0, dot);
@@ -189,23 +190,16 @@ fn Db.LawReq.ht_boundary_loop(rem: u64, +db: String, +st: String, +m: IrMod, +sy
             } else {
                 let +deps_s = Core.Sql.run(db, Core.Query.with_join(Core.Sql.from_as("cov", "c"), "CROSS JOIN", "defs", "s", "s.name = c.name").with_recursive("cov", "name", Core.Sql.select_val(nm), Db.Schema.cov_rec(st, "cov")).select("s.name").where_eq("s.branch", st).where_eq("s.kind", "fn"));
                 if deps_s != "OK" && deps_s != "" && deps_s.starts_with("ERROR") == false {
-                    // WHY: Streaming the closure avoids repeatedly copying a growing list of pure names for each test.
+                    // WHY: Resetting per host_test reclaims SQL and SMT scratch without retaining per-test closure strings.
                     for ok = true; dep in deps_s.split("\n") {
                         let +pure = dep != "" && dep != "OK" && syms.struct_fields.get_str("$fn_ptys:".concat(dep)) != "" && syms.fn_needs.get_str(dep) == "";
                         if pure && Db.LawReq.fn_is_provable(m, syms, dep) == false { break false } else { ok }
                     }
-                } else {
-                    true
-                }
+                } else { true }
             }
-        } else {
-            false
-        };
-        let +next_acc = if bad {
-            if acc == "" { nm } else { f"${acc}, ${nm}" }
-        } else {
-            acc
-        };
+        } else { false };
+        let _rst = Arena.reset(mk);
+        let +next_acc = if bad { if acc == "" { nm } else { f"${acc}, ${nm}" } } else { acc };
         Db.LawReq.ht_boundary_loop(rem.sat_sub(1), db, st, m, syms, names, idx.wrap_add(1), next_acc)
     }
 }

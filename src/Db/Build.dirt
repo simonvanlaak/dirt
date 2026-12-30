@@ -12,6 +12,15 @@ layer Db.Build.RetainedArena : Arena {
     fn reset(mark: u64) -> bool { true }
 }
 
+struct Db.Build.CheckRunRes {
+    rc: u64,
+    diags: String,
+    cov_enc: u64,
+    prior_n: u64,
+    keys_n: u64,
+    inc_ok: bool,
+}
+
 fn Db.Build.build_direct_arm64(+src: String, +out_path: String) -> u64 needs { Fs, Process, Sqlite, Io } {
     Db.Build.build_direct_target(src, out_path, "aarch64-linux-gnu")
 }
@@ -158,9 +167,7 @@ fn Db.Build.db_check_finish_ir(
     +keys: Map<String, String>,
     profile: bool,
 ) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
-    let +stage_engine = if reuse == false && branch.starts_with("_m_") && db.starts_with("postgres") == false && db != "" {
-        Db.StageProof.prepare(db, tools)
-    } else { "" };
+    let +stage_engine = if reuse == false && branch.starts_with("_m_") && db.starts_with("postgres") == false && db != "" { Db.StageProof.prepare(db, tools) } else { "" };
     let +started = if stage_engine == "" { 0 } else { Db.QueueRun.elapsed_ms() };
     let +z3 = Core.Hash.probe_z3_version();
     let +compiler = Db.Identity.prover_key(db, branch);
@@ -173,27 +180,31 @@ fn Db.Build.db_check_finish_ir(
     } else if Db.CheckDrift.changed(db, branch, run) != "" {
         9
     } else {
+        let mk_ht = Arena.mark();
         let ht = Db.LawReq.check_gates_with_ir(db, branch, im, syms, has_ir, only_changed);
+        let _r_ht = if ht == "" { Arena.reset(mk_ht) } else { false };
         if ht.starts_with("ERROR") {
             let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "DbReadFailed", ht, "the host test boundary could not be read", as_json));
             3
         } else if ht != "" {
             let _e = Io.println(Db.LawReq.fmt_gate_err(branch, "HostTestOutsideExternBoundary", ht, "host_test is only allowed in extern-owning modules (Rt.* or modules declaring extern); write a law instead", as_json));
             6
-        } else if Db.SqlPolicy.check_no_raw_sql(db, branch) != 0 {
-            7
         } else {
-            let +problem = Db.Identity.record_check(db, branch, ch);
-            if problem != "" {
-                let _e = if problem.starts_with("CheckInputsChanged") { true } else { Io.println(Db.LawReq.fmt_gate_err(branch, "CheckRecordFailed", problem, "Check workspace access and retry dirt check.", as_json)) };
-                if problem.starts_with("CheckInputsChanged") { 9 } else { 3 }
-            } else {
-                let +seal = if headers == "" { "" } else { Db.Lowering.publish(db, branch, headers, keys, im, syms) };
-                let _issued = Db.Receipt.publish(slot, db, branch, ch, cr, checked, seal);
-                let _sn = Db.Inspect.save_verified_snap(db, branch, Db.Identity.snap_key(db, branch), run);
-                if Db.CheckDrift.changed(db, branch, run) != "" { 9 } else {
-                let _p = if as_json { Io.println(f"{\"ok\":true,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}") } else { Io.println("check: ok") };
-                0 }
+            let mk_sql = Arena.mark();
+            let +sql_rc = Db.SqlPolicy.check_no_raw_sql(db, branch);
+            let _r_sql = Arena.reset(mk_sql);
+            if sql_rc != 0 { 7 } else {
+                let +problem = Db.Identity.record_check(db, branch, ch);
+                if problem != "" {
+                    let _e = if problem.starts_with("CheckInputsChanged") { true } else { Io.println(Db.LawReq.fmt_gate_err(branch, "CheckRecordFailed", problem, "Check workspace access and retry dirt check.", as_json)) };
+                    if problem.starts_with("CheckInputsChanged") { 9 } else { 3 }
+                } else {
+                    let mk_pub = Arena.mark();
+                    let +seal = if headers == "" { "" } else { Db.Lowering.publish(db, branch, headers, keys, im, syms) };
+                    let _issued = Db.Receipt.publish(slot, db, branch, ch, cr, checked, seal);
+                    let _r_pub = Arena.reset(mk_pub);
+                    0
+                }
             }
         }
     }
@@ -260,7 +271,7 @@ fn Db.Build.finish_check_ir(
     prior_n: u64,
     inc_ok: bool,
     profile: bool,
-) -> (u64, String, String) needs { Fs, Process, Sqlite, Io, Arena } {
+) -> (u64, String, u64) needs { Fs, Process, Sqlite, Io, Arena } {
     let +cr = if im.err != "" {
         CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im.err }
     } else {
@@ -272,19 +283,18 @@ fn Db.Build.finish_check_ir(
         if as_json {
             let +j = Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new());
             let _p = Io.println(f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":${errs.len()},\"errors\":[${j}]}");
-            (5, j, "")
+            (5, j, 0)
         } else {
             let _pr = Db.Inspect.print_errs_loop(errs.len().wrap_add(1), db, branch, errs, 0, "error: ", true, reuse == false);
             let +fixable = if cr.err.contains("MissingCapability") { Db.Build.count_fixable_missing_caps(db, branch, errs) } else { 0 };
             let _hf = if fixable > 0 { Io.println(f"hint: ${fixable.to_string()} MissingCapability error(s) can be auto-fixed — run `dirt check --fix`") } else { true };
-            (5, Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new()), "")
+            (5, Db.Inspect.fmt_errs_json_loop(errs.len().wrap_add(1), db, branch, errs, 0, StrBuf::new()), 0)
         }
     } else {
         let _stage = if profile { Db.Stats.proof_sample("-", "stage", 0, 0) } else { true };
         let +rc = if Db.CheckDrift.changed(db, branch, run) != "" { 9 } else { Db.Build.db_check_finish_ir(db, branch, run, ch, tools, as_json, cr, im, syms, true, scoped, reuse, slot, trusted, headers, keys, profile) };
-        let _report = if rc == 0 && prior_n > 0 && as_json == false { Io.println(f"local lowering: ${prior_n}/${keys.len()} reused") } else if rc == 0 && inc_ok && as_json == false { Io.println("check_slice: incremental") } else { true };
         // WHY: An incremental run sees one slice. Only a run over the whole source covers every law.
-        (rc, "", if rc == 0 && inc_ok == false && prior_n == 0 { cr.law_names.len().to_string() } else { "" })
+        (rc, "", if rc == 0 && inc_ok == false && prior_n == 0 { cr.law_names.len().wrap_add(1) } else { 0 })
     }
 }
 
@@ -308,6 +318,18 @@ fn Db.Build.finish_tee_batch(
         let _hn = Db.History.print_edit_notes(db, branch, csv, sr.names);
         let _bw = Db.QueryCli.warn_ns_budget_loop(sr.names.len().wrap_add(1), db, branch, sr.names, 0, Core.Util.empty_u64_map());
         let _pc = if run_check { Db.Inspect.db_fast_precheck(db, branch, csv) } else { 0 };
+        0
+    }
+}
+
+fn Db.Build.finish_verified_snap(+db: String, +branch: String, +run: String, as_json: bool, prior_n: u64, keys_n: u64, inc_ok: bool) -> u64 needs { Process, Sqlite, Io, Arena } {
+    let mk_sn = Arena.mark();
+    let _sn = Db.Inspect.save_verified_snap(db, branch, Db.Identity.snap_key(db, branch), run);
+    let +drifted = Db.CheckDrift.changed(db, branch, run) != "";
+    let _r_sn = Arena.reset(mk_sn);
+    if drifted { 9 } else {
+        let _p = if as_json { Io.println(f"{\"ok\":true,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}") } else { Io.println("check: ok") };
+        let _rep = if prior_n > 0 && as_json == false { Io.println(f"local lowering: ${prior_n}/${keys_n} reused") } else if inc_ok && as_json == false { Io.println("check_slice: incremental") } else { true };
         0
     }
 }
@@ -433,17 +455,19 @@ fn Db.Build.rfind_ident_start(rem: u64, +src: String, idx: u64) -> u64 {
 
 fn Db.Build.run_check_body(+db: String, +branch: String, +manifest: String, +tools: String, as_json: bool, reuse: bool, +slot: String, +trusted: Map<String, u64>, profile: bool) -> (u64, String, String) needs { Fs, Process, Sqlite, Io, Arena } {
     let +run = Db.CheckDrift.start(db, branch);
-    let +src = Db.Store.db_load_branch_src(db, branch);
     let +ch = Core.Hash.content_hash(manifest);
-    let (rc, diags, covered) = if run == "" || src.starts_with("ERROR") {
+    let mk_body = Arena.mark();
+    let +src = Db.Store.db_load_branch_src(db, branch);
+    let +res = if run == "" || src.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
-        (3, "", "")
+        Db.Build.CheckRunRes { rc: 3, diags: "", cov_enc: 0, prior_n: 0, keys_n: 0, inc_ok: false }
     } else if manifest.starts_with(f"{\"schema\":\"dirt.inputs.v1\",\"source_blake3\":\"${src.blake3()}\"") == false {
-        (9, "", "")
+        Db.Build.CheckRunRes { rc: 9, diags: "", cov_enc: 0, prior_n: 0, keys_n: 0, inc_ok: false }
     } else {
         let (inc_ok, inc_im, inc_syms) = Db.Build.try_incr_lower(db, branch, reuse);
         if inc_ok {
-            Db.Build.finish_check_ir(db, branch, run, ch, tools, as_json, true, true, slot, trusted, Ir.Compiled.checked(inc_im, inc_syms, "x86_64"), inc_syms, "", Core.Str.empty_str_map(), 0, true, profile)
+            let (r, d, c) = Db.Build.finish_check_ir(db, branch, run, ch, tools, as_json, true, true, slot, trusted, Ir.Compiled.checked(inc_im, inc_syms, "x86_64"), inc_syms, "", Core.Str.empty_str_map(), 0, true, profile);
+            Db.Build.CheckRunRes { rc: r, diags: d, cov_enc: c, prior_n: 0, keys_n: 0, inc_ok: true }
         } else {
             let (input, ts) = Emit.Remote.scoped_input(src);
             let +eligible = slot != "" && src.len() <= 524288 && ts.err == "" && src.contains("@") == false && src.contains("while") == false && src.contains("\"") == false && src.contains("/*") == false && src.contains("//") == false;
@@ -454,9 +478,19 @@ fn Db.Build.run_check_body(+db: String, +branch: String, +manifest: String, +too
             let _lower = if profile { Db.Stats.proof_sample("-", "lower", 0, 0) } else { true };
             let +out = Emit.Build.lower_checked(input, ts, false, true, Db.Diag.edited(db, branch, memo));
             let +scoped = reuse && branch != "main" && Db.Policy.is_self_hosting(db);
-            Db.Build.finish_check_ir(db, branch, run, ch, tools, as_json, scoped, reuse, slot, trusted, Ir.Compiled.checked(Ir.LowExplain.check(ts, out.im), out.syms, "x86_64"), out.syms, headers, keys, prior_n, false, profile)
+            let (r, d, c) = Db.Build.finish_check_ir(db, branch, run, ch, tools, as_json, scoped, reuse, slot, trusted, Ir.Compiled.checked(Ir.LowExplain.check(ts, out.im), out.syms, "x86_64"), out.syms, headers, keys, prior_n, false, profile);
+            Db.Build.CheckRunRes { rc: r, diags: d, cov_enc: c, prior_n: prior_n, keys_n: keys.len(), inc_ok: false }
         }
     };
+    let +rc0 = res.rc;
+    let +cov_enc = res.cov_enc;
+    let +prior_n = res.prior_n;
+    let +keys_n = res.keys_n;
+    let +inc_ok = res.inc_ok;
+    let _r_body = if rc0 == 0 { Arena.reset(mk_body) } else { false };
+    let +diags = if rc0 == 0 { "" } else { res.diags };
+    let +rc = if rc0 != 0 { rc0 } else { Db.Build.finish_verified_snap(db, branch, run, as_json, prior_n, keys_n, inc_ok) };
+    let +covered = if rc == 0 && cov_enc > 0 { cov_enc.sat_sub(1).to_string() } else { "" };
     (Db.CheckDrift.settle(db, branch, run, manifest, rc, as_json), diags, covered)
 }
 

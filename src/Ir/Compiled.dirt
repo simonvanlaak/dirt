@@ -15,20 +15,7 @@ fn Ir.Compiled.checked(+im: IrMod, +syms: SymTables, +target: String) -> IrMod {
 }
 
 fn Ir.Compiled.children(+ar: IrArena, n: u64) -> Vec<u64> {
-    let kind = f"|${ar.op.get_u64(n)}|";
-    let a = ar.a.get_u64(n);
-    let b = ar.b.get_u64(n);
-    let c = ar.c.get_u64(n);
-    let one = Vec::new().push(a);
-    if "|19|".contains(kind) { one.push(b).push(c).push(ar.d.get_u64(n)) }
-    // WHY: A while loop keeps its first accumulator in d. Its invariant in c is proved, never run.
-    else if "|18|".contains(kind) { one.push(b).push(ar.d.get_u64(n)) }
-    else if "|12|14|20|35|36|55|".contains(kind) { one.push(b).push(c) }
-    else if "|10|11|16|21|23|25|56|".contains(kind) { one.push(b) }
-    else if "|13|22|24|41|42|45|46|48|49|50|51|52|57|".contains(kind) { one }
-    else if "|15|32|33|".contains(kind) { Ir.Compiled.items(ar.list_val.len(), ar, b, one) }
-    else if "|30|31|40|43|44|".contains(kind) { Ir.Compiled.items(ar.list_val.len(), ar, a, Vec::new()) }
-    else { Vec::new() }
+    Ir.Compiled.push_children(ar, n, Vec::new())
 }
 
 fn Ir.Compiled.items(rem: u64, +ar: IrArena, at: u64, out: Vec<u64>) -> Vec<u64> {
@@ -41,7 +28,7 @@ fn Ir.Compiled.node(+ar: IrArena, +syms: SymTables, +target: String, n: u64) -> 
     if op == 21 && ar.c.get_u64(n) == 24 { "UnsupportedNat: compiled '+' on Nat would wrap at 2^64 | hint: convert with .to_u64() and use sat_add or wrap_add" }
     else if op == 24 && ar.s1.get_str(n) == "to_nat" && ar.s2.get_str(n) == "i64" {
         "UnsupportedNat: compiled i64.to_nat() would wrap a negative number | hint: check the sign, then convert with .to_u64().to_nat()"
-    } else if op == 55 && !Ir.Compiled.prints(ar.s1.get_str(n), Ir.Compiled.base(ar.s2.get_str(n), syms), target) {
+    } else if op == 55 && target == "arm64" && ar.s1.get_str(n) == "to_string" && !Ir.Compiled.prints("to_string", Ir.Compiled.base(ar.s2.get_str(n), syms), target) {
         f"UnsupportedText: ${target} code cannot write '${ar.s2.get_str(n)}' as text | hint: for i64, check the sign and print .to_u64()"
     } else { "" }
 }
@@ -54,7 +41,21 @@ fn Ir.Compiled.pair(k: u64, d: u64, +ty: String) -> IrArena {
 
 fn Ir.Compiled.prints(+method: String, +ty: String, +target: String) -> bool {
     // WHY: ARM64 links only the unsigned formatter.
-    method != "to_string" || target != "arm64" || "|String|u8|u32|u64|Nat|IntLit|bool|".contains(f"|${ty}|")
+    method != "to_string" || target != "arm64" || ty == "String" || ty == "u8" || ty == "u32" || ty == "u64" || ty == "Nat" || ty == "IntLit" || ty == "bool"
+}
+
+fn Ir.Compiled.push_children(+ar: IrArena, n: u64, todo: Vec<u64>) -> Vec<u64> {
+    let op = ar.op.get_u64(n);
+    if op < 10 { todo }
+    else if op == 19 { todo.push(ar.a.get_u64(n)).push(ar.b.get_u64(n)).push(ar.c.get_u64(n)).push(ar.d.get_u64(n)) }
+    // WHY: A while loop keeps its first accumulator in d. Its invariant in c is proved, never run.
+    else if op == 18 { todo.push(ar.a.get_u64(n)).push(ar.b.get_u64(n)).push(ar.d.get_u64(n)) }
+    else if op == 12 || op == 14 || op == 20 || op == 35 || op == 36 || op == 55 { todo.push(ar.a.get_u64(n)).push(ar.b.get_u64(n)).push(ar.c.get_u64(n)) }
+    else if op == 10 || op == 11 || op == 16 || op == 21 || op == 23 || op == 25 || op == 56 { todo.push(ar.a.get_u64(n)).push(ar.b.get_u64(n)) }
+    else if op == 13 || op == 22 || op == 24 || op == 41 || op == 42 || op == 45 || op == 46 || op == 48 || op == 49 || op == 50 || op == 51 || op == 52 || op == 57 { todo.push(ar.a.get_u64(n)) }
+    else if op == 15 || op == 32 || op == 33 { Ir.Compiled.items(ar.list_val.len(), ar, ar.b.get_u64(n), todo.push(ar.a.get_u64(n))) }
+    else if op == 30 || op == 31 || op == 40 || op == 43 || op == 44 { Ir.Compiled.items(ar.list_val.len(), ar, ar.a.get_u64(n), todo) }
+    else { todo }
 }
 
 fn Ir.Compiled.queue(rem: u64, +kids: Vec<u64>, at: u64, todo: Vec<u64>) -> Vec<u64> {
@@ -65,7 +66,7 @@ fn Ir.Compiled.refusal(rem: u64, +im: IrMod, +syms: SymTables, +target: String, 
     // WHY: Laws are proved, never run. Every other body becomes machine code.
     if at >= im.decls.kinds.len() { "" } else if rem == 0 { "UnsupportedProgram: too many declarations to check" } else {
         let body = if im.decls.kinds.get_str(at) == "law" { 0 } else { im.decls.roots.get_u64(at) };
-        let bad = Ir.Compiled.tree(im.arena.op.len().wrap_mul(8).wrap_add(64), im.arena, syms, target, Vec::new().push(body), 0);
+        let bad = if body == 0 { "" } else { Ir.Compiled.tree(im.arena.op.len().wrap_mul(8).wrap_add(64), im.arena, syms, target, Vec::new().push(body), 0) };
         if bad != "" { f"${bad} | in '${im.decls.names.get_str(at)}'" } else { Ir.Compiled.refusal(rem.sat_sub(1), im, syms, target, at +| 1) }
     }
 }
@@ -81,9 +82,9 @@ fn Ir.Compiled.tree(rem: u64, +ar: IrArena, +syms: SymTables, +target: String, +
     // WHY: Accepting here would hide every operation that was not visited yet.
     else if rem == 0 { "UnsupportedProgram: a body is too large to check | hint: split it into smaller functions" }
     else {
-        let here = Ir.Compiled.node(ar, syms, target, todo.get_u64(at));
-        let kids = Ir.Compiled.children(ar, todo.get_u64(at));
-        if here != "" { here } else { Ir.Compiled.tree(rem.sat_sub(1), ar, syms, target, Ir.Compiled.queue(kids.len(), kids, 0, todo), at +| 1) }
+        let n = todo.get_u64(at);
+        let here = Ir.Compiled.node(ar, syms, target, n);
+        if here != "" { here } else { Ir.Compiled.tree(rem.sat_sub(1), ar, syms, target, Ir.Compiled.push_children(ar, n, todo), at +| 1) }
     }
 }
 

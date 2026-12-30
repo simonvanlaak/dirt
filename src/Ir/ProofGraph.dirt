@@ -5,6 +5,56 @@ struct Ir.ProofGraph.Index {
     products: Vec<String>,
 }
 
+struct Ir.ProofGraph.Prepared {
+    graph: Ir.ProofGraph.Index,
+    rank: Map<String, u64>,
+    dt_hdr: String,
+    law_exprs: Map<String, String>,
+}
+
+fn Ir.ProofGraph.close_needed_loop(
+    rem: u64,
+    qi: u64,
+    +m: IrMod,
+    +syms: SymTables,
+    +sym_idx: Map<String, u64>,
+    +seen: Map<String, u64>,
+    +q: Vec<String>,
+    +def_map: Map<String, String>,
+) -> Map<String, String> {
+    if rem == 0 || qi >= q.len() {
+        def_map
+    } else {
+        let +sym = q.get_str(qi);
+        let +line = Ir.ProofGraph.lower_one(m, sym_idx.get_u64(sym).sat_sub(1), syms, sym);
+        if line == "" {
+            Ir.ProofGraph.close_needed_loop(rem.sat_sub(1), qi.wrap_add(1), m, syms, sym_idx, seen, q, def_map)
+        } else {
+            let (s1, q1) = Ir.ProofGraph.scan_u64_refs(line, sym_idx, seen, q);
+            Ir.ProofGraph.close_needed_loop(rem.sat_sub(1), qi.wrap_add(1), m, syms, sym_idx, s1, q1, def_map.insert(sym, line))
+        }
+    }
+}
+
+fn Ir.ProofGraph.decl_sym(+m: IrMod, idx: u64) -> String {
+    let +ds = m.decls;
+    let +ar = m.arena;
+    let +kd = Ir.EmitSmtSlice.source_kind(ds.kinds.get_str(idx));
+    let +nm = ds.names.get_str(idx);
+    let +sp = ds.smt_params.get_str(idx);
+    let +ex = ds.extra.get_str(idx);
+    let +root = ds.roots.get_u64(idx);
+    let +is_fn = (kd == "fn" || kd == "mono_fn") && ds.flags.get_u64(idx).bit_and(16) == 0;
+    let +is_while = is_fn && (ex == "" || ex == "Diverge") && root < ar.op.len() && ar.op.get_u64(root) == 18 && ar.c.get_u64(root) > 0;
+    if is_while == false && is_fn && ex == "" && sp != "SKIP" && nm.starts_with("rt_") == false && nm.starts_with("ext__") == false && nm.starts_with("__dirt_") == false {
+        "fn__".concat(nm)
+    } else if kd == "const" {
+        "const__".concat(nm)
+    } else if kd == "layer_method" && sp != "SKIP" && Ir.SmtNames.distinct(sp) {
+        "lm__".concat(ex).concat("$").concat(nm)
+    } else { "" }
+}
+
 fn Ir.ProofGraph.index(+order: Vec<String>, +lines: Map<String, String>) -> Ir.ProofGraph.Index {
     // WHY: Tuple-returning helpers may open large mutually recursive subgraphs. Build both views once.
     let products = for names = Core.Str.empty_strs(); j in 0..order.len() {
@@ -19,6 +69,26 @@ fn Ir.ProofGraph.index(+order: Vec<String>, +lines: Map<String, String>) -> Ir.P
     Ir.ProofGraph.Index { order: order, lines: lines, ordinary: ordinary, products: products }
 }
 
+fn Ir.ProofGraph.lower_one(+m: IrMod, idx: u64, +syms: SymTables, +sym: String) -> String {
+    let +ds = m.decls;
+    let +kd = Ir.EmitSmtSlice.source_kind(ds.kinds.get_str(idx));
+    let +rsort = Smt.Adt.sort_full(32, ds.ret_tys.get_str(idx), syms);
+    if rsort.is_empty() { "" } else if kd == "const" || kd == "layer_method" {
+        let +sf = Ir.EmitSmt.expr(m.arena.op.len().wrap_mul(4).wrap_add(64), m, ds.roots.get_u64(idx), syms, Core.Str.empty_str_map());
+        if !sf.err.is_empty() { "" } else if kd == "const" {
+            StrBuf::new().push("(define-fun ").push(sym).push(" () ").push(rsort).push(" ").push(sf.expr).push(")\n").finish()
+        } else {
+            StrBuf::new().push("(define-fun ").push(sym).push(" (").push(ds.smt_params.get_str(idx)).push(") ").push(rsort).push(" ").push(sf.expr).push(")\n").finish()
+        }
+    } else {
+        let +sf = Ir.EmitSmtSlice.checked_expr(m, idx, syms);
+        if !sf.err.is_empty() { "" } else {
+            let +def_kw = if sf.expr.contains(sym) && sf.expr.contains(f"(${sym} ") { "(define-fun-rec " } else { "(define-fun " };
+            StrBuf::new().push(def_kw).push(sym).push(" (").push(ds.smt_params.get_str(idx)).push(") ").push(rsort).push(" ").push(sf.expr).push(")\n").finish()
+        }
+    }
+}
+
 fn Ir.ProofGraph.ordered(+names: Vec<String>, +rank: Map<String, u64>) -> Vec<String> {
     for prior = Core.Str.empty_strs(); name in names {
         let +pos = rank.get_u64(name);
@@ -28,6 +98,167 @@ fn Ir.ProofGraph.ordered(+names: Vec<String>, +rank: Map<String, u64>) -> Vec<St
         };
         if placed { out } else { out.push(name) }
     }
+}
+
+fn Ir.ProofGraph.prepare(+m: IrMod, +syms: SymTables) -> Ir.ProofGraph.Prepared {
+    let +n = m.decls.names.len();
+    let (all_syms, sym_idx) = for (ord, idx_map) = (Core.Str.empty_strs(), Core.Util.empty_u64_map()); i in 0..n {
+        let +sym = Ir.ProofGraph.decl_sym(m, i);
+        if sym == "" { (ord, idx_map) } else {
+            (if idx_map.contains(sym) { ord } else { ord.push(sym) }, idx_map.insert(sym, i.wrap_add(1)))
+        }
+    };
+    let (seen0, q0, law_exprs) = Ir.ProofGraph.seed_decls(m, syms, sym_idx);
+    let +def_map = Ir.ProofGraph.close_needed_loop(all_syms.len().wrap_add(4), 0, m, syms, sym_idx, seen0, q0, Core.Str.empty_str_map());
+    let +order = for ord = Core.Str.empty_strs(); i in 0..all_syms.len() {
+        let +sym = all_syms.get_str(i);
+        if def_map.contains(sym) { ord.push(sym) } else { ord }
+    };
+    // WHY: Tuple-returning symbols outside order still gate product selection via substring matching on law seeds.
+    let +products = for names = Core.Str.empty_strs(); i in 0..all_syms.len() {
+        let +sym = all_syms.get_str(i);
+        let +is_tup = if def_map.contains(sym) {
+            def_map.get_str(sym).contains(") Tuple ")
+        } else {
+            let +rty = m.decls.ret_tys.get_str(sym_idx.get_u64(sym).sat_sub(1));
+            rty.starts_with("Tuple<") && rty.ends_with(">")
+        };
+        if is_tup { names.push(sym) } else { names }
+    };
+    let +ordinary = for om = Core.Str.empty_str_map(); j in 0..order.len() {
+        let +sym = order.get_str(j);
+        let +line = def_map.get_str(sym);
+        if line.contains(") Tuple ") { om } else { om.insert(sym, line) }
+    };
+    let +graph = Ir.ProofGraph.Index { order: order, lines: def_map, ordinary: ordinary, products: products };
+    let +rank = for rm = Core.Util.empty_u64_map(); i in 0..order.len() { rm.insert(order.get_str(i), i.wrap_add(1)) };
+    let +dt_hdr = if syms.smt_sorts == "" { "" } else { f"(declare-datatypes (${syms.smt_sorts}) (${syms.smt_ctors}))\n" };
+    Ir.ProofGraph.Prepared { graph: graph, rank: rank, dt_hdr: dt_hdr, law_exprs: law_exprs }
+}
+
+fn Ir.ProofGraph.scan_u64_pref(
+    rem: u64,
+    +s: String,
+    +pref: String,
+    pos: u64,
+    +sym_idx: Map<String, u64>,
+    +seen: Map<String, u64>,
+    +q: Vec<String>,
+) -> (Map<String, u64>, Vec<String>) {
+    if rem == 0 || pos >= s.len() {
+        (seen, q)
+    } else {
+        let +hit = Core.Str.find_sub_loop(s.len().sat_sub(pos).wrap_add(1), s, pref, pos);
+        if hit >= s.len() {
+            (seen, q)
+        } else {
+            let +prev = if hit == 0 { 32 } else { s.byte_at(hit.sat_sub(1)) };
+            let +ok_prev = prev == 40 || prev == 32 || prev == 10 || prev == 9 || prev == 13 || prev == 124;
+            let +en = Ir.EmitSmtSlice.scan_sym_end(s.len().sat_sub(hit).wrap_add(1), s, hit.wrap_add(pref.len()));
+            if ok_prev && en > hit.wrap_add(pref.len()) {
+                let +sym = s.slice(hit, en);
+                if sym_idx.contains(sym) && seen.contains(sym) == false {
+                    Ir.ProofGraph.scan_u64_pref(rem.sat_sub(1), s, pref, en, sym_idx, seen.insert(sym, 1), q.push(sym))
+                } else {
+                    Ir.ProofGraph.scan_u64_pref(rem.sat_sub(1), s, pref, en, sym_idx, seen, q)
+                }
+            } else {
+                Ir.ProofGraph.scan_u64_pref(rem.sat_sub(1), s, pref, hit.wrap_add(pref.len()), sym_idx, seen, q)
+            }
+        }
+    }
+}
+
+fn Ir.ProofGraph.scan_u64_refs(
+    +s: String,
+    +sym_idx: Map<String, u64>,
+    +seen: Map<String, u64>,
+    +q: Vec<String>,
+) -> (Map<String, u64>, Vec<String>) {
+    let (s1, q1) = if s.contains("fn__") { Ir.ProofGraph.scan_u64_pref(s.len().wrap_add(1), s, "fn__", 0, sym_idx, seen, q) } else { (seen, q) };
+    let (s2, q2) = if s.contains("const__") { Ir.ProofGraph.scan_u64_pref(s.len().wrap_add(1), s, "const__", 0, sym_idx, s1, q1) } else { (s1, q1) };
+    if s.contains("lm__") { Ir.ProofGraph.scan_u64_pref(s.len().wrap_add(1), s, "lm__", 0, sym_idx, s2, q2) } else { (s2, q2) }
+}
+
+fn Ir.ProofGraph.seed_decls(
+    +m: IrMod,
+    +syms: SymTables,
+    +sym_idx: Map<String, u64>,
+) -> (Map<String, u64>, Vec<String>, Map<String, String>) {
+    let +ds = m.decls;
+    let +ar = m.arena;
+    let +fuel = ar.op.len().wrap_mul(4).wrap_add(64);
+    for (seen, q, lexprs) = (Core.Util.empty_u64_map(), Core.Str.empty_strs(), Core.Str.empty_str_map()); idx in 0..ds.names.len() {
+        let +kd = ds.kinds.get_str(idx);
+        let +root = ds.roots.get_u64(idx);
+        if kd == "law" || kd == "cached_law" {
+            let +sr = Ir.EmitSmtSlice.checked_expr(m, idx, syms);
+            if !sr.err.is_empty() { (seen, q, lexprs) } else {
+                let (s1, q1) = Ir.ProofGraph.scan_u64_refs(sr.expr, sym_idx, seen, q);
+                let +has_m = ds.flags.get_u64(idx).bit_and(4) != 0;
+                let (s2, q2) = if has_m { Ir.ProofGraph.scan_u64_refs(syms.struct_fields.get_str("$proof_src:".concat(ds.names.get_str(idx))), sym_idx, s1, q1) } else { (s1, q1) };
+                let (s3, q3) = Ir.ProofGraph.seed_law_params(m, ds.smt_decls.get_str(idx), syms, sym_idx, s2, q2);
+                (s3, q3, lexprs.insert(idx.to_string(), sr.expr))
+            }
+        } else if kd == "cite" && root > 0 {
+            let +sf = Ir.EmitSmt.expr(fuel, m, root, syms, Core.Str.empty_str_map());
+            if !sf.err.is_empty() { (seen, q, lexprs) } else {
+                let (s1, q1) = Ir.ProofGraph.scan_u64_refs(sf.expr, sym_idx, seen, q);
+                (s1, q1, lexprs)
+            }
+        } else if root < ar.op.len() && ar.op.get_u64(root) == 18 && ar.c.get_u64(root) > 0 && ds.flags.get_u64(idx).bit_and(16) == 0 && (ds.extra.get_str(idx).is_empty() || ds.extra.get_str(idx) == "Diverge") {
+            let (s1, q1) = Ir.ProofGraph.seed_while(m, idx, syms, sym_idx, seen, q);
+            (s1, q1, lexprs)
+        } else { (seen, q, lexprs) }
+    }
+}
+
+fn Ir.ProofGraph.seed_law_params(
+    +m: IrMod,
+    +sd: String,
+    +syms: SymTables,
+    +sym_idx: Map<String, u64>,
+    +seen: Map<String, u64>,
+    +q: Vec<String>,
+) -> (Map<String, u64>, Vec<String>) {
+    if sd.is_empty() { (seen, q) } else {
+        for (s, qq) = (seen, q); item in sd.split(";") {
+            let +colon = Core.Str.find_sub_loop(item.len().wrap_add(1), item, ":", 0);
+            if colon >= item.len() { (s, qq) } else {
+                let +ty = item.slice(colon.wrap_add(1), item.len());
+                if syms.struct_fields.contains("$ref_base:".concat(ty)) {
+                    let +known = Ir.LawParam.assumption(m, syms, item.slice(0, colon), ty);
+                    Ir.ProofGraph.scan_u64_refs(known, sym_idx, s, qq)
+                } else { (s, qq) }
+            }
+        }
+    }
+}
+
+fn Ir.ProofGraph.seed_while(
+    +m: IrMod,
+    idx: u64,
+    +syms: SymTables,
+    +sym_idx: Map<String, u64>,
+    +seen: Map<String, u64>,
+    +q: Vec<String>,
+) -> (Map<String, u64>, Vec<String>) {
+    let +ar = m.arena;
+    let +root = m.decls.roots.get_u64(idx);
+    let +fuel = ar.op.len().wrap_mul(4).wrap_add(64);
+    let +em = Core.Str.empty_str_map();
+    let (s1, q1) = Ir.ProofGraph.scan_u64_refs(Ir.EmitSmt.expr(fuel, m, ar.a.get_u64(root), syms, em).expr, sym_idx, seen, q);
+    let (s2, q2) = Ir.ProofGraph.scan_u64_refs(Ir.EmitSmt.expr(fuel, m, ar.b.get_u64(root), syms, em).expr, sym_idx, s1, q1);
+    let (s3, q3) = Ir.ProofGraph.scan_u64_refs(Ir.EmitSmt.expr(fuel, m, ar.c.get_u64(root), syms, em).expr, sym_idx, s2, q2);
+    let +acc_nm = ar.s1.get_str(root);
+    let (s4, q4) = if !acc_nm.is_empty() && ar.d.get_u64(root) > 0 {
+        Ir.ProofGraph.scan_u64_refs(Ir.EmitSmt.expr(fuel, m, ar.d.get_u64(root), syms, em).expr, sym_idx, s3, q3)
+    } else { (s3, q3) };
+    let +nm = m.decls.names.get_str(idx);
+    let +pns = m.decls.extra2.get_str(idx).split(",");
+    let +wsd = Ir.EmitSmtAdt.zip_param_sd(pns.len().wrap_add(1), pns, syms.struct_fields.get_str("$fn_ptys:".concat(nm)).split(","), 0, "");
+    let (s5, q5) = Ir.ProofGraph.seed_law_params(m, wsd, syms, sym_idx, s4, q4);
+    if !acc_nm.is_empty() { Ir.ProofGraph.seed_law_params(m, f"${acc_nm}:${ar.s2.get_str(root)}", syms, sym_idx, s5, q5) } else { (s5, q5) }
 }
 
 fn Ir.ProofGraph.selected(+seed: String, +psrc: String, +graph: Ir.ProofGraph.Index) -> Map<String, String> {
