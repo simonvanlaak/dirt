@@ -52,13 +52,20 @@ fn Cli.Explain.fits(+source: String, +name: String) -> bool needs { Arena } {
     ok
 }
 
-fn Cli.Explain.holds(+db: String, +br: String, +name: String, +script: String) -> bool needs { Sqlite } {
-    let +code = Smt.Cert.lookup(db, br, name, script);
+fn Cli.Explain.holds(+db: String, +br: String, +name: String, +script: String) -> bool needs { Sqlite, Arena } {
+    // WHY: The slice can have a different source hash. Stored steps are only a search hint until replayed on this goal.
+    let +code = Core.Sql.run_ro(db, Core.Sql.from("proof_certificates").select("steps").where_eq("branch", br).where_eq("law_name", name).limit(1));
     // WHY: Full expansion of a recursive call can use up all memory, so only cheap searches run without a certificate.
     if script.is_empty() { false }
-    else if code != "" && Smt.Replay.check(script, code) { true }
+    else if code != "" && code != "OK" && !code.starts_with("ERROR") && Smt.Derive.manual_valid(script) && Smt.Replay.check(script, code) { true }
     else if Cli.Explain.recursive(script.split("\n"), script.split("\n(assert (not ").get_str(1)) == "" || script.split("\n").get_str(0).contains("IH") || script.contains("\n;CITE:") { Smt.Derive.issue(script) != "" }
-    else { script.starts_with("Z3H:") == false && (Smt.Stream.check(script) || Smt.Fold.check(script) || Smt.Derive.issue_at_depth(script, true) != "") }
+    else if script.starts_with("Z3H:") { false }
+    else {
+        let mark = Arena.mark();
+        let proved = Smt.Stream.check(script) || Smt.Fold.check(script) || Smt.Derive.issue_at_depth(script, true) != "";
+        let _reset = Arena.reset(mark);
+        proved || (Smt.Eval.string_witness(script) == "" && Smt.Derive.once(script) != "")
+    }
 }
 
 fn Cli.Explain.law(+db: String, +br: String, +name: String) -> Cli.Contract.Result needs { Sqlite, Arena } {
@@ -167,7 +174,7 @@ fn Cli.Explain.shrinks(+param: String, +arg: String) -> bool {
     arg != name && arg.contains(f"(- ${name} ")
 }
 
-fn Cli.Explain.unmet(+db: String, +br: String, +cr: CompileRes, +name: String) -> String needs { Sqlite } {
+fn Cli.Explain.unmet(+db: String, +br: String, +cr: CompileRes, +name: String) -> String needs { Sqlite, Arena } {
     // WHY: A proof assumes the laws it cites, so it counts only while each of those is proved too.
     let (left, _, bad) = for (todo, seen, bad) = (name.concat("\n"), Core.Str.empty_str_map(), ""); _k in 0..cr.law_names.len() *% 64 +% 64 {
         let +law = todo.split("\n").get_str(0);
@@ -175,8 +182,12 @@ fn Cli.Explain.unmet(+db: String, +br: String, +cr: CompileRes, +name: String) -
         let +script = for s = ""; i in 0..cr.law_names.len() { if cr.law_names.get_str(i) == law { cr.law_smts.get_str(i) } else { s } };
         if bad != "" || todo == "" { break (todo, seen, bad) }
         else if law == "" || seen.contains(law) { (rest, seen, bad) }
-        else if Cli.Explain.holds(db, br, law, script) { (Proof.Replay.cited(script).concat(rest), seen.insert(law, "1"), bad) }
-        else { (rest, seen, law) }
+        else {
+            let mark = Arena.mark();
+            let ok = Cli.Explain.holds(db, br, law, script);
+            let _reset = Arena.reset(mark);
+            if ok { (Proof.Replay.cited(script).concat(rest), seen.insert(law, "1"), bad) } else { (rest, seen, law) }
+        }
     };
     if bad.is_empty() { left.trim() } else { bad }
 }

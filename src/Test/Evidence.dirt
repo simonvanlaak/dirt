@@ -70,6 +70,43 @@ host_test Test.Evidence.explain_missing() {
     }
 }
 
+host_test Test.Evidence.explain_replay() {
+    provide { RealSqlite, RealProcess, RealFs, RealIo, RealEnv, RealArena } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-evidence-XXXXXX", "", "", ""));
+        if !dir.starts_with("/tmp/apparent-dev-evidence-") { 1 } else {
+            let +db = dir.concat("/proof.db");
+            let _init = Db.Store.db_init(db);
+            let _br = Db.Vcs.db_branch_create(db, "t");
+            let _prep = Smt.Cert.prepare(db);
+            let +name = "Split.adds";
+            let _other = Db.Store.db_tee_src_core(db, "t", "Split.other", "fn Split.other() -> u64 { 1 }", "outside slice");
+            let _fn = Db.Store.db_tee_src_core(db, "t", "Split.sum", "fn Split.sum(n: u64, xs: Vec<u64>) -> u64 { if n == 0 { 0 } else { match xs.get(n -| 1) { Some(w) => Split.sum(n -| 1, xs) +| w, None => 0 } } }", "seed");
+            let +law = "law Split.adds(n: u64, xs: Vec<u64>) -> { if n == 0 { Split.sum(n, xs) == 0 } else { match xs.get(n -| 1) { Some(w) => Split.sum(n, xs) == Split.sum(n -| 1, xs) +| w, None => Split.sum(n, xs) == 0 } } }";
+            let _law = Db.Store.db_tee_src_core(db, "t", name, law, "seed");
+            let +cold = Cli.Explain.law(db, "t", name).lines.get_str(0);
+            let (im, syms) = Emit.Build.lower_dirt_ir_opts(Db.Store.db_load_branch_src(db, "t"), false, true);
+            let +cr = Ir.EmitSmt.mod(im, syms);
+            let +script = cr.law_smts.get_str(0);
+            let +issued = Smt.Cert.verify(db, "t", name, script, "key", "goal", false);
+            let +valid = Proof.Replay.uncertified(db, "t", cr, name).is_empty();
+            let +warm = Cli.Explain.law(db, "t", name).lines.get_str(0);
+            let _unrelated = Db.Store.db_tee_src_core(db, "t", "Split.unrelated", "law Split.unrelated(x: u64) -> { Split.other() == Split.other() && x == x }", "outside slice");
+            let +isolated = Cli.Explain.law(db, "t", name).lines.get_str(0);
+            let _edit = Db.Store.db_tee_src_core(db, "t", "Split.other", "fn Split.other() -> u64 { 2 }", "invalidate source hash");
+            let +stale = Cli.Explain.law(db, "t", name).lines.get_str(0);
+            let _corrupt = Core.Sql.run(db, Core.Sql.insert_or_replace("proof_certificates").set("branch", "t").set("law_name", name).set("subject", Smt.Cert.subject(name, script)).set("steps", "X"));
+            let +invalid = Cli.Explain.law(db, "t", name).lines.get_str(0);
+            let _bad = Db.Store.db_tee_src_core(db, "t", name, law.replace("== 0 } else", "== 1 } else"), "false base");
+            let +bad = Cli.Explain.law(db, "t", name).lines.get_str(0);
+            let _rm = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+            assert(_other.starts_with("stored") && _fn.starts_with("stored") && _law.starts_with("stored") && cold.starts_with("Split.adds  Proved\n") && cold.ends_with("next: dirt check, then dirt proof show Split.adds"), cold)
+                .wrap_add(assert(issued == 2 && valid && warm.starts_with("Split.adds  Proved\n") && warm.ends_with("dirt proof show Split.adds"), warm))
+                .wrap_add(assert(_unrelated.starts_with("stored") && isolated == warm && stale == cold && invalid == cold, stale))
+                .wrap_add(assert(bad.starts_with("Split.adds  Violated\n"), bad))
+        }
+    }
+}
+
 host_test Test.Evidence.precheck_provider() {
     provide { RealSqlite, RealProcess, RealFs, RealIo } {
         let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-precheck-XXXXXX", "", "", ""));
