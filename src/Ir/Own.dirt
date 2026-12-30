@@ -1,6 +1,11 @@
-fn Ir.Own.break_jump(ctx: DirectCtx, +label: String) -> DirectCtx {
+fn Ir.Own.break_jump(ctx: DirectCtx, +target: String) -> DirectCtx {
+    let +unw = ctx.providers.get_str("$unw");
+    let +parts = target.split("!");
+    let +label = parts.get_str(0);
     let +stop = ctx.locals.get_u64(label);
-    Ir.Amd64.jmp_sym(Ir.Own.unwind(ctx, stop), label)
+    // WHY: Inner provides are prepended, so what is left before the loop's own list belongs to the blocks a break leaves.
+    let +inner = unw.slice(0, unw.len().sat_sub(parts.get_str(1).len()));
+    Ir.Amd64.jmp_sym(Ir.Amd64Prov.restore_unw(Ir.Own.unwind(ctx, stop), inner), label)
 }
 
 fn Ir.Own.drop_kind(+ar: IrArena, nid: u64) -> u64 {
@@ -25,7 +30,8 @@ fn Ir.Own.drop_kind(+ar: IrArena, nid: u64) -> u64 {
 
 fn Ir.Own.enter_loop(ctx: DirectCtx, +label: String) -> DirectCtx {
     let +stop = ctx.locals.get_u64("$drops");
-    let +p = ctx.providers.insert("$brk", label);
+    let +unw = ctx.providers.get_str("$unw");
+    let +p = ctx.providers.insert("$brk", if unw == "" { label } else { f"${label}!${unw}" });
     Ir.Bin.bind_local(Ir.Bin.with_providers(ctx, p), label, stop)
 }
 

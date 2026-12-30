@@ -217,6 +217,18 @@ fn Db.QueueRun.leave_queue(+db: String, +job: String) -> bool needs { Sqlite, Io
     }
 }
 
+fn Db.QueueRun.live_row(+db: String, +row: String) -> String needs { Process, Sqlite } {
+    let +cols = row.split("\t");
+    let +state = cols.get_str(1);
+    if state != "verifying" && state != "queued" { row } else {
+        let +handles = Db.Agent.latest_handles_for_branch(db, Db.Queue.resolve_branch_name(db, cols.get_str(4)));
+        let +owned = if handles == "" { row } else { f"${row}\towner=${handles}" };
+        if state == "queued" || Db.QueueHost.alive(db, cols.get_str(0)) { owned } else {
+            f"${owned.replace("\tverifying\t", "\tstalled\t")}\tits worker is gone, resume: dirt merge --wait-job ${cols.get_str(0)}"
+        }
+    }
+}
+
 fn Db.QueueRun.look(+db: String, +job: String) -> String needs { Sqlite } {
     Core.Sql.run_ro(db, Core.Sql.from("merge_queue").select("CASE WHEN status = 'verifying' AND output != '' THEN output ELSE status END").where_int_eq("id", job).limit(1))
 }

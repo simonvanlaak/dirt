@@ -31,6 +31,11 @@ fn Core.Ingest.at_kw(+s: String, pos: u64, +kw: String) -> bool {
     }
 }
 
+fn Core.Ingest.at_test(+s: String, pos: u64) -> bool {
+    let +next = Core.Ingest.skip_scan(64, s, pos +| 4, 0);
+    Core.Ingest.at_kw(s, pos, "test") && next > pos +| 4 && next < s.len() && Core.Ingest.is_ident_byte(s.byte_at(next))
+}
+
 fn Core.Ingest.fmt_ingest_diff(+prefix: String, +orig: String, +ir: IngestRes) -> String {
     let +head = Core.Ingest.with_warns(prefix, ir, ir.dropped.to_string(), ir.norm_count.to_string(), "\n", "(", ")");
     if ir.dropped > 0 || ir.norm_count > 0 {
@@ -220,7 +225,7 @@ fn Core.Ingest.norm_try_decl(+s: String, pos: u64, sig_mode: u64, norm_c: u64, +
             IngestRes { src: "pub", dropped: pos.wrap_add(3), lifted_msg: "0", norm_count: norm_c, norm_notes: notes }
         }
     } else {
-        let +dm_s = if Core.Ingest.at_kw(s, pos, "fn") || Core.Ingest.at_kw(s, pos, "law") || Core.Ingest.at_kw(s, pos, "host_test") { "1" }
+        let +dm_s = if Core.Ingest.at_kw(s, pos, "fn") || Core.Ingest.at_kw(s, pos, "law") || Core.Ingest.at_kw(s, pos, "host_test") || Core.Ingest.at_test(s, pos) { "1" }
         else if Core.Ingest.at_kw(s, pos, "struct") || Core.Ingest.at_kw(s, pos, "enum") || Core.Ingest.at_kw(s, pos, "error") || Core.Ingest.at_kw(s, pos, "effect") { "2" }
         else if Core.Ingest.at_kw(s, pos, "const") || Core.Ingest.at_kw(s, pos, "type") { "3" }
         else if Core.Ingest.at_kw(s, pos, "layer") { "4" }
@@ -495,8 +500,17 @@ fn Core.Ingest.with_warns(+prefix: String, +ir: IngestRes, +ds: String, +ns: Str
     }
 }
 
+law Core.Ingest.at_test_spec(+s: String, pos: u64) -> {
+    Core.Ingest.at_test(s, pos) == false || Core.Ingest.at_kw(s, pos, "test")
+}
+
 law Core.Ingest.clean_identity(+s: String) -> {
     Core.Ingest.add_note("", s) == s
     && Core.Ingest.with_warns(s, IngestRes { src: "", dropped: 0, lifted_msg: "", norm_count: 0, norm_notes: "" }, "0", "0", " ", "[", "]") == s
+}
+
+law Core.Ingest.norm_try_decl_end(+s: String, pos: u64, sig_mode: u64, norm_c: u64, +notes: String) -> {
+    let +out = Core.Ingest.norm_try_decl(s, pos, sig_mode, norm_c, notes);
+    pos < s.len() || (out.src == "" && out.dropped == pos && out.norm_count == norm_c && out.norm_notes == notes)
 }
 

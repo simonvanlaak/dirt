@@ -1,0 +1,121 @@
+struct Ir.Hermetic.Walk { seen: Map<String, u64>, names: Vec<String>, paths: Vec<String>, bad: String }
+
+fn Ir.Hermetic.check(+ts: TokStream, +syms: SymTables, +im: IrMod) -> IrMod {
+    let +marks = Ir.Hermetic.marks(ts);
+    if marks.len() == 0 || (im.err != "" && im.err.contains("MissingCapability") == false) { im } else {
+        let +links = Ir.Hermetic.links(Ir.Reach.edges(ts, syms), syms, im);
+        let (errs, _s) = for (out, clean) = ("", Core.Util.empty_u64_map()); i in marks {
+            let +host = ts.texts.get_str(i +| 1) == "$effects";
+            let +csv = if host { ts.texts.get_str(i +| 3) } else { "" };
+            let +at = i +| (if host { 6 } else { 3 });
+            let +wrong = if host { Ir.Hermetic.listed(ts, i +| 3, syms, csv) } else { "" };
+            if wrong != "" { (Ir.LowMulti.join_err(out, wrong), clean) } else {
+                // WHY: Hermetic tests share what was found clean, so a function is read once for all of them.
+                let +w = Ir.Hermetic.walk(links, syms, ts.texts.get_str(at), csv, if host { Core.Util.empty_u64_map() } else { clean });
+                (Ir.LowMulti.join_err(out, Ir.Hermetic.verdict(ts, at, csv, w.bad)), if host || w.bad != "" { clean } else { w.seen })
+            }
+        };
+        IrMod { arena: im.arena, decls: im.decls, used_rt: im.used_rt, err: if errs == "" { im.err } else { errs } }
+    }
+}
+
+fn Ir.Hermetic.effect_of(+syms: SymTables, +name: String) -> String {
+    // WHY: An unused std layer is not declared, so its effect comes from its name.
+    let +rest = for out = name; head in "Real,Mem,Fail,Fixed,Scoped,Seeded".split(",") { if out == name && name.starts_with(head) { name.slice(head.len(), name.len()) } else { out } };
+    if syms.layer_eff.contains(name) { syms.layer_eff.get_str(name) }
+    else if Core.Layer.state(name) == "unstated" { "" }
+    else if rest == "Http" && name != "RealHttp" { "HttpClient" }
+    else { rest }
+}
+
+fn Ir.Hermetic.layer(+name: String, external: u64) -> bool {
+    // WHY: A layer that is not extern is plain Dirt code whatever its name says, and the walk reads its body.
+    external == 0 || (external == 1 && Core.Layer.hermetic(name))
+}
+
+fn Ir.Hermetic.links(+edges: Ir.Reach.Edges, +syms: SymTables, +im: IrMod) -> Map<String, String> {
+    let +used = for out = Core.Str.empty_str_map(); i in 0..im.decls.kinds.len() { if im.decls.kinds.get_str(i) == "methods" { out.insert(im.decls.extra2.get_str(i), im.decls.extra.get_str(i)) } else { out } };
+    for all = Core.Str.empty_str_map(); i in 0..edges.from.len() {
+        let +how = edges.how.get_str(i);
+        let +from = edges.from.get_str(i);
+        let +to = edges.to.get_str(i);
+        // WHY: After an error the record is incomplete, so a name that may be a variable does not count.
+        let +real = how == "" || (im.err == "" && Ir.Cycle.keeps(how, used, from, to, Ir.Functions.cname(syms, to)));
+        if real && f"${all.get_str(from)},".contains(f",${to},") == false { Ir.Reach.also(all, from, to) } else { all }
+    }
+}
+
+fn Ir.Hermetic.listed(+ts: TokStream, at: u64, +syms: SymTables, +csv: String) -> String {
+    for bad = ""; name in csv.split(",") {
+        let +eff = Ir.Hermetic.effect_of(syms, name);
+        if bad != "" || syms.eff_methods.contains(name) || Syntax.Names.std_effect(name) { bad }
+        else if eff != "" { Core.Fmt.fmt_diag("TestNeedsLayer", ts, at, f"needs of a test names effects, but '${name}' is a layer", f"write needs { ${eff} } and keep provide { ${name} } in the body") }
+        else { Core.Fmt.fmt_diag("UnknownTestEffect", ts, at, f"'${name}' is not an effect that this test can use", "name effects such as Fs or Process, or remove it") }
+    }
+}
+
+fn Ir.Hermetic.marks(+ts: TokStream) -> Vec<u64> {
+    for out = Core.Util.empty_u64s(); i in 0..ts.kinds.len() {
+        let +mark = if ts.kinds.get_u64(i) == 26 { ts.texts.get_str(i +| 1) } else { "" };
+        if mark == "$hermetic" || mark == "$effects" { out.push(i) } else { out }
+    }
+}
+
+fn Ir.Hermetic.names(+csv: String, +name: String) -> bool { name != "" && f",${csv},".contains(f",${name},") }
+
+fn Ir.Hermetic.noted(+ts: TokStream, +fields: Map<String, String>) -> Map<String, String> {
+    // WHY: Lowering then records which names each body really calls, so a local variable is not taken for a function.
+    if Ir.Hermetic.marks(ts).len() == 0 { fields } else { fields.insert("$noted", "1") }
+}
+
+fn Ir.Hermetic.uses(+syms: SymTables, +csv: String, +owner: String) -> String {
+    let +name = if owner.starts_with("layer ") { owner.slice(6, owner.len()) } else { "" };
+    let +needs = if name == "" { syms.fn_needs.get_str(owner) } else { syms.struct_fields.get_str("$layer_needs:".concat(name)) };
+    let +tier = syms.struct_fields.get_str("$fn_rt:".concat(owner));
+    if Ir.Hermetic.names(needs, "Diverge") && !Ir.Hermetic.names(csv, "Diverge") { "effect 'Diverge'" }
+    else if name != "" {
+        let +eff = syms.layer_eff.get_str(name);
+        let +external = if syms.struct_fields.contains("$ffi_lib:".concat(name)) { 2 } else { syms.layer_extern.get_u64(name) };
+        if Ir.Hermetic.layer(name, external) || Ir.Hermetic.names(csv, eff) { "" } else { f"effect '${eff}' through layer '${name}'" }
+    }
+    else if csv == "" && (tier == "sys" || tier == "ext") { f"extern call '${owner}'" }
+    else { "" }
+}
+
+fn Ir.Hermetic.verdict(+ts: TokStream, at: u64, +csv: String, +bad: String) -> String {
+    let +test = ts.texts.get_str(at);
+    let +eff = bad.split("'").get_str(1);
+    if bad == "" { "" }
+    else if csv != "" { Core.Fmt.fmt_diag("TestEffectNotNamed", ts, at, f"test '${test}' uses ${bad}", f"add it: test ${test}() needs { ${csv}, ${eff} } { ... }") }
+    else {
+        let +fix = if bad.starts_with("effect ") { f"declare a host-effect test: test ${test}() needs { ${eff} } { ... }, or provide an in-memory layer" } else { "declare a host-effect test with needs { ... } that names the host effect" };
+        Core.Fmt.fmt_diag("TestNotHermetic", ts, at, f"test '${test}' reaches ${bad}", fix)
+    }
+}
+
+fn Ir.Hermetic.visit(+syms: SymTables, +csv: String, +path: String, +owner: String, +w: Ir.Hermetic.Walk) -> Ir.Hermetic.Walk {
+    if w.bad != "" || owner == "" || w.seen.contains(owner) { w } else {
+        let +use = Ir.Hermetic.uses(syms, csv, owner);
+        let +next = f"${path} -> ${if owner.starts_with("layer ") { owner.slice(6, owner.len()) } else { owner }}";
+        Ir.Hermetic.Walk { seen: w.seen.insert(owner, 1), names: w.names.push(owner), paths: w.paths.push(next), bad: if use == "" { "" } else { f"${use}: ${next}" } }
+    }
+}
+
+fn Ir.Hermetic.walk(+links: Map<String, String>, +syms: SymTables, +test: String, +csv: String, +seen: Map<String, u64>) -> Ir.Hermetic.Walk {
+    let +root = Ir.Hermetic.Walk { seen: seen.insert(test, 1), names: Core.Str.empty_strs().push(test), paths: Core.Str.empty_strs().push(test), bad: "" };
+    for w = root; i in 0..links.len() +| syms.layer_eff.len() +| syms.fn_ret.len() +| 1 {
+        if w.bad != "" || i >= w.names.len() { break w } else {
+            for all = w; to in links.get_str(w.names.get_str(i)).split(",") { Ir.Hermetic.visit(syms, csv, w.paths.get_str(i), to, all) }
+        }
+    }
+}
+
+law Ir.Hermetic.layer_spec(+name: String, external: u64) -> {
+    Ir.Hermetic.layer(name, 0) && (external < 2 || Ir.Hermetic.layer(name, external) == false) && Ir.Hermetic.layer(name, 1) == Core.Layer.hermetic(name)
+}
+
+law Ir.Hermetic.verdict_spec(+ts: TokStream, at: u64, +csv: String, +bad: String) -> {
+    let +out = Ir.Hermetic.verdict(ts, at, csv, bad);
+    if bad == "" { out == "" } else if csv == "" { out.starts_with("TestNotHermetic") } else { out.starts_with("TestEffectNotNamed") }
+}
+

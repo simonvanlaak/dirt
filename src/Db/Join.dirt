@@ -1,0 +1,167 @@
+struct Db.Join.Text { text: String, clash: String }
+
+fn Db.Join.all(+db: String, +branch: String, +names: Vec<String>) -> (Vec<String>, Vec<String>, String) needs { Sqlite } {
+    for state = (Core.Str.empty_strs(), Core.Str.empty_strs(), ""); name in names {
+        let (done, left, notes) = state;
+        let +why = Db.Join.one(db, branch, name);
+        if why == "" { (done.push(name), left, notes) } else { (done, left.push(name), f"${notes}overlap: ${name}\n${why}") }
+    }
+}
+
+fn Db.Join.base(+db: String, +branch: String, +name: String) -> String needs { Sqlite } {
+    let +hash = Core.Sql.run_ro(db, Core.Sql.from("base_defs").select("hash").where_eq("branch", branch).where_eq("name", name));
+    // WHY: Every merge saves main first. An older version may still stand on another branch.
+    let +saved = Core.Sql.run_ro(db, Core.Sql.from("trunk_defs").select("src").where_in_sub("snap_id", Core.Sql.from("trunk_history").select("id")).where_eq("name", name).where_eq("hash", hash).order_by("snap_id", "DESC").limit(1));
+    let +found = if Core.Str.no_rows(saved) { Core.Sql.run_ro(db, Core.Sql.from("defs").select("src").where_in_sub("branch", Core.Sql.from("branches").select("name")).where_eq("name", name).where_eq("hash", hash).limit(1)) } else { saved };
+    if Core.Str.no_rows(hash) || Core.Str.no_rows(found) { "" } else { found }
+}
+
+fn Db.Join.base_row(+branch: String, +name: String, +hash: String) -> DbQuery {
+    // WHY: When main no longer has this version, the hash is NULL and the table refuses the whole transaction.
+    let +seen = Core.Sql.from("defs").select("hash").where_eq("branch", "main").where_eq("name", name).where_eq("hash", hash);
+    Core.Sql.set_sub(Core.Sql.insert_or_replace("base_defs").set("branch", branch).set("name", name), "hash", seen)
+}
+
+fn Db.Join.lines(+base: String, +ours: String, +main: String) -> Db.Join.Text {
+    let +b = base.split("\n");
+    let +o = ours.split("\n");
+    let +m = main.split("\n");
+    let +in_o = Db.Join.places(b, o);
+    let +in_m = Db.Join.places(b, m);
+    let +ends = b.len() +% 1;
+    let (texts, _at) = for state = (("", "", Core.Util.empty_u64_map()), (0.to_u64(), 0.to_u64(), 0.to_u64())); i in 0..ends {
+        let (before, at) = state;
+        let (text0, clash0, marks) = before;
+        let +seen = marks;
+        let (b1, o2, m2) = at;
+        let +text = text0;
+        let +clash = clash0;
+        let +b0 = b1;
+        let +o0 = o2;
+        let +m0 = m2;
+        let +end = i == b.len();
+        if !end && (in_o.get_u64(i) == 0 || in_m.get_u64(i) == 0) { ((text, clash, seen), (b0, o0, m0)) } else {
+            let +o1 = if end { o.len() } else { in_o.get_u64(i) -| 1 };
+            let +m1 = if end { m.len() } else { in_m.get_u64(i) -| 1 };
+            let +kept = if end { "" } else { b.get_str(i).concat("\n") };
+            let +was = Db.Join.span(b, b0, i, "");
+            let +mine = Db.Join.span(o, o0, o1, "");
+            let +theirs = Db.Join.span(m, m0, m1, "");
+            let +marked = if mine == theirs { Db.Join.mark(Db.Join.mark(seen, was, 5), mine, 16) }
+                else if theirs == was { Db.Join.mark(Db.Join.mark(seen, was, 1), mine, 2) }
+                else { Db.Join.mark(Db.Join.mark(seen, was, 4), theirs, 8) };
+            let (part, bad) = match Db.Join.pick(was, mine, theirs) {
+                Some(s) => (s, ""),
+                None => ("", f"  line ${o0 +% 1}\n${Db.Join.span(o, o0, o1, "  branch | ")}${Db.Join.span(m, m0, m1, "  main   | ")}"),
+            };
+            ((f"${text}${part}${kept}", clash.concat(bad), marked), (i +% 1, o1 +% 1, m1 +% 1))
+        }
+    };
+    let (text, clash, marks) = texts;
+    Db.Join.Text { text: text.strip_suffix("\n"), clash: clash.concat(Db.Join.moved(marks, f"${ours}\n${main}")) }
+}
+
+fn Db.Join.mark(+seen: Map<String, u64>, +span: String, bit: u64) -> Map<String, u64> {
+    for all = seen; raw in span.split("\n") {
+        let +m = all;
+        let +line = raw.trim();
+        let +old = m.get_u64(line);
+        if line.replace("{", "").replace("}", "").replace("(", "").replace(")", "").replace("[", "").replace("]", "").replace(",", "").replace(";", "").trim() == "" { m } else { m.insert(line, old.bit_or(bit)) }
+    }
+}
+
+fn Db.Join.moved(+seen: Map<String, u64>, +text: String) -> String {
+    // WHY: 1 and 2 mean removed and inserted by the branch, 4 and 8 by main, 16 inserted alike by both.
+    let (out, _left) = for state = ("", seen); raw in text.split("\n") {
+        let (notes, marks) = state;
+        let +m = marks;
+        let +line = raw.trim();
+        let +b = m.get_u64(line);
+        let +gone = b.bit_and(5);
+        let +added = b.bit_and(10);
+        if b.bit_and(9) == 9 || b.bit_and(6) == 6 || added == 10 || (b >= 16 && (added != 0 || gone == 1 || gone == 4)) {
+            (f"${notes}  moved  | ${line}\n", m.insert(line, 0))
+        } else { (notes, m) }
+    };
+    out
+}
+
+fn Db.Join.one(+db: String, +branch: String, +name: String) -> String needs { Sqlite } {
+    let +theirs = Core.Sql.run_ro(db, Core.Sql.from("defs").select("hash || char(10) || src").where_eq("branch", "main").where_eq("name", name));
+    let +cut = Core.Str.find_sub_loop(theirs.len() +% 1, theirs, "\n", 0);
+    let +ours = Db.Schema.get_def_src(db, branch, name);
+    let +base = Db.Join.base(db, branch, name);
+    if Core.Str.no_rows(theirs) { "  main deleted it\n" }
+    else if Core.Str.no_rows(ours) { "  the branch deleted it\n" }
+    else if base == "" { "  both sides changed it, and no saved copy of the common version is left\n" }
+    else {
+        let +both = Db.Join.lines(base, ours, theirs.slice(cut +% 1, theirs.len()));
+        if both.clash != "" { both.clash } else {
+            let +put = Db.Store.tee_row_with(db, branch, name, both.text, "", false, [Db.Join.base_row(branch, name, theirs.slice(0, cut))]);
+            if put.starts_with("stored:") { "" } else { f"  not stored, main may have changed meanwhile, run dirt rebase again: ${put}\n" }
+        }
+    }
+}
+
+fn Db.Join.pick(+base: String, +ours: String, +main: String) -> Option<String> {
+    if ours == main || main == base { Some(ours) } else if ours == base { Some(main) } else { None }
+}
+
+fn Db.Join.pin(+db: String) -> String needs { Sqlite } {
+    Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.drop_table("temp.rb_main"))
+        .push(Core.Sql.create_table("temp.rb_main").col("name", "TEXT", "PRIMARY KEY").col("hash", "TEXT", "NOT NULL"))
+        .push(Core.Sql.insert_into("temp.rb_main").from_select("name, hash", Core.Sql.from("defs").select("name, hash").where_eq("branch", "main"))))
+}
+
+fn Db.Join.pinned(+branch: String) -> DbQuery {
+    // WHY: No row when main differs from what Db.Join.pin saw. A required column set from it then stops the edit.
+    let +kept = Core.Sql.from_as("rb_main", "r").select("1").where_col("r.name", "=", "m.name").where_col("r.hash", "=", "m.hash");
+    let +still = Core.Sql.from_as("defs", "m").select("1").where_eq("m.branch", "main").where_col("m.name", "=", "r.name");
+    Core.Sql.from("meta").select(Core.Query.sql_quote(branch))
+        .where_not_exists(Core.Sql.from_as("defs", "m").select("1").where_eq("m.branch", "main").where_not_exists(kept))
+        .where_not_exists(Core.Sql.from_as("rb_main", "r").select("1").where_not_exists(still)).limit(1)
+}
+
+fn Db.Join.places(+a: Vec<String>, +b: Vec<String>) -> Vec<u64> {
+    // WHY: Each cell counts the most lines both can keep from there on, so the table is filled backwards.
+    let +w = b.len() +% 1;
+    let +cells = (a.len() +% 1) *% w;
+    let +best = if cells > 4000000 { Core.Util.empty_u64s() } else {
+        for t = Core.Util.empty_u64s(); k in 0..cells {
+            let +i = a.len() -| k.wrap_div(w);
+            let +j = b.len() -| k.wrap_rem(w);
+            let v = if i == a.len() || j == b.len() { 0 }
+                else if a.get_str(i) == b.get_str(j) { t.get_u64(k -| w -| 1) +% 1 }
+                else {
+                    let +x = t.get_u64(k -| 1);
+                    let +y = t.get_u64(k -| w);
+                    if x > y { x } else { y }
+                };
+            t.push(v)
+        }
+    };
+    let (found, _next) = for state = (Core.Util.empty_u64s(), 0.to_u64()); i in 0..a.len() {
+        let (out, from) = state;
+        let +j = from;
+        let +k = (a.len() -| i) *% w +% (b.len() -| j);
+        if best.len() == 0 || j >= b.len() || best.get_u64(k) == best.get_u64(k -| w) { (out.push(0), j) } else {
+            let +at = for p = j; _step in j..b.len() {
+                let +here = (a.len() -| i) *% w +% (b.len() -| p);
+                if p +% 1 <= b.len() && best.get_u64(here) == best.get_u64(here -| 1) { p +% 1 } else { break p }
+            };
+            (out.push(at +% 1), at +% 1)
+        }
+    };
+    found
+}
+
+fn Db.Join.span(+lines: Vec<String>, from: u64, to: u64, +mark: String) -> String {
+    let out = for sb = StrBuf::new(); i in from..to { sb.push(mark).push(lines.get_str(i)).push("\n") };
+    out.finish()
+}
+
+law Db.Join.pick_spec(base: String, ours: String, main: String) -> {
+    Db.Join.pick(base, ours, base) == Some(ours) && Db.Join.pick(base, base, main) == Some(main) && Db.Join.pick(base, main, main) == Some(main)
+        && (if ours == main || main == base { true } else if ours == base { true } else { match Db.Join.pick(base, ours, main) { Some(_s) => false, None => true } })
+}
+

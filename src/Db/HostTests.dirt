@@ -168,7 +168,7 @@ fn Db.HostTests.observation(+kind:String,+name:String) -> String {
 
 fn Db.HostTests.run_affected(+db: String, +branch: String, +ht_total: String, reuse: bool) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
     let +start = Db.QueueRun.elapsed_ms();
-    let +hfp = Db.Identity.test_fp(db, branch);
+    let +hfp = Db.TestKey.pack(db, branch);
     let +sel = Db.QueryCli.select_affected_tests(db, branch, if reuse { hfp } else { "" });
     let +ms = Db.QueueRun.elapsed_ms().sat_sub(start);
     let +empty = sel == "" || sel == "OK";
@@ -183,12 +183,12 @@ fn Db.HostTests.run_affected(+db: String, +branch: String, +ht_total: String, re
         let _gc = Db.Runner.prune_passes(db, db);
         let _p = Io.println(f"host_tests: 0 to run (all ${ht_total} unaffected by this change, by recorded coverage)${Core.Verdict.tag(Core.Verdict.Kind::Sampled)}");
         let _v = Db.MergeTests.tell("passed");
-        0
+        Db.TestKey.tell(db, branch, "", 0)
     } else {
         let +lrc = Db.Runner.run_test_locked(db, branch, reuse);
         if lrc != 999 { lrc } else {
             let _selection = Io.println(f"verify_selection: selected=${n} reused=${saved} reason=${reason} selection_ms=${ms}");
-            Db.Query.resume_tests(db, branch, hfp, sel, ht_total, reuse)
+            Db.TestKey.tell(db, branch, "", Db.Query.resume_tests(db, branch, hfp, sel, ht_total, reuse))
         }
     }
 }
@@ -199,7 +199,7 @@ fn Db.HostTests.run_branch(+db: String, +branch: String, reuse: bool) -> u64 nee
         let _e = Io.println("error: DbReadFailed");
         3
     } else {
-        let +hfp = Db.Identity.test_fp(db, branch);
+        let +hfp = Db.TestKey.pack(db, branch);
         let +th = Core.Hash.content_hash(f"dirt-test-v5|fp=${hfp}\n${full}");
         if reuse && hfp != "" && Core.Sql.run_ro(db, Core.Sql.from("verdicts").select("status").where_eq("law_name", "$branch_test").where_eq("hash", th).where_eq("status", "pass").limit(1)) == "pass" {
             let _p = Io.println(f"test_cached: ${branch} (pass)${Core.Verdict.tag(Core.Verdict.Kind::Sampled)}");

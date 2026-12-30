@@ -6,7 +6,7 @@ fn Cli.Resources.execute(+raw: Vec<String>, +g: Vec<String>, +q: Cli.Contract.Re
     let +mb = if mem != "" { mem } else if limit != "" { limit } else { "4096" };
     let +num = Core.Str.str_to_u64(mb);
     let +pool = if jobs != "" { jobs } else { Env.get("DIRT_TEST_JOBS") };
-    let +workers = if pool != "" { pool } else if num == 0 || num >= 4096 { "4" } else if num >= 2048 { "2" } else { "1" };
+    let +workers = if pool != "" { pool } else { Cli.Resources.workers(num, Db.QueueHost.free_mb()).to_string() };
     if Core.Str.str_to_u64(jobs) > 16 || mem.len() > 12 || (cap > 0 && num > cap) {
         let +reason = if cap > 0 && num > cap { f"requested ${mb} MiB exceeds DIRT_MAX_MEM_MB=${limit}" } else { "use --jobs 1..16 and a positive --memory-mb of at most 12 digits" };
         Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure("InvalidResourceBudget", f"InvalidResourceBudget (${reason})"))
@@ -87,6 +87,10 @@ fn Cli.Resources.silent(rc: u64, report: bool) -> bool {
     report && rc > 124 && rc != 137
 }
 
+fn Cli.Resources.workers(budget: u64, free: u64) -> u64 {
+    Db.QueueBudget.tests(0, if budget == 0 || free < budget { free } else { budget }, 4)
+}
+
 law Cli.Resources.handed_spec(rc: u64, told: bool) -> {
     Cli.Resources.handed(rc, told) == (if rc == 137 && told { 113 } else { rc })
 }
@@ -97,5 +101,12 @@ law Cli.Resources.report_spec(+q: Cli.Contract.Request) -> {
 
 law Cli.Resources.silent_spec(rc: u64, report: bool) -> {
     Cli.Resources.silent(rc, report) == (report && rc > 124 && rc != 137)
+}
+
+law Cli.Resources.workers_fit(budget: u64, free: u64) -> {
+    let got = Cli.Resources.workers(budget, free);
+    let two = free >= 2048 && (budget == 0 || budget >= 2048);
+    let four = free >= 4096 && (budget == 0 || budget >= 4096);
+    got == (if four { 4 } else if two { 2 } else { 1 })
 }
 

@@ -1,0 +1,65 @@
+@runtime(sys) fn Rt.MemFs.rt_memfs_dir_only(p: u64) -> u64 {
+    if Rt.Core.rt__str_ends_with(p, __dirt_str_ptr("/")) == 1 || Rt.Core.rt__str_ends_with(p, __dirt_str_ptr("/.")) == 1 { 1 } else { 0 }
+}
+
+@runtime(sys) fn Rt.MemFs.rt_memfs_err(kind: u64, p: u64, site: u64) -> u64 {
+    Rt.Test.rt__res_err1(Rt.Core.rt__str_concat(kind, p), site)
+}
+
+@runtime(sys) fn Rt.MemFs.rt_memfs_get(k: u64) -> u64 {
+    // WHY: 0 is absent or removed, 1 a directory, else content. Removed content is kept, as earlier reads borrow it.
+    if k == 0 { 0 } else if Rt.Core.rt__str_eq(k, __dirt_str_ptr("/")) == 1 || Rt.Core.rt__str_eq(k, __dirt_str_ptr(".")) == 1 { 1 }
+    else { Rt.Coll.rt__map_get_u64(__dirt_gget(642), k) }
+}
+
+@runtime(sys) fn Rt.MemFs.rt_memfs_key(p: u64) -> u64 {
+    // WHY: One spelling per path: drops repeated and trailing slashes and "." parts. The current directory is ".".
+    let +n = Rt.Core.rt__str_len(p);
+    if n == 0 { 0 } else {
+        let +out = Rt.Core.rt_str_alloc(n.wrap_add(1));
+        let +ln = for +o = 0; i in 0..n {
+            let +c = __dirt_ld8(p, i);
+            let +start = o == 0 || __dirt_ld8(out, o.sat_sub(1)) == 47;
+            let +dot = c == 46 && (i.wrap_add(1) == n || __dirt_ld8(p, i.wrap_add(1)) == 47);
+            if start && (dot || (c == 47 && i > 0)) { o } else {
+                let _s = __dirt_st8(out, o, c);
+                o.wrap_add(1)
+            }
+        };
+        if ln == 0 {
+            let _d = __dirt_st8(out, 0, 46);
+            Rt.Strings.rt_str_finish(out, 1)
+        } else if ln > 1 && __dirt_ld8(out, ln.sat_sub(1)) == 47 {
+            Rt.Strings.rt_str_finish(out, ln.sat_sub(1))
+        } else { Rt.Strings.rt_str_finish(out, ln) }
+    }
+}
+
+@runtime(sys) fn Rt.MemFs.rt_memfs_lookup(p: u64) -> u64 {
+    let +k = Rt.MemFs.rt_memfs_key(p);
+    let +v = Rt.MemFs.rt_memfs_get(k);
+    let _free = Rt.Coll.rt__rc_release_str(k);
+    if v > 1 && Rt.MemFs.rt_memfs_dir_only(p) == 1 { 0 } else { v }
+}
+
+@runtime(sys) fn Rt.MemFs.rt_memfs_parents(k: u64) -> u64 {
+    // WHY: Creates the missing parent directories. Returns 0 when a parent is a file.
+    for +ok = 1; i in 1..Rt.Core.rt__str_len(k) {
+        if ok == 0 || __dirt_ld8(k, i) != 47 { ok } else {
+            let +dir = Rt.Core.rt__str_slice(k, 0, i);
+            let +v = Rt.MemFs.rt_memfs_get(dir);
+            let _p = if v == 0 { Rt.MemFs.rt_memfs_put(dir, 1) } else { 0 };
+            let _free = Rt.Coll.rt__rc_release_str(dir);
+            if v > 1 { 0 } else { 1 }
+        }
+    }
+}
+
+@runtime(sys) fn Rt.MemFs.rt_memfs_put(k: u64, v: u64) -> u64 {
+    let +m0 = __dirt_gget(642);
+    let +m = if m0 == 0 { Rt.Coll.rt__map_new() } else { m0 };
+    // WHY: The map keeps its first key even when replacing a deleted entry. Callers release their temporary key.
+    let _keep = if Rt.Coll.rt__map_contains(m, k) == 0 { __dirt_rc_retain(k) } else { 0 };
+    __dirt_gset(642, Rt.Coll.rt__map_insert(m, k, v))
+}
+

@@ -52,8 +52,8 @@ host_test Test.QueueBudget.host_capacity() {
             let _mk = Core.Proc.run_out("mkdir", "-p", dir.concat("/a/b"), "", "", "");
             let _hi = Core.Fs.write_ok(dir.concat("/a/memory.high"), "3145728000\n");
             let _mx = Core.Fs.write_ok(dir.concat("/a/memory.max"), "4194304000\n");
-            let _use = Core.Fs.write_ok(dir.concat("/a/memory.current"), "2097152000\n");
-            let _st = Core.Fs.write_ok(dir.concat("/a/memory.stat"), "anon 5\ninactive_file 1048576000\n");
+            let _use = Core.Fs.write_ok(dir.concat("/a/memory.current"), "3145728000\n");
+            let _st = Core.Fs.write_ok(dir.concat("/a/memory.stat"), "anon 1048576000\nfile 2097152000\nshmem 0\nanon_thp 5\nactive_file 2097152000\n");
             let _none = Core.Fs.write_ok(dir.concat("/a/b/memory.max"), "max\n");
             let _cpu = Core.Fs.write_ok(dir.concat("/a/cpu.max"), "250000 100000\n");
             let _all = Core.Fs.write_ok(dir.concat("/a/b/cpu.max"), "max 100000\n");
@@ -67,9 +67,14 @@ host_test Test.QueueBudget.host_capacity() {
             let +less = Db.QueueHost.cgroup_room(dirs, 700);
             let +cpus = Db.QueueHost.cgroup_cpus(dirs, 16);
             let +open = Db.QueueHost.cgroup_room(Db.QueueHost.cgroup_dirs(dir, ""), 9000);
+            let _mix = Core.Fs.write_ok(dir.concat("/a/memory.stat"), "anon 524288000\nfile 2097152000\nshmem 1572864000\nkernel 524288000\n");
+            let +mixed = Db.QueueHost.cgroup_room(dirs, 9000);
+            let _empty = Core.Fs.write_ok(dir.concat("/a/memory.stat"), "");
+            let +missing = Db.QueueHost.cgroup_room(dirs, 9000);
             let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
             assert(dirs.len() == 3 && dirs.get_str(2) == dir.concat("/a/b"), "every ancestor cgroup is read")
-                .wrap_add(assert(room == 2000 && less == 700 && open == 9000, f"the tightest memory ceiling wins: ${room} ${less} ${open}"))
+                .wrap_add(assert(room == 2000 && less == 700 && open == 9000, f"the tightest ceiling wins and file cache counts as free: ${room} ${less} ${open}"))
+                .wrap_add(assert(mixed == 500 && missing == 0, f"no credit for kernel, shmem or missing statistics: ${mixed} ${missing}"))
                 .wrap_add(assert(cpus == 2 && cores == 7, f"quota and affinity bound the CPUs: ${cpus}"))
                 .wrap_add(assert(Db.QueueHost.free_mb() > 0, "the live host reports free memory"))
                 .wrap_add(assert(Db.QueueHost.test_cpus().wrap_mul(2).wrap_add(1) >= Db.QueueHost.cgroup_cpus(Db.QueueHost.cgroup_dirs("/sys/fs/cgroup", "/proc/self/cgroup"), Db.QueueHost.cpu_count("/proc/self/status")), "load never takes away the CPU share of a merge"))

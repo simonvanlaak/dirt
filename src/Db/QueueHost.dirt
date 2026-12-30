@@ -1,5 +1,10 @@
 const Db.QueueHost.FLUSH: String = r#"exec 9<"$0" || exit 3; (exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&-; exec flock -n "$1" env -u DIRT_HOST_TESTS /proc/self/fd/9 merge "$2" --mirror-flush) </dev/null >/dev/null 2>&1 &"#;
 
+fn Db.QueueHost.alive(+db: String, +id: String) -> bool needs { Process } {
+    // WHY: The worker names its job, and the watcher around it the work file. Without pgrep nothing is known.
+    Core.Proc.run_out("pgrep", "-f", "--", f"merge ${db} --queue-worker ${id}( |$)|${Db.QueueHost.work_file(db, id)}", "", "").starts_with("1\n") == false
+}
+
 fn Db.QueueHost.cgroup_cpus(+dirs: Vec<String>, start: u64) -> u64 needs { Fs } {
     for cpus = start; dir in dirs {
         let +ps = Core.Fs.read_or(dir.concat("/cpu.max"), "").trim().split(" ");
@@ -27,9 +32,13 @@ fn Db.QueueHost.cgroup_room(+dirs: Vec<String>, start: u64) -> u64 needs { Fs } 
         let +high = Core.Str.str_to_u64(Core.Fs.read_or(dir.concat("/memory.high"), "").trim());
         let +limit = Db.QueueBudget.tighter(most, high);
         if limit == 0 { room } else {
-            let +used = Core.Str.str_to_u64(Core.Fs.read_or(dir.concat("/memory.current"), "").trim());
-            let +cache = Db.Stats.parse_proc_kb(Core.Fs.read_or(dir.concat("/memory.stat"), ""), "inactive_file");
-            let +free = Db.QueueHost.headroom(limit, used, cache).wrap_div(1048576);
+            let +current = Core.Fs.read_or(dir.concat("/memory.current"), "").trim();
+            let +stat = Core.Fs.read_or(dir.concat("/memory.stat"), "");
+            // WHY: The file count includes shmem. Only ordinary file cache can be discarded without swap.
+            let +cache = if stat.starts_with("shmem ") || stat.contains("\nshmem ") {
+                Db.Stats.parse_proc_kb(stat, "file ").sat_sub(Db.Stats.parse_proc_kb(stat, "shmem "))
+            } else { 0 };
+            let +free = if current.is_empty() { 0 } else { Db.QueueHost.headroom(limit, Core.Str.str_to_u64(current), cache).wrap_div(1048576) };
             if free < room { free } else { room }
         }
     }

@@ -1,0 +1,125 @@
+host_test Rt.TestHermetic.selftest_fresh_per_provide() {
+    provide { RealFs, RealProcess } {
+        let +src = r#"fn read(p: String) -> String needs { Fs } { match Fs.read_file(p) { Ok(s) => s, Err(_) => "-" } }
+fn put(p: String, s: String) -> u64 needs { Fs } { match Fs.write_file(p, s) { Ok(_) => 1, Err(_) => 0 } }
+fn fetch() -> String needs { HttpClient } { match HttpClient.get("http://a") { Ok(s) => s, Err(_) => "-" } }
+fn add() -> u64 needs { Queue } { match Queue.enqueue("m", "q", "h", "{}") { Ok(id) => id, Err(_) => 99 } }
+@export fn leaves(early: bool) -> Result<String, FsErr> {
+    provide { MemFs } {
+        let _w = put("/a", "inner");
+        if early { let _gone = Fs.read_file("/none")?; Ok("late") } else { return Ok(read("/a")); }
+    }
+}
+fn main() -> String {
+    provide { MemFs, MemKv, MemQueue } {
+        let _a = put("/a", "outer").wrap_add(add());
+        let _k = Kv.put("k", "outer");
+        let row = provide { MemFs } { let s = read("/a"); let _w = put("/a", "x"); s }.concat(provide { MemFs } { read("/a") });
+        let nested = provide { MemFs, MemKv, MemQueue } { let s = f"${read("/a")}${Kv.get("k")}${add()}"; let _k2 = Kv.put("k", "in"); s };
+        let try = match leaves(true) { Ok(s) => s, Err(_) => "err" };
+        let ret = match leaves(false) { Ok(s) => s, Err(_) => "err" };
+        let brk = for acc = ""; i in 0..5 { provide { MemFs } { let s = read("/a"); let _w = put("/a", "loop"); if i == 2 { break acc.concat(s) } else { acc.concat(s) } } };
+        let http = provide { MemHttp, MemTestCtl } { let _s = TestCtl.stub_http("http://a", "hit"); let h = fetch(); let _f = TestCtl.fail_next(9); h }
+            .concat(provide { MemHttp } { fetch() });
+        let fault = provide { FailFs } { f"${read("/a")}${put("/a", "y")}${Fs.exists("/a")}" }.concat(provide { FailHttp } { fetch() });
+        f"${row}|${nested}|${try}|${ret}|${brk}|${http}|${fault}|${read("/a")}${Kv.get("k")}${add()}"
+    }
+}
+"#;
+        let +bin = "/tmp/dt_hermetic_fresh.bin";
+        let +rc = Emit.Build.compile_direct_bin(src, bin);
+        let +out = if rc == 0 { Core.Proc.run_out(bin, "", "", "", "", "") } else { "not compiled" };
+        let _rm = Core.Fs.rm_quiet(bin);
+        assert(out.contains("--|-1|err|inner|---|hit-|-00-|outerouter2"), "row, nested, try, return, break, http, faults, outer: ".concat(out))
+    }
+}
+
+host_test Rt.TestHermetic.selftest_memfs_files_and_dirs() {
+    provide { RealFs, RealProcess } {
+        let +src = r#"fn ok(r: Result<bool, FsErr>) -> String { match r { Ok(_) => "y", Err(_) => "n" } }
+fn read(p: String) -> String needs { Fs } { match Fs.read_file(p) { Ok(s) => s, Err(_) => "-" } }
+fn ls(p: String) -> String needs { Fs } { match Fs.read_dir(p) { Ok(v) => for acc = ""; n in v { f"${acc}${n}," }, Err(_) => "-" } }
+fn remove() -> String needs { Fs } {
+    let w = ok(Fs.write_file("/r", "1"));
+    let held = read("/r");
+    let gone = f"${ok(Fs.remove_file("/r"))}${Fs.exists("/r")}${read("/r")}${ok(Fs.remove_file("/r"))}";
+    f"${w}${gone}${ok(Fs.write_file("/r", "2"))}${read("/r")}${held}"
+}
+fn rename() -> String needs { Fs, TestCtl } {
+    let w = ok(Fs.write_file("/a", "new")).concat(ok(Fs.write_file("/b", "old")));
+    let bad = f"${ok(Fs.remove_file("/a/."))}${ok(Fs.rename("/a", "/b/"))}${ok(Fs.rename("/a/", "/b"))}${ok(Fs.write_file("/b/.", "bad"))}${ok(Fs.mkdir_all("/a"))}${Fs.exists("/a/")}${read("/a")}${read("/b")}";
+    let miss = f"${ok(Fs.rename("/none", "/b"))}${read("/b")}";
+    let _f = TestCtl.fail_next(1);
+    let fault = f"${ok(Fs.rename("/a", "/b"))}${read("/a")}${read("/b")}";
+    let over = f"${ok(Fs.rename("/a", "/b"))}${read("/a")}${read("/b")}";
+    f"${w} ${bad} ${miss} ${fault} ${over} ${ok(Fs.rename("/b", "//b"))}${read("/b")}"
+}
+fn dirs() -> String needs { Fs } {
+    let none = ls("/d");
+    let made = f"${ok(Fs.mkdir_all("/d/sub/deep/"))}${ls("/d/sub/deep")}${Fs.exists("/d/sub")}";
+    let _w = f"${ok(Fs.write_file("/d/z", ""))}${ok(Fs.write_file("/d/./a", "1"))}${ok(Fs.write_file("/dx/q", "1"))}${ok(Fs.write_file("rel/f", "1"))}";
+    let before = f"${ls("/d/")} ${ls("/")} ${ls(".")} ${ls("./rel")}";
+    let _r = f"${ok(Fs.remove_file("/d/z"))}${ok(Fs.rename("/d/a", "/d/b"))}";
+    let kinds = f"${ls("/d/b")}${read("/d")}${ok(Fs.write_file("/d", "1"))}${ok(Fs.remove_file("/d"))}${ok(Fs.write_file("/d/b/c", "1"))}${ok(Fs.mkdir_all("/d/b/c"))}";
+    f"${none} ${made} ${before} ${ls("/d")} ${kinds}"
+}
+fn many() -> String needs { Fs } {
+    let _w = for n = 0; i in 0..300 { let _o = ok(Fs.write_file(f"/m/${i}", "v")); n +| 1 };
+    let _r = for n = 0; i in 0..298 { let _o = ok(Fs.remove_file(f"/m/${i}")); n +| 1 };
+    ls("/m")
+}
+fn main() -> String {
+    provide { MemFs, MemTestCtl } {
+        let _w = ok(Fs.write_file("/k/outer", "o"));
+        let nested = provide { MemFs } { let s = f"${Fs.exists("/k")}${ls("/k")}${ok(Fs.remove_file("/k/outer"))}"; let _i = ok(Fs.write_file("/k/in", "i")); s.concat(ls("/k")) };
+        let kept = f"${ls("/k")}${read("/k/outer")}";
+        f"[${remove()}|${rename()}|${dirs()}|${many()}|${nested} ${kept}]"
+    }
+}
+"#;
+        let +bin = "/tmp/dt_hermetic_memfs.bin";
+        let +rc = Emit.Build.compile_direct_bin(src, bin);
+        let +out = if rc == 0 { Core.Proc.run_out(bin, "", "", "", "", "") } else { "not compiled" };
+        let _rm = Core.Fs.rm_quiet(bin);
+        assert(out.contains("[yy0-ny21|yy nnnnn0newold nold nnewold y-new ynew|- y1 a,sub,z, b,d,dx,k,r, rel, f, b,sub, --nnnn|298,299,|0-nin, outer,o]"), "remove, rename, directories, many entries, nested: ".concat(out))
+    }
+}
+
+host_test Rt.TestHermetic.selftest_scheduler_is_restored() {
+    provide { RealFs, RealProcess } {
+        let +src = r#"fn once() -> String needs { Async, Clock } {
+    let t0 = Clock.now();
+    let sc = Async.scope_new(9000);
+    let t = Async.scope_spawn(sc, || { let _s = Clock.sleep_ms(3000); "done" });
+    let r = Async.scope_await(sc, t);
+    let _c = Async.scope_close(sc);
+    f"${sc}${r}${t0}-${Clock.now()}"
+}
+fn main() -> String {
+    provide { RealClock } {
+        let a = provide { MemAsync } { let x = once(); f"${x}/${provide { MemAsync } { once() }}/${once()}" };
+        f"${a}|${provide { MemAsync } { once() }}|${Clock.now() > 1000000000}"
+    }
+}
+"#;
+        let +bin = "/tmp/dt_hermetic_async.bin";
+        let +rc = Emit.Build.compile_direct_bin(src, bin);
+        let +out = if rc == 0 { Core.Proc.run_out(bin, "", "", "", "", "") } else { "not compiled" };
+        let _rm = Core.Fs.rm_quiet(bin);
+        assert(out.contains("1done1000-4000/1done1000-4000/2done4000-7000|1done1000-4000|1"), "virtual time starts over per provide: ".concat(out))
+    }
+}
+
+host_test Rt.TestHermetic.selftest_two_tests_one_binary() {
+    provide { RealFs, RealProcess, RealEnv } {
+        let +src = r#"host_test first() { provide { MemKv, MemTestCtl } { let _p = Kv.put("k", "v"); let _f = TestCtl.fail_next(9); assert_eq(Kv.get("k"), "v", "own write") } }
+host_test second() { provide { MemKv, MemFs } { let w = match Fs.write_file("/a", "b") { Ok(ok) => ok, Err(_) => false }; assert(w && Kv.get("k") == "", "state leaked") } }
+"#;
+        let +path = "/tmp/dt_hermetic_two.dirt";
+        let _w = Core.Fs.write_ok(path, src);
+        let +out = Core.Proc.run_out(Env.get("DIRT_BRANCH_BIN"), "test", path, "", "", "");
+        let _rm = Core.Fs.rm_quiet(path);
+        assert(out.starts_with("0\n"), out)
+    }
+}
+

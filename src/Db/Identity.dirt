@@ -153,6 +153,16 @@ fn Db.Identity.fingerprint(+db: String) -> String needs { Process, Sqlite } {
     Db.Ops.probe_host_fp_db(db, Db.Ops.probe_target_triple(), Db.Ops.probe_clang_version())
 }
 
+fn Db.Identity.generator(+db: String, +branch: String) -> String needs { Process, Sqlite } {
+    if Db.Policy.is_self_hosting(db) == false { Core.Identity.process() } else {
+        // WHY: A promote keeps "installed", so passes survive it. That word is only true while main is not newer.
+        let +own = Db.ProverKey.installed(db, 1) != "" && Db.Vcs.seed_is_stale(db) == false;
+        let +engine = Db.Identity.engine_hash(db, branch, "Emit.Build.compile_direct_bin Emit.Build.lower_dirt_ir_arena");
+        let +wraps = Core.Sql.run_ro(db, Core.Sql.from("defs").select("name || ':' || hash").where_eq("branch", branch).where_in("name", Core.Str.empty_strs().push("Cli.Compile.file").push("Compiler.File.compile_with_options")).order_by("name", ""));
+        Core.Identity.bound("generator", if engine == "" || wraps.starts_with("ERROR") { "" } else { f"${engine}\n${wraps}" }, if own { "installed" } else { Core.Identity.process() })
+    }
+}
+
 fn Db.Identity.has_commands(+db: String, +branch: String) -> bool needs { Sqlite } {
     let +branches = Core.Str.empty_strs().push("main").push(branch);
     let +rows = Core.Sql.run_ro(db, Core.Sql.from("defs").select("1").where_in("branch", branches).where_eq("kind", "fn").where_or(Core.Sql.pred().where("name", "LIKE", "Cli.%").where("src", "LIKE", "@register(Cli%")).limit(1));
@@ -265,15 +275,9 @@ fn Db.Identity.stamp(+src: String, +ver: String) -> String {
     }
 }
 
-fn Db.Identity.test_fp(+db: String, +branch: String) -> String needs { Process, Sqlite } {
+fn Db.Identity.test_fp(+db: String, +generator: String) -> String needs { Process, Sqlite } {
     let +host = Db.Identity.host_env_fp(db);
-    if Db.Policy.is_self_hosting(db) == false { Core.Identity.guarded(host, Core.Identity.process()) } else {
-        // WHY: A promote keeps "installed", so passes survive it. That word is only true while main is not newer.
-        let +own = Db.ProverKey.installed(db, 1) != "" && Db.Vcs.seed_is_stale(db) == false;
-        let +engine = Db.Identity.engine_hash(db, branch, "Emit.Build.compile_direct_bin Emit.Build.lower_dirt_ir_arena");
-        let +wraps = Core.Sql.run_ro(db, Core.Sql.from("defs").select("name || ':' || hash").where_eq("branch", branch).where_in("name", Core.Str.empty_strs().push("Cli.Compile.file").push("Compiler.File.compile_with_options")).order_by("name", ""));
-        Core.Identity.bound(host, if engine == "" || wraps.starts_with("ERROR") { "" } else { f"${engine}\n${wraps}" }, if own { "installed" } else { Core.Identity.process() })
-    }
+    if Db.Policy.is_self_hosting(db) { Core.Identity.bound(host, "test", generator) } else { Core.Identity.guarded(host, generator) }
 }
 
 fn Db.Identity.tool_hashes() -> (String, String, String) needs { Process } {

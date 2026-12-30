@@ -1,0 +1,123 @@
+@runtime(core) fn Rt.State.rt__state_pop() -> u64 {
+    let +n = __dirt_gget(864);
+    let +up = __dirt_ld64(n, 0);
+    let _x = Rt.State.rt_state_swap(n);
+    let _r = if up == 0 { 0 } else { __dirt_rc_retain(up) };
+    let _g = __dirt_gset(864, up);
+    Rt.State.rt_state_drop(65536, n)
+}
+
+@runtime(core) fn Rt.State.rt__state_push(slot: u64) -> u64 {
+    // WHY: Slot 864 heads a chain of provide blocks. A node keeps the outer value while its block runs, else its own.
+    let +n = __dirt_alloc(32);
+    let +up = __dirt_gget(864);
+    let _u = __dirt_st64(n, 0, up);
+    let _s = __dirt_st64(n, 8, slot);
+    let _v = __dirt_st64(n, 16, 0);
+    let _d = __dirt_st64(n, 24, if up == 0 { 1 } else { __dirt_ld64(up, 24).wrap_add(1) });
+    let _x = Rt.State.rt_state_swap(n);
+    __dirt_gset(864, n)
+}
+
+@runtime(core) fn Rt.State.rt_state_blocks(rem: u64, ents: u64) -> u64 {
+    if rem == 0 { 0 } else {
+        let +block = __dirt_ld64(ents, rem.sat_sub(1).wrap_mul(8));
+        let _r = if block == 0 || __dirt_ld64(block, 0) != 0 { 0 } else { __dirt_rc_release(block) };
+        Rt.State.rt_state_blocks(rem.sat_sub(1), ents)
+    }
+}
+
+@runtime(core) fn Rt.State.rt_state_drop(rem: u64, n: u64) -> u64 {
+    if rem == 0 || n == 0 { 0 } else if __dirt_rc_unique(n) == 0 { __dirt_rc_release(n) } else {
+        let +up = __dirt_ld64(n, 0);
+        let _f = Rt.State.rt_state_free(__dirt_ld64(n, 8), __dirt_ld64(n, 16));
+        let _r = __dirt_rc_release(n);
+        Rt.State.rt_state_drop(rem.sat_sub(1), up)
+    }
+}
+
+@runtime(core) fn Rt.State.rt_state_free(slot: u64, val: u64) -> u64 {
+    if val == 0 { 0 }
+    else if slot >= 642 && slot <= 644 {
+        let +cap = __dirt_ld64(val, 8);
+        let _b = if cap < 256 { 0 } else { Rt.State.rt_state_blocks(cap.shr(5), __dirt_ld64(val, 16)) };
+        Rt.State.rt_state_shell(val)
+    }
+    else if slot == 649 { Rt.State.rt_state_shell(val) }
+    else if slot == 851 { Rt.State.rt_state_sched(val) }
+    else { 0 }
+}
+
+@runtime(core) fn Rt.State.rt_state_items(rem: u64, arr: u64, scope: bool) -> u64 {
+    if rem == 0 { Rt.State.rt_state_shell(arr) } else {
+        let +it = __dirt_ld64(__dirt_ld64(arr, 16), rem.sat_sub(1).wrap_mul(8));
+        let _in = if scope {
+            let +tasks = __dirt_ld64(it, 56);
+            let _t = Rt.State.rt_state_tasks(__dirt_ld64(tasks, 0), tasks);
+            let _b = Rt.State.rt_state_shell(__dirt_ld64(it, 64));
+            Rt.State.rt_state_shell(__dirt_ld64(it, 88))
+        } else {
+            let _a = Rt.State.rt_state_shell(__dirt_ld64(it, 8));
+            let _b = Rt.State.rt_state_shell(__dirt_ld64(it, 32));
+            Rt.State.rt_state_shell(__dirt_ld64(it, 40))
+        };
+        let _r = __dirt_rc_release(it);
+        Rt.State.rt_state_items(rem.sat_sub(1), arr, scope)
+    }
+}
+
+@runtime(core) fn Rt.State.rt_state_sched(s: u64) -> u64 {
+    // WHY: An unfinished task holds the chain, so the scheduler is only freed when no task can run again.
+    let _st = Rt.State.rt_state_stacks(65, __dirt_ld64(s, 40));
+    let +scopes = __dirt_ld64(s, 64);
+    let +chans = __dirt_ld64(s, 72);
+    let _i1 = Rt.State.rt_state_items(__dirt_ld64(scopes, 0), scopes, true);
+    let _i2 = Rt.State.rt_state_items(__dirt_ld64(chans, 0), chans, false);
+    let _c = Rt.State.rt_state_shell(__dirt_ld64(s, 24));
+    let _d = Rt.State.rt_state_shell(__dirt_ld64(s, 56));
+    let _r = __dirt_rc_release(__dirt_ld64(s, 16));
+    __dirt_rc_release(s)
+}
+
+@runtime(core) fn Rt.State.rt_state_shell(p: u64) -> u64 {
+    // WHY: Strings read from a layer are borrowed and may outlive its block, so only the container is freed.
+    if p == 0 { 0 } else {
+        let +data = __dirt_ld64(p, 16);
+        let _p = __dirt_rc_release(p);
+        if data == 0 { 0 } else { __dirt_rc_release(data) }
+    }
+}
+
+@runtime(core) fn Rt.State.rt_state_stacks(rem: u64, base: u64) -> u64 {
+    if rem == 0 || base == 0 { 0 } else {
+        let +next = __dirt_ld64(base, 4096);
+        let _u = __dirt_sys6(11, base, 135168, 0, 0, 0, 0);
+        Rt.State.rt_state_stacks(rem.sat_sub(1), next)
+    }
+}
+
+@runtime(core) fn Rt.State.rt_state_swap(n: u64) -> u64 {
+    let +off = __dirt_ld64(n, 8).wrap_mul(8);
+    let +now = __dirt_ld64(67108864, off);
+    let _g = __dirt_st64(67108864, off, __dirt_ld64(n, 16));
+    __dirt_st64(n, 16, now)
+}
+
+@runtime(core) fn Rt.State.rt_state_tasks(rem: u64, arr: u64) -> u64 {
+    if rem == 0 { Rt.State.rt_state_shell(arr) } else {
+        let _r = __dirt_rc_release(__dirt_ld64(__dirt_ld64(arr, 16), rem.sat_sub(1).wrap_mul(8)));
+        Rt.State.rt_state_tasks(rem.sat_sub(1), arr)
+    }
+}
+
+@runtime(core) fn Rt.State.rt_state_wind(rem: u64, from: u64, to: u64) -> u64 {
+    // WHY: Leaves the blocks of one task and enters those of the next. Blocks that both share stay as they are.
+    if rem == 0 || from == to { 0 } else if from != 0 && (to == 0 || __dirt_ld64(from, 24) >= __dirt_ld64(to, 24)) {
+        let _x = Rt.State.rt_state_swap(from);
+        Rt.State.rt_state_wind(rem.sat_sub(1), __dirt_ld64(from, 0), to)
+    } else {
+        let _w = Rt.State.rt_state_wind(rem.sat_sub(1), from, __dirt_ld64(to, 0));
+        Rt.State.rt_state_swap(to)
+    }
+}
+

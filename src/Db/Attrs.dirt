@@ -31,7 +31,10 @@ fn Db.Attrs.sync(rem: u64, +db: String, +branch: String, +only: String) -> Strin
     // WHY: One query reads source and marks, and each write holds only while that source stands. Then it looks again.
     let +flat = "replace(replace(d.src, char(13), ' '), char(10), char(13))";
     let +first = Core.Str.empty_strs().push("@").push("/");
-    let +held = Core.Sql.from_as("defs", "d").select("1").where_eq("d.branch", branch).where_ne("d.kind", "module").where_col("instr(d.src, '@')", ">", "0").where_in("substr(ltrim(d.src, char(9, 10, 13, 32)), 1, 1)", first);
+    let +text = "ltrim(d.src, char(9, 10, 13, 32))";
+    let +tests = Core.Sql.pred().where_eq("d.kind", "host_test").where(text, "NOT LIKE", "host_test%");
+    let +marked = Core.Query.where_group(tests, "OR", Core.Sql.pred().where_col("instr(d.src, '@')", ">", "0").where_in(f"substr(${text}, 1, 1)", first), "AND");
+    let +held = Core.Sql.from_as("defs", "d").select("1").where_eq("d.branch", branch).where_ne("d.kind", "module").where_or(marked);
     let +all = held.select(f"d.name || char(9) || COALESCE(GROUP_CONCAT(a.attr || ' ' || a.arg, char(13)), '') || char(9) || ${flat}")
         .left_join("def_attrs", "a", "a.branch = d.branch AND a.def_name = d.name").group_by("d.name");
     let +raw = Core.Sql.run_ro(db, if only == "" { all } else { all.where_eq("d.name", only) });
@@ -72,7 +75,7 @@ fn Db.Attrs.tokens(+src: String) -> TokStream needs { Sqlite } {
     let +cut = Core.Str.find_sub_loop(src.len().wrap_add(1), src, "{", 0);
     let +head = Syntax.Lex.lex_source_unexpanded(src.slice(0, if cut < src.len() { cut } else { src.len() }));
     let +end = Db.Attrs.after(head.texts.len(), head, 0);
-    if head.err == "" && end < head.texts.len() && head.texts.get_str(end) != "" { head } else { Syntax.Lex.lex_source_unexpanded(src) }
+    if head.err == "" && end < head.texts.len() && head.texts.get_str(end) != "" && head.texts.get_str(end) != "test" { head } else { Syntax.Lex.lex_source_unexpanded(src) }
 }
 
 law Db.Attrs.after_plain(+ts: TokStream, rem: u64, pos: u64) -> {

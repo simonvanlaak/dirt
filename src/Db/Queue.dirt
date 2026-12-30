@@ -479,7 +479,7 @@ fn Db.Queue.spawn_mirror_flush(+exe: String, +db: String) -> u64 needs { Fs, Pro
     }
 }
 
-fn Db.Queue.status_cli(+db: String) -> u64 needs { Fs, Sqlite, Io } {
+fn Db.Queue.status_cli(+db: String) -> u64 needs { Fs, Process, Sqlite, Io } {
     let +q = Core.Sql.from("merge_queue")
         .select("id || '\t' || status || '\tbarrier=' || is_barrier || '\trc=' || exit_code || '\t' || branch || CASE WHEN status = 'verifying' AND output != '' THEN '\tstage=' || output || '\tmemory_mb=' || COALESCE(r.grant_mb, 0) ELSE '' END")
         .left_join("merge_resources", "r", "r.job = merge_queue.id")
@@ -495,7 +495,7 @@ fn Db.Queue.status_cli(+db: String) -> u64 needs { Fs, Sqlite, Io } {
     let +need = Db.QueueBudget.tree_mb(0, Db.QueueBudget.peak(db, "tree_mb"));
     let +calm = if Core.Str.str_to_u64(Db.Schema.get_meta(db, "merge_queue_oom")) == 0 { "" } else { " recovering=1" };
     let _p0 = Io.println(f"queue_capacity: lanes=${Db.Queue.lanes().to_string()}/2 idle_cpus=${Db.QueueHost.idle_cpus().to_string()} free_mb=${room.to_string()} next_job_mb=${need.to_string()} reserve_mb=2048${calm}");
-    let _p1 = Io.println(if rows == "" || rows == "OK" || rows.starts_with("ERROR") { "merge_queue: (empty)" } else { rows });
+    let _p1 = if Core.Str.no_rows(rows) { Io.println("merge_queue: (empty)") } else { for ok = true; row in rows.split("\n") { ok && Io.println(Db.QueueRun.live_row(db, row)) } };
     let +dirty = Db.Schema.get_meta(db, "mirror_dirty_hash");
     let +synced = Db.Schema.get_meta(db, "mirror_synced_hash");
     let +ms = if dirty == "" || dirty == synced { "synced" } else { f"pending (${dirty.slice(0, 8)} != ${synced.slice(0, 8)})" };

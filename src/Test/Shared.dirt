@@ -1,0 +1,94 @@
+fn Test.Shared.fixture(+dir: String) -> String needs { Fs, Process, Sqlite, Env, Io } {
+    let +db = dir.concat("/fixture.db");
+    let _init = Db.Store.db_init(db);
+    let _a = Db.Store.batch_tee(db, "seed", "fn duo(x: u64) -> u64 {\n    let a = x.wrap_add(1);\n    let b = a.wrap_add(2);\n    let c = b.wrap_add(3);\n    c\n}", "");
+    let _m = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.update("defs").set("branch", "main").where_eq("branch", "seed")));
+    let _snap = Db.Ops.db_snapshot_main(db, "before merge");
+    let _one = Db.Vcs.db_branch_create(db, "one");
+    let _two = Db.Vcs.db_branch_create(db, "two");
+    db
+}
+
+host_test Test.Shared.selftest_dead_jobs_look_stalled() {
+    provide { RealProcess, RealSqlite } {
+        let +db = "/tmp/apparent-dev-dirt-no-such-queue.db";
+        let +dead = Db.QueueRun.live_row(db, "7\tverifying\tbarrier=1\trc=0\tslow");
+        let +probe = f"exec sh -c 'sleep 2; :' ${Db.QueueHost.work_file(db, "8")}";
+        let +live = Core.Proc.run_out("sh", "-c", f"(${probe}) >/dev/null 2>&1 & sleep 0.3; pgrep -f ${Db.QueueHost.work_file(db, "8")}", "", "", "");
+        let +alive = Db.QueueHost.alive(db, "8");
+        let +done = Db.QueueRun.live_row(db, "6\tdone\tbarrier=1\trc=0\told");
+        assert(dead.contains("\tstalled\t") && dead.contains("dirt merge --wait-job 7"), f"a job without a worker is stalled: ${dead}")
+            .wrap_add(assert(alive, f"a job with a worker is alive: ${live}"))
+            .wrap_add(assert_eq(done, "6\tdone\tbarrier=1\trc=0\told", "finished jobs stay as they are"))
+    }
+}
+
+host_test Test.Shared.selftest_rebase_joins_apart_edits() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-shared-XXXXXX", "", "", ""));
+        let +db = Test.Shared.fixture(dir);
+        let _main = Db.Store.db_patch(db, "two", "duo", "wrap_add(1)", "wrap_add(10)", "", false);
+        let _move = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.delete_from("defs").where_eq("branch", "main")).push(Core.Sql.update("defs").set("branch", "main").where_eq("branch", "two")));
+        let _apart = Db.Store.db_patch(db, "one", "duo", "wrap_add(3)", "wrap_add(30)", "", false);
+        let +joined = Db.Mirror.db_rebase(db, "one");
+        let +both = Db.Schema.get_def_src(db, "one", "duo");
+        let _b = Db.Vcs.db_branch_create(db, "same");
+        let _s1 = Db.Store.db_patch(db, "same", "duo", "wrap_add(10)", "wrap_add(11)", "", false);
+        let _s2 = Core.Sql.run_tx(db, Db.Compact.upsert_def_tx("main", "duo", "fn", "newer", "1", both.replace("wrap_add(10)", "wrap_add(12)"), true));
+        let +stopped = Db.Mirror.db_rebase(db, "same");
+        let +kept = Db.Schema.get_def_src(db, "same", "duo");
+        let +gone = Db.Join.lines("a\nb\nc", "a\nc", "a\nb\nc\nd");
+        let +hunk = Db.Join.lines("a\nb\nc", "a\nx\nc", "a\ny\nc").clash;
+        let +both_moved = Db.Join.lines("A\nB\nC\nD\nE", "B\nC\nA\nD\nE", "B\nC\nD\nA\nE").clash;
+        let +back = Db.Join.lines("A\nB\nC", "B\nC\nA", "B\nC").clash;
+        let +same_move = Db.Join.lines("A\nB\n}\nC", "B\n}\nC\nA\n}", "B\n}\nC\nA\n}");
+        let +late = Db.Store.tee_row_with(db, "same", "duo", "fn duo(x: u64) -> u64 { x }", "", false, [Db.Join.base_row("same", "duo", "unseen")]);
+        let _pin = Db.Join.pin(db);
+        let _s3 = Core.Sql.run_tx(db, Db.Compact.upsert_def_tx("main", "extra", "fn", "e1", "2", "fn extra() -> u64 { 1 }", true));
+        let +raced = Db.Mirror.apply_rebase(db, "same");
+        let +intact = Db.Schema.get_def_src(db, "same", "duo") == kept && Core.Str.no_rows(Db.Schema.get_def_src(db, "same", "extra"));
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(joined == 0 && both.contains("wrap_add(10)") && both.contains("wrap_add(2)") && both.contains("wrap_add(30)"), f"edits of different lines are joined: ${joined} ${both}")
+            .wrap_add(assert(stopped == 9 && kept.contains("wrap_add(11)"), f"an overlap stops and changes nothing: ${stopped} ${kept}"))
+            .wrap_add(assert(gone.text == "a\nc\nd" && gone.clash == "", f"a removed line stays removed: ${gone.text}"))
+            .wrap_add(assert(both_moved.contains("moved  | A") && back.contains("moved  | A") && same_move.clash == "" && same_move.text == "B\n}\nC\nA\n}", f"a moved line is an overlap unless both sides agree: ${both_moved} ${back} ${same_move.text}"))
+            .wrap_add(assert(late.starts_with("error: DbWriteFailed") && raced == 9 && intact, f"a rebase onto an unseen main is refused: ${late} ${raced}"))
+            .wrap_add(assert_eq(hunk, "  line 2\n  branch | x\n  main   | y\n", "an overlap shows both sides"))
+    }
+}
+
+host_test Test.Shared.selftest_refused_writes_are_reported() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealHttp, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-shared-XXXXXX", "", "", ""));
+        let +db = Test.Shared.fixture(dir);
+        let +file = dir.concat("/in.dirt");
+        let _w = Core.Fs.write_ok(file, "fn solo(x: u64) -> u64 { x }\n");
+        let _parent = Core.Sql.run(db, Core.Sql.create_table("up").col("id", "INTEGER", "PRIMARY KEY"));
+        let _child = Core.Sql.run(db, Core.Sql.create_table("down").col("up", "INTEGER", "REFERENCES up(id) DEFERRABLE INITIALLY DEFERRED"));
+        let _fk = Core.Sql.run(db, Core.Sql.pragma("foreign_keys", "ON"));
+        let +refused = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.insert_into("down").set_int("up", "7")));
+        let +after = Core.Sql.run_tx(db, Core.Sql.tx().push(Core.Sql.insert_into("up").set_int("id", "1")));
+        let _stop = Core.Proc.run_out("sqlite3", db, "CREATE TRIGGER stuck BEFORE INSERT ON snapshots BEGIN SELECT RAISE(ABORT, 'stuck'); END;", "", "", "");
+        let +tee = Db.Store.db_tee_batch_opt(db, "one", file, "", false);
+        let +named = Db.Store.db_tee(db, "one", "solo", file, "", false);
+        let +patch = Db.Store.db_patch(db, "one", "duo", "wrap_add(1)", "wrap_add(9)", "", false);
+        let (batch, _b) = Db.Batch.outcome(db, "one", "@@rm duo\n", "", false, false);
+        let (diff, _d) = Db.Patch.multi_outcome(db, "one", "--- a/duo\n+++ b/duo\n@@ -2,1 +2,1 @@\n-    let a = x.wrap_add(1);\n+    let a = x.wrap_add(9);\n", "", false, false);
+        let +rm = Db.Vcs.db_rm(db, "one", "duo");
+        let +mv = Db.Vcs.db_mv(db, "one", "duo", "trio");
+        let +rebase = Db.Mirror.db_rebase(db, "one");
+        let _shut = Core.Proc.run_out("sqlite3", db, "DROP TRIGGER stuck; INSERT OR REPLACE INTO def_iface(branch, name, iface_hash, impl_hash) VALUES('two', 'duo', 'f', 'i'); CREATE TRIGGER a BEFORE INSERT ON provenance BEGIN SELECT RAISE(ABORT, 'no'); END; CREATE TRIGGER b BEFORE UPDATE ON def_iface BEGIN SELECT RAISE(ABORT, 'no'); END;", "", "", "");
+        let +half = Db.Store.db_tee(db, "two", "solo", file, "", false);
+        let +half_mv = Db.Vcs.db_mv(db, "two", "duo", "trio");
+        let +whole = Core.Str.no_rows(Db.Schema.get_def_src(db, "two", "solo")) && !Core.Str.no_rows(Db.Schema.get_def_src(db, "two", "duo"));
+        let bin = Env.get("DIRT_BRANCH_BIN");
+        let exe = if bin == "" { Db.Runner.self_exe_path() } else { bin };
+        let +lone = Core.Proc.run_out("env", "-u", "DIRT_DB", "sh", "-c", f"mkdir ${dir}/x && cd ${dir}/x && ${exe} -b one tee < ${file}; r=$?; ${exe} log Foo; ${exe} merge x; ls dirt.db; exit $r");
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(refused.starts_with("ERROR") && !after.starts_with("ERROR"), f"a refused commit fails and frees the connection: ${refused} ${after}")
+            .wrap_add(assert(tee != 0 && named != 0 && patch != 0 && batch != 0 && diff != 0 && rm != 0 && mv != 0 && rebase != 0, f"no command hides a refused write: ${tee} ${named} ${patch} ${batch} ${diff} ${rm} ${mv} ${rebase}"))
+            .wrap_add(assert(half != 0 && half_mv != 0 && whole, f"an edit is stored whole or not at all: ${half} ${half_mv}"))
+            .wrap_add(assert(!lone.starts_with("0\n") && lone.contains("WorkspaceNotFound") && !lone.contains("\ndirt.db"), f"no edit outside a workspace: ${lone}"))
+    }
+}
+

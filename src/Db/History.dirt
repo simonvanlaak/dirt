@@ -19,14 +19,13 @@ fn Db.History.apply_fn_needs_update(+db: String, +branch: String, +name: String,
             let +h = Core.Hash.content_hash(Db.Canon.canon_decl_norm(next_src));
             let _ti = Db.Schema.ensure_def_iface(db);
             let +prev_ih = Core.Sql.run(db, Core.Sql.from("def_iface").select("iface_hash").where_eq("branch", branch).where_eq("name", name));
-            let _u1 = Core.Sql.run(db, Core.Sql.update("defs").set("src", next_src).where_eq("branch", branch).where_eq("name", name));
-            let _u2 = Core.Sql.run(db, Core.Sql.update("defs").set("hash", h).where_eq("branch", branch).where_eq("name", name));
-            let _ih = Db.Store.db_record_iface(db, branch, name, next_src, h);
-            let +cur_ih = Core.Sql.run(db, Core.Sql.from("def_iface").select("iface_hash").where_eq("branch", branch).where_eq("name", name));
-            let _pv = Db.Store.db_record_provenance(db, branch, name, h, cur_ih, prev_ih, rationale);
             let _rt = Db.Schema.ensure_rationale(db);
-            let _rm = Core.Sql.run(db, Core.Sql.insert_or_replace("rationale").set("branch", branch).set("def_name", name).set("msg", rationale));
-            Db.Canon.fn_sig_line(next_src)
+            let +face = Db.Store.iface_of(next_src, h);
+            let +tx = Core.Sql.tx().push(Core.Sql.update("defs").set("src", next_src).set("hash", h).where_eq("branch", branch).where_eq("name", name))
+                .push(Db.Store.iface_row(branch, name, face, h))
+                .push(Db.Store.provenance_row(db, branch, name, h, face, prev_ih, rationale))
+                .push(Core.Sql.insert_or_replace("rationale").set("branch", branch).set("def_name", name).set("msg", rationale));
+            if Core.Sql.run_tx(db, tx).starts_with("ERROR") { Db.Batch.unsaved(branch) } else { Db.Canon.fn_sig_line(next_src) }
         }
     }
 }
@@ -327,16 +326,6 @@ fn Db.History.mv_many_loop(rem: u64, +db: String, +branch: String, +defs: Vec<St
             Db.History.mv_many_loop(rem.sat_sub(1), db, branch, defs, idx.wrap_add(1), count, target_ns, msg)
         }
     }
-}
-
-fn Db.History.mv_sync_meta(+db: String, +branch: String, +old_name: String, +new_name: String, +nsrc: String, +msg: String) -> u64 needs { Sqlite } {
-    let +nh = Core.Hash.content_hash(Db.Canon.canon_decl_norm(nsrc));
-    let _wh = Core.Sql.run(db, Core.Sql.update("defs").set("hash", nh).where_eq("branch", branch).where_eq("name", new_name));
-    let _wr = Core.Sql.run(db, Core.Sql.update("rationale").set("def_name", new_name).where_eq("branch", branch).where_eq("def_name", old_name));
-    let _wi = Core.Sql.run(db, Core.Sql.update("def_iface").set("name", new_name).where_eq("branch", branch).where_eq("name", old_name));
-    let _wa = Core.Sql.run(db, Core.Sql.update("def_attrs").set("def_name", new_name).where_eq("branch", branch).where_eq("def_name", old_name));
-    let _wm = if msg != "" { Core.Sql.run(db, Core.Sql.insert_or_replace("rationale").set("branch", branch).set("def_name", new_name).set("msg", msg)) } else { "OK" };
-    0
 }
 
 fn Db.History.prev_needs_of(+db: String, +branch: String, +name: String) -> String needs { Sqlite } {

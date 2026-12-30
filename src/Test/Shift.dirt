@@ -14,7 +14,7 @@ fn Test.Shift.fixture(+dir: String) -> String needs { Fs, Process, Sqlite, Env, 
     let _init = Db.Store.db_init(db);
     let _toml = Core.Fs.write_ok(dir.concat("/dirt.toml"), "[control]\nlevel = \"1\"\n");
     let _seed = Db.Vcs.db_branch_create(db, "seed");
-    let _defs = Db.Store.db_batch_core(db, "seed", "@@tee\nfn App.step(x: u64) -> u64 { x +% 1 }\nlaw App.step_law(x: u64) -> { App.step(x) == x +% 1 }\nfn App.twice(x: u64) -> u64 { x *% 2 }\nlaw App.twice_law(x: u64) -> { App.twice(x) == x *% 2 }\nfn App.probe(p: String) -> String needs { Fs } { if Fs.exists(p) { \"yes\" } else { \"no\" } }\nfn App.plain(x: u64) -> u64 { x }\nfn App.via(x: u64) -> u64 { App.plain(x) }\nfn App.expected() -> String { \"yes\" }\nhost_test Rt.TestApp.probe() { provide { RealFs } { assert(App.probe(\"/tmp\") == App.expected(), \"found\").sat_add(assert_eq(App.twice(2), 4, \"twice\")) } }\n", "seed", false, false);
+    let _defs = Db.Store.db_batch_core(db, "seed", "@@tee\nfn App.step(x: u64) -> u64 { x +% 1 }\nlaw App.step_law(x: u64) -> { App.step(x) == x +% 1 }\nfn App.twice(x: u64) -> u64 { x *% 2 }\nlaw App.twice_law(x: u64) -> { App.twice(x) == x *% 2 }\nfn App.probe(p: String) -> String needs { Fs } { if Fs.exists(p) { \"yes\" } else { \"no\" } }\nfn App.plain(x: u64) -> u64 { x }\nfn App.via(x: u64) -> u64 { App.plain(x) }\nfn App.used(x: u64) -> u64 { x }\nfn main() -> u64 { App.used(0) }\nhost_test Rt.TestApp.entry() { let main = App.used(1); assert_eq(main, 1, \"entry\") }\nfn App.expected() -> String { \"yes\" }\nhost_test Rt.TestApp.probe() { provide { RealFs } { assert(App.probe(\"/tmp\") == App.expected(), \"found\").sat_add(assert_eq(App.twice(2), 4, \"twice\")) } }\n", "seed", false, false);
     let _main = Test.Shift.promote(db, "seed");
     db
 }
@@ -70,6 +70,7 @@ host_test Test.Shift.selftest_lists_law_and_test_edits() {
         let more = Test.Shift.edit(db, "more", "@@patch Rt.TestApp.probe\n<<<OLD\n\"twice\"))\n===NEW\n\"twice\")).sat_add(assert_eq(App.twice(3), 6, \"more\"))\n>>>END\n");
         let undone = Test.Shift.edit(db, "undone", "@@patch Rt.TestApp.probe\n<<<OLD\n\"twice\"))\n===NEW\n\"twice\")).sat_add(assert(true, \"x\")).sat_mul(0)\n>>>END\n");
         let helper = Test.Shift.edit(db, "helper", "@@patch App.expected\n<<<OLD\n\"yes\"\n===NEW\n\"no\"\n>>>END\n");
+        let shipped = Test.Shift.edit(db, "shipped", "@@patch App.used\n<<<OLD\n{ x }\n===NEW\n{ x +| 0 }\n>>>END\n");
         let sampled = Test.Shift.edit(db, "sampled", "@@rm App.twice_law\n");
         let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
         assert_eq(law_edit, "law_edited App.step_law 0/1 weakens;", "law edited")
@@ -79,6 +80,7 @@ host_test Test.Shift.selftest_lists_law_and_test_edits() {
             .sat_add(assert_eq(more, "test_edited Rt.TestApp.probe 0/1;", "an added assertion does not weaken"))
             .sat_add(assert(undone.ends_with(" weakens;"), "an appended call that cancels the result weakens"))
             .sat_add(assert_eq(helper, "support_edited App.expected 1/1 weakens;", "a changed expectation is shown"))
+            .sat_add(assert_eq(shipped, "", "code that main reaches is no test support"))
             .sat_add(assert(sampled.contains("evidence_lost App.twice 1/1 weakens;"), sampled))
     }
 }

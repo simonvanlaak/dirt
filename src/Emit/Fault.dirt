@@ -1,0 +1,20 @@
+fn Emit.Fault.layer(+layer: String, +effect: String, +err: String, +decl: String) -> String {
+    decl.replace(f"effect ${effect} {", f"layer ${layer} : ${effect} {").replace("@infallible ", "").replace("-> bool;", "-> bool { false }")
+        .replace(err.concat(">;"), f"${err}> { Err(${err} { msg: \"ERROR: InjectedFailure\" }) }")
+}
+
+fn Emit.Fault.prelude(+src: String, +acc: String, +prov: Map<String, u64>, +e_hcli: String, +e_fs: String) -> String {
+    let +a1 = Emit.Core.prelude_entry_p(src, acc, prov, "FailHttp", "HttpClient", e_hcli, Emit.Fault.layer("FailHttp", "HttpClient", "HttpErr", e_hcli));
+    Emit.Core.prelude_entry_p(src, a1, prov, "FailFs", "Fs", e_fs, Emit.Fault.layer("FailFs", "Fs", "FsErr", e_fs))
+}
+
+law Emit.Fault.layer_spec(flip: bool) -> {
+    let +op = if flip { "fn a() -> Result<u64, E>;" } else { "@infallible fn a() -> bool;" };
+    Emit.Fault.layer("L", "X", "E", f"effect X { ${op} }")
+        == (if flip { "layer L : X { fn a() -> Result<u64, E> { Err(E { msg: \"ERROR: InjectedFailure\" }) } }" } else { "layer L : X { fn a() -> bool { false } }" })
+}
+
+law Emit.Fault.unused_adds_nothing(acc: String, e_hcli: String, e_fs: String) -> {
+    Emit.Fault.prelude("", acc, Core.Util.empty_u64_map(), e_hcli, e_fs) == acc
+}
+

@@ -1,57 +1,99 @@
 @runtime(sys) fn Rt.SysFs.ext__MemFs__exists(p: u64) -> u64 {
-    let +m = __dirt_gget(642);
-    if m == 0 { 0 } else { Rt.Coll.rt__map_contains(m, p) }
+    if Rt.MemFs.rt_memfs_lookup(p) == 0 { 0 } else { 1 }
 }
 
 @runtime(sys) fn Rt.SysFs.ext__MemFs__file_size(p: u64) -> u64 {
-    let +m = __dirt_gget(642);
-    if m == 0 || Rt.Coll.rt__map_contains(m, p) == 0 {
-        let +msg = Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: MemFsNotFound: "), p);
-        Rt.Test.rt__res_err1(msg, __dirt_str_ptr("MemFs.file_size"))
-    } else {
-        Rt.Test.rt__res_ok(Rt.Core.rt__str_len(Rt.Coll.rt__map_get_str(m, p)))
-    }
+    let +v = Rt.MemFs.rt_memfs_lookup(p);
+    if v < 2 { Rt.MemFs.rt_memfs_err(__dirt_str_ptr("ERROR: MemFsNotFound: "), p, __dirt_str_ptr("MemFs.file_size")) }
+    else { Rt.Test.rt__res_ok(Rt.Core.rt__str_len(v)) }
 }
 
-@runtime(sys) fn Rt.SysFs.ext__MemFs__mkdir_all(p: u64) -> u64 { Rt.Test.rt__res_ok(1) }
+@runtime(sys) fn Rt.SysFs.ext__MemFs__mkdir_all(p: u64) -> u64 {
+    let +k = Rt.MemFs.rt_memfs_key(p);
+    let +result = if k == 0 || Rt.MemFs.rt_memfs_get(k) > 1 || Rt.MemFs.rt_memfs_parents(k) == 0 {
+        Rt.MemFs.rt_memfs_err(__dirt_str_ptr("ERROR: MemFsMkdirFailed: "), p, __dirt_str_ptr("MemFs.mkdir_all"))
+    } else {
+        let _d = if Rt.MemFs.rt_memfs_get(k) == 0 { Rt.MemFs.rt_memfs_put(k, 1) } else { 0 };
+        Rt.Test.rt__res_ok(1)
+    };
+    let _free = Rt.Coll.rt__rc_release_str(k);
+    result
+}
 
-@runtime(sys) fn Rt.SysFs.ext__MemFs__read_dir(p: u64) -> u64 { Rt.Test.rt__res_ok(Rt.Core.rt__array_new()) }
+@runtime(sys) fn Rt.SysFs.ext__MemFs__read_dir(p: u64) -> u64 {
+    let +k = Rt.MemFs.rt_memfs_key(p);
+    let +result = if Rt.MemFs.rt_memfs_get(k) != 1 {
+        Rt.MemFs.rt_memfs_err(__dirt_str_ptr("ERROR: MemFsReadDirFailed: "), p, __dirt_str_ptr("MemFs.read_dir"))
+    } else {
+        let +sep = __dirt_str_ptr("/");
+        let +pre = if Rt.Core.rt__str_eq(k, __dirt_str_ptr(".")) == 1 { __dirt_str_ptr("") } else if Rt.Core.rt__str_eq(k, sep) == 1 { k } else { Rt.Core.rt__str_concat(k, sep) };
+        let +m = __dirt_gget(642);
+        let +cap = if m == 0 { 0 } else { __dirt_ld64(m, 8) };
+        let +names = for out = Rt.Core.rt__array_new(); i in 0..cap {
+            let +e = Rt.Coll.rt_map_entry(__dirt_ld64(m, 16), cap, i, 0);
+            let +path = if e == 0 || __dirt_ld64(e, 16) == 0 { 0 } else { __dirt_ld64(e, 0) };
+            if path == 0 || Rt.Core.rt__str_starts_with(path, pre) == 0 { out } else {
+                let +name = Rt.Core.rt__str_slice(path, Rt.Core.rt__str_len(pre), Rt.Core.rt__str_len(path));
+                if Rt.Core.rt__str_contains(name, sep) == 1 { let _drop = Rt.Coll.rt__rc_release_str(name); out } else { Rt.Coll.rt__array_push(out, name) }
+            }
+        };
+        let _drop = if pre == k { 0 } else { Rt.Coll.rt__rc_release_str(pre) };
+        Rt.Test.rt__res_ok(Rt.SysFs.rt_sort_strs(Rt.Core.rt__array_len(names).wrap_add(1), names, 1))
+    };
+    let _free = Rt.Coll.rt__rc_release_str(k);
+    result
+}
 
 @runtime(sys) fn Rt.SysFs.ext__MemFs__read_file(p: u64) -> u64 {
-    let +m = __dirt_gget(642);
-    if m == 0 || Rt.Coll.rt__map_contains(m, p) == 0 {
-        let +msg = Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: MemFsNotFound: "), p);
-        Rt.Test.rt__res_err1(msg, __dirt_str_ptr("MemFs.read_file"))
-    } else {
-        Rt.Test.rt__res_ok(Rt.Coll.rt__map_get_str(m, p))
-    }
+    let +v = Rt.MemFs.rt_memfs_lookup(p);
+    if v < 2 { Rt.MemFs.rt_memfs_err(__dirt_str_ptr("ERROR: MemFsNotFound: "), p, __dirt_str_ptr("MemFs.read_file")) }
+    else { Rt.Test.rt__res_ok(v) }
 }
 
-@runtime(sys) fn Rt.SysFs.ext__MemFs__remove_file(p: u64) -> u64 { Rt.Test.rt__res_ok(1) }
+@runtime(sys) fn Rt.SysFs.ext__MemFs__remove_file(p: u64) -> u64 {
+    let +k = Rt.MemFs.rt_memfs_key(p);
+    let +result = if Rt.MemFs.rt_memfs_get(k) < 2 || Rt.MemFs.rt_memfs_dir_only(p) == 1 {
+        Rt.MemFs.rt_memfs_err(__dirt_str_ptr("ERROR: MemFsNotFound: "), p, __dirt_str_ptr("MemFs.remove_file"))
+    } else {
+        let _d = Rt.MemFs.rt_memfs_put(k, 0);
+        Rt.Test.rt__res_ok(1)
+    };
+    let _free = Rt.Coll.rt__rc_release_str(k);
+    result
+}
 
 @runtime(sys) fn Rt.SysFs.ext__MemFs__rename(a: u64, b: u64) -> u64 {
-    let +m = __dirt_gget(642);
-    if m == 0 || Rt.Coll.rt__map_contains(m, a) == 0 {
-        let +msg = Rt.Core.rt__str_concat(__dirt_str_ptr("ERROR: MemFsNotFound: "), a);
-        Rt.Test.rt__res_err1(msg, __dirt_str_ptr("MemFs.rename"))
+    let +k = Rt.MemFs.rt_memfs_key(a);
+    let +v = Rt.MemFs.rt_memfs_get(k);
+    let +result = if v < 2 || Rt.MemFs.rt_memfs_dir_only(a) == 1 {
+        Rt.MemFs.rt_memfs_err(__dirt_str_ptr("ERROR: MemFsNotFound: "), a, __dirt_str_ptr("MemFs.rename"))
     } else {
-        Rt.SysFs.ext__MemFs__write_file(b, Rt.Coll.rt__map_get_str(m, a))
-    }
+        let +r = Rt.SysFs.ext__MemFs__write_file(b, v);
+        let +dest = Rt.MemFs.rt_memfs_key(b);
+        let +moved = __dirt_ld64(r, 0) == 1 && Rt.Core.rt__str_eq(k, dest) == 0;
+        let _drop = Rt.Coll.rt__rc_release_str(dest);
+        let _d = if moved { Rt.MemFs.rt_memfs_put(k, 0) } else { 0 };
+        r
+    };
+    let _free = Rt.Coll.rt__rc_release_str(k);
+    result
 }
 
 @runtime(sys) fn Rt.SysFs.ext__MemFs__write_file(p: u64, c: u64) -> u64 {
     let +fn0 = __dirt_gget(645);
-    if fn0 > 0 {
+    let +k = Rt.MemFs.rt_memfs_key(p);
+    let +result = if fn0 > 0 {
         let _d = __dirt_gset(645, fn0.sat_sub(1));
         Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: MemFsInjectedFailure"), __dirt_str_ptr("MemFs.write_file"))
+    } else if k == 0 || Rt.MemFs.rt_memfs_dir_only(p) == 1 || Rt.MemFs.rt_memfs_get(k) == 1 || Rt.MemFs.rt_memfs_parents(k) == 0 {
+        Rt.MemFs.rt_memfs_err(__dirt_str_ptr("ERROR: MemFsWriteFailed: "), p, __dirt_str_ptr("MemFs.write_file"))
     } else {
-        let _rp = if p >= 67174400 { __dirt_rc_retain(p) } else { 0 };
         let _rc = if c >= 67174400 { __dirt_rc_retain(c) } else { 0 };
-        let +m0 = __dirt_gget(642);
-        let +m = if m0 == 0 { Rt.Coll.rt__map_new() } else { m0 };
-        let _g = __dirt_gset(642, Rt.Coll.rt__map_insert(m, p, c));
+        let _p = Rt.MemFs.rt_memfs_put(k, if c == 0 { __dirt_str_ptr("") } else { c });
         Rt.Test.rt__res_ok(1)
-    }
+    };
+    let _free = Rt.Coll.rt__rc_release_str(k);
+    result
 }
 
 @runtime(sys) fn Rt.SysFs.ext__RealArena__mark() -> u64 {

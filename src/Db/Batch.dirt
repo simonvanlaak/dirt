@@ -26,6 +26,22 @@ fn Db.Batch.broken_by_rm(+db: String, +branch: String, +av: Vec<String>) -> Stri
     Db.Batch.broken(db, branch, names)
 }
 
+fn Db.Batch.def_tx(+db: String, +branch: String, +name: String, +kind: String, +hash: String, +src: String, +msg: String, +ts: TokStream, +from: u64, +to: u64, +also: Vec<DbQuery>) -> DbQuery needs { Sqlite } {
+    let _rt = Db.Schema.ensure_rationale(db);
+    let _ti = Db.Schema.ensure_def_iface(db);
+    let +was = Core.Sql.run(db, Core.Sql.from("def_iface").select("iface_hash").where_eq("branch", branch).where_eq("name", name));
+    let +face = Db.Store.iface_of(src, hash);
+    let +names = Db.Store.db_load_branch_names_map(db, branch).insert(name, 1);
+    let +rows = Db.Compact.upsert_def_tx(branch, name, kind, hash, Db.Store.db_next_or_keep_ord(db, branch, name), src, Db.Compact.has_defs_blobs(db))
+        .push(Core.Sql.insert_or_ignore("branches").set("name", branch))
+        .push(Db.Store.iface_row(branch, name, face, hash))
+        .push(Db.Store.provenance_row(db, branch, name, hash, face, was, msg));
+    let +told = if msg == "" { rows } else { rows.push(Core.Sql.insert_or_replace("rationale").set("branch", branch).set("def_name", name).set("msg", msg)) };
+    let +all = for q = told; more in also { q.push(more) };
+    let +tx = Db.Store.index_def_deps_tx_loop(to.sat_sub(from).wrap_add(1), branch, name, ts, from, to, names, Core.Util.empty_u64_map(), all);
+    Db.Remote.index(db, branch, name, ts, from, to, names, tx)
+}
+
 fn Db.Batch.gone(+db: String, +before: String, +after: String) -> String needs { Sqlite } {
     let +rows = Core.Sql.run(db, Core.Sql.from_as("defs", "o").select("'=' || o.name")
         .left_join("defs", "t", f"t.branch = ${Core.Query.sql_quote(after)} AND t.name = o.name")
@@ -53,6 +69,10 @@ fn Db.Batch.rm_cli(+db: String, +branch: String, +av: Vec<String>) -> u64 needs 
     let +note = Db.Batch.broken_by_rm(db, branch, av);
     let rc = Db.QueryCli.db_rm_many(av.len().wrap_add(1), db, branch, av, 4);
     if rc == 0 && note != "" { let _n = Io.println(note.strip_suffix("\n")); rc } else { rc }
+}
+
+fn Db.Batch.unsaved(+branch: String) -> String {
+    f"error: DbWriteFailed (${branch}) | hint: the database refused a write, so the edit is missing or incomplete. Run the same command again"
 }
 
 fn Db.Batch.users_of(+db: String, +after: String, +gone: String, +all_gone: String) -> String needs { Sqlite } {

@@ -1,5 +1,5 @@
 fn Db.Canon.blank_host_tests(+src: String) -> String {
-    if src.contains("host_test ") == false {
+    if src.contains("test ") == false {
         src
     } else {
         Db.Canon.blank_ht_scan_loop(src.len().wrap_add(1), src, 0, 0, StrBuf::new())
@@ -24,15 +24,18 @@ fn Db.Canon.blank_ht_scan_loop(rem: u64, +src: String, pos: u64, copied: u64, +b
     if rem == 0 || pos >= src.len() {
         buf.push(src.slice(copied, src.len())).finish()
     } else {
-        let +hit = Core.Str.find_sub_loop(src.len().sat_sub(pos).wrap_add(1), src, "host_test ", pos);
-        if hit >= src.len() {
+        let +at = Core.Str.find_sub_loop(src.len().sat_sub(pos).wrap_add(1), src, "test ", pos);
+        let +hit = if at >= 5 && src.slice(at.sat_sub(5), at) == "host_" { at.sat_sub(5) } else { at };
+        if at >= src.len() {
             buf.push(src.slice(copied, src.len())).finish()
         } else if hit > 0 && src.byte_at(hit.sat_sub(1)) != 10 {
-            Db.Canon.blank_ht_scan_loop(rem.sat_sub(1), src, hit.wrap_add(10), copied, buf)
+            Db.Canon.blank_ht_scan_loop(rem.sat_sub(1), src, at.wrap_add(5), copied, buf)
         } else {
-            let +lb = Core.Str.find_sub_loop(src.len().sat_sub(hit).wrap_add(1), src, "{", hit.wrap_add(10));
+            let +lb = Db.Canon.ht_body_at(src, hit);
             if lb >= src.len() {
                 buf.push(src.slice(copied, src.len())).finish()
+            } else if hit == at && src.slice(hit, lb).contains("()") == false {
+                Db.Canon.blank_ht_scan_loop(rem.sat_sub(1), src, at.wrap_add(5), copied, buf)
             } else {
                 let +end = Db.Canon.skip_ht_body(src.len().sat_sub(lb).wrap_add(1), src, lb.wrap_add(1), 1, 0);
                 let +nb = buf.push(src.slice(copied, hit)).push(Db.Canon.blank_text_keep_lines(end.sat_sub(hit).wrap_add(1), src.slice(hit, end), 0, StrBuf::new()));
@@ -372,6 +375,14 @@ fn Db.Canon.fn_sig_line(+src: String) -> String {
     }
 }
 
+fn Db.Canon.ht_body_at(+src: String, hit: u64) -> u64 {
+    let +lb = Core.Str.find_sub_loop(src.len().sat_sub(hit).wrap_add(1), src, "{", hit);
+    if src.slice(hit, lb).trim().ends_with("needs") == false { lb } else {
+        let +end = Db.Canon.skip_ht_body(src.len().sat_sub(lb).wrap_add(1), src, lb.wrap_add(1), 1, 0);
+        Core.Str.find_sub_loop(src.len().sat_sub(end).wrap_add(1), src, "{", end)
+    }
+}
+
 fn Db.Canon.is_proof_decl(+kw: String) -> bool { kw == "law" || kw == "proof" }
 
 fn Db.Canon.normalize_tokens(+ts: TokStream, +clean: String) -> String {
@@ -636,9 +647,9 @@ fn Db.Canon.src_provides_eff(+src: String, +eff: String, +layer_effs: Map<String
 fn Db.Canon.std_layer_effect(+lname: String) -> String {
     if lname == "CapIo" || lname == "RealIoCap" {
         "Io"
-    } else if lname == "MemHttp" {
+    } else if lname == "MemHttp" || lname == "FailHttp" {
         "HttpClient"
-    } else if lname == "ScopedFs" {
+    } else if lname == "ScopedFs" || lname == "FailFs" {
         "Fs"
     } else {
         let +stem = if lname.starts_with("Real") {

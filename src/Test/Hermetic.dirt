@@ -1,0 +1,133 @@
+fn Test.Hermetic.verdict(+job: String, +test: String) -> String needs { Process, Fs } {
+    let +src = "fn App.save(+p: String) -> bool needs { Fs } { match Fs.write_file(p, \"v\") { Result::Ok(_o) => true, Result::Err(_e) => false } }\nfn test(x: u64) -> u64 { x +| 1 }\nfn main() -> u64 { test(0) -| 1 }\nhost_test App.base() { provide { MemFs } { if App.save(\"/b\") { 0 } else { 1 } } }\n";
+    let _w = Core.Fs.write_ok(job.concat("/t.dirt"), src.concat(test).concat("\n"));
+    Core.Proc.run_out(job.concat("/dirt"), job.concat("/t.dirt"), job.concat("/t.bin"), "--no-laws", "--no-budgets", "")
+}
+
+host_test Test.Hermetic.selftest_layers() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +fault = Test.Hermetic.verdict(job, "test App.t() { provide { FailFs, FailHttp, FixedClock(42), SeededRng(7) } { if App.save(\"/a\") { 1 } else { Clock.now() -| 42 } } }");
+            let +ran = Core.Proc.run_out("env", "DIRT_HOST_TESTS=1", job.concat("/t.bin"), "", "", "");
+            let +pull = "fn App.pull() -> u64 needs { HttpClient } { match HttpClient.request_stream(\"GET\", \"http://a\", \"\", \"\", \"/tmp/x\") { Ok(_) => 0, Err(_) => 1 } }\n";
+            let +disk = Test.Hermetic.verdict(job, pull.concat("test App.t() { provide { MemHttp } { App.pull() -| 1 } }"));
+            let +named = Test.Hermetic.verdict(job, pull.concat("test App.t() needs { Io } { provide { MemHttp, RealIo } { let _p = Io.println(\"x\"); App.pull() -| 1 } }"));
+            let +own = Test.Hermetic.verdict(job, "effect Tick { fn now() -> u64; }\nlayer MyTick : Tick { fn now() -> u64 { 0 } }\ntest App.t() { provide { MyTick, MemFs } { if App.save(\"/a\") { Tick.now() } else { 1 } } }");
+            let +scoped = Test.Hermetic.verdict(job, "test App.t() { provide { ScopedFs(\"/tmp\") } { if App.save(\"a\") { 0 } else { 1 } } }");
+            let +blank = Test.Hermetic.verdict(job, Db.Canon.blank_host_tests("test T.pure() { no_such_fn(\"}\") }\ntest T.wide() needs { Fs, Io } {\n    no_such_fn()\n}\n").concat("test App.t() { provide { MemFs } { if App.save(\"/a\") { 0 } else { 1 } } }"));
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", job, "", "");
+            assert(fault.starts_with("0\n") && ran.starts_with("0\n") && own.starts_with("0\n") && named.starts_with("0\n") && disk.starts_with("0\n"), f"valid layers: ${fault} ${ran} ${own} ${named} ${disk}")
+                .wrap_add(assert(blank.starts_with("0\n"), f"blanked tests: ${blank}"))
+                .wrap_add(assert(scoped.contains("TestNotHermetic") && scoped.contains("ScopedFs"), f"scoped: ${scoped}"))
+        }
+    }
+}
+
+host_test Test.Hermetic.selftest_names() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +bad = for n = 0; list in "F s|Fs Io|Fs,,Io|,Fs|1".split("|") {
+                n +| assert(Test.Hermetic.verdict(job, f"test App.t() needs { ${list} } { 0 }").contains("UnknownTestEffect"), f"names: ${list}")
+            };
+            let +layers = for n = 0; name in "FailFs FixedClock MemHttp".split(" ") {
+                n +| assert(Test.Hermetic.verdict(job, f"test App.t() needs { ${name} } { 0 }").contains("TestNeedsLayer"), f"layer: ${name}")
+            };
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", job, "", "");
+            bad +| layers +| assert(Db.TestKey.label(",ReadMore,", "Read") == "" && Db.TestKey.label(",Read,Write,", "Read").contains("Sampled"), "exact label")
+        }
+    }
+}
+
+host_test Test.Hermetic.selftest_pass_keys() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +db = job.concat("/dirt.db");
+            let +path = job.concat("/passes");
+            let _seeded = Db.Vcs.db_branch_create(db, "seed");
+            let _host = Db.Store.db_batch_core(db, "seed", "@@tee\nfn Emit.Build.compile_dirt_source(x: u64) -> u64 { x }\nfn Ir.Amd64.expr(x: u64) -> u64 { x }\nfn Emit.Build.compile_direct_bin(x: u64) -> u64 { Ir.Amd64.expr(x) }\nfn Emit.Build.lower_dirt_ir_arena(x: u64) -> u64 { x }\nfn Cli.Compile.file(x: u64) -> u64 { x }\n", "host", false, false);
+            let _pm = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("seed", "seed", "_m0_seed", Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+            let _dev = Db.Vcs.db_branch_create(db, "dev");
+            let _cv = Db.Schema.ensure_test_cov(db);
+            let _seed = Db.Store.db_batch_core(db, "dev", "@@tee\nfn leaf() -> u64 { 0 }\nfn main() -> u64 { leaf() }\nlaw leaf_spec(x: u64) -> { x +| leaf() == x }\ntest App.pure() { leaf() }\ntest App.wide() needs { Io } { provide { RealIo } { let _p = Io.println(\"x\"); leaf() } }\nhost_test plain() { leaf() }\n", "seed", false, true);
+            let _ea = Db.Store.ensure_def_attrs(db, "dev");
+            let +judged = Db.TestKey.judged(db, "dev", "App.pure\nApp.wide\nplain");
+            let +one = Db.TestKey.pack(db, "dev");
+            let +p = one.split("|");
+            let +two = Db.TestKey.join("host2", p.get_str(1).slice(9, 73), "other", p.get_str(3), p.get_str(4));
+            let _journal = Core.Fs.write_ok(path, "App.pure\nApp.wide\nplain\n");
+            let _in = Db.TestInputs.freeze(db, "dev", path);
+            let +saved = Db.Query.import_passes(db, "dev", path, "App.pure,App.wide,plain", one);
+            let +hit = Db.QueryCli.select_affected_tests(db, "dev", one);
+            let +moved = Db.QueryCli.select_affected_tests(db, "dev", two);
+            let +shown = Cli.Evidence.passing(db, "dev", "App.pure");
+            let _gen = Db.Store.db_tee_src_core(db, "dev", "Ir.Amd64.expr", "fn Ir.Amd64.expr(x: u64) -> u64 { x +| 0 }", "generator");
+            let +built = Db.QueryCli.select_affected_tests(db, "dev", Db.TestKey.pack(db, "dev"));
+            let _edit = Db.Store.db_tee_src_core(db, "dev", "leaf", "fn leaf() -> u64 { 0 +| 0 }", "edit");
+            let +changed = Db.QueryCli.select_affected_tests(db, "dev", one);
+            let +told = Db.TestKey.tell(db, "dev", "App.wide", 7);
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", job, "", "");
+            assert(saved == 3 && (hit == "" || hit == "OK"), f"all passes are reused: ${saved} ${hit}")
+                .wrap_add(assert(moved.contains("App.wide") && moved.contains("plain") && moved.contains("App.pure") == false, f"another host: ${moved}"))
+                .wrap_add(assert(shown == "App.pure" && p.len() == 5 && built.split(",").len() == 3, f"evidence and generator: ${shown} ${built} ${one}"))
+                .wrap_add(assert(changed.split(",").len() == 3, f"a code edit reruns all: ${changed}"))
+                .wrap_add(assert(judged == "App.wide\nplain" && told == 7, f"judged: ${judged}"))
+        }
+    }
+}
+
+host_test Test.Hermetic.selftest_reach() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +see = "@export fn see(_x: u64) -> u64 { provide { RealIo } { let _p = Io.println(\"x\"); 0 } }\n";
+            let +hook = Test.Hermetic.verdict(job, "@register(Hook, \"go\") @export fn App.go() -> u64 { provide { RealFs } { if App.save(\"/dev/null\") { 0 } else { 1 } } }\ntest App.t() { dispatch Hook(\"go\") else 9 }");
+            let +passed = Test.Hermetic.verdict(job, see.concat("test App.t() { let v = Vec::new().push(0).map(see); v.get_u64(0) }"));
+            let +local = Test.Hermetic.verdict(job, see.concat("test App.t() { let see = 0; see }"));
+            let +own = Test.Hermetic.verdict(job, "effect Tick { fn now() -> u64; }\nlayer ReallyFixed : Tick { fn now() -> u64 { 0 } }\ntest App.t() { provide { ReallyFixed } { Tick.now() } }");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", job, "", "");
+            assert(hook.contains("TestNotHermetic") && hook.contains("App.t -> App.go -> RealFs"), f"dispatch: ${hook}")
+                .wrap_add(assert(passed.contains("TestNotHermetic") && passed.contains("App.t -> see -> RealIo"), f"function value: ${passed}"))
+                .wrap_add(assert(local.starts_with("0\n") && own.starts_with("0\n"), f"local name and user layer: ${local} ${own}"))
+        }
+    }
+}
+
+host_test Test.Hermetic.selftest_tasks() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +task = "Async.scope_spawn(s, || { provide { MemKv } { let _p = Kv.put(\"k\", \"NAME\"); let _y = Async.yield_now(); Kv.get(\"k\") } })";
+            let +body = f"let a = ${task.replace("NAME", "inner")}; let b = ${task.replace("NAME", "second")}; let c = Async.scope_spawn(s, || { let _y = Async.yield_now(); Kv.put(\"k\", \"shared\"); \"\" }); let x = Async.scope_await(s, a); let y = Async.scope_await(s, b); let _z = Async.scope_await(s, c); let _c = Async.scope_close(s);";
+            let +built = Test.Hermetic.verdict(job, "test App.t() { provide { MemAsync, MemKv } { let _o = Kv.put(\"k\", \"outer\"); let s = Async.scope_new(9000); ".concat(body).concat(" assert(x == \"inner\" && y == \"second\" && Kv.get(\"k\") == \"shared\", x.concat(y).concat(Kv.get(\"k\"))) } }"));
+            let +ran = Core.Proc.run_out("env", "DIRT_HOST_TESTS=1", job.concat("/t.bin"), "", "", "");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", job, "", "");
+            assert(built.starts_with("0\n") && ran.starts_with("0\n"), f"tasks: ${built} ${ran}")
+        }
+    }
+}
+
+host_test Test.Hermetic.selftest_test_kinds() {
+    provide { RealProcess, RealFs, RealEnv, RealSqlite, RealIo } {
+        let +job = Test.Upgrade.fixture();
+        if job == "" { 1 } else {
+            let +mem = Test.Hermetic.verdict(job, "test App.t() { let test = 1; provide { MemFs } { if App.save(\"/a\") && test(test) == 2 { 0 } else { 1 } } }\ntest App.u() needs {} { 0 }");
+            let +host = Test.Hermetic.verdict(job, "test App.t() needs { Fs } { provide { RealFs } { if App.save(\"/dev/null\") { 0 } else { 1 } } }");
+            let +old = Test.Hermetic.verdict(job, "host_test App.t() { provide { RealFs } { if App.save(\"/dev/null\") { 0 } else { 1 } } }");
+            let +real = Test.Hermetic.verdict(job, "test App.t() { provide { RealFs } { if App.save(\"/dev/null\") { 0 } else { 1 } } }");
+            let +spin = Test.Hermetic.verdict(job, "fn App.spin(n: u64) -> u64 needs { Diverge } { App.spin(n) }\ntest App.t() { App.spin(1) }");
+            let +unnamed = Test.Hermetic.verdict(job, "test App.t() needs { Fs } { provide { RealFs, RealIo } { let _p = Io.println(\"x\"); 0 } }");
+            let +layer = Test.Hermetic.verdict(job, "test App.t() needs { RealFs } { 0 }");
+            let +odd = Test.Hermetic.verdict(job, "test App.t() needs { Nope } { 0 }");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", job, "", "");
+            assert(mem.starts_with("0\n") && host.starts_with("0\n") && old.starts_with("0\n"), f"valid tests: ${mem} ${host} ${old}")
+                .wrap_add(assert(real.contains("TestNotHermetic") && real.contains("App.t -> RealFs") && real.contains("needs { Fs }"), f"real layer: ${real}"))
+                .wrap_add(assert(spin.contains("TestNotHermetic") && spin.contains("App.t -> App.spin"), f"diverge: ${spin}"))
+                .wrap_add(assert(unnamed.contains("TestEffectNotNamed") && unnamed.contains("needs { Fs, Io }"), f"unnamed: ${unnamed}"))
+                .wrap_add(assert(layer.contains("TestNeedsLayer") && layer.contains("write needs { Fs }") && odd.contains("UnknownTestEffect"), f"names: ${layer} ${odd}"))
+        }
+    }
+}
+

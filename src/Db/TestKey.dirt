@@ -1,0 +1,90 @@
+fn Db.TestKey.choose(+keys: Vec<String>, +test: String) -> String {
+    if keys.get_str(3).contains(f",${test},") { keys.get_str(1) }
+    else if keys.get_str(4).contains(f",${test},") { keys.get_str(2) }
+    else { keys.get_str(0) }
+}
+
+fn Db.TestKey.join(+host: String, +tools: String, +machine: String, +pure: String, +wide: String) -> String {
+    // WHY: An unknown generator leaves host empty. The key must then be empty too, so that no pass is stored or reused.
+    if host == "" || (pure == "" && wide == "") { host } else { f"${host}|hermetic:${tools}|sampled:${machine}|${pure}|${wide}" }
+}
+
+fn Db.TestKey.judged(+db: String, +branch: String, +names: String) -> String needs { Sqlite } {
+    // WHY: A hermetic test shows behavior by example, so it may assert pure results and needs no extern boundary.
+    let +pure = Db.TestKey.marked(db, branch, "$hermetic");
+    if pure == "" { names } else {
+        for out = ""; name in names.split("\n") { if pure.contains(f",${name},") { out } else if out == "" { name } else { f"${out}\n${name}" } }
+    }
+}
+
+fn Db.TestKey.label(+wide: String, +only: String) -> String {
+    let +shown = if only == "" { wide.slice(1, wide.len() -| 1).replace(",", ", ") } else if wide.contains(f",${only},") { only } else { "" };
+    if shown == "" { "" } else { f"verdict: Sampled (host-observed) | ${shown}" }
+}
+
+fn Db.TestKey.marked(+db: String, +branch: String, +mark: String) -> String needs { Sqlite } {
+    let +names = Core.Sql.run_ro(db, Core.Sql.from("def_attrs").select("COALESCE(GROUP_CONCAT(def_name, ','), '')").where_eq("branch", branch).where_eq("attr", mark));
+    if names == "" || names == "OK" || names.starts_with("ERROR") { "" } else { f",${names}," }
+}
+
+fn Db.TestKey.pack(+db: String, +branch: String) -> String needs { Process, Sqlite } {
+    // WHY: Every reader and writer of passes takes this key. The hermetic part names the generator and target, no host.
+    let +generator = Db.Identity.generator(db, branch);
+    let +host = Db.Identity.test_fp(db, generator);
+    let +pure = Db.TestKey.marked(db, branch, "$hermetic");
+    let +wide = Db.TestKey.marked(db, branch, "$effects");
+    if pure == "" && wide == "" { host } else {
+        let +p = Db.Identity.local(db).split("\t");
+        let +tools = Core.Hash.content_hash(f"dirt-hermetic-test-v2\n${generator}\n${p.get_str(0)}\t${p.get_str(2)}\t${p.get_str(3)}");
+        let +machine = Core.Hash.content_hash(f"dirt-sampled-test-v2\n${host}\n${Core.Proc.run_out("uname", "-nrsm", "", "", "", "")}");
+        Db.TestKey.join(host, tools, machine, pure, wide)
+    }
+}
+
+fn Db.TestKey.pick(+keys: String, +test: String) -> String {
+    let +p = keys.split("|");
+    if p.len() < 5 { keys } else { Db.TestKey.choose(p, test) }
+}
+
+fn Db.TestKey.sampled(+ts: TokStream) -> String {
+    for out = ""; i in Ir.Hermetic.marks(ts) {
+        if ts.texts.get_str(i +| 1) == "$effects" { f"${if out == "" { "," } else { out }}${ts.texts.get_str(i +| 6)}," } else { out }
+    }
+}
+
+fn Db.TestKey.stamp(+keys: String, +bin: String) -> String {
+    let +p = keys.split("|");
+    if p.len() < 5 { keys.concat(bin) } else { f"${p.get_str(0)}${bin}|${p.get_str(1)}${bin}|${p.get_str(2)}${bin}|${p.get_str(3)}|${p.get_str(4)}" }
+}
+
+fn Db.TestKey.suffix(+keys: String) -> String {
+    let +p = keys.split("|");
+    let +base = Core.Query.sql_quote(":".concat(p.get_str(0)));
+    if p.len() < 5 { Core.Query.sql_quote(":".concat(keys)) } else {
+        f"(CASE WHEN instr(${Core.Query.sql_quote(p.get_str(3))}, ',' || d.name || ',') > 0 THEN ${Core.Query.sql_quote(":".concat(p.get_str(1)))} WHEN instr(${Core.Query.sql_quote(p.get_str(4))}, ',' || d.name || ',') > 0 THEN ${Core.Query.sql_quote(":".concat(p.get_str(2)))} ELSE ${base} END)"
+    }
+}
+
+fn Db.TestKey.tell(+db: String, +branch: String, +only: String, rc: u64) -> u64 needs { Sqlite, Io } {
+    let +line = if rc == 0 { Db.TestKey.label(Db.TestKey.marked(db, branch, "$effects"), only) } else { "" };
+    let _p = if line == "" { true } else { Io.println(line) };
+    rc
+}
+
+law Db.TestKey.choose_spec(+host: String, +tools: String, +machine: String, +pure: String, +wide: String, +test: String) -> {
+    let +out = Db.TestKey.choose(Vec::new().push(host).push(tools).push(machine).push(pure).push(wide), test);
+    out == (if pure.contains(f",${test},") { tools } else if wide.contains(f",${test},") { machine } else { host })
+}
+
+law Db.TestKey.join_spec(+host: String, +tools: String, +machine: String, +pure: String, +wide: String) -> {
+    Db.TestKey.join("", tools, machine, pure, wide) == "" && Db.TestKey.join(host, tools, machine, "", "") == host
+}
+
+law Db.TestKey.label_spec(+wide: String, +only: String) -> {
+    only == "" || wide.contains(f",${only},") || Db.TestKey.label(wide, only) == ""
+}
+
+law Db.TestKey.pick_spec(+test: String, +keys: String) -> {
+    keys.split("|").len() >= 5 || (Db.TestKey.pick(keys, test) == keys && Db.TestKey.stamp(keys, test) == keys.concat(test))
+}
+
