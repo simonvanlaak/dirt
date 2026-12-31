@@ -40,7 +40,7 @@ The bag does not fetch keys, choose a key by `kid`, encrypt tokens, or support o
 
 ## Verification
 
-`Test.Signing` in `bags/bags.dirt` holds the regression tests, and CI runs them. [check_wycheproof.py](check_wycheproof.py) also runs 259 RSA and 273 token vectors from [Project Wycheproof](https://github.com/C2SP/wycheproof) at a pinned commit. Five token vectors differ, and the script lists the reason for each. Two are byte-identical to a vector that is marked valid, and three are valid vectors that the bag refuses.
+`Test.Signing` in `bags/bags.dirt` holds the regression tests, and CI runs them. CI also compares RS256 signing with OpenSSL and checks that every call fails when libcrypto is missing. [check_wycheproof.py](check_wycheproof.py) also runs 259 RSA and 273 token vectors from [Project Wycheproof](https://github.com/C2SP/wycheproof) at a pinned commit. Five token vectors differ, and the script lists the reason for each. Two are byte-identical to a vector that is marked valid, and three are valid vectors that the bag refuses.
 
 ```sh
 work=$(mktemp -d /tmp/apparent-dev-wycheproof-XXXXXX)

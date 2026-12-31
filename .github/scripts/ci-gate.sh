@@ -134,6 +134,9 @@ fi
 step "@dirt/json from source"
 bash .github/scripts/build-json-bag.sh "$work/dist"
 
+step "@dirt/jwt and @dirt/aws-sigv4 against OpenSSL"
+bash .github/scripts/check-signing-bags.sh
+
 step "CLI, guide and generated skill"
 dirt guide --verify 2>&1 | tee "$work/guide.log"
 guide_passes="$(grep -c '^guide_verify_pass: ' "$work/guide.log" || true)"
