@@ -129,3 +129,22 @@ host_test Test.Dx.selftest_stale_check_names_edits() {
     }
 }
 
+host_test Test.Dx.selftest_statement_assertions_fail() {
+    provide { RealProcess, RealEnv } {
+        let +exe = Test.SuiteLang.suite_dirt_bin();
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-dx-XXXXXX", "", "", ""));
+        let +script = r#"[ -n "$1" ] && cd "$1" || exit 3; cat >t.dirt <<'T'
+fn now() -> u64 needs { Clock } { Clock.now() }
+host_test false_assert() { provide { RealClock } { assert(now() == 0, "MSG assert"); 0 } }
+host_test true_assert() { provide { RealClock } { assert(now() > 0, "MSG true"); 0 } }
+host_test false_assert_eq() { provide { RealClock } { assert_eq(now(), 0, "MSG assert_eq"); 0 } }
+fn main() -> u64 { 0 }
+T
+env -u DIRT_DB -u DIRT_BRANCH -u DIRT_HOST_TESTS -u DIRT_TEST_VERBOSE "$0" test t.dirt >out 2>&1; echo "rc=$?"
+grep -E '^(host_test_fail|FAIL|host_tests:)' out | sed 's/ |.*//'"#;
+        let +out = Core.Proc.run_out("sh", "-c", script, exe, job, "");
+        let _rm = Core.Proc.run_out("rm", "-rf", job, "", "", "");
+        assert_eq(out.trim(), "0\nrc=1\nhost_test_fail: false_assert\nFAIL: MSG assert\nhost_test_fail: false_assert_eq\nFAIL: MSG assert_eq\nhost_tests: 1/3 passed\nhost_tests: an assertion failed", "a false assertion fails its test although the body ends in 0")
+    }
+}
+
