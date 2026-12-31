@@ -35,3 +35,39 @@ host_test Test.Telemetry.selftest_local_telemetry() {
     }
 }
 
+host_test Test.Telemetry.selftest_testdir_telemetry_isolation() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +job = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-tel-iso-XXXXXX", "", "", ""));
+        let +probe = job.concat("/probe.sh");
+        let +env_out = job.concat("/env.txt");
+        let +tail = r#"
+printf 'tel=%s\nlog=%s\norigin=%s\n' "$DIRT_TELEMETRY" "$DIRT_TELEMETRY_LOG" "$DIRT_TELEMETRY_ORIGIN" > "$1"
+[ -n "$DIRT_TELEMETRY_LOG" ] && printf 'leaked\n' >> "$DIRT_TELEMETRY_LOG"
+log="${DIRT_HOST_TESTS%%|*}"
+[ -n "$log" ] && printf 'Test.Probe.ok\n' > "$log"
+echo 'host_tests: 1/1 passed'
+exit 0
+"#;
+        let +script = f"#!/bin/sh\nset -- '${env_out}'".concat(tail);
+        let _w = Core.Fs.write_ok(probe, script);
+        let _ch = Core.Proc.run_out("chmod", "+x", probe, "", "", "");
+        let +sh_cmd = f"DIRT_TELEMETRY=1 DIRT_TELEMETRY_LOG='${job}/leak.jsonl' CLAUDE_CODE_SESSION_ID=agent-test python3 -ISc \"$1\" \"$2\" \"DIRT_HOST_TESTS=|\" \"\"";
+        let +res = Core.Proc.run_out("sh", "-c", sh_cmd, "iso", Db.TestDir.RUN, probe);
+        let +captured = Core.Fs.read_or(env_out, "");
+        let +leaked = Core.Fs.read_or(job.concat("/leak.jsonl"), "");
+        let +dirt = Test.SuiteLang.suite_dirt_bin();
+        let +tdb = job.concat("/t.db");
+        let +ht_log = job.concat("/ht_cleared.jsonl");
+        let _init = Core.Proc.run_out("sh", "-c", f"env -u DIRT_HOST_TESTS DIRT_TELEMETRY=0 '${dirt}' init '${tdb}'", "init", "", "");
+        let _run_ht = Core.Proc.run_out("sh", "-c", f"env -u DIRT_HOST_TESTS -u DIRT_BRANCH_BIN -u DIRT_SELF_BIN -u DIRT_TELEMETRY_ORIGIN -u CI _DIRT_HT_CLEARED=1 CLAUDE_CODE_SESSION_ID=agent-test DIRT_TELEMETRY_LOG='${ht_log}' '${dirt}' tee '${tdb}' main X - </dev/null", "ht", "", "");
+        let +ht_ev = Core.Fs.read_or(ht_log, "");
+        let _rm = Core.Proc.run_out("rm", "-rf", "--", job, "", "");
+        assert(res.starts_with("0\n"), f"TestDir.RUN succeeded: ${res}")
+            .wrap_add(assert(captured.contains("origin=selftest\n"), f"TestDir.RUN sets DIRT_TELEMETRY_ORIGIN=selftest: ${captured}"))
+            .wrap_add(assert(captured.contains("tel=\n"), f"TestDir.RUN scrubs DIRT_TELEMETRY: ${captured}"))
+            .wrap_add(assert(captured.contains("log=\n"), f"TestDir.RUN scrubs DIRT_TELEMETRY_LOG: ${captured}"))
+            .wrap_add(assert(leaked == "", f"no telemetry leaked: ${leaked}"))
+            .wrap_add(assert(ht_ev.contains("\"origin\":\"selftest\"") && ht_ev.contains("\"origin\":\"agent\"") == false, f"_DIRT_HT_CLEARED classifies as selftest: ${ht_ev}"))
+    }
+}
+
