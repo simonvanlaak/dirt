@@ -70,6 +70,40 @@ fn Ir.WasmAdt.loop_scope(ctx:DirectCtx,depth:u64,slot:u64)->DirectCtx {
     Ir.Bin.bind_local(Ir.Bin.bind_local(ctx,"$break_depth",depth.wrap_add(1)),"$break_slot",slot)
 }
 
+fn Ir.WasmAdt.nested_ok(+pk: String) -> bool { pk == "res_ok_some" || pk == "res_ok_none" }
+
+fn Ir.WasmAdt.nested_res_arm(fuel: u64, +ar: IrArena, aid: u64, nxt: u64, scr_slot: u64, +syms: SymTables, ctx: DirectCtx, depth: u64) -> DirectCtx {
+    if fuel == 0 {
+        Ir.Bin.set_err(ctx, "FuelExhausted")
+    } else {
+        let +pk = ar.s1.get_str(aid);
+        let +p2 = ar.s2.get_str(aid);
+        let +gid = ar.a.get_u64(aid);
+        let +bid = ar.b.get_u64(aid);
+        let +saved = ctx.locals;
+        let +want_ok = Ir.WasmAdt.nested_ok(pk);
+        let +want_some = Ir.WasmAdt.nested_some(pk);
+        let (ci, inner_slot) = Ir.Bin.alloc_slot(ctx);
+        let +b_if_outer = Ir.Bin.p2(Ir.WasmAdt.tag_cond(Ir.WasmExt.emit_ld64_off(ci.buf, scr_slot, 0), want_ok), 4, 127);
+        let +b_store_inner = Ir.Bin.uleb(10, Ir.Bin.p1(Ir.WasmExt.emit_ld64_off(b_if_outer, scr_slot, 8), 33), inner_slot);
+        let +b_cond = Ir.Bin.p4(Ir.WasmAdt.tag_cond(Ir.WasmExt.emit_ld64_off(b_store_inner, inner_slot, 0), want_some), 5, 65, 0, 11);
+        let +b_if = Ir.Bin.p2(b_cond, 4, 126);
+        let +c2 = if want_some && p2 != "" && p2 != "_" {
+            let (ct, s) = Ir.Bin.alloc_slot(Ir.Bin.with_buf(ci, b_if));
+            let +bl = Ir.Bin.uleb(10, Ir.Bin.p1(Ir.WasmExt.emit_ld64_off(ct.buf, inner_slot, 8), 33), s);
+            Ir.Bin.bind_local(Ir.Bin.with_buf(ct, bl), p2, s)
+        } else {
+            Ir.Bin.with_buf(ci, b_if)
+        };
+        let +c3 = Ir.Wasm.expr(fuel.sat_sub(1), ar, bid, syms, Ir.WasmAdt.guarded(fuel.sat_sub(1), ar, gid, syms, c2, depth), depth.wrap_add(1));
+        let +c4 = Ir.Bin.with_locals(Ir.Bin.with_buf(c3, Ir.Bin.p1(c3.buf, 5)), saved, c3.n_locals, c3.tco_off);
+        let +c5 = Ir.Wasm.arms(fuel.sat_sub(1), ar, nxt, scr_slot, syms, c4, depth.wrap_add(1));
+        Ir.Bin.with_buf(c5, Ir.Bin.p1(c5.buf, 11))
+    }
+}
+
+fn Ir.WasmAdt.nested_some(+pk: String) -> bool { pk == "res_ok_some" || pk == "res_err_some" }
+
 fn Ir.WasmAdt.payload_arm(fuel:u64,+ar:IrArena,aid:u64,nxt:u64,scr_slot:u64,+syms:SymTables,ctx:DirectCtx,depth:u64)->DirectCtx {
     if fuel == 0 { Ir.Bin.set_err(ctx,"FuelExhausted") } else {
         let +p2 = ar.s2.get_str(aid);
@@ -86,6 +120,10 @@ fn Ir.WasmAdt.payload_arm(fuel:u64,+ar:IrArena,aid:u64,nxt:u64,scr_slot:u64,+sym
 }
 
 fn Ir.WasmAdt.read_slot(+buf:Vec<u64>,idx:u64)->Vec<u64> { Ir.Bin.uleb(10,Ir.Bin.p1(buf,32),idx) }
+
+fn Ir.WasmAdt.tag_cond(buf: Vec<u64>, want_one: bool) -> Vec<u64> {
+    if want_one { Ir.Bin.p3(buf, 66, 1, 81) } else { Ir.Bin.p1(buf, 80) }
+}
 
 fn Ir.WasmAdt.visit(fuel:u64,+ar:IrArena,nid:u64,+syms:SymTables,ctx:DirectCtx,depth:u64,acc:u64,val:u64)->DirectCtx {
     if fuel == 0 { Ir.Bin.set_err(ctx,"FuelExhausted") } else {
@@ -126,5 +164,20 @@ law Ir.WasmAdt.loop_scope_spec(depth:u64,slot:u64)->{
     let +scope = Ir.WasmAdt.loop_scope(Ir.Bin.ctx_new(),depth,slot);
     scope.locals.get_u64("$break_depth") == depth.wrap_add(1)
         && scope.locals.get_u64("$break_slot") == slot
+}
+
+law Ir.WasmAdt.nested_res_arm_spec(+ar: IrArena, aid: u64, nxt: u64, scr_slot: u64, +syms: SymTables, +ctx: DirectCtx, depth: u64) -> {
+    Ir.WasmAdt.nested_res_arm(0, ar, aid, nxt, scr_slot, syms, ctx, depth).err == "FuelExhausted"
+}
+
+law Ir.WasmAdt.nested_tags_spec(+ok: bool, +some: bool) -> {
+    let +pk = if ok { if some { "res_ok_some" } else { "res_ok_none" } } else { if some { "res_err_some" } else { "res_err_none" } };
+    Ir.WasmAdt.nested_ok(pk) == ok && Ir.WasmAdt.nested_some(pk) == some
+}
+
+law Ir.WasmAdt.tag_cond_spec(+buf: Vec<u64>) -> {
+    let +t = Ir.WasmAdt.tag_cond(buf, true);
+    let +f = Ir.WasmAdt.tag_cond(buf, false);
+    t.len() == buf.len().wrap_add(3) && f.len() == buf.len().wrap_add(1)
 }
 

@@ -131,6 +131,57 @@ host_test Test.web_navigation_imports() {
     if ok { 0 } else { 1 }
 }
 
+host_test Test.web_nested_res_match() {
+    provide { RealProcess } {
+        let +src = r#"struct Boxed { val: u64 }
+fn make_ok(k:u64)->Result<Option<Boxed>, u64> {
+    if k == 0 { Err(99) } else if k == 1 { Ok(None) } else { Ok(Some(Boxed { val: k +| 10 })) }
+}
+fn make_err(k:u64)->Result<u64, Option<u64>> {
+    if k == 0 { Ok(77) } else if k == 1 { Err(None) } else { Err(Some(k)) }
+}
+@export fn check_ok(k:u64)->u64 {
+    match make_ok(k) {
+        Err(e) => e,
+        Ok(None) => 2,
+        Ok(Some(b)) => b.val
+    }
+}
+@export fn check_ok_wild(k:u64)->u64 {
+    match make_ok(k) {
+        Ok(Some(_)) => 1,
+        Ok(None) => 2,
+        Err(_) => 3
+    }
+}
+@export fn check_err(k:u64)->u64 {
+    match make_err(k) {
+        Err(Some(v)) => v +| 200,
+        Err(None) => 3,
+        Ok(v) => v,
+        _ => 0
+    }
+}"#;
+        let (im, syms) = Emit.Remote.lower_web(Ir.RtBundle.tier_src(16).concat("\n").concat(src));
+        let (hex, err) = Ir.WasmMod.compile_target(im, syms, true);
+        let +js = r#"const assert=require("node:assert/strict");
+const e=new WebAssembly.Instance(new WebAssembly.Module(Buffer.from(process.argv[1],"hex")),{}).exports;
+assert.equal(e.check_ok(0n), 99n);
+assert.equal(e.check_ok(1n), 2n);
+assert.equal(e.check_ok(5n), 15n);
+assert.equal(e.check_ok_wild(0n), 3n);
+assert.equal(e.check_ok_wild(1n), 2n);
+assert.equal(e.check_ok_wild(5n), 1n);
+assert.equal(e.check_err(0n), 77n);
+assert.equal(e.check_err(1n), 3n);
+assert.equal(e.check_err(5n), 205n);"#;
+        if im.err != "" || err != "" { assert(false, im.err.concat(err)) } else {
+            let out = Core.Proc.run_out("node", "-e", js, hex, "", "");
+            assert(out.starts_with("0\n"), out)
+        }
+    }
+}
+
 host_test Test.web_tasks() {
     let +sample = r#"@export fn wait(ms:u64) -> bool { provide { AppTasks } { UiTasks.delay(ms,"tick","A") } }
 @export fn move() -> bool { provide { AppTasks } { UiTasks.focus("input") } }"#;

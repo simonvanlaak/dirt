@@ -17,6 +17,8 @@ host_test Test.Abba.pure_decision_and_toml() {
         .wrap_add(assert(Db.Abba.parse_perf_gate_enabled(toml_on) && Db.Abba.parse_perf_gate_max_rss(toml_on) == 1048576 && Db.Abba.parse_perf_gate_err(toml_on) == "", "perf_gate toml parsed"))
         .wrap_add(assert(Db.Abba.parse_perf_gate_enabled(toml_off) == false && Db.Abba.parse_perf_gate_max_rss(toml_off) == 0 && Db.Abba.parse_perf_gate_err(toml_off) == "", "missing perf_gate defaults disabled"))
         .wrap_add(assert(Db.Abba.parse_perf_gate_err(toml_bad_rss).contains("max_rss_kb") && Db.Abba.parse_perf_gate_err(toml_bad_en).contains("enabled"), "invalid perf_gate syntax fails closed"))
+        .wrap_add(assert(for ok = true; i in 0..2000 { ok && Db.Abba.wall_limit(i) <= Db.Abba.wall_limit(i +| 1) }, "wall limit never falls as the baseline grows"))
+        .wrap_add(assert(Db.Abba.wall_limit(18446744073709551614) <= Db.Abba.wall_limit(18446744073709551615), "wall limit does not wrap at the u64 maximum"))
         .wrap_add(assert(mok && mrss == 32768 && mallocs == 900, "parse_mem_max takes max across all mem_stats lines"))
 }
 
@@ -56,6 +58,126 @@ host_test Test.Abba.selftest_bench_abba_and_check_abba() {
                 .wrap_add(assert(ca_bad.starts_with("7\n") && ca_bad.contains("InvalidPerfGateConfig"), f"check --abba fails closed on invalid [perf_gate] syntax: ${ca_bad}"))
                 .wrap_add(assert(ca_ceil.starts_with("7\n") && ca_ceil.contains("rss_ceiling"), f"check --abba enforces [perf_gate] ceiling: ${ca_ceil}"))
                 .wrap_add(assert_eq(rows, "5", "five abba_history rows recorded"))
+        }
+    }
+}
+
+host_test Test.Abba.selftest_compiler_abba_fastpath() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-abba-fp-XXXXXX", "", "", "");
+        let +dir = Core.Text.first_out_line(mk);
+        if mk.starts_with("0\n") == false || dir == "" {
+            assert(false, f"temp dir: ${mk}")
+        } else {
+            let +db = dir.concat("/dirt.db");
+            let _i = Db.Store.db_init(db);
+            let +log1 = dir.concat("/log1");
+            let +log2 = dir.concat("/log2");
+            let +log3 = dir.concat("/log3");
+            let +log4 = dir.concat("/log4");
+            let +flag3 = dir.concat("/flag3");
+            let +a1 = dir.concat("/a1.sh");
+            let +b1 = dir.concat("/b1.sh");
+            let +a2 = dir.concat("/a2.sh");
+            let +b2 = dir.concat("/b2.sh");
+            let +a3 = dir.concat("/a3.sh");
+            let +b3 = dir.concat("/b3.sh");
+            let +a4 = dir.concat("/a4.sh");
+            let +b4 = dir.concat("/b4.sh");
+            let +ms_ok = "echo 'mem_stats: allocs=1000 frees=500 reuses=0 strs=0 mmaps=0 munmaps=0 peak_rss_kb=10000 rss_kb=10000'\n";
+            let +ms_hi = "echo 'mem_stats: allocs=1000 frees=500 reuses=0 strs=0 mmaps=0 munmaps=0 peak_rss_kb=30000 rss_kb=30000'\n";
+            let _wa1 = Core.Fs.write_ok(a1, f"#!/bin/sh\nprintf 'A\\n' >> '${log1}'\nsleep 0.5\n${ms_ok}");
+            let _wb1 = Core.Fs.write_ok(b1, f"#!/bin/sh\nprintf 'B\\n' >> '${log1}'\n${ms_ok}");
+            let _wa2 = Core.Fs.write_ok(a2, f"#!/bin/sh\nprintf 'A\\n' >> '${log2}'\n${ms_ok}");
+            let _wb2 = Core.Fs.write_ok(b2, f"#!/bin/sh\nprintf 'B\\n' >> '${log2}'\n${ms_hi}");
+            let _wa3 = Core.Fs.write_ok(a3, f"#!/bin/sh\nprintf 'A\\n' >> '${log3}'\nsleep 0.4\n${ms_ok}");
+            let _wb3 = Core.Fs.write_ok(b3, f"#!/bin/sh\nprintf 'B\\n' >> '${log3}'\nif [ ! -f '${flag3}' ]; then : > '${flag3}'; sleep 1.2; fi\n${ms_ok}");
+            let _wa4 = Core.Fs.write_ok(a4, f"#!/bin/sh\nprintf 'A\\n' >> '${log4}'\n${ms_ok}");
+            let _wb4 = Core.Fs.write_ok(b4, f"#!/bin/sh\nprintf 'B\\n' >> '${log4}'\nsleep 0.6\n${ms_ok}");
+            let _ch1 = Core.Proc.run_out("chmod", "+x", a1, b1, a2, b2);
+            let _ch2 = Core.Proc.run_out("chmod", "+x", a3, b3, a4, b4);
+            let +rc1 = Db.Abba.run_compiler_abba(db, "fp_ok", "barrier", a1, "main", b1, "fp_ok", 50000);
+            let +rc2 = Db.Abba.run_compiler_abba(db, "fp_rss", "barrier", a2, "main", b2, "fp_rss", 0);
+            let +rc3 = Db.Abba.run_compiler_abba(db, "fp_wr", "barrier", a3, "main", b3, "fp_wr", 0);
+            let +rc4 = Db.Abba.run_compiler_abba(db, "fp_tb", "barrier", a4, "main", b4, "fp_tb", 0);
+            let +c1 = Core.Fs.read_or(log1, "");
+            let +c2 = Core.Fs.read_or(log2, "");
+            let +c3 = Core.Fs.read_or(log3, "");
+            let +c4 = Core.Fs.read_or(log4, "");
+            let +v1 = Core.Sql.run(db, Core.Sql.from("abba_history").select("verdict").where_eq("branch", "fp_ok")).trim();
+            let +v2 = Core.Sql.run(db, Core.Sql.from("abba_history").select("verdict").where_eq("branch", "fp_rss")).trim();
+            let +v3 = Core.Sql.run(db, Core.Sql.from("abba_history").select("verdict").where_eq("branch", "fp_wr")).trim();
+            let +v4 = Core.Sql.run(db, Core.Sql.from("abba_history").select("verdict").where_eq("branch", "fp_tb")).trim();
+            let +r4 = Core.Sql.run(db, Core.Sql.from("abba_history").select("rounds").where_eq("branch", "fp_tb")).trim();
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert_eq(rc1.to_string(), "0", "clean fast-pass exits 0")
+                .wrap_add(assert_eq(c1, "A\nB\n", "clean fast-pass runs only 2 samples A1,B1"))
+                .wrap_add(assert_eq(v1, "ok", "clean fast-pass records verdict=ok"))
+                .wrap_add(assert_eq(rc2.to_string(), "7", "RSS exceedance exits 7"))
+                .wrap_add(assert_eq(c2, "A\nB\nB\nA\n", "RSS exceedance runs full 4 ABBA samples"))
+                .wrap_add(assert_eq(v2, "rss_ratchet", "RSS exceedance records verdict=rss_ratchet"))
+                .wrap_add(assert_eq(rc3.to_string(), "0", "transient B1 wall spike recovers in full round"))
+                .wrap_add(assert_eq(c3, "A\nB\nB\nA\n", "transient B1 wall spike runs full 4 ABBA samples"))
+                .wrap_add(assert_eq(v3, "ok", "transient B1 wall spike records verdict=ok"))
+                .wrap_add(assert_eq(rc4.to_string(), "7", "sustained wall regression exits 7"))
+                .wrap_add(assert_eq(c4, "A\nB\nB\nA\nA\nB\nB\nA\n", "sustained wall regression runs 8 samples with tiebreak"))
+                .wrap_add(assert_eq(v4, "wall_regression", "sustained wall regression records wall_regression"))
+                .wrap_add(assert_eq(r4, "2", "sustained wall regression records rounds=2"))
+        }
+    }
+}
+
+host_test Test.Abba.selftest_compiler_abba_oom_exit() {
+    provide { RealFs, RealProcess, RealSqlite, RealIo } {
+        let +mk = Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-abba-oom-XXXXXX", "", "", "");
+        let +dir = Core.Text.first_out_line(mk);
+        if mk.starts_with("0\n") == false || dir == "" {
+            assert(false, f"temp dir: ${mk}")
+        } else {
+            let +db = dir.concat("/dirt.db");
+            let _i = Db.Store.db_init(db);
+            let +log1 = dir.concat("/log1");
+            let +log2 = dir.concat("/log2");
+            let +log3 = dir.concat("/log3");
+            let +flag3 = dir.concat("/flag3");
+            let +a1 = dir.concat("/a1.sh");
+            let +b_oom = dir.concat("/b_oom.sh");
+            let +a2 = dir.concat("/a2.sh");
+            let +b_err1 = dir.concat("/b_err1.sh");
+            let +a3 = dir.concat("/a3.sh");
+            let +b3_oom = dir.concat("/b3_oom.sh");
+            let +ms_ok = "echo 'mem_stats: allocs=1000 frees=500 reuses=0 strs=0 mmaps=0 munmaps=0 peak_rss_kb=10000 rss_kb=10000'\n";
+            let +ms_hi = "echo 'mem_stats: allocs=1000 frees=500 reuses=0 strs=0 mmaps=0 munmaps=0 peak_rss_kb=30000 rss_kb=30000'\n";
+            let _wa1 = Core.Fs.write_ok(a1, f"#!/bin/sh\nprintf 'A\\n' >> '${log1}'\n${ms_ok}");
+            let _wb1 = Core.Fs.write_ok(b_oom, f"#!/bin/sh\nprintf 'B\\n' >> '${log1}'\necho 'error: OutOfMemory'\nexit 137\n");
+            let _wa2 = Core.Fs.write_ok(a2, f"#!/bin/sh\nprintf 'A\\n' >> '${log2}'\n${ms_ok}");
+            let _wb2 = Core.Fs.write_ok(b_err1, f"#!/bin/sh\nprintf 'B\\n' >> '${log2}'\necho 'boom'\nexit 1\n");
+            let _wa3 = Core.Fs.write_ok(a3, f"#!/bin/sh\nprintf 'A\\n' >> '${log3}'\n${ms_ok}");
+            let _wb3 = Core.Fs.write_ok(b3_oom, f"#!/bin/sh\nprintf 'B\\n' >> '${log3}'\nif [ ! -f '${flag3}' ]; then : > '${flag3}'; ${ms_hi}exit 0; fi\necho 'error: OutOfMemory'\nexit 137\n");
+            let _ch1 = Core.Proc.run_out("chmod", "+x", a1, b_oom, a2, b_err1);
+            let _ch2 = Core.Proc.run_out("chmod", "+x", a3, b3_oom, "", "");
+            let +rc_oom = Db.Abba.run_compiler_abba(db, "oom_b1", "barrier", a1, "main", b_oom, "oom_b1", 0);
+            let +rc_err = Db.Abba.run_compiler_abba(db, "err_b1", "barrier", a2, "main", b_err1, "err_b1", 0);
+            let +rc_b2 = Db.Abba.run_compiler_abba(db, "oom_b2", "barrier", a3, "main", b3_oom, "oom_b2", 0);
+            let +rc_unch = Db.Abba.check_unchanged_cli(db, "oom_unch", b_oom, 0);
+            let +c1 = Core.Fs.read_or(log1, "");
+            let +c2 = Core.Fs.read_or(log2, "");
+            let +c3 = Core.Fs.read_or(log3, "");
+            let +rc_bench = Db.Abba.run_bench_abba(db, "oom_bench", "App.f", b_oom, b_oom, 0, 0, 0, 0);
+            let +rc_bench_err = Db.Abba.run_bench_abba(db, "err_bench", "App.f", b_err1, b_err1, 0, 0, 0, 0);
+            let +rc_nobase = Db.Abba.bench_no_baseline(db, "oom_nobase", "App.f", b_oom, 0, 0, 0, 0);
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert_eq(rc_oom.to_string(), "137", "exit 137 in B1 returns 137 not 4")
+                .wrap_add(assert_eq(c1, "A\nB\nB\n", "B1 OOM stopped before B2/A2 plus one check_unchanged_cli call"))
+                .wrap_add(assert_eq(rc_err.to_string(), "4", "exit 1 in B1 still returns 4"))
+                .wrap_add(assert_eq(c2, "A\nB\n", "B1 exit 1 stopped before B2/A2"))
+                .wrap_add(assert_eq(rc_b2.to_string(), "137", "exit 137 in B2 full round returns 137"))
+                .wrap_add(assert_eq(c3, "A\nB\nB\n", "B2 OOM short-circuited before A2"))
+                .wrap_add(assert_eq(rc_unch.to_string(), "137", "check_unchanged_cli propagates exit 137"))
+                .wrap_add(assert_eq(rc_bench.to_string(), "137", "bench ABBA propagates exit 137"))
+                .wrap_add(assert_eq(rc_bench_err.to_string(), "4", "bench ABBA maps exit 1 to 4"))
+                .wrap_add(assert_eq(rc_nobase.to_string(), "137", "bench without baseline propagates exit 137"))
+                .wrap_add(assert(Db.Abba.sample_exit_code("1370\n") == 4 && Db.Abba.sample_exit_code("137") == 4, "only an exact 137 status line is an OOM"))
         }
     }
 }

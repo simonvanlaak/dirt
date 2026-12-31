@@ -1,5 +1,6 @@
 struct Db.Abba.Sample {
     ok: bool,
+    exit_code: u64,
     wall: u64,
     rss_kb: u64,
     allocs: u64,
@@ -117,8 +118,7 @@ fn Db.Abba.bench_no_baseline(
     let _msg = Io.println(f"abba: no baseline on main for ${fn_name} (skipping relative ratchets)");
     let +s = Db.Abba.sample_bench_bin(bin_b);
     if s.ok == false {
-        let _e = Io.println(f"error: ${s.err}");
-        4
+        Db.Abba.fail_sample(s)
     } else {
         let +v = if max_rss_kb > 0 && s.rss_kb > max_rss_kb { "rss_ceiling" } else { "ok" };
         let +sum = Db.Abba.Summary { rounds: 1, base_rss: s.rss_kb, cand_rss: s.rss_kb, base_allocs: s.allocs, cand_allocs: s.allocs, max_a_wall: s.wall, min_b_wall: s.wall, verdict: v };
@@ -169,8 +169,7 @@ fn Db.Abba.check_unchanged_cli(+db: String, +branch: String, +exe: String, max_r
     let _msg = Io.println("abba: compiler unchanged (skipping relative ratchets)");
     let +s = Db.Abba.sample_compiler_bin(exe, db, branch);
     if s.ok == false {
-        let _e = Io.println(f"error: ${s.err}");
-        4
+        Db.Abba.fail_sample(s)
     } else {
         let +v = if max_rss_kb > 0 && s.rss_kb > max_rss_kb { "rss_ceiling" } else { "ok" };
         let +sum = Db.Abba.Summary { rounds: 1, base_rss: s.rss_kb, cand_rss: s.rss_kb, base_allocs: s.allocs, cand_allocs: s.allocs, max_a_wall: s.wall, min_b_wall: s.wall, verdict: v };
@@ -247,6 +246,23 @@ fn Db.Abba.extract_field(+line: String, +key: String) -> String {
         let +p = parts.get_str(i);
         if p.starts_with(tok) { p.slice(tok.len(), p.len()).trim() } else { found }
     }
+}
+
+fn Db.Abba.fail_sample(+s: Db.Abba.Sample) -> u64 needs { Io } {
+    let _e = Io.println(f"error: ${s.err}");
+    s.exit_code
+}
+
+fn Db.Abba.fast_pass(
+    max_rss_kb: u64,
+    base_rss: u64,
+    cand_rss: u64,
+    base_allocs: u64,
+    cand_allocs: u64,
+    base_wall: u64,
+    cand_wall: u64,
+) -> bool {
+    Db.Abba.decide(max_rss_kb, base_rss, cand_rss, base_allocs, cand_allocs, base_wall, cand_wall, false) == "ok"
 }
 
 fn Db.Abba.max_u64(a: u64, b: u64) -> u64 {
@@ -375,27 +391,18 @@ fn Db.Abba.run_bench_abba(
     let +b2 = if b1.ok { Db.Abba.sample_bench_bin(bin_b) } else { b1 };
     let +a2 = if b2.ok { Db.Abba.sample_bench_bin(bin_a) } else { b2 };
     if a2.ok == false {
-        let _e = Io.println(f"error: ${a2.err}");
-        4
+        Db.Abba.fail_sample(a2)
     } else {
         let +r1 = Db.Abba.summarize_round(max_rss_kb, a1, b1, b2, a2);
-        let +sum = if r1.verdict != "tiebreak" {
-            r1
+        let tie = r1.verdict == "tiebreak";
+        let +a3 = if tie { Db.Abba.sample_bench_bin(bin_a) } else { a2 };
+        let +b3 = if tie && a3.ok { Db.Abba.sample_bench_bin(bin_b) } else { a3 };
+        let +b4 = if tie && b3.ok { Db.Abba.sample_bench_bin(bin_b) } else { b3 };
+        let +a4 = if tie && b4.ok { Db.Abba.sample_bench_bin(bin_a) } else { b4 };
+        if a4.ok == false {
+            Db.Abba.fail_sample(a4)
         } else {
-            let +a3 = Db.Abba.sample_bench_bin(bin_a);
-            let +b3 = if a3.ok { Db.Abba.sample_bench_bin(bin_b) } else { a3 };
-            let +b4 = if b3.ok { Db.Abba.sample_bench_bin(bin_b) } else { b3 };
-            let +a4 = if b4.ok { Db.Abba.sample_bench_bin(bin_a) } else { b4 };
-            if a4.ok == false {
-                Db.Abba.Summary { rounds: 0, base_rss: 0, cand_rss: 0, base_allocs: 0, cand_allocs: 0, max_a_wall: 0, min_b_wall: 0, verdict: a4.err }
-            } else {
-                Db.Abba.merge_tiebreak(max_rss_kb, r1, a3, b3, b4, a4)
-            }
-        };
-        if sum.rounds == 0 {
-            let _e = Io.println(f"error: ${sum.verdict}");
-            4
-        } else {
+            let +sum = if tie { Db.Abba.merge_tiebreak(max_rss_kb, r1, a3, b3, b4, a4) } else { r1 };
             let +rc = Db.Abba.record(db, branch, fn_name, "bench", max_rss_kb, sum);
             if rc != 0 { rc } else if sum.cand_allocs > max_allocs || drops < min_drops {
                 let _e = Io.println(f"error: MemoryBudgetExceeded (${fn_name} peak_rss_kb=${sum.cand_rss} allocs=${sum.cand_allocs} lets_released=${drops})");
@@ -415,27 +422,34 @@ fn Db.Abba.run_compiler_abba(
     +br_b: String,
     max_rss_kb: u64,
 ) -> u64 needs { Process, Sqlite, Io } {
+    // WHY: Fast-pass on 2 samples when B1 clears all 4 checks; run B2,A2 and optional tiebreak only on a limit trip.
+    // WHY: An RSS or alloc excess seen only in B2 goes unseen by choice.
     let +a1 = Db.Abba.sample_compiler_bin(bin_a, db, br_a);
     let +b1 = if a1.ok { Db.Abba.sample_compiler_bin(bin_b, db, br_b) } else { a1 };
-    let +b2 = if b1.ok { Db.Abba.sample_compiler_bin(bin_b, db, br_b) } else { b1 };
-    let +a2 = if b2.ok { Db.Abba.sample_compiler_bin(bin_a, db, br_a) } else { b2 };
-    if a2.ok == false {
-        let _e = Io.println(f"error: ${a2.err}");
-        4
+    if b1.ok == false {
+        Db.Abba.fail_sample(b1)
+    } else if Db.Abba.fast_pass(max_rss_kb, a1.rss_kb, b1.rss_kb, a1.allocs, b1.allocs, a1.wall, b1.wall) {
+        let +fast = Db.Abba.Summary { rounds: 1, base_rss: a1.rss_kb, cand_rss: b1.rss_kb, base_allocs: a1.allocs, cand_allocs: b1.allocs, max_a_wall: a1.wall, min_b_wall: b1.wall, verdict: "ok" };
+        Db.Abba.record(db, branch, "compiler:check", lane, max_rss_kb, fast)
     } else {
-        let +r1 = Db.Abba.summarize_round(max_rss_kb, a1, b1, b2, a2);
-        if r1.verdict != "tiebreak" {
-            Db.Abba.record(db, branch, "compiler:check", lane, max_rss_kb, r1)
+        let +b2 = Db.Abba.sample_compiler_bin(bin_b, db, br_b);
+        let +a2 = if b2.ok { Db.Abba.sample_compiler_bin(bin_a, db, br_a) } else { b2 };
+        if a2.ok == false {
+            Db.Abba.fail_sample(a2)
         } else {
-            let +a3 = Db.Abba.sample_compiler_bin(bin_a, db, br_a);
-            let +b3 = if a3.ok { Db.Abba.sample_compiler_bin(bin_b, db, br_b) } else { a3 };
-            let +b4 = if b3.ok { Db.Abba.sample_compiler_bin(bin_b, db, br_b) } else { b3 };
-            let +a4 = if b4.ok { Db.Abba.sample_compiler_bin(bin_a, db, br_a) } else { b4 };
-            if a4.ok == false {
-                let _e = Io.println(f"error: ${a4.err}");
-                4
+            let +r1 = Db.Abba.summarize_round(max_rss_kb, a1, b1, b2, a2);
+            if r1.verdict != "tiebreak" {
+                Db.Abba.record(db, branch, "compiler:check", lane, max_rss_kb, r1)
             } else {
-                Db.Abba.record(db, branch, "compiler:check", lane, max_rss_kb, Db.Abba.merge_tiebreak(max_rss_kb, r1, a3, b3, b4, a4))
+                let +a3 = Db.Abba.sample_compiler_bin(bin_a, db, br_a);
+                let +b3 = if a3.ok { Db.Abba.sample_compiler_bin(bin_b, db, br_b) } else { a3 };
+                let +b4 = if b3.ok { Db.Abba.sample_compiler_bin(bin_b, db, br_b) } else { b3 };
+                let +a4 = if b4.ok { Db.Abba.sample_compiler_bin(bin_a, db, br_a) } else { b4 };
+                if a4.ok == false {
+                    Db.Abba.fail_sample(a4)
+                } else {
+                    Db.Abba.record(db, branch, "compiler:check", lane, max_rss_kb, Db.Abba.merge_tiebreak(max_rss_kb, r1, a3, b3, b4, a4))
+                }
             }
         }
     }
@@ -444,14 +458,15 @@ fn Db.Abba.run_compiler_abba(
 fn Db.Abba.sample_bench_bin(+bin: String) -> Db.Abba.Sample needs { Process } {
     let +res = Core.Proc.run_out(bin, "", "", "", "", "");
     if res.starts_with("0\n") == false {
-        Db.Abba.Sample { ok: false, wall: 0, rss_kb: 0, allocs: 0, err: f"BenchRunFailed (${res})" }
+        Db.Abba.Sample { ok: false, exit_code: Db.Abba.sample_exit_code(res), wall: 0, rss_kb: 0, allocs: 0, err: f"BenchRunFailed (${res})" }
     } else {
         let +line = res.slice(2, res.len()).trim();
         if Db.Space.valid_sample(line) == false {
-            Db.Abba.Sample { ok: false, wall: 0, rss_kb: 0, allocs: 0, err: "InvalidMemorySample" }
+            Db.Abba.Sample { ok: false, exit_code: 4, wall: 0, rss_kb: 0, allocs: 0, err: "InvalidMemorySample" }
         } else {
             Db.Abba.Sample {
                 ok: true,
+                exit_code: 0,
                 wall: Db.Stats.tab_u64(line, 1),
                 rss_kb: Db.Stats.tab_u64(line, 2),
                 allocs: Db.Stats.tab_u64(line, 4),
@@ -473,15 +488,19 @@ fn Db.Abba.sample_compiler_bin(+comp_bin: String, +db: String, +branch: String) 
     );
     let +t1 = Db.Stats.now_ms();
     if res.starts_with("0\n") == false {
-        Db.Abba.Sample { ok: false, wall: 0, rss_kb: 0, allocs: 0, err: f"AbbaCheckFailed (${res})" }
+        Db.Abba.Sample { ok: false, exit_code: Db.Abba.sample_exit_code(res), wall: 0, rss_kb: 0, allocs: 0, err: f"AbbaCheckFailed (${res})" }
     } else {
         let (ok, rss_kb, allocs) = Db.Abba.parse_mem_max(res);
         if ok == false {
-            Db.Abba.Sample { ok: false, wall: 0, rss_kb: 0, allocs: 0, err: "InvalidMemStatsSample" }
+            Db.Abba.Sample { ok: false, exit_code: 4, wall: 0, rss_kb: 0, allocs: 0, err: "InvalidMemStatsSample" }
         } else {
-            Db.Abba.Sample { ok: true, wall: t1.sat_sub(t0), rss_kb: rss_kb, allocs: allocs, err: "" }
+            Db.Abba.Sample { ok: true, exit_code: 0, wall: t1.sat_sub(t0), rss_kb: rss_kb, allocs: allocs, err: "" }
         }
     }
+}
+
+fn Db.Abba.sample_exit_code(+res: String) -> u64 {
+    if res.starts_with("137\n") { 137 } else { 4 }
 }
 
 fn Db.Abba.schema() -> DbQuery {
@@ -571,6 +590,71 @@ law Db.Abba.exit_code_spec(verdict: String) -> {
         || (verdict != "ok" && verdict != "tiebreak" && rc == 7)
 }
 
+law Db.Abba.fast_pass_no_regression(
+    max_rss_kb: u64,
+    base_rss: u64,
+    d_rss: u64,
+    base_allocs: u64,
+    d_allocs: u64,
+    base_wall: u64,
+    d_wall: u64,
+) -> {
+    let cand_rss = base_rss.sat_sub(d_rss);
+    let cand_allocs = base_allocs.sat_sub(d_allocs);
+    let cand_wall = base_wall.sat_sub(d_wall);
+    (max_rss_kb > 0 && cand_rss > max_rss_kb)
+        || Db.Abba.fast_pass(max_rss_kb, base_rss, cand_rss, base_allocs, cand_allocs, base_wall, cand_wall)
+} proof {
+    opaque Db.Abba.rss_limit, Db.Abba.alloc_limit, Db.Abba.wall_limit;
+    use Db.Abba.limits_allow_non_regression(base_rss, d_rss, base_allocs, d_allocs, base_wall, d_wall);
+    {==}
+}
+
+law Db.Abba.fast_pass_requires_all_checks(
+    max_rss_kb: u64,
+    base_rss: u64,
+    cand_rss: u64,
+    base_allocs: u64,
+    cand_allocs: u64,
+    base_wall: u64,
+    cand_wall: u64,
+) -> {
+    let fp = Db.Abba.fast_pass(max_rss_kb, base_rss, cand_rss, base_allocs, cand_allocs, base_wall, cand_wall);
+    let ceil_ok = max_rss_kb == 0 || cand_rss <= max_rss_kb;
+    let rss_ok = cand_rss <= Db.Abba.rss_limit(base_rss);
+    let alloc_ok = cand_allocs <= Db.Abba.alloc_limit(base_allocs);
+    let wall_ok = cand_wall <= Db.Abba.wall_limit(base_wall);
+    fp == (ceil_ok && rss_ok && alloc_ok && wall_ok)
+        && fp == (Db.Abba.decide(max_rss_kb, base_rss, cand_rss, base_allocs, cand_allocs, base_wall, cand_wall, true) == "ok")
+} proof {
+    opaque Db.Abba.rss_limit, Db.Abba.alloc_limit, Db.Abba.wall_limit;
+    {==}
+}
+
+law Db.Abba.fast_pass_wall_sound(b1_wall: u64, b2_wall: u64, limit: u64) -> {
+    // WHY: B2 only lowers best B and A2 only raises the limit, so skipping them hides no wall regression.
+    b1_wall > limit || Db.Abba.min_u64(b1_wall, b2_wall) <= limit
+}
+
+law Db.Abba.limits_allow_non_regression(
+    base_rss: u64,
+    d_rss: u64,
+    base_allocs: u64,
+    d_allocs: u64,
+    base_wall: u64,
+    d_wall: u64,
+) -> {
+    base_rss.sat_sub(d_rss) <= Db.Abba.rss_limit(base_rss)
+        && base_allocs.sat_sub(d_allocs) <= Db.Abba.alloc_limit(base_allocs)
+        && base_wall.sat_sub(d_wall) <= Db.Abba.wall_limit(base_wall)
+} proof {
+    opaque Db.Abba.rss_limit, Db.Abba.alloc_limit, Db.Abba.wall_limit;
+    use Db.Abba.rss_limit_spec(base_rss);
+    use Db.Abba.alloc_limit_spec(base_allocs);
+    use Db.Abba.wall_limit_spec(base_wall);
+    {==}
+}
+
 law Db.Abba.rss_limit_spec(base_rss: u64) -> {
     let lim = Db.Abba.rss_limit(base_rss);
     lim >= base_rss
@@ -578,6 +662,11 @@ law Db.Abba.rss_limit_spec(base_rss: u64) -> {
         && Db.Abba.rss_limit(0) == 8192
         && Db.Abba.rss_limit(100000) == 113192
         && lim == base_rss.sat_add(base_rss.wrap_div(20)).sat_add(8192)
+}
+
+law Db.Abba.sample_exit_code_spec(res: String) -> {
+    let rc = Db.Abba.sample_exit_code(res);
+    (rc == 137 || rc == 4) && (rc == 137) == res.starts_with("137\n")
 }
 
 law Db.Abba.wall_limit_spec(max_a: u64) -> {
