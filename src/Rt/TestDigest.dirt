@@ -1,3 +1,44 @@
+host_test Rt.TestDigest.selftest_libcrypto_ffi_core() {
+    provide { RealFs, RealProcess } {
+        let +src = r#"fn main() -> String {
+    provide { RealCrypto } {
+        let +s0 = Crypto.sha256("");
+        let +s1 = Crypto.sha256("abc");
+        let +s2 = Crypto.sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
+        let +h_empty_key = Crypto.hmac_sha256("", "");
+        let +h_long_key = Crypto.hmac_sha256_hex_key("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Test Using Larger Than Block-Size Key - Hash Key First");
+        let +h_jefe = Crypto.hmac_sha256("Jefe", "what do ya want for nothing?");
+        let +v_ok = Crypto.hmac_sha256_verify("Jefe", "what do ya want for nothing?", h_jefe);
+        let +v_pref = Crypto.hmac_sha256_verify("Jefe", "what do ya want for nothing?", f"sha256=${h_jefe}");
+        let +v_short = Crypto.hmac_sha256_verify("Jefe", "what do ya want for nothing?", h_jefe.slice(0, 63));
+        let +v_long = Crypto.hmac_sha256_verify("Jefe", "what do ya want for nothing?", f"${h_jefe}0");
+        let +v_flip = Crypto.hmac_sha256_verify("Jefe", "what do ya want for nothing?", "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3842");
+        let +v_empty = Crypto.hmac_sha256_verify("", "", "");
+        let +r1 = Crypto.random_u64();
+        let +r2 = Crypto.random_u64();
+        let +u1 = Crypto.uuid_v4();
+        let +u2 = Crypto.uuid_v4();
+        let +u_ok = u1.len() == 36 && u1 != u2 && u1.slice(14, 15) == "4" && "|8|9|a|b|".contains(f"|${u1.slice(19, 20)}|");
+        let +ok_sha = s0 == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            && s1 == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            && s2 == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1";
+        let +ok_hmac = h_empty_key == "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad"
+            && h_long_key == "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+            && h_jefe == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843";
+        let +ok_ver = v_ok && v_pref && !v_short && !v_long && !v_flip && !v_empty;
+        let +ok_rng = r1 != r2 && u_ok;
+        f"sha=${ok_sha.to_string()}|hmac=${ok_hmac.to_string()}|ver=${ok_ver.to_string()}|rng=${ok_rng.to_string()}"
+    }
+}
+"#;
+        let +cr = Emit.Build.compile_dirt_source(src);
+        let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_crypto_ffi_core.bin") == 0;
+        let +out = if ok_c { Core.Proc.run_out("/tmp/dt_crypto_ffi_core.bin", "", "", "", "", "") } else { cr.err };
+        assert_eq(cr.err, "", "libcrypto ffi core compiles")
+            .wrap_add(assert(out.contains("sha=1|hmac=1|ver=1|rng=1"), f"libcrypto ffi core output: ${out}"))
+    }
+}
+
 host_test Rt.TestDigest.selftest_streaming_sha256() {
     provide { RealProcess, RealEnv, RealIo } {
         let +bin = Env.get("DIRT_BRANCH_BIN");
@@ -54,8 +95,19 @@ fn main()->u64 {
 }''')
  build('missing',r'''fn main()->u64 { provide {RealCrypto} {
  let old=Crypto.sha256("abc");
+ let hm=Crypto.hmac_sha256("k","m");
+ let hv_empty=Crypto.hmac_sha256_verify("k","m","");
+ let hv_pref=Crypto.hmac_sha256_verify("k","m","sha256="); 
+ let hv_zero=Crypto.hmac_sha256_verify("k","m","0000000000000000000000000000000000000000000000000000000000000000");
+ let ph=Crypto.pw_hash("hunter2","salt1");
+ let pv_bad=Crypto.pw_verify("WRONG","$s256$salt1$");
+ let pv_same=Crypto.pw_verify("hunter2","$s256$salt1$");
+ let pv_empty=Crypto.pw_verify("hunter2","");
+ let jt=Crypto.jwt_sign_hs256("{\"sub\":\"u1\"}","s3cr3t");
+ let jv=Crypto.jwt_verify_hs256("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1MSJ9.AAAA","s3cr3t");
+ let sv=Crypto.aws_sigv4_headers("GET","https://s3.example.com/k","us-east-1","s3","AK","SK","e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","20261224T120000Z");
  let failed=match Crypto.sha256_init() { Err(_) => true, Ok(_) => false };
- if failed && old=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" {0}else{1}
+ if failed && old=="" && hm=="" && !hv_empty && !hv_pref && !hv_zero && ph=="" && !pv_bad && !pv_same && !pv_empty && jt=="" && jv=="ERROR: InvalidSignature" && sv=="" {0}else{1}
  } }''')
  build('capacity',r'''fn open_hash()->u64 needs {Crypto} { match Crypto.sha256_init() { Ok(id)=>id, Err(_)=>0 } }
 fn feed(id:u64,b:Bytes)->bool needs {Crypto} { match Crypto.sha256_update(id,b) {Ok(v)=>v,Err(_)=>false} }

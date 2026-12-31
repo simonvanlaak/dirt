@@ -2,7 +2,7 @@
 
 @runtime(ext) fn Rt.Crypto.ext__RealCrypto__hmac_sha256(key: u64, data: u64) -> u64 {
     let +dig = Rt.Crypto.rt_hmac_raw(key, Rt.Core.rt__str_len(key), data, Rt.Core.rt__str_len(data));
-    Rt.Crypto.rt_bytes_to_hex_loop(33, dig, 0, 32, Rt.Core.rt_str_alloc(65))
+    if dig == 0 { Rt.Coll.rt_empty_str() } else { Rt.Crypto.rt_bytes_to_hex_loop(33, dig, 0, 32, Rt.Core.rt_str_alloc(65)) }
 }
 
 @runtime(ext) fn Rt.Crypto.ext__RealCrypto__hmac_sha256_hex(secret: u64, msg: u64) -> u64 {
@@ -11,13 +11,17 @@
 
 @runtime(ext) fn Rt.Crypto.ext__RealCrypto__hmac_sha256_verify(secret: u64, msg: u64, expected_hex: u64) -> u64 {
     let +want = Rt.Core.rt__str_strip_prefix(expected_hex, __dirt_str_ptr("sha256="));
-    let +got = Rt.Crypto.ext__RealCrypto__hmac_sha256_hex(secret, msg);
-    Rt.Core.rt__str_eq(got, want)
+    if Rt.Core.rt__str_len(want) != 64 {
+        0
+    } else {
+        let +got = Rt.Crypto.ext__RealCrypto__hmac_sha256_hex(secret, msg);
+        if Rt.Core.rt__str_len(got) != 64 { 0 } else { Rt.Crypto.rt_ct_eq(got, want) }
+    }
 }
 
 @runtime(ext) fn Rt.Crypto.ext__RealCrypto__sha256(data: u64) -> u64 {
     let +dig = Rt.Crypto.rt_sha256_raw(data, Rt.Core.rt__str_len(data));
-    Rt.Crypto.rt_bytes_to_hex_loop(33, dig, 0, 32, Rt.Core.rt_str_alloc(65))
+    if dig == 0 { Rt.Coll.rt_empty_str() } else { Rt.Crypto.rt_bytes_to_hex_loop(33, dig, 0, 32, Rt.Core.rt_str_alloc(65)) }
 }
 
 @runtime(ext) fn Rt.Crypto.rt_b64url_ch(v: u64) -> u64 {
@@ -103,17 +107,88 @@
     }
 }
 
+@runtime(ext) fn Rt.Crypto.rt_cleanse(ptr: u64, n: u64) -> u64 {
+    let +lib = Rt.Crypto.rt_libcrypto();
+    let +f = if ptr != 0 && n > 0 && lib != 0 { __dirt_dlsym(lib, __dirt_str_ptr("OPENSSL_cleanse")) } else { 0 };
+    if f != 0 { __dirt_ccall(f, ptr, n, 0, 0, 0, 0) } else { 0 }
+}
+
+@runtime(ext) fn Rt.Crypto.rt_ct_eq(a: u64, b: u64) -> u64 {
+    if a == 0 || b == 0 {
+        0
+    } else {
+        let +na = Rt.Core.rt__str_len(a);
+        let +nb = Rt.Core.rt__str_len(b);
+        let +lib = Rt.Crypto.rt_libcrypto();
+        let +f_cmp = if lib != 0 { __dirt_dlsym(lib, __dirt_str_ptr("CRYPTO_memcmp")) } else { 0 };
+        if na != nb || f_cmp == 0 {
+            0
+        } else if na == 0 {
+            1
+        } else if __dirt_ccall(f_cmp, a, b, na, 0, 0, 0).bit_and(4294967295) == 0 {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+@runtime(ext) fn Rt.Crypto.rt_fill_random(buf: u64, n: u64) -> u64 {
+    let +ok = Rt.Crypto.rt_fill_random_loop(n.wrap_add(16), buf, 0, n);
+    if ok == 1 {
+        1
+    } else {
+        let _w = __dirt_sys6(1, 2, __dirt_str_ptr("fatal: crypto entropy unavailable\n"), 34, 0, 0, 0);
+        __dirt_sys6(231, 1, 0, 0, 0, 0, 0)
+    }
+}
+
+@runtime(ext) fn Rt.Crypto.rt_fill_random_loop(rem: u64, buf: u64, off: u64, n: u64) -> u64 {
+    if off >= n {
+        1
+    } else if rem == 0 {
+        0
+    } else {
+        let +need = n.sat_sub(off);
+        let +r = __dirt_sys6(318, buf.wrap_add(off), need, 0, 0, 0, 0);
+        if r > 0 && r < 9223372036854775808 {
+            Rt.Crypto.rt_fill_random_loop(rem.sat_sub(1), buf, off.wrap_add(r), n)
+        } else if r == 18446744073709551612 {
+            Rt.Crypto.rt_fill_random_loop(rem.sat_sub(1), buf, off, n)
+        } else {
+            let +lib = Rt.Crypto.rt_libcrypto();
+            let +f_rb = if lib != 0 && need <= 2147483647 { __dirt_dlsym(lib, __dirt_str_ptr("RAND_bytes")) } else { 0 };
+            if f_rb != 0 && __dirt_ccall(f_rb, buf.wrap_add(off), need, 0, 0, 0, 0).bit_and(4294967295) == 1 { 1 } else { 0 }
+        }
+    }
+}
+
 @runtime(ext) fn Rt.Crypto.rt_hmac_raw(key: u64, klen: u64, data: u64, dlen: u64) -> u64 {
-    let +kp = if klen > 64 { Rt.Crypto.rt_sha256_raw(key, klen) } else { key };
-    let +kl = if klen > 64 { 32 } else { klen };
-    let +ibuf = __dirt_alloc(dlen.wrap_add(64));
-    let _ip = Rt.Crypto.rt_xor_pad_loop(65, kp, kl, ibuf, 0, 54);
-    let _ic = if dlen > 0 { Rt.Core.rt_memcpy(ibuf.wrap_add(64), data, dlen) } else { 0 };
-    let +idig = Rt.Crypto.rt_sha256_raw(ibuf, dlen.wrap_add(64));
-    let +obuf = __dirt_alloc(96);
-    let _op = Rt.Crypto.rt_xor_pad_loop(65, kp, kl, obuf, 0, 92);
-    let _oc = Rt.Core.rt_memcpy(obuf.wrap_add(64), idig, 32);
-    Rt.Crypto.rt_sha256_raw(obuf, 96)
+    let +lib = Rt.Crypto.rt_libcrypto();
+    if lib == 0 || klen > 2147483647 {
+        0
+    } else {
+        let +f_new = __dirt_dlsym(lib, __dirt_str_ptr("HMAC_CTX_new"));
+        let +f_free = __dirt_dlsym(lib, __dirt_str_ptr("HMAC_CTX_free"));
+        let +f_init = __dirt_dlsym(lib, __dirt_str_ptr("HMAC_Init_ex"));
+        let +f_upd = __dirt_dlsym(lib, __dirt_str_ptr("HMAC_Update"));
+        let +f_fin = __dirt_dlsym(lib, __dirt_str_ptr("HMAC_Final"));
+        let +f_sha = __dirt_dlsym(lib, __dirt_str_ptr("EVP_sha256"));
+        let +md = if f_sha != 0 { __dirt_ccall(f_sha, 0, 0, 0, 0, 0, 0) } else { 0 };
+        let +ctx = if f_new != 0 && f_free != 0 && f_init != 0 && f_upd != 0 && f_fin != 0 && md != 0 { __dirt_ccall(f_new, 0, 0, 0, 0, 0, 0) } else { 0 };
+        if ctx == 0 {
+            0
+        } else {
+            let +kp = if key != 0 { key } else { __dirt_str_ptr("") };
+            let +dp = if data != 0 { data } else { __dirt_str_ptr("") };
+            let +out = __dirt_alloc(40);
+            let +ok1 = __dirt_ccall(f_init, ctx, kp, klen, md, 0, 0).bit_and(4294967295);
+            let +ok2 = if ok1 == 1 { __dirt_ccall(f_upd, ctx, dp, dlen, 0, 0, 0).bit_and(4294967295) } else { 0 };
+            let +ok3 = if ok2 == 1 { __dirt_ccall(f_fin, ctx, out, out.wrap_add(32), 0, 0, 0).bit_and(4294967295) } else { 0 };
+            let _fr = __dirt_ccall(f_free, ctx, 0, 0, 0, 0, 0);
+            if ok3 == 1 && __dirt_ld64(out, 32).bit_and(4294967295) == 32 { out } else { 0 }
+        }
+    }
 }
 
 @runtime(ext) fn Rt.Crypto.rt_libc() -> u64 {
@@ -121,6 +196,17 @@
     if h0 != 0 { h0 } else {
         let +h1 = __dirt_dlopen(__dirt_str_ptr("libc.so.6"), 1);
         let _s = __dirt_gset(655, h1);
+        h1
+    }
+}
+
+@runtime(ext) fn Rt.Crypto.rt_libcrypto() -> u64 {
+    let +h0 = __dirt_gget(684);
+    if h0 != 0 {
+        h0
+    } else {
+        let +h1 = __dirt_dlopen(__dirt_str_ptr("libcrypto.so.3"), 2);
+        let _s = if h1 != 0 { __dirt_gset(684, h1) } else { 0 };
         h1
     }
 }
@@ -143,160 +229,22 @@
     }
 }
 
-@runtime(ext) fn Rt.Crypto.rt_sha256_k(i: u64) -> u64 {
-    if i < 16 {
-        if i == 0 { 1116352408 } else if i == 1 { 1899447441 } else if i == 2 { 3049323471 } else if i == 3 { 3921009573 }
-        else if i == 4 { 961987163 } else if i == 5 { 1508970993 } else if i == 6 { 2453635748 } else if i == 7 { 2870763221 }
-        else if i == 8 { 3624381080 } else if i == 9 { 310598401 } else if i == 10 { 607225278 } else if i == 11 { 1426881987 }
-        else if i == 12 { 1925078388 } else if i == 13 { 2162078206 } else if i == 14 { 2614888103 } else { 3248222580 }
-    } else if i < 32 {
-        if i == 16 { 3835390401 } else if i == 17 { 4022224774 } else if i == 18 { 264347078 } else if i == 19 { 604807628 }
-        else if i == 20 { 770255983 } else if i == 21 { 1249150122 } else if i == 22 { 1555081692 } else if i == 23 { 1996064986 }
-        else if i == 24 { 2554220882 } else if i == 25 { 2821834349 } else if i == 26 { 2952996808 } else if i == 27 { 3210313671 }
-        else if i == 28 { 3336571891 } else if i == 29 { 3584528711 } else if i == 30 { 113926993 } else { 338241895 }
-    } else if i < 48 {
-        if i == 32 { 666307205 } else if i == 33 { 773529912 } else if i == 34 { 1294757372 } else if i == 35 { 1396182291 }
-        else if i == 36 { 1695183700 } else if i == 37 { 1986661051 } else if i == 38 { 2177026350 } else if i == 39 { 2456956037 }
-        else if i == 40 { 2730485921 } else if i == 41 { 2820302411 } else if i == 42 { 3259730800 } else if i == 43 { 3345764771 }
-        else if i == 44 { 3516065817 } else if i == 45 { 3600352804 } else if i == 46 { 4094571909 } else { 275423344 }
-    } else {
-        if i == 48 { 430227734 } else if i == 49 { 506948616 } else if i == 50 { 659060556 } else if i == 51 { 883997877 }
-        else if i == 52 { 958139571 } else if i == 53 { 1322822218 } else if i == 54 { 1537002063 } else if i == 55 { 1747873779 }
-        else if i == 56 { 1955562222 } else if i == 57 { 2024104815 } else if i == 58 { 2227730452 } else if i == 59 { 2361852424 }
-        else if i == 60 { 2428436474 } else if i == 61 { 2756734187 } else if i == 62 { 3204031479 } else { 3329325298 }
-    }
-}
-
 @runtime(ext) fn Rt.Crypto.rt_sha256_raw(ptr: u64, ln: u64) -> u64 {
-    let +pad_len = ln.wrap_add(9).wrap_add(63).bit_and(18446744073709551552);
-    let +msg = __dirt_alloc(pad_len);
-    let _cp = if ln > 0 { Rt.Core.rt_memcpy(msg, ptr, ln) } else { 0 };
-    let _b80 = __dirt_st8(msg, ln, 128);
-    let +bits = ln.wrap_mul(8);
-    let _l0 = __dirt_st8(msg, pad_len.sat_sub(8), bits.shr(56).bit_and(255));
-    let _l1 = __dirt_st8(msg, pad_len.sat_sub(7), bits.shr(48).bit_and(255));
-    let _l2 = __dirt_st8(msg, pad_len.sat_sub(6), bits.shr(40).bit_and(255));
-    let _l3 = __dirt_st8(msg, pad_len.sat_sub(5), bits.shr(32).bit_and(255));
-    let _l4 = __dirt_st8(msg, pad_len.sat_sub(4), bits.shr(24).bit_and(255));
-    let _l5 = __dirt_st8(msg, pad_len.sat_sub(3), bits.shr(16).bit_and(255));
-    let _l6 = __dirt_st8(msg, pad_len.sat_sub(2), bits.shr(8).bit_and(255));
-    let _l7 = __dirt_st8(msg, pad_len.sat_sub(1), bits.bit_and(255));
-    let +hv = __dirt_alloc(64);
-    let _h0 = __dirt_st64(hv, 0, 1779033703);
-    let _h1 = __dirt_st64(hv, 8, 3144134277);
-    let _h2 = __dirt_st64(hv, 16, 1013904242);
-    let _h3 = __dirt_st64(hv, 24, 2773480762);
-    let _h4 = __dirt_st64(hv, 32, 1359893119);
-    let _h5 = __dirt_st64(hv, 40, 2600822924);
-    let _h6 = __dirt_st64(hv, 48, 528734635);
-    let _h7 = __dirt_st64(hv, 56, 1541459225);
-    let +st = __dirt_alloc(64);
-    let +w = __dirt_alloc(512);
-    let _run = Rt.Crypto.rt_sha_blocks(pad_len.wrap_div(64).wrap_add(1), msg, 0, pad_len, hv, st, w);
-    let +dig = __dirt_alloc(32);
-    let _d = Rt.Crypto.rt_sha_out_loop(9, hv, dig, 0);
-    dig
-}
-
-@runtime(ext) fn Rt.Crypto.rt_sha_blocks(rem: u64, msg: u64, off: u64, total: u64, hv: u64, st: u64, w: u64) -> u64 {
-    if rem == 0 || off >= total {
+    let +lib = Rt.Crypto.rt_libcrypto();
+    if lib == 0 {
         0
     } else {
-        let _wi = Rt.Crypto.rt_sha_w_init(17, msg.wrap_add(off), w, 0);
-        let _we = Rt.Crypto.rt_sha_w_ext(49, w, 16);
-        let _c0 = Rt.Core.rt_memcpy(st, hv, 64);
-        let _rd = Rt.Crypto.rt_sha_rounds(65, st, w, 0);
-        let _a0 = __dirt_st64(hv, 0, __dirt_ld64(hv, 0).wrap_add(__dirt_ld64(st, 0)).bit_and(4294967295));
-        let _a1 = __dirt_st64(hv, 8, __dirt_ld64(hv, 8).wrap_add(__dirt_ld64(st, 8)).bit_and(4294967295));
-        let _a2 = __dirt_st64(hv, 16, __dirt_ld64(hv, 16).wrap_add(__dirt_ld64(st, 16)).bit_and(4294967295));
-        let _a3 = __dirt_st64(hv, 24, __dirt_ld64(hv, 24).wrap_add(__dirt_ld64(st, 24)).bit_and(4294967295));
-        let _a4 = __dirt_st64(hv, 32, __dirt_ld64(hv, 32).wrap_add(__dirt_ld64(st, 32)).bit_and(4294967295));
-        let _a5 = __dirt_st64(hv, 40, __dirt_ld64(hv, 40).wrap_add(__dirt_ld64(st, 40)).bit_and(4294967295));
-        let _a6 = __dirt_st64(hv, 48, __dirt_ld64(hv, 48).wrap_add(__dirt_ld64(st, 48)).bit_and(4294967295));
-        let _a7 = __dirt_st64(hv, 56, __dirt_ld64(hv, 56).wrap_add(__dirt_ld64(st, 56)).bit_and(4294967295));
-        Rt.Crypto.rt_sha_blocks(rem.sat_sub(1), msg, off.wrap_add(64), total, hv, st, w)
-    }
-}
-
-@runtime(ext) fn Rt.Crypto.rt_sha_out_loop(rem: u64, hv: u64, dig: u64, i: u64) -> u64 {
-    if rem == 0 || i >= 8 {
-        0
-    } else {
-        let +v = __dirt_ld64(hv, i.wrap_mul(8));
-        let +o = i.wrap_mul(4);
-        let _0 = __dirt_st8(dig, o, v.shr(24).bit_and(255));
-        let _1 = __dirt_st8(dig, o.wrap_add(1), v.shr(16).bit_and(255));
-        let _2 = __dirt_st8(dig, o.wrap_add(2), v.shr(8).bit_and(255));
-        let _3 = __dirt_st8(dig, o.wrap_add(3), v.bit_and(255));
-        Rt.Crypto.rt_sha_out_loop(rem.sat_sub(1), hv, dig, i.wrap_add(1))
-    }
-}
-
-@runtime(ext) fn Rt.Crypto.rt_sha_rounds(rem: u64, st: u64, w: u64, i: u64) -> u64 {
-    if rem == 0 || i >= 64 {
-        0
-    } else {
-        let +a = __dirt_ld64(st, 0);
-        let +b = __dirt_ld64(st, 8);
-        let +c = __dirt_ld64(st, 16);
-        let +d = __dirt_ld64(st, 24);
-        let +e = __dirt_ld64(st, 32);
-        let +f = __dirt_ld64(st, 40);
-        let +g = __dirt_ld64(st, 48);
-        let +h = __dirt_ld64(st, 56);
-        let +s1 = Rt.Data.rt_rotr32(e, 6).bit_xor(Rt.Data.rt_rotr32(e, 11)).bit_xor(Rt.Data.rt_rotr32(e, 25));
-        let +ch = e.bit_and(f).bit_xor(e.bit_xor(4294967295).bit_and(g));
-        let +t1 = h.wrap_add(s1).wrap_add(ch).wrap_add(Rt.Crypto.rt_sha256_k(i)).wrap_add(__dirt_ld64(w, i.wrap_mul(8))).bit_and(4294967295);
-        let +s0 = Rt.Data.rt_rotr32(a, 2).bit_xor(Rt.Data.rt_rotr32(a, 13)).bit_xor(Rt.Data.rt_rotr32(a, 22));
-        let +maj = a.bit_and(b).bit_xor(a.bit_and(c)).bit_xor(b.bit_and(c));
-        let +t2 = s0.wrap_add(maj).bit_and(4294967295);
-        let _0 = __dirt_st64(st, 56, g);
-        let _1 = __dirt_st64(st, 48, f);
-        let _2 = __dirt_st64(st, 40, e);
-        let _3 = __dirt_st64(st, 32, d.wrap_add(t1).bit_and(4294967295));
-        let _4 = __dirt_st64(st, 24, c);
-        let _5 = __dirt_st64(st, 16, b);
-        let _6 = __dirt_st64(st, 8, a);
-        let _7 = __dirt_st64(st, 0, t1.wrap_add(t2).bit_and(4294967295));
-        Rt.Crypto.rt_sha_rounds(rem.sat_sub(1), st, w, i.wrap_add(1))
-    }
-}
-
-@runtime(ext) fn Rt.Crypto.rt_sha_w_ext(rem: u64, w: u64, i: u64) -> u64 {
-    if rem == 0 || i >= 64 {
-        0
-    } else {
-        let +w15 = __dirt_ld64(w, i.sat_sub(15).wrap_mul(8));
-        let +s0 = Rt.Data.rt_rotr32(w15, 7).bit_xor(Rt.Data.rt_rotr32(w15, 18)).bit_xor(w15.shr(3));
-        let +w2 = __dirt_ld64(w, i.sat_sub(2).wrap_mul(8));
-        let +s1 = Rt.Data.rt_rotr32(w2, 17).bit_xor(Rt.Data.rt_rotr32(w2, 19)).bit_xor(w2.shr(10));
-        let +v = __dirt_ld64(w, i.sat_sub(16).wrap_mul(8)).wrap_add(s0).wrap_add(__dirt_ld64(w, i.sat_sub(7).wrap_mul(8))).wrap_add(s1).bit_and(4294967295);
-        let _s = __dirt_st64(w, i.wrap_mul(8), v);
-        Rt.Crypto.rt_sha_w_ext(rem.sat_sub(1), w, i.wrap_add(1))
-    }
-}
-
-@runtime(ext) fn Rt.Crypto.rt_sha_w_init(rem: u64, blk: u64, w: u64, i: u64) -> u64 {
-    if rem == 0 || i >= 16 {
-        0
-    } else {
-        let +off = i.wrap_mul(4);
-        let +v = __dirt_ld8(blk, off).shl(24)
-            .bit_or(__dirt_ld8(blk, off.wrap_add(1)).shl(16))
-            .bit_or(__dirt_ld8(blk, off.wrap_add(2)).shl(8))
-            .bit_or(__dirt_ld8(blk, off.wrap_add(3)));
-        let _s = __dirt_st64(w, i.wrap_mul(8), v);
-        Rt.Crypto.rt_sha_w_init(rem.sat_sub(1), blk, w, i.wrap_add(1))
-    }
-}
-
-@runtime(ext) fn Rt.Crypto.rt_xor_pad_loop(rem: u64, key: u64, klen: u64, out: u64, i: u64, xv: u64) -> u64 {
-    if rem == 0 || i >= 64 {
-        0
-    } else {
-        let +kb = if i < klen { __dirt_ld8(key, i) } else { 0 };
-        let _s = __dirt_st8(out, i, kb.bit_xor(xv));
-        Rt.Crypto.rt_xor_pad_loop(rem.sat_sub(1), key, klen, out, i.wrap_add(1), xv)
+        let +f_dig = __dirt_dlsym(lib, __dirt_str_ptr("EVP_Digest"));
+        let +f_sha = __dirt_dlsym(lib, __dirt_str_ptr("EVP_sha256"));
+        let +md = if f_sha != 0 { __dirt_ccall(f_sha, 0, 0, 0, 0, 0, 0) } else { 0 };
+        if f_dig == 0 || md == 0 {
+            0
+        } else {
+            let +in_p = if ptr != 0 { ptr } else { __dirt_str_ptr("") };
+            let +out = __dirt_alloc(40);
+            let +ok = __dirt_ccall(f_dig, in_p, ln, out, out.wrap_add(32), md, 0).bit_and(4294967295);
+            if ok == 1 && __dirt_ld64(out, 32).bit_and(4294967295) == 32 { out } else { 0 }
+        }
     }
 }
 

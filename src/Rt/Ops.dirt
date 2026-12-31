@@ -23,8 +23,12 @@
     let +pb = Rt.Crypto.rt_b64url_enc(payload, Rt.Core.rt__str_len(payload));
     let +msg = Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(hdr, __dirt_str_ptr(".")), pb);
     let +sig = Rt.Crypto.rt_hmac_raw(secret, Rt.Core.rt__str_len(secret), msg, Rt.Core.rt__str_len(msg));
-    let +sb64 = Rt.Crypto.rt_b64url_enc(sig, 32);
-    Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(msg, __dirt_str_ptr(".")), sb64)
+    if sig == 0 {
+        Rt.Coll.rt_empty_str()
+    } else {
+        let +sb64 = Rt.Crypto.rt_b64url_enc(sig, 32);
+        Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(msg, __dirt_str_ptr(".")), sb64)
+    }
 }
 
 @runtime(ext) fn Rt.Ops.ext__RealCrypto__jwt_sign_rs256(pem_privkey: u64, payload_json: u64) -> u64 {
@@ -68,8 +72,13 @@
         let +p = Rt.Coll.rt__array_get_str(ps, 1);
         let +s = Rt.Coll.rt__array_get_str(ps, 2);
         let +msg = Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(h, __dirt_str_ptr(".")), p);
-        let +exp = Rt.Crypto.rt_b64url_enc(Rt.Crypto.rt_hmac_raw(secret, Rt.Core.rt__str_len(secret), msg, Rt.Core.rt__str_len(msg)), 32);
-        if Rt.Core.rt__str_eq(s, exp) == 1 { Rt.Crypto.rt_b64url_dec_str(p) } else { __dirt_str_ptr("ERROR: InvalidSignature") }
+        let +sig = Rt.Crypto.rt_hmac_raw(secret, Rt.Core.rt__str_len(secret), msg, Rt.Core.rt__str_len(msg));
+        if sig == 0 {
+            __dirt_str_ptr("ERROR: InvalidSignature")
+        } else {
+            let +exp = Rt.Crypto.rt_b64url_enc(sig, 32);
+            if Rt.Core.rt__str_len(exp) == 43 && Rt.Crypto.rt_ct_eq(s, exp) == 1 { Rt.Crypto.rt_b64url_dec_str(p) } else { __dirt_str_ptr("ERROR: InvalidSignature") }
+        }
     }
 }
 
@@ -113,22 +122,35 @@
         if pr != 0 && __dirt_ld64(pr, 0) == 1 { __dirt_ld64(pr, 8) } else { Rt.Coll.rt_empty_str() }
     } else {
         let +h = Rt.Crypto.ext__RealCrypto__hmac_sha256(salt, pw);
-        Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(__dirt_str_ptr("$s256$"), salt), __dirt_str_ptr("$")), h)
+        if Rt.Core.rt__str_len(h) != 64 {
+            Rt.Coll.rt_empty_str()
+        } else {
+            Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(__dirt_str_ptr("$s256$"), salt), __dirt_str_ptr("$")), h)
+        }
     }
 }
 
 @runtime(ext) fn Rt.Ops.ext__RealCrypto__pw_verify(pw: u64, stored: u64) -> u64 {
     let +ps = Rt.Coll.rt__str_split(stored, __dirt_str_ptr("$"));
-    if Rt.Core.rt__array_len(ps) < 4 { 0 } else {
+    if Rt.Core.rt__array_len(ps) != 4 {
+        0
+    } else {
+        let +p0 = Rt.Coll.rt__array_get_str(ps, 0);
+        let +alg = Rt.Coll.rt__array_get_str(ps, 1);
         let +salt = Rt.Coll.rt__array_get_str(ps, 2);
-        let +exp = Rt.Ops.ext__RealCrypto__pw_hash(pw, salt);
-        Rt.Core.rt__str_eq(exp, stored)
+        let +dig = Rt.Coll.rt__array_get_str(ps, 3);
+        if Rt.Core.rt__str_len(p0) != 0 || Rt.Core.rt__str_eq(alg, __dirt_str_ptr("s256")) == 0 || Rt.Core.rt__str_len(dig) != 64 {
+            0
+        } else {
+            let +exp = Rt.Ops.ext__RealCrypto__pw_hash(pw, salt);
+            if Rt.Core.rt__str_len(exp) == 0 { 0 } else { Rt.Crypto.rt_ct_eq(exp, stored) }
+        }
     }
 }
 
 @runtime(ext) fn Rt.Ops.ext__RealCrypto__random_u64() -> u64 {
     let +buf = __dirt_alloc(8);
-    let _r = __dirt_sys6(318, buf, 8, 0, 0, 0, 0);
+    let _r = Rt.Crypto.rt_fill_random(buf, 8);
     __dirt_ld64(buf, 0)
 }
 
@@ -159,7 +181,7 @@
 
 @runtime(ext) fn Rt.Ops.ext__RealCrypto__uuid_v4() -> u64 {
     let +b = __dirt_alloc(16);
-    let _r = __dirt_sys6(318, b, 16, 0, 0, 0, 0);
+    let _r = Rt.Crypto.rt_fill_random(b, 16);
     let _v = __dirt_st8(b, 6, __dirt_ld8(b, 6).bit_and(15).bit_or(64));
     let _vr = __dirt_st8(b, 8, __dirt_ld8(b, 8).bit_and(63).bit_or(128));
     let +hx = Rt.Crypto.rt_bytes_to_hex_loop(17, b, 0, 16, Rt.Core.rt_str_alloc(33));
