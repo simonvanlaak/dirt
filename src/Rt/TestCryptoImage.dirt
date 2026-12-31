@@ -1,0 +1,70 @@
+host_test Rt.TestCryptoImage.selftest_layout(){
+    provide { RealProcess, RealEnv } {
+        let +probe = r#"import hashlib,re,struct,sys
+size=int(sys.argv[2]); whole=open(sys.argv[1],'rb').read(); b=whole[-size:]
+assert hashlib.sha256(b).hexdigest()==sys.argv[3]
+rw,data_end,end=struct.unpack('<3Q',b[24:48])
+asked=set(re.findall(rb'awslc_\w+',whole[:-size])); has=set(re.findall(rb'awslc_\w+(?=\0)',b))
+assert len(asked)>40 and asked<=has,(len(asked),asked-has)
+print(b[:8].decode(),rw,data_end,end)
+"#;
+        let +out = Core.Proc.run_out("python3", "-c", probe, Env.get("DIRT_BRANCH_BIN"), Ir.CryptoImage.SIZE.to_string(), Ir.CryptoImage.SHA256);
+        let +rw = Ir.CryptoImage.BASE.wrap_add(Ir.CryptoImage.CODE_SIZE);
+        let +want = f"0\nDIRTCRY1 ${rw} ${Ir.CryptoImage.BASE.wrap_add(Ir.CryptoImage.SIZE)} ${rw.wrap_add(Ir.CryptoImage.RW_MEMORY)}\n";
+        assert_eq(out, want, "the compiler ends with the pinned image and knows its layout")
+    }
+}
+
+host_test Rt.TestCryptoImage.selftest_static_link() {
+    provide { RealProcess, RealEnv } {
+        let +probe = r#"import os,socket,ssl,subprocess as sp,sys,tempfile,threading
+from pathlib import Path
+with tempfile.TemporaryDirectory(prefix='apparent-dev-dirt-image-',dir='/tmp') as tmp:
+ os.chdir(tmp)
+ def build(name,src,cc=sys.argv[1]):
+  Path(name+'.dirt').write_text(src)
+  return sp.run([cc,name+'.dirt',name],capture_output=True,text=True)
+ def ok(name,src):
+  r=build(name,src); assert r.returncode==0,r.stdout+r.stderr
+  return Path(name).read_bytes()
+ def needed(name):
+  out=sp.run(['readelf','-d',name],capture_output=True,text=True,check=True).stdout
+  return [l.split('[')[1][:-1] for l in out.splitlines() if 'NEEDED' in l]
+ sha=ok('sha','fn main()->String { provide {RealCrypto} { Crypto.sha256("abc") } }')
+ assert sp.check_output(['./sha'],env={},text=True).startswith('ba7816bf8f01cfea'),'abc'
+ assert needed('sha')==[] and b'ld-linux' not in sha,needed('sha')
+ plain=ok('plain','fn main()->String { provide {FailTls, RealHttp} { match Http.get("http://127.0.0.1:1/") {Ok(b)=>b,Err(e)=>e.msg} } }')
+ hello=ok('hello','fn main()->u64 { provide {RealIo} { if Io.println("hi") {0} else {1} } }')
+ assert len(plain)<200000 and len(hello)<200000,(len(plain),len(hello))
+ get=ok('get','fn main()->String { provide {RealTls, RealHttp, RealEnv, RealAsync} { let u=Env.get("U"); let run=|| { match Http.get_tls(u) {Ok(b)=>b,Err(e)=>e.msg} }; let direct=run(); let s=Async.scope_new(9000); let f=Async.scope_await(s,Async.scope_spawn(s,run)); let _c=Async.scope_close(s); f"${direct}|${f}" } }')
+ assert needed('get')==['libc.so.6'],needed('get')
+ for b in (sha,get): assert b'libcrypto.so' not in b and b'libssl.so' not in b
+ sp.run(['openssl','req','-x509','-newkey','rsa:2048','-keyout','k.pem','-out','c.pem','-days','1','-nodes','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost'],check=True,capture_output=True)
+ def server(old):
+  ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain('c.pem','k.pem')
+  if old: ctx.set_ciphers('ALL:@SECLEVEL=0'); ctx.minimum_version=ssl.TLSVersion.TLSv1; ctx.maximum_version=ssl.TLSVersion.TLSv1_1
+  s=socket.create_server(('127.0.0.1',0))
+  def serve():
+   while True:
+    try:
+     raw,_=s.accept()
+     with ctx.wrap_socket(raw,server_side=True) as c: c.recv(4096); c.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok')
+    except (OSError,ssl.SSLError): pass
+  threading.Thread(target=serve,daemon=True).start()
+  return s.getsockname()[1]
+ new,old=server(False),server(True)
+ def fetch(port,host='localhost',exe='./get',roots='c.pem'): return sp.check_output([exe],env={'U':f'https://{host}:{port}/','SSL_CERT_FILE':roots},text=True,timeout=30).strip()
+ bad='ERROR: TLSConnectFailed|ERROR: TLSConnectFailed'
+ assert fetch(new)=='ok|ok',fetch(new)
+ for r in (fetch(new,roots='none.pem'),fetch(new,host='127.0.0.1'),fetch(old)): assert r==bad,r
+ cut=bytearray(get); cut[cut.rindex(b'DIRTCRY1')]^=1; Path('cut').write_bytes(cut); os.chmod('cut',0o755)
+ assert fetch(new,exe='./cut')=='ERROR: NoSSL|ERROR: NoSSL',fetch(new,exe='./cut')
+ cc=bytearray(Path(sys.argv[1]).read_bytes()); cc[-100000]^=1; Path('cc').write_bytes(cc); os.chmod('cc',0o755)
+ r=build('refused','fn main()->String { provide {RealCrypto} { Crypto.sha256("abc") } }',tmp+'/cc')
+ assert r.returncode!=0 and 'CryptoImageMissing' in r.stderr,r
+"#;
+        let +out = Core.Proc.run_out("python3", "-c", probe, Env.get("DIRT_BRANCH_BIN"), "", "");
+        assert(out.starts_with("0\n"), out)
+    }
+}
+

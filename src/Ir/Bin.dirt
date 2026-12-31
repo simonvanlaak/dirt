@@ -106,18 +106,22 @@ fn Ir.Bin.def_sym(ctx: DirectCtx, +sym: String, off: u64) -> DirectCtx {
     }
 }
 
-fn Ir.Bin.elf64_dyn_hdr(total_rx: u64, bss_vaddr: u64, bss_size: u64) -> Vec<u64> {
+fn Ir.Bin.elf64_dyn_hdr(total_rx: u64, bss_vaddr: u64, bss_size: u64, img_off: u64) -> Vec<u64> {
+    // WHY: Two more program headers move everything behind them by 112 bytes. An offset of 0 means no crypto image.
+    let +x = if img_off == 0 { 0 } else { 112 };
+    let +phnum = if img_off == 0 { 4 } else { 6 };
     let +b0 = Ir.Bin.u64_le(Ir.Bin.p4(Ir.Bin.p4(Core.Util.empty_u64s(), 127, 69, 76, 70), 2, 1, 1, 0), 0);
     let +b1 = Ir.Bin.u32_le(Ir.Bin.u16_le(Ir.Bin.u16_le(b0, 2), 62), 1);
-    let +b2 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(b1, 4194960), 64), 0);
-    let +ehdr = Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u32_le(b2, 0), 64), 56), 4), 0), 0), 0);
-    let +pi0 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u32_le(Ir.Bin.u32_le(ehdr, 3), 4), 288), 4194592), 4194592);
+    let +b2 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(b1, x.wrap_add(4194960)), 64), 0);
+    let +ehdr = Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u32_le(b2, 0), 64), 56), phnum), 0), 0), 0);
+    let +pi0 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u32_le(Ir.Bin.u32_le(ehdr, 3), 4), x.wrap_add(288)), x.wrap_add(4194592)), x.wrap_add(4194592));
     let +pi = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(pi0, 28), 28), 1);
     let +rx0 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u32_le(Ir.Bin.u32_le(pi, 1), 5), 0), 4194304), 4194304);
     let +rx = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(rx0, total_rx), total_rx), 4096);
     let +rw0 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u32_le(Ir.Bin.u32_le(rx, 1), 6), 0), bss_vaddr), bss_vaddr);
     let +rw = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(rw0, 0), bss_size), 4096);
-    let +dy0 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u32_le(Ir.Bin.u32_le(rw, 2), 4), 496), 4194800), 4194800);
+    let +im = if img_off == 0 { rw } else { Ir.CryptoImage.phdrs(rw, img_off) };
+    let +dy0 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u32_le(Ir.Bin.u32_le(im, 2), 4), x.wrap_add(496)), x.wrap_add(4194800)), x.wrap_add(4194800));
     let +dy = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(dy0, 160), 160), 8);
     let +it0 = Ir.Bin.pad_zeros(6, Ir.Bin.push_ascii(32, dy, "/lib64/ld-linux-x86-64.so.2", 0), 5);
     let +ds0 = Ir.Bin.push_ascii(16, it0.push(0), "libc.so.6", 0).push(0);
@@ -129,26 +133,27 @@ fn Ir.Bin.elf64_dyn_hdr(total_rx: u64, bss_vaddr: u64, bss_size: u64) -> Vec<u64
     let +hs = Ir.Bin.u32_le(Ir.Bin.u32_le(Ir.Bin.u32_le(Ir.Bin.u32_le(Ir.Bin.u32_le(Ir.Bin.u32_le(sy2, 1), 3), 0), 0), 0), 0);
     let +rl0 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(hs, bss_vaddr.wrap_add(96)), 4294967302), 0);
     let +rl1 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(rl0, bss_vaddr.wrap_add(104)), 8589934598), 0);
-    let +d0 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(rl1, 1), 1), 4), 4194728);
-    let +d1 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(d0, 5), 4194624), 6), 4194656);
+    let +d0 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(rl1, 1), 1), 4), x.wrap_add(4194728));
+    let +d1 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(d0, 5), x.wrap_add(4194624)), 6), x.wrap_add(4194656));
     let +d2 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(d1, 10), 32), 11), 24);
-    let +d3 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(d2, 7), 4194752), 8), 48);
+    let +d3 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(d2, 7), x.wrap_add(4194752)), 8), 48);
     Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(d3, 9), 24), 0), 0)
 }
 
-fn Ir.Bin.elf64_hdr(e_machine: u64, entry: u64, total_rx: u64, bss_vaddr: u64, bss_size: u64) -> Vec<u64> {
+fn Ir.Bin.elf64_hdr(e_machine: u64, entry: u64, total_rx: u64, bss_vaddr: u64, bss_size: u64, img_off: u64) -> Vec<u64> {
     let +b0 = Ir.Bin.p4(Core.Util.empty_u64s(), 127, 69, 76, 70);
     let +b1 = Ir.Bin.p4(b0, 2, 1, 1, 0);
     let +b2 = Ir.Bin.u64_le(b1, 0);
     let +b3 = Ir.Bin.u16_le(Ir.Bin.u16_le(b2, 2), e_machine);
     let +b4 = Ir.Bin.u32_le(b3, 1);
     let +b5 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(b4, entry), 64), 0);
-    let +b6 = Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u32_le(b5, 0), 64), 56), 2);
+    let +b6 = Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u32_le(b5, 0), 64), 56), if img_off == 0 { 2 } else { 4 });
     let +ehdr = Ir.Bin.u16_le(Ir.Bin.u16_le(Ir.Bin.u16_le(b6, 0), 0), 0);
     let +p0 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u32_le(Ir.Bin.u32_le(ehdr, 1), 5), 0), 4194304), 4194304);
     let +ph0 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(p0, total_rx), total_rx), 4096);
     let +p1 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u32_le(Ir.Bin.u32_le(ph0, 1), 6), 0), bss_vaddr), bss_vaddr);
-    Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(p1, 0), bss_size), 4096)
+    let +rw = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(p1, 0), bss_size), 4096);
+    if img_off == 0 { rw } else { Ir.CryptoImage.phdrs(rw, img_off) }
 }
 
 fn Ir.Bin.enum_tag(+syms: SymTables, +ename: String, +vname: String) -> u64 {

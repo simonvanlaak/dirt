@@ -50,6 +50,9 @@ with tempfile.TemporaryDirectory(prefix='apparent-dev-dirt-rs256-',dir='/tmp') a
  def build(name,src):
   Path(name+'.dirt').write_text(src)
   sp.run([sys.argv[1],name+'.dirt',name+'bin'],check=True)
+ def no_image(name):
+  b=bytearray(Path(name).read_bytes()); b[b.rindex(b'DIRTCRY1')]^=1
+  Path('no_image').write_bytes(b); os.chmod('no_image',0o755)
  for k in ('a','b'):
   ssl('genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:2048','-out',k+'.pem')
   ssl('pkey','-in',k+'.pem','-pubout','-out',k+'.pub')
@@ -84,9 +87,9 @@ fn main()->u64 { provide {RealCrypto, RealFs, RealArgs, RealIo, RealAsync} {
   weak=ssl('dgst','-sha256','-sign','s.pem',input=b'm').hex()
   for r in (rsa('sign','s.pem','m'),rsa('verify','s.pub','m',weak),rsa('verify','s.pub','m','00'*256),rsa('verify','s.pub','m','')):assert r=='ERR RSA key is shorter than 2048 bits',r
  assert rsa('verify','a.pub','mé','ab'*40000)=='0'
- Path('libcrypto.so.3').write_bytes(b'')
+ no_image('rsabin')
  for a in (['sign','a.pem','mé'],['verify','a.pub','mé',sig]):
-  assert sp.check_output(['./rsabin',*a],env=dict(os.environ,LD_LIBRARY_PATH=tmp),text=True).startswith('ERR RSA operation failed'),a
+  assert sp.check_output(['./no_image',*a],text=True).startswith('ERR RSA operation failed'),a
  build('pw',r'''fn main()->u64 { provide {RealCrypto, RealArgs, RealIo} {
  let pw=Args.arg(1); let stored=Args.arg(3);
  let _h=Io.println(Crypto.pw_hash(pw,Args.arg(2)));
@@ -221,8 +224,8 @@ fn main()->u64 {
  out=sp.check_output(['./digestbin'],preexec_fn=limit,text=True).splitlines()
  assert out==expected+[h.hexdigest()],out
  sp.run(['./fiberbin'],check=True,timeout=10)
- Path('libcrypto.so.3').write_bytes(b'')
- sp.run(['./missingbin'],env=dict(os.environ,LD_LIBRARY_PATH=tmp),check=True)
+ b=bytearray(Path('missingbin').read_bytes()); b[b.rindex(b'DIRTCRY1')]^=1; Path('missingbin').write_bytes(b)
+ sp.run(['./missingbin'],check=True)
 "#;
         let +out = Core.Proc.run_out("python3", "-c", probe, bin, "", "");
         assert(out.starts_with("0\n"), out)

@@ -30,35 +30,43 @@ fn Cli.Telemetry.extract_error_code(+raw: String) -> String {
             Cli.Telemetry.extract_after_token(raw, "error["),
             Cli.Telemetry.extract_after_token(raw, "error: ")
         ),
-        Cli.Telemetry.extract_after_token(raw, "FAIL ")
+        Cli.Telemetry.first_nonempty(
+            Cli.Telemetry.extract_after_token(raw, "budget_violation [block]: "),
+            Cli.Telemetry.extract_after_token(raw, "FAIL ")
+        )
     )
 }
 
 fn Cli.Telemetry.extract_hint(+raw: String) -> String {
-    let +p1 = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, "| hint: ", 0);
-    let +p2 = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, "\nhint: ", 0);
-    let +p3 = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, "\n  help: ", 0);
-    let +p4 = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, "\nhelp: ", 0);
-    let +st = if p1 <= raw.len() {
-        p1.wrap_add(8)
-    } else if p2 <= raw.len() {
-        p2.wrap_add(7)
-    } else if p3 <= raw.len() {
-        p3.wrap_add(9)
-    } else if p4 <= raw.len() {
-        p4.wrap_add(7)
-    } else if raw.starts_with("hint: ") || raw.starts_with("help: ") {
-        6
-    } else {
-        raw.len().wrap_add(1)
-    };
-    if st > raw.len() {
+    let +scope = Cli.Telemetry.first_error_block(raw);
+    if scope.contains("hint: ") == false && scope.contains("help: ") == false {
         ""
     } else {
-        let +nl = Core.Str.find_sub_loop(raw.len().wrap_add(1), raw, "\n", st);
-        let +en0 = if nl <= raw.len() { nl } else { raw.len() };
-        let +en = if en0.sat_sub(st) > 160 { st.wrap_add(160) } else { en0 };
-        raw.slice(st, en).trim()
+        let +p1 = if scope.contains("| hint: ") { Core.Str.find_sub_loop(scope.len().wrap_add(1), scope, "| hint: ", 0) } else { scope.len().wrap_add(1) };
+        let +p2 = if scope.contains("\nhint: ") { Core.Str.find_sub_loop(scope.len().wrap_add(1), scope, "\nhint: ", 0) } else { scope.len().wrap_add(1) };
+        let +p3 = if scope.contains("\n  help: ") { Core.Str.find_sub_loop(scope.len().wrap_add(1), scope, "\n  help: ", 0) } else { scope.len().wrap_add(1) };
+        let +p4 = if scope.contains("\nhelp: ") { Core.Str.find_sub_loop(scope.len().wrap_add(1), scope, "\nhelp: ", 0) } else { scope.len().wrap_add(1) };
+        let +st = if p1 <= scope.len() {
+            p1.wrap_add(8)
+        } else if p2 <= scope.len() {
+            p2.wrap_add(7)
+        } else if p3 <= scope.len() {
+            p3.wrap_add(9)
+        } else if p4 <= scope.len() {
+            p4.wrap_add(7)
+        } else if scope.starts_with("hint: ") || scope.starts_with("help: ") {
+            6
+        } else {
+            scope.len().wrap_add(1)
+        };
+        if st > scope.len() {
+            ""
+        } else {
+            let +nl = Core.Str.find_sub_loop(scope.len().wrap_add(1), scope, "\n", st);
+            let +en0 = if nl <= scope.len() { nl } else { scope.len() };
+            let +en = Cli.Telemetry.hint_end(st, en0);
+            scope.slice(st, en).trim()
+        }
     }
 }
 
@@ -111,6 +119,31 @@ fn Cli.Telemetry.extract_stored_def(+raw: String) -> String {
     }
 }
 
+fn Cli.Telemetry.first_error_block(+raw: String) -> String {
+    let +n = raw.len();
+    if raw.contains("error[") {
+        let +st = Core.Str.find_sub_loop(n.wrap_add(1), raw, "error[", 0);
+        if st >= n { raw } else {
+            let +e2 = Cli.Telemetry.next_err_pos(raw, st.sat_add(6));
+            if e2 <= n { raw.slice(st, e2) } else { raw.slice(st, n) }
+        }
+    } else if raw.contains("error: ") {
+        let +st = Core.Str.find_sub_loop(n.wrap_add(1), raw, "error: ", 0);
+        if st >= n { raw } else {
+            let +e2 = Cli.Telemetry.next_err_pos(raw, st.sat_add(7));
+            if e2 <= n { raw.slice(st, e2) } else { raw.slice(st, n) }
+        }
+    } else if raw.contains("budget_violation [block]: ") {
+        let +st = Core.Str.find_sub_loop(n.wrap_add(1), raw, "budget_violation [block]: ", 0);
+        if st >= n { raw } else {
+            let +e2 = Cli.Telemetry.next_err_pos(raw, st.sat_add(26));
+            if e2 <= n { raw.slice(st, e2) } else { raw.slice(st, n) }
+        }
+    } else {
+        raw
+    }
+}
+
 fn Cli.Telemetry.first_nonempty(+a: String, +b: String) -> String {
     if a != "" { a } else { b }
 }
@@ -147,12 +180,34 @@ fn Cli.Telemetry.has_str(+xs: Vec<String>, +needle: String) -> bool {
     }
 }
 
+fn Cli.Telemetry.hint_end(st: u64, en0: u64) -> u64 {
+    if en0.sat_sub(st) > 320 { st.wrap_add(320) } else { en0 }
+}
+
 fn Cli.Telemetry.hint_id(+hint: String) -> String {
     if hint == "" { "" } else { hint.blake3().slice(0, 12) }
 }
 
 fn Cli.Telemetry.is_code_byte(b: u64) -> bool {
     (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 46 || b == 45
+}
+
+fn Cli.Telemetry.min_pos(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+fn Cli.Telemetry.next_err_pos(+raw: String, from: u64) -> u64 {
+    let +n = raw.len();
+    let +miss = n.wrap_add(1);
+    if from >= n {
+        miss
+    } else {
+        let +rem = n.sat_sub(from).wrap_add(1);
+        let +p1 = if raw.contains("error[") { Core.Str.find_sub_loop(rem, raw, "error[", from) } else { miss };
+        let +p2 = if raw.contains("\nerror: ") { Core.Str.find_sub_loop(rem, raw, "\nerror: ", from) } else { miss };
+        let +p3 = if raw.contains("\nbudget_violation [") { Core.Str.find_sub_loop(rem, raw, "\nbudget_violation [", from) } else { miss };
+        Cli.Telemetry.min_pos(p1, Cli.Telemetry.min_pos(p2, p3))
+    }
 }
 
 fn Cli.Telemetry.resolve_path(+log_env: String, +flag_env: String, +xdg: String, +home: String) -> String {

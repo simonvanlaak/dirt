@@ -4,17 +4,24 @@ host_test Test.Telemetry.selftest_local_telemetry() {
         let +two = Core.Str.empty_strs().push("pub").push("Vec->Array");
         let +raw_tags = "stored: M.f\nwarn(postel): normalized 2 construct(s) (pub, u64->U64)\nwarn(postel): normalized 1 construct(s) (u64->U64, Vec->Array)\nwarn(postel): bad line";
         let +tags = Cli.Telemetry.extract_postel_tags(raw_tags);
-        let +long_h = "| hint: 01234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789";
+        let +d100 = "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789";
+        let +med_h = "| hint: ".concat(d100).concat(d100);
+        let +long_h = "| hint: ".concat(d100).concat(d100).concat(d100).concat("0123456789012345678901234567890");
         let +av_tee = Core.Str.empty_strs().push("dirt").push("tee").push("/tmp/x.db").push("dev").push("Math.add");
         let +ev_fail = Cli.Telemetry.format_cli_event("2026-12-24T00:00:00Z", av_tee, "tee", 2, "error: ParseError | hint: abc\nwarn(postel): normalized 1 construct(s) (u64->U64)\nwarn(A2): dropped 1 comment(s)");
         let +ev_ok = Cli.Telemetry.format_cli_event("2026-12-24T00:00:01Z", av_tee, "tee", 0, "stored: Math.add");
-        assert(Cli.Telemetry.extract_error_code("error: ParseError (x)") == "ParseError" && Cli.Telemetry.extract_error_code("FAIL Math.add_law") == "Math.add_law" && Cli.Telemetry.extract_error_code("stored: Math.add") == "", "error code extraction works")
+        assert(Cli.Telemetry.extract_error_code("error: ParseError (x)") == "ParseError" && Cli.Telemetry.extract_error_code("FAIL Math.add_law") == "Math.add_law" && Cli.Telemetry.extract_error_code("budget_violation [block]: max_dispatch_arms in A.f = 4 (limit 3) | hint: consider @register") == "max_dispatch_arms" && Cli.Telemetry.extract_error_code("stored: Math.add") == "", "error code extraction works")
         .wrap_add(assert(Cli.Telemetry.extract_def_name("tee", "-", "stored: Math.add\n") == "Math.add" && Cli.Telemetry.extract_def_name("patch", "Math.sub", "error: PatchMiss") == "Math.sub", "def name extraction works"))
         .wrap_add(assert(Cli.Telemetry.extract_hint("err | hint: use let +x \nnext") == "use let +x", "inline hint extracted"))
         .wrap_add(assert(Cli.Telemetry.extract_hint("line1\nhint: check spelling") == "check spelling", "newline hint extracted"))
         .wrap_add(assert(Cli.Telemetry.extract_hint("hint: top\nmore") == "top", "leading hint extracted"))
         .wrap_add(assert(Cli.Telemetry.extract_hint("no guidance") == "", "empty hint when absent"))
-        .wrap_add(assert_eq(Cli.Telemetry.extract_hint(long_h).len(), 160, "hint capped at 160 chars"))
+        .wrap_add(assert_eq(Cli.Telemetry.extract_hint(med_h).len(), 200, "200-char hint preserved without truncation"))
+        .wrap_add(assert_eq(Cli.Telemetry.extract_hint(long_h).len(), 320, "hint capped at 320 chars"))
+        .wrap_add(assert(Cli.Telemetry.extract_hint("A.f:1:1: error[ArityMismatch]: too few\nA.f:2:1: error[UnknownFn]: bad\n  help: check spelling") == "", "later error[ help does not leak to first error["))
+        .wrap_add(assert(Cli.Telemetry.extract_hint("A.f:1:1: error[ArityMismatch]: too few\nerror: Other | hint: other fix") == "", "later error: hint does not leak to first error["))
+        .wrap_add(assert(Cli.Telemetry.extract_hint("budget_violation [block]: max_depth in A.f = 9 (limit 8)\nbudget_violation [block]: max_dispatch_arms in B.g = 4 (limit 3) | hint: consider @register") == "", "later budget_violation hint does not leak to first budget_violation"))
+        .wrap_add(assert(Cli.Telemetry.extract_hint("A.f:1:1: error[UnknownFn]: bad\n  help: check spelling\nerror: Other | hint: other") == "check spelling", "first error help kept when second error follows"))
         .wrap_add(assert(Cli.Telemetry.has_str(empty, "pub") == false && Cli.Telemetry.has_str(two, "pub") && Cli.Telemetry.has_str(two, "x") == false, "has_str checks membership"))
         .wrap_add(assert_eq(Cli.Telemetry.extract_postel_tags("stored: M.f").len(), 0, "no postel tags when clean"))
         .wrap_add(assert(tags.len() == 3 && tags.get_str(0) == "pub" && tags.get_str(1) == "u64->U64" && tags.get_str(2) == "Vec->Array", "postel tags extracted and deduped"))

@@ -1,0 +1,74 @@
+const Ir.CryptoImage.SHA256: String = "de58388463c338ec8c95b63f0cd4ee1e5e3a2630b0386e0df5d79b97f1eb4c53";
+
+const Ir.CryptoImage.SIZE: u64 = 1921920;
+
+const Ir.CryptoImage.BASE: u64 = 268435456;
+
+const Ir.CryptoImage.CODE_SIZE: u64 = 1921024;
+
+const Ir.CryptoImage.RW_MEMORY: u64 = 20984;
+
+const Ir.CryptoImage.MARK: String = "+crypto";
+
+fn Ir.CryptoImage.append(+out_path: String) -> bool needs { Process } {
+    // WHY: A compiler ends with its own image. One without it reads the tracked file. The checksum decides.
+    let +sh = "t=$(mktemp \"$0.XXXXXXXX\") || exit 1; trap 'rm -f \"$t\"' EXIT; for f in \"/proc/$PPID/exe\" vendor/crypto/image.bin; do tail -c \"$1\" \"$f\" >\"$t\" 2>/dev/null || continue; s=$(sha256sum <\"$t\") || continue; if [ \"${s%% *}\" = \"$2\" ]; then cat \"$t\" >>\"$0\"; exit $?; fi; done; echo 'error: CryptoImageMissing (run the build where vendor/crypto/image.bin has the pinned checksum)' >\"/proc/$PPID/fd/2\"; exit 1";
+    Core.Proc.run_out("sh", "-c", sh, out_path, Ir.CryptoImage.SIZE.to_string(), Ir.CryptoImage.SHA256).starts_with("0\n")
+}
+
+fn Ir.CryptoImage.elf(+code: Vec<u64>, +rodata: Vec<u64>, is_dyn: bool, img: bool) -> (String, String) {
+    // WHY: MARK tells the writer to append the image. It then starts at img_off, a page boundary.
+    let +hdr_sz = (if is_dyn { 656 } else { 176 }).wrap_add(if img { 112 } else { 0 });
+    let +total_rx = code.len().wrap_add(rodata.len()).wrap_add(hdr_sz);
+    if !Ir.CryptoImage.fits(total_rx) {
+        ("", "ProgramTooLarge: code and constants exceed 60 MiB")
+    } else {
+    let +pad = if img { Ir.CryptoImage.padding(total_rx.wrap_rem(4096)) } else { 0 };
+    let +img_off = if img { total_rx.wrap_add(pad) } else { 0 };
+    let +hdr = if is_dyn {
+        Ir.Bin.elf64_dyn_hdr(total_rx, 67108864, 65536, img_off)
+    } else {
+        Ir.Bin.elf64_hdr(62, hdr_sz.wrap_add(4194304), total_rx, 67108864, 65536, img_off)
+    };
+    let +sb0 = Ir.Bin.to_hex_sb(hdr.len().wrap_add(1), hdr, 0, StrBuf::new());
+    let +sb1 = Ir.Bin.to_hex_sb(code.len().wrap_add(1), code, 0, sb0);
+    let +sb2 = Ir.Bin.to_hex_sb(rodata.len().wrap_add(1), rodata, 0, sb1);
+    let +hex = if img { (for z = sb2; _i in 0..pad { z.push("00") }).push(Ir.CryptoImage.MARK).finish() } else { sb2.finish() };
+    (hex, "")
+    }
+}
+
+fn Ir.CryptoImage.fits(total_rx: u64) -> bool {
+    // WHY: Code and constants load at 0x400000 and the globals start at 0x4000000.
+    total_rx <= 62914560
+}
+
+fn Ir.CryptoImage.needed(+ctx: DirectCtx) -> bool {
+    ctx.fn_off.contains(Ir.RtBundle.rt_cname("Rt.CryptoSys.image"))
+}
+
+fn Ir.CryptoImage.padding(rest: u64) -> u64 {
+    // WHY: A segment and its file offset must agree modulo the page size. rest is the file size modulo that.
+    if rest == 0 { 0 } else { 4096.to_u64().sat_sub(rest) }
+}
+
+fn Ir.CryptoImage.phdrs(hdr: Vec<u64>, off: u64) -> Vec<u64> {
+    // WHY: Code and constants are read-execute, data is read-write. The kernel zeroes the memory past the file bytes.
+    let +rx0 = Ir.Bin.u64_le(Ir.Bin.u32_le(Ir.Bin.u32_le(hdr, 1), 5), off);
+    let +rx1 = Ir.Bin.u64_le(Ir.Bin.u64_le(rx0, Ir.CryptoImage.BASE), Ir.CryptoImage.BASE);
+    let +rx = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(rx1, Ir.CryptoImage.CODE_SIZE), Ir.CryptoImage.CODE_SIZE), 4096);
+    let +at = Ir.CryptoImage.BASE.wrap_add(Ir.CryptoImage.CODE_SIZE);
+    let +rw0 = Ir.Bin.u64_le(Ir.Bin.u32_le(Ir.Bin.u32_le(rx, 1), 6), off.wrap_add(Ir.CryptoImage.CODE_SIZE));
+    let +rw1 = Ir.Bin.u64_le(Ir.Bin.u64_le(rw0, at), at);
+    Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(rw1, Ir.CryptoImage.SIZE.sat_sub(Ir.CryptoImage.CODE_SIZE)), Ir.CryptoImage.RW_MEMORY), 4096)
+}
+
+law Ir.CryptoImage.fits_below_globals(total_rx: u64) -> {
+    if Ir.CryptoImage.fits(total_rx) { 4194304.to_u64().sat_add(total_rx) <= 67108864 } else { true }
+}
+
+law Ir.CryptoImage.padding_aligns(rest: u64) -> {
+    let p = Ir.CryptoImage.padding(rest);
+    if rest == 0 { p == 0 } else if rest < 4096 { p.sat_add(rest) == 4096 } else { true }
+}
+

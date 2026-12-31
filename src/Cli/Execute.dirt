@@ -69,7 +69,13 @@ fn Cli.Execute.dispatch(+q: Cli.Contract.Request) -> Cli.Contract.Result needs {
 }
 
 fn Cli.Execute.failure_code(rc: u64, +path: String, +raw: String) -> String {
-    if rc == 137 { "ResourceExit" } else if rc == 1 && path == "check" { if raw.starts_with("error: FileNotFound") { "FileNotFound" } else { "HostTestFailed" } } else { Cli.Result.code(rc) }
+    if rc == 0 { "OK" }
+    else if rc == 137 { "ResourceExit" }
+    else if rc > 128 && (path == "check" || path == "check-only") { "CheckCrashed" }
+    else if rc == 7 && (raw == "error: ProtectedBranch" || raw.starts_with("error: ProtectedBranch\n")) { "ProtectedBranch" }
+    else if rc == 3 && (raw == "error: ToolchainReadFailed" || raw.starts_with("error: ToolchainReadFailed\n")) { "ToolchainReadFailed" }
+    else if rc == 1 && path == "check" { if raw.starts_with("error: FileNotFound") { "FileNotFound" } else { "HostTestFailed" } }
+    else { Cli.Result.code(rc) }
 }
 
 fn Cli.Execute.finding(+line: String) -> String {
@@ -380,7 +386,14 @@ law Cli.Execute.diagnostic_spec(code: String, message: String, hint: String) -> 
 }
 
 law Cli.Execute.failure_code_spec(rc: u64, +path: String, +raw: String) -> {
-    Cli.Execute.failure_code(rc, path, raw) == (if rc == 137 { "ResourceExit" } else if rc != 1 || path != "check" { Cli.Result.code(rc) }
+    Cli.Execute.failure_code(0, path, raw) == "OK"
+    && (path != "run" || rc == 0 || rc == 137 || rc == 7 || rc == 3 || Cli.Execute.failure_code(rc, path, raw) == Cli.Result.code(rc))
+    && Cli.Execute.failure_code(rc, path, raw) == (if rc == 0 { "OK" }
+        else if rc == 137 { "ResourceExit" }
+        else if rc > 128 && (path == "check" || path == "check-only") { "CheckCrashed" }
+        else if rc == 7 && (raw == "error: ProtectedBranch" || raw.starts_with("error: ProtectedBranch\n")) { "ProtectedBranch" }
+        else if rc == 3 && (raw == "error: ToolchainReadFailed" || raw.starts_with("error: ToolchainReadFailed\n")) { "ToolchainReadFailed" }
+        else if rc != 1 || path != "check" { Cli.Result.code(rc) }
         else if raw.starts_with("error: FileNotFound") { "FileNotFound" } else { "HostTestFailed" })
 }
 

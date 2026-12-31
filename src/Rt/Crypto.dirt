@@ -137,9 +137,7 @@
 }
 
 @runtime(ext) fn Rt.Crypto.rt_cleanse(ptr: u64, n: u64) -> u64 {
-    let +lib = Rt.Crypto.rt_libcrypto();
-    let +f = if ptr != 0 && n > 0 && lib != 0 { __dirt_dlsym(lib, __dirt_str_ptr("OPENSSL_cleanse")) } else { 0 };
-    if f != 0 { __dirt_ccall(f, ptr, n, 0, 0, 0, 0) } else { 0 }
+    if ptr != 0 && n > 0 { Rt.Crypto.rt_lc(__dirt_str_ptr("awslc_OPENSSL_cleanse"), ptr, n, 0, 0, 0) } else { 0 }
 }
 
 @runtime(ext) fn Rt.Crypto.rt_ct_eq(a: u64, b: u64) -> u64 {
@@ -148,8 +146,7 @@
     } else {
         let +na = Rt.Core.rt__str_len(a);
         let +nb = Rt.Core.rt__str_len(b);
-        let +lib = Rt.Crypto.rt_libcrypto();
-        let +f_cmp = if lib != 0 { __dirt_dlsym(lib, __dirt_str_ptr("CRYPTO_memcmp")) } else { 0 };
+        let +f_cmp = Rt.CryptoSys.sym(__dirt_str_ptr("awslc_CRYPTO_memcmp"));
         if na != nb || f_cmp == 0 {
             0
         } else if na == 0 {
@@ -185,24 +182,22 @@
         } else if r == 18446744073709551612 {
             Rt.Crypto.rt_fill_random_loop(rem.sat_sub(1), buf, off, n)
         } else {
-            let +lib = Rt.Crypto.rt_libcrypto();
-            let +f_rb = if lib != 0 && need <= 2147483647 { __dirt_dlsym(lib, __dirt_str_ptr("RAND_bytes")) } else { 0 };
-            if f_rb != 0 && __dirt_ccall(f_rb, buf.wrap_add(off), need, 0, 0, 0, 0).bit_and(4294967295) == 1 { 1 } else { 0 }
+            // WHY: AWS-LC draws from the same system call, so there is no second source to try.
+            0
         }
     }
 }
 
 @runtime(ext) fn Rt.Crypto.rt_hmac_raw(key: u64, klen: u64, data: u64, dlen: u64) -> u64 {
-    let +lib = Rt.Crypto.rt_libcrypto();
-    if lib == 0 || klen > 2147483647 {
+    if klen > 2147483647 {
         0
     } else {
-        let +f_new = __dirt_dlsym(lib, __dirt_str_ptr("HMAC_CTX_new"));
-        let +f_free = __dirt_dlsym(lib, __dirt_str_ptr("HMAC_CTX_free"));
-        let +f_init = __dirt_dlsym(lib, __dirt_str_ptr("HMAC_Init_ex"));
-        let +f_upd = __dirt_dlsym(lib, __dirt_str_ptr("HMAC_Update"));
-        let +f_fin = __dirt_dlsym(lib, __dirt_str_ptr("HMAC_Final"));
-        let +f_sha = __dirt_dlsym(lib, __dirt_str_ptr("EVP_sha256"));
+        let +f_new = Rt.CryptoSys.sym(__dirt_str_ptr("awslc_HMAC_CTX_new"));
+        let +f_free = Rt.CryptoSys.sym(__dirt_str_ptr("awslc_HMAC_CTX_free"));
+        let +f_init = Rt.CryptoSys.sym(__dirt_str_ptr("awslc_HMAC_Init_ex"));
+        let +f_upd = Rt.CryptoSys.sym(__dirt_str_ptr("awslc_HMAC_Update"));
+        let +f_fin = Rt.CryptoSys.sym(__dirt_str_ptr("awslc_HMAC_Final"));
+        let +f_sha = Rt.CryptoSys.sym(__dirt_str_ptr("awslc_EVP_sha256"));
         let +md = if f_sha != 0 { __dirt_ccall(f_sha, 0, 0, 0, 0, 0, 0) } else { 0 };
         let +ctx = if f_new != 0 && f_free != 0 && f_init != 0 && f_upd != 0 && f_fin != 0 && md != 0 { __dirt_ccall(f_new, 0, 0, 0, 0, 0, 0) } else { 0 };
         if ctx == 0 {
@@ -221,9 +216,8 @@
 }
 
 @runtime(ext) fn Rt.Crypto.rt_lc(name: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
-    // WHY: A missing library or symbol returns 0, which every caller treats as failure.
-    let +lib = Rt.Crypto.rt_libcrypto();
-    let +f = if lib != 0 { __dirt_dlsym(lib, name) } else { 0 };
+    // WHY: A missing image or symbol returns 0, which every caller treats as failure.
+    let +f = Rt.CryptoSys.sym(name);
     if f != 0 { __dirt_ccall(f, a, b, c, d, e, 0) } else { 0 }
 }
 
@@ -241,26 +235,6 @@
     }
 }
 
-@runtime(ext) fn Rt.Crypto.rt_libcrypto() -> u64 {
-    let +h0 = __dirt_gget(684);
-    if h0 != 0 {
-        h0
-    } else {
-        let +h1 = __dirt_dlopen(__dirt_str_ptr("libcrypto.so.3"), 2);
-        let _s = if h1 != 0 { __dirt_gset(684, h1) } else { 0 };
-        h1
-    }
-}
-
-@runtime(ext) fn Rt.Crypto.rt_libssl() -> u64 {
-    let +h0 = __dirt_gget(656);
-    if h0 != 0 { h0 } else {
-        let +h1 = __dirt_dlopen(__dirt_str_ptr("libssl.so.3"), 257);
-        let _s = __dirt_gset(656, h1);
-        h1
-    }
-}
-
 @runtime(ext) fn Rt.Crypto.rt_libz() -> u64 {
     let +h0 = __dirt_gget(658);
     if h0 != 0 { h0 } else {
@@ -272,78 +246,51 @@
 
 @runtime(ext) fn Rt.Crypto.rt_rs256(sign: bool, pem: u64, msg: u64, sig: u64, len_or_ptr: u64) -> u64 {
     let +pn = Rt.Core.rt__str_len(pem);
-    let +bio = if pn > 0 && pn <= 2147483647 { Rt.Crypto.rt_lc(__dirt_str_ptr("BIO_new_mem_buf"), pem, pn, 0, 0, 0) } else { 0 };
-    let +read = if sign { __dirt_str_ptr("PEM_read_bio_PrivateKey") } else { __dirt_str_ptr("PEM_read_bio_PUBKEY") };
-    let +init = if sign { __dirt_str_ptr("EVP_DigestSignInit") } else { __dirt_str_ptr("EVP_DigestVerifyInit") };
-    let +run = if sign { __dirt_str_ptr("EVP_DigestSign") } else { __dirt_str_ptr("EVP_DigestVerify") };
+    let +bio = if pn > 0 && pn <= 2147483647 { Rt.Crypto.rt_lc(__dirt_str_ptr("awslc_BIO_new_mem_buf"), pem, pn, 0, 0, 0) } else { 0 };
+    let +read = if sign { __dirt_str_ptr("awslc_PEM_read_bio_PrivateKey") } else { __dirt_str_ptr("awslc_PEM_read_bio_PUBKEY") };
+    let +init = if sign { __dirt_str_ptr("awslc_EVP_DigestSignInit") } else { __dirt_str_ptr("awslc_EVP_DigestVerifyInit") };
+    let +run = if sign { __dirt_str_ptr("awslc_EVP_DigestSign") } else { __dirt_str_ptr("awslc_EVP_DigestVerify") };
     // WHY: The empty passphrase stops a terminal prompt for an encrypted key.
     let +key = if bio != 0 { Rt.Crypto.rt_lc(read, bio, 0, 0, __dirt_str_ptr(""), 0) } else { 0 };
-    let +ctx = if key != 0 { Rt.Crypto.rt_lc(__dirt_str_ptr("EVP_MD_CTX_new"), 0, 0, 0, 0, 0) } else { 0 };
-    let +md = Rt.Crypto.rt_lc(__dirt_str_ptr("EVP_sha256"), 0, 0, 0, 0, 0);
+    let +ctx = if key != 0 { Rt.Crypto.rt_lc(__dirt_str_ptr("awslc_EVP_MD_CTX_new"), 0, 0, 0, 0, 0) } else { 0 };
+    let +md = Rt.Crypto.rt_lc(__dirt_str_ptr("awslc_EVP_sha256"), 0, 0, 0, 0, 0);
     let +pctx = __dirt_alloc(8);
     let _p = __dirt_st64(pctx, 0, 0);
-    let +rsa = if key != 0 { Rt.Crypto.rt_lc(__dirt_str_ptr("EVP_PKEY_get0_RSA"), key, 0, 0, 0, 0) } else { 0 };
-    let +bits = if rsa != 0 { Rt.Crypto.rt_lc(__dirt_str_ptr("RSA_bits"), rsa, 0, 0, 0, 0).bit_and(4294967295) } else { 0 };
-    let +has_run = ctx != 0 && __dirt_dlsym(Rt.Crypto.rt_libcrypto(), run) != 0;
+    let +rsa = if key != 0 { Rt.Crypto.rt_lc(__dirt_str_ptr("awslc_EVP_PKEY_get0_RSA"), key, 0, 0, 0, 0) } else { 0 };
+    let +bits = if rsa != 0 { Rt.Crypto.rt_lc(__dirt_str_ptr("awslc_RSA_bits"), rsa, 0, 0, 0, 0).bit_and(4294967295) } else { 0 };
+    let +has_run = ctx != 0 && Rt.CryptoSys.sym(run) != 0;
     let +ready = has_run && md != 0 && bits != 0
         && Rt.Crypto.rt_lc_ok(init, ctx, pctx, md, 0, key)
-        && Rt.Crypto.rt_lc_ok(__dirt_str_ptr("EVP_PKEY_CTX_set_rsa_padding"), __dirt_ld64(pctx, 0), 1, 0, 0, 0);
+        && Rt.Crypto.rt_lc_ok(__dirt_str_ptr("awslc_EVP_PKEY_CTX_set_rsa_padding"), __dirt_ld64(pctx, 0), 1, 0, 0, 0);
     let +fits = sign || len_or_ptr == bits.wrap_add(7).wrap_div(8);
     let +rc = if ready && bits >= 2048 && fits {
         Rt.Crypto.rt_lc(run, ctx, sig, len_or_ptr, msg, Rt.Core.rt__str_len(msg)).bit_and(4294967295)
     } else { 0 };
-    let _f1 = if ctx != 0 { Rt.Crypto.rt_lc(__dirt_str_ptr("EVP_MD_CTX_free"), ctx, 0, 0, 0, 0) } else { 0 };
-    let _f2 = if key != 0 { Rt.Crypto.rt_lc(__dirt_str_ptr("EVP_PKEY_free"), key, 0, 0, 0, 0) } else { 0 };
-    let _f3 = if bio != 0 { Rt.Crypto.rt_lc(__dirt_str_ptr("BIO_free"), bio, 0, 0, 0, 0) } else { 0 };
+    let _f1 = if ctx != 0 { Rt.Crypto.rt_lc(__dirt_str_ptr("awslc_EVP_MD_CTX_free"), ctx, 0, 0, 0, 0) } else { 0 };
+    let _f2 = if key != 0 { Rt.Crypto.rt_lc(__dirt_str_ptr("awslc_EVP_PKEY_free"), key, 0, 0, 0, 0) } else { 0 };
+    let _f3 = if bio != 0 { Rt.Crypto.rt_lc(__dirt_str_ptr("awslc_BIO_free"), bio, 0, 0, 0, 0) } else { 0 };
     // WHY: Stale errors in the shared queue would make a later SSL_get_error report a TLS failure.
-    let _e = Rt.Crypto.rt_lc(__dirt_str_ptr("ERR_clear_error"), 0, 0, 0, 0, 0);
+    let _e = Rt.Crypto.rt_lc(__dirt_str_ptr("awslc_ERR_clear_error"), 0, 0, 0, 0, 0);
     if !ready { 0 } else if bits < 2048 { 3 } else if rc == 1 { 1 } else if rc == 0 && !sign { 2 } else { 0 }
 }
 
 @runtime(ext) fn Rt.Crypto.rt_rsa_error(st: u64) -> u64 {
     let +msg = if st == 3 { __dirt_str_ptr("RSA key is shorter than 2048 bits") } else {
-        __dirt_str_ptr("RSA operation failed: need libcrypto.so.3 and an unencrypted RSA key in PEM")
+        __dirt_str_ptr("RSA operation failed: need the crypto image and an unencrypted RSA key in PEM")
     };
     Rt.Test.rt__res_err1(msg, __dirt_str_ptr("Crypto.rsa_sha256"))
 }
 
-@runtime(ext) fn Rt.Crypto.rt_scrypt(pw: u64, salt: u64) -> u64 {
-    // WHY: __dirt_ccall passes 6 arguments, EVP_PBE_scrypt takes 10. AWS-LC has only the latter.
-    let +pn = Rt.Core.rt__str_len(pw);
-    let +sn = Rt.Core.rt__str_len(salt);
-    let +ctx = if pn <= 2147483647 && sn <= 2147483647 { Rt.Crypto.rt_lc(__dirt_str_ptr("EVP_PKEY_CTX_new_id"), 973, 0, 0, 0, 0) } else { 0 };
-    let +out = __dirt_alloc(40);
-    let _n = __dirt_st64(out, 32, 32);
-    let +ok = ctx != 0
-        && Rt.Crypto.rt_lc_ok(__dirt_str_ptr("EVP_PKEY_derive_init"), ctx, 0, 0, 0, 0)
-        && Rt.Crypto.rt_lc_ok(__dirt_str_ptr("EVP_PKEY_CTX_set1_pbe_pass"), ctx, pw, pn, 0, 0)
-        && Rt.Crypto.rt_lc_ok(__dirt_str_ptr("EVP_PKEY_CTX_set1_scrypt_salt"), ctx, salt, sn, 0, 0)
-        && Rt.Crypto.rt_lc_ok(__dirt_str_ptr("EVP_PKEY_CTX_set_scrypt_N"), ctx, 32768, 0, 0, 0)
-        && Rt.Crypto.rt_lc_ok(__dirt_str_ptr("EVP_PKEY_CTX_set_scrypt_r"), ctx, 8, 0, 0, 0)
-        && Rt.Crypto.rt_lc_ok(__dirt_str_ptr("EVP_PKEY_CTX_set_scrypt_p"), ctx, 3, 0, 0, 0)
-        && Rt.Crypto.rt_lc_ok(__dirt_str_ptr("EVP_PKEY_CTX_set_scrypt_maxmem_bytes"), ctx, 67108864, 0, 0, 0)
-        && Rt.Crypto.rt_lc_ok(__dirt_str_ptr("EVP_PKEY_derive"), ctx, out, out.wrap_add(32), 0, 0);
-    let _f = if ctx != 0 { Rt.Crypto.rt_lc(__dirt_str_ptr("EVP_PKEY_CTX_free"), ctx, 0, 0, 0, 0) } else { 0 };
-    let _e = Rt.Crypto.rt_lc(__dirt_str_ptr("ERR_clear_error"), 0, 0, 0, 0, 0);
-    if ok && __dirt_ld64(out, 32) == 32 { out } else { 0 }
-}
-
 @runtime(ext) fn Rt.Crypto.rt_sha256_raw(ptr: u64, ln: u64) -> u64 {
-    let +lib = Rt.Crypto.rt_libcrypto();
-    if lib == 0 {
+    let +f_dig = Rt.CryptoSys.sym(__dirt_str_ptr("awslc_EVP_Digest"));
+    let +md = Rt.Crypto.rt_lc(__dirt_str_ptr("awslc_EVP_sha256"), 0, 0, 0, 0, 0);
+    if f_dig == 0 || md == 0 {
         0
     } else {
-        let +f_dig = __dirt_dlsym(lib, __dirt_str_ptr("EVP_Digest"));
-        let +f_sha = __dirt_dlsym(lib, __dirt_str_ptr("EVP_sha256"));
-        let +md = if f_sha != 0 { __dirt_ccall(f_sha, 0, 0, 0, 0, 0, 0) } else { 0 };
-        if f_dig == 0 || md == 0 {
-            0
-        } else {
-            let +in_p = if ptr != 0 { ptr } else { __dirt_str_ptr("") };
-            let +out = __dirt_alloc(40);
-            let +ok = __dirt_ccall(f_dig, in_p, ln, out, out.wrap_add(32), md, 0).bit_and(4294967295);
-            if ok == 1 && __dirt_ld64(out, 32).bit_and(4294967295) == 32 { out } else { 0 }
-        }
+        let +in_p = if ptr != 0 { ptr } else { __dirt_str_ptr("") };
+        let +out = __dirt_alloc(40);
+        let +ok = __dirt_ccall(f_dig, in_p, ln, out, out.wrap_add(32), md, 0).bit_and(4294967295);
+        if ok == 1 && __dirt_ld64(out, 32).bit_and(4294967295) == 32 { out } else { 0 }
     }
 }
 
