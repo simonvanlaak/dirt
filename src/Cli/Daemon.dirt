@@ -6,6 +6,45 @@
     sock: String,
 }
 
+fn Cli.Daemon.build_image_entry(
+    +canon_db: String,
+    +img_dir: String,
+    +out_path: String,
+    +compiler_id: String,
+) -> (u64, String) needs { Fs, Process, Sqlite, Arena } {
+    if canon_db == "" || img_dir == "" || out_path == "" || Db.Overlay.is_hex64(compiler_id) == false {
+        (1, "error: InvalidBuildImageArgs")
+    } else {
+        let +cur_main = Db.Identity.source(canon_db, "main");
+        let +tmp = f"${out_path}.tmp.${Db.CheckSpill.self_pid()}";
+        let +ok = match Image.Build.build_branch_ir_units(canon_db, "main", compiler_id) {
+            Option::None => false,
+            Option::Some(bu) => {
+                let +reg0 = Image.Store.init(img_dir);
+                let +res = Image.Pack.publish_words(reg0, bu.units, compiler_id, bu.snapshot_hash);
+                match res.seg {
+                    Option::None => false,
+                    Option::Some(ref1) => {
+                        let +rec_ok = Cli.WarmCheck.record_trusted_receipt(canon_db, bu.snapshot_hash, compiler_id, ref1.receipt);
+                        let +payload = Cli.WarmRead.encode_root_payload(ref1, res.seg_hash);
+                        let +manifest = f"OK\n${bu.snapshot_hash}\n${compiler_id}\n${ref1.path}\n${ref1.base.to_string()}\n${ref1.len.to_string()}\n${ref1.receipt}\n${res.seg_hash}\n${payload}\n";
+                        rec_ok && Core.Fs.write_ok(tmp, manifest) && Core.Fs.rename_ok(tmp, out_path)
+                    },
+                }
+            },
+        };
+        if ok {
+            (0, "ok")
+        } else {
+            let _wf = if cur_main != "" {
+                let _w = Core.Fs.write_ok(tmp, f"FAIL\n${cur_main}\n${compiler_id}\n");
+                Core.Fs.rename_ok(tmp, out_path)
+            } else { false };
+            (1, "error: BuildImageFailed")
+        }
+    }
+}
+
 fn Cli.Daemon.canonical_db_path(+db_path: String) -> String needs { Process } {
     if db_path == "" {
         ""
@@ -37,7 +76,7 @@ fn Cli.Daemon.cmd_compact(+sock: String, my_uid: i64, +cid: String, +dev_ino: St
     Cli.Daemon.cmd_daemon_with_id(av, db_path, Daemon.Client.compiler_id())
 }
 
-/// Dispatches `dirt daemon status|stop|compact|serve` using an explicit compiler_id.
+/// Dispatches `dirt daemon status|stop|compact|serve|build-image` using an explicit compiler_id.
 @public fn Cli.Daemon.cmd_daemon_with_id(
     +av: Vec<String>,
     +db_path: String,
@@ -56,6 +95,10 @@ fn Cli.Daemon.cmd_compact(+sock: String, my_uid: i64, +cid: String, +dev_ino: St
     let +sock = if sock_flag != "" { sock_flag } else { def_sock };
     if sub == "serve" {
         Cli.Daemon.serve_entry(canon_db, sock, idle_ms)
+    } else if sub == "build-image" {
+        let +dir_flag = Cli.Daemon.flag_val(av, "--dir");
+        let +out_flag = Cli.Daemon.flag_val(av, "--out");
+        Cli.Daemon.build_image_entry(canon_db, dir_flag, out_flag, compiler_id)
     } else {
         Cli.Daemon.cmd_rpc_sub(sub, sock, my_uid, compiler_id, dev_ino)
     }
@@ -218,8 +261,9 @@ fn Cli.Daemon.is_value_flag(+arg: String) -> bool {
         || arg == "--branch"
         || arg == "--socket"
         || arg == "--idle-ms"
+        || arg == "--dir"
+        || arg == "--out"
         || arg == "--jobs"
-        || arg == "--memory-mb"
         || arg == "--limit"
         || arg == "-n"
         || arg == "--max-tokens"

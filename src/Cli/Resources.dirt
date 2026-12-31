@@ -1,8 +1,8 @@
-fn Cli.Resources.dispatch_body(+s: Cli.Contract.Spec, +av: Vec<String>, +g: Vec<String>, +raw: Vec<String>, +q: Cli.Contract.Request, supervise: bool) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
+fn Cli.Resources.dispatch_body(+s: Cli.Contract.Spec, +av: Vec<String>, +g: Vec<String>, +raw: Vec<String>, +q: Cli.Contract.Request, supervise: bool) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena, Frozen } {
     Cli.Resources.dispatch_body_with_warm(s, av, g, raw, q, supervise, "")
 }
 
-fn Cli.Resources.dispatch_body_with_warm(+s: Cli.Contract.Spec, +av: Vec<String>, +g: Vec<String>, +raw: Vec<String>, +q: Cli.Contract.Request, supervise: bool, +warm_payload: String) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
+fn Cli.Resources.dispatch_body_with_warm(+s: Cli.Contract.Spec, +av: Vec<String>, +g: Vec<String>, +raw: Vec<String>, +q: Cli.Contract.Request, supervise: bool, +warm_payload: String) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena, Frozen } {
     let +limits = Core.Args.has_flag(g, "--jobs");
     let +heavy = Core.Args.has_flag("check check-only test build merge tee".split(" "), s.path);
     if limits && heavy == false {
@@ -93,7 +93,7 @@ fn Cli.Resources.resolve_daemon_ctx(+s: Cli.Contract.Spec, +av: Vec<String>, +g:
         if err != "" {
             ("", "", "")
         } else {
-            (parsed.db, parsed.branch, Db.Runner.self_exe_path())
+            (parsed.db, parsed.branch, Daemon.Client.resolve_self_exe())
         }
     }
 }
@@ -118,12 +118,14 @@ fn Cli.Resources.route(+raw: Vec<String>, supervise: bool) -> (u64, String) need
         let code = if Core.Args.has_flag(Core.Commands.index().split(" "), verb) { "UnknownSubcommand" } else { "UnknownCommand" };
         Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure(code, Cli.Suggest.unknown_command(code, verb, av.get_str(2), near)))
     } else {
-        Cli.Resources.dispatch_body(s, av, g, raw, q, supervise)
+        provide { Cli.WarmCheck.NoFrozen } {
+            Cli.Resources.dispatch_body(s, av, g, raw, q, supervise)
+        }
     }
 }
 
 /// Routes a CLI invocation with daemon admission, write-lock, and `dirt daemon` support.
-@public fn Cli.Resources.route_with_daemon(+raw: Vec<String>, supervise: bool) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena, UnixSock, Clock } {
+@public fn Cli.Resources.route_with_daemon(+raw: Vec<String>, supervise: bool) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena, UnixSock, Frozen, Clock } {
     let input = Cli.Parse.global(raw);
     let av = Cli.Parse.canonical(input.args);
     let s = Cli.Registry.resolve(av);
@@ -143,10 +145,10 @@ fn Cli.Resources.route(+raw: Vec<String>, supervise: bool) -> (u64, String) need
         let code = if Core.Args.has_flag(Core.Commands.index().split(" "), verb) { "UnknownSubcommand" } else { "UnknownCommand" };
         Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure(code, Cli.Suggest.unknown_command(code, verb, av.get_str(2), near)))
     } else {
-        let +limits = Core.Args.has_flag(g, "--jobs") || Core.Args.has_flag(g, "--memory-mb");
+        let +limits = Core.Args.has_flag(g, "--jobs");
         let +heavy = Core.Args.has_flag("check check-only test build merge tee".split(" "), s.path);
         if limits && heavy == false {
-            Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure("ResourceFlags", "ResourceFlags (use --jobs or --memory-mb with check, check-only, test, build, merge or tee)"))
+            Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure("ResourceFlags", "ResourceFlags (use --jobs with check, check-only, test, build, merge or tee)"))
         } else if limits && supervise == false {
             Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure("ResourceFlags", "ResourceFlags (resource overrides require the CLI executable)"))
         } else {

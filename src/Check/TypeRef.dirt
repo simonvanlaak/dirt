@@ -1,3 +1,45 @@
+fn Check.TypeRef.parse_generic(+ts: TokStream, next: u64, +name: String) -> TypeRes {
+    let +k1 = ts.kinds.get_u64(next +% 1);
+    let +k2 = ts.kinds.get_u64(next +% 2);
+    let +c0 = name.byte_at(0);
+    if k1 == 1 && k2 == 9 {
+        let +a1 = ts.texts.get_str(next +% 1);
+        let +p_end = next +% 3;
+        if c0 == 86 && name == "Vec" {
+            let +bty = if a1 == "u64" { "Vec<u64>" } else if a1 == "String" { "Vec<String>" } else { f"Vec<${a1}>" };
+            TypeRes { pos: p_end, bty: bty, cty: "DirtArray*" }
+        } else if c0 == 79 && name == "Option" {
+            let +bty = if a1 == "u64" { "Option<u64>" } else if a1 == "String" { "Option<String>" } else { f"Option<${a1}>" };
+            let +cty = if a1 == "u64" { "Opt__u64" } else if a1 == "String" { "Opt__String" } else { "Opt__".concat(Check.Subst.mangle_fast(a1)) };
+            TypeRes { pos: p_end, bty: bty, cty: cty }
+        } else if c0 == 83 && name == "Set" {
+            TypeRes { pos: p_end, bty: f"Set<${a1}>", cty: "DirtSet*" }
+        } else if c0 == 66 && name == "Box" {
+            TypeRes { pos: p_end, bty: f"Box<${a1}>", cty: "void*" }
+        } else {
+            let +full = f"${name}<${a1}>";
+            TypeRes { pos: p_end, bty: full, cty: Check.Types.c_type_of(full) }
+        }
+    } else if k1 == 1 && k2 == 10 && ts.kinds.get_u64(next +% 3) == 1 && ts.kinds.get_u64(next +% 4) == 9 {
+        let +a1 = ts.texts.get_str(next +% 1);
+        let +a2 = ts.texts.get_str(next +% 3);
+        let +p_end = next +% 5;
+        if c0 == 77 && name == "Map" {
+            let +bty = if a1 == "String" && a2 == "String" { "Map<String,String>" } else if a1 == "String" && a2 == "u64" { "Map<String,u64>" } else { f"Map<${a1},${a2}>" };
+            TypeRes { pos: p_end, bty: bty, cty: "DirtMap*" }
+        } else if c0 == 82 && name == "Result" {
+            TypeRes { pos: p_end, bty: f"Result<${a1},${a2}>", cty: f"Res__${Check.Subst.mangle_fast(a1)}__${Check.Subst.mangle_fast(a2)}" }
+        } else {
+            let +full = f"${name}<${a1},${a2}>";
+            TypeRes { pos: p_end, bty: full, cty: Check.Types.c_type_of(full) }
+        }
+    } else {
+        let +ar = Syntax.Token.collect_angles(ts.kinds.len().wrap_add(1), ts, next.wrap_add(1), 1, "<");
+        let +full = name.concat(ar.expr);
+        TypeRes { pos: ar.pos, bty: full, cty: Check.Types.c_type_of(full) }
+    }
+}
+
 fn Check.TypeRef.parse_type_ref(+ts: TokStream, pos: u64) -> TypeRes {
     Check.TypeRef.parse_type_ref_go(16, ts, pos)
 }
@@ -15,44 +57,35 @@ fn Check.TypeRef.parse_type_ref_go(rem: u64, +ts: TokStream, pos: u64) -> TypeRe
             } else {
                 let +p2 = if ts.kinds.get_u64(t1.pos) == 10 { t1.pos.wrap_add(1) } else { t1.pos };
                 let +t2 = Check.TypeRef.parse_type_ref_go(rem.sat_sub(1), ts, p2);
+                let +m0 = Check.Subst.mangle_fast(t1.bty);
+                let +m1 = Check.Subst.mangle_fast(t2.bty);
                 if ts.kinds.get_u64(t2.pos) == 10 {
                     let +t3 = Check.TypeRef.parse_type_ref_go(rem.sat_sub(1), ts, t2.pos.wrap_add(1));
+                    let +m2 = Check.Subst.mangle_fast(t3.bty);
                     if ts.kinds.get_u64(t3.pos) == 10 {
                         let +t4 = Check.TypeRef.parse_type_ref_go(rem.sat_sub(1), ts, t3.pos.wrap_add(1));
                         let +p_end = if ts.kinds.get_u64(t4.pos) == 5 { t4.pos.wrap_add(1) } else { t4.pos };
-                        let +full = f"Tuple<${t1.bty},${t2.bty},${t3.bty},${t4.bty}>";
-                        TypeRes { pos: p_end, bty: full, cty: Check.Types.c_type_of(full) }
+                        TypeRes { pos: p_end, bty: f"Tuple<${t1.bty},${t2.bty},${t3.bty},${t4.bty}>", cty: f"Tuple__${m0}__${m1}__${m2}__${Check.Subst.mangle_fast(t4.bty)}" }
                     } else {
                         let +p_end = if ts.kinds.get_u64(t3.pos) == 5 { t3.pos.wrap_add(1) } else { t3.pos };
-                        let +full = f"Tuple<${t1.bty},${t2.bty},${t3.bty}>";
-                        TypeRes { pos: p_end, bty: full, cty: Check.Types.c_type_of(full) }
+                        TypeRes { pos: p_end, bty: f"Tuple<${t1.bty},${t2.bty},${t3.bty}>", cty: f"Tuple__${m0}__${m1}__${m2}" }
                     }
                 } else {
                     let +p_end = if ts.kinds.get_u64(t2.pos) == 5 { t2.pos.wrap_add(1) } else { t2.pos };
-                    let +full = f"Tuple<${t1.bty},${t2.bty}>";
-                    TypeRes { pos: p_end, bty: full, cty: Check.Types.c_type_of(full) }
+                    TypeRes { pos: p_end, bty: f"Tuple<${t1.bty},${t2.bty}>", cty: f"Tuple__${m0}__${m1}" }
                 }
             }
         }
     } else {
         let +name = ts.texts.get_str(pos);
         let +next = pos.wrap_add(1);
-        if ts.kinds.get_u64(next) == 8 {
-            let +ar = Syntax.Token.collect_angles(ts.kinds.len().wrap_add(1), ts, next.wrap_add(1), 1, "<");
-            let +full = name.concat(ar.expr);
-            TypeRes {
-                pos: ar.pos,
-                bty: full,
-                cty: Check.Types.c_type_of(full),
-            }
-        } else if ts.kinds.get_u64(next) == 27 {
+        let +kn = ts.kinds.get_u64(next);
+        if kn == 8 {
+            Check.TypeRef.parse_generic(ts, next, name)
+        } else if kn == 27 {
             Check.TypeRef.parse_type_union_tail(16, ts, next, name)
         } else {
-            TypeRes {
-                pos: next,
-                bty: name,
-                cty: Check.Types.c_type_of(name),
-            }
+            TypeRes { pos: next, bty: name, cty: Check.Types.c_type_of(name) }
         }
     }
 }

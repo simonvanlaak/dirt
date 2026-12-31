@@ -13,12 +13,11 @@ fn Ir.LowMatch.arm_adt(fuel: u64,
     } else {
         let +p_tok = ts.texts.get_str(pos);
         let +vname = ts.texts.get_str(pos.wrap_add(2));
-        let +scr_ty = vtypes.get_str("$scr_ty");
         let +is_bare_some = p_tok == "Some" && ts.kinds.get_u64(pos.wrap_add(1)) == 4;
         if (p_tok == "Option" && vname == "Some" && ts.kinds.get_u64(pos.wrap_add(3)) == 4) || is_bare_some {
             let +p_lp = if is_bare_some { pos.wrap_add(1) } else { pos.wrap_add(3) };
             let +bname = ts.texts.get_str(p_lp.wrap_add(1));
-            let +ity = Core.Ast.opt_inner(scr_ty);
+            let +ity = Core.Ast.opt_inner(vtypes.get_str("$scr_ty"));
             let +avt = Ir.Scope.bind(vtypes, bname, ity, bname);
             let +gr = Ir.LowMatch.guard(fuel.sat_sub(1), ts, p_lp.wrap_add(3), syms, avt, ar, ds, counter);
             if gr.err != "" { gr } else {
@@ -62,9 +61,9 @@ fn Ir.LowMatch.arm_adt_p1(fuel: u64,
     } else {
         let +p_tok = ts.texts.get_str(pos);
         let +vname = ts.texts.get_str(pos.wrap_add(2));
-        let +scr_ty = vtypes.get_str("$scr_ty");
         let +is_bare_res = (p_tok == "Ok" || p_tok == "Err") && ts.kinds.get_u64(pos.wrap_add(1)) == 4;
         if (p_tok == "Result" && (vname == "Ok" || vname == "Err") && ts.kinds.get_u64(pos.wrap_add(3)) == 4) || is_bare_res {
+            let +scr_ty = vtypes.get_str("$scr_ty");
             let +is_ok_arm = if is_bare_res { p_tok == "Ok" } else { vname == "Ok" };
             let +ity = if is_ok_arm { Core.Util.res_ok_ty(scr_ty) } else { Core.Util.res_err_ty(scr_ty) };
             let +p_in = if is_bare_res { pos.wrap_add(2) } else { pos.wrap_add(4) };
@@ -102,37 +101,32 @@ fn Ir.LowMatch.arm_adt_p2(fuel: u64,
     +lhs_ty: String,) -> IrLowRes {
     if fuel == 0 {
         Ir.Arena.low_err(ar, ds, pos, counter, "FuelExhausted")
-    } else {
-        let +p_tok = ts.texts.get_str(pos);
-        let +vname = ts.texts.get_str(pos.wrap_add(2));
-        let +scr_ty = vtypes.get_str("$scr_ty");
-        if ts.kinds.get_u64(pos.wrap_add(1)) == 8 {
-            let +gtr = Check.TypeRef.parse_type_ref(ts, pos);
-            let +gvname = ts.texts.get_str(gtr.pos.wrap_add(1));
-            let +p_after_v = gtr.pos.wrap_add(2);
-            if ts.kinds.get_u64(p_after_v) == 6 {
-                let (ar0, pvt, p_arr, pfl) = Ir.LowMatch.pat_fields(ts.kinds.len().wrap_add(1), ts, p_after_v.wrap_add(1), f"${gtr.bty}::${gvname}", syms, vtypes, ar, 0);
-                let +br = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_arr.wrap_add(1), syms, pvt, ar0, ds, counter, 0, "", 1);
-                if br.err != "" { br } else {
-                    let (ar1, aid) = Ir.Arena.push(br.arena, 16, br.ty, "enum_pay", gvname, gtr.cty, 0, br.node, pfl, 0);
-                    let (ar2, l1) = Ir.Arena.cons(ar1, aid, lhead);
-                    let +p1 = if ts.kinds.get_u64(br.pos) == 10 { br.pos.wrap_add(1) } else { br.pos };
-                    let +rty = if lhs_ty == "" { br.ty } else { lhs_ty };
-                    Ir.LowMatch.arms(fuel.sat_sub(1), ts, p1, syms, vtypes, ar2, br.decls, br.counter, l1, rty)
-                }
-            } else {
-                let +br = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_after_v.wrap_add(1), syms, vtypes, ar, ds, counter, 0, "", 1);
-                if br.err != "" { br } else {
-                    let (ar1, aid) = Ir.Arena.push(br.arena, 16, br.ty, "enum_tag", f"${gtr.cty}::${gvname}", gtr.bty, 0, br.node, 0, 0);
-                    let (ar2, l1) = Ir.Arena.cons(ar1, aid, lhead);
-                    let +p1 = if ts.kinds.get_u64(br.pos) == 10 { br.pos.wrap_add(1) } else { br.pos };
-                    let +rty = if lhs_ty == "" { br.ty } else { lhs_ty };
-                    Ir.LowMatch.arms(fuel.sat_sub(1), ts, p1, syms, vtypes, ar2, br.decls, br.counter, l1, rty)
-                }
+    } else if ts.kinds.get_u64(pos.wrap_add(1)) == 8 {
+        let +gtr = Check.TypeRef.parse_type_ref(ts, pos);
+        let +gvname = ts.texts.get_str(gtr.pos.wrap_add(1));
+        let +p_after_v = gtr.pos.wrap_add(2);
+        if ts.kinds.get_u64(p_after_v) == 6 {
+            let (ar0, pvt, p_arr, pfl) = Ir.LowMatch.pat_fields(ts.kinds.len().wrap_add(1), ts, p_after_v.wrap_add(1), f"${gtr.bty}::${gvname}", syms, vtypes, ar, 0);
+            let +br = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_arr.wrap_add(1), syms, pvt, ar0, ds, counter, 0, "", 1);
+            if br.err != "" { br } else {
+                let (ar1, aid) = Ir.Arena.push(br.arena, 16, br.ty, "enum_pay", gvname, gtr.cty, 0, br.node, pfl, 0);
+                let (ar2, l1) = Ir.Arena.cons(ar1, aid, lhead);
+                let +p1 = if ts.kinds.get_u64(br.pos) == 10 { br.pos.wrap_add(1) } else { br.pos };
+                let +rty = if lhs_ty == "" { br.ty } else { lhs_ty };
+                Ir.LowMatch.arms(fuel.sat_sub(1), ts, p1, syms, vtypes, ar2, br.decls, br.counter, l1, rty)
             }
         } else {
-            Ir.LowMatch.arm_adt_p3(fuel, ts, pos, syms, vtypes, ar, ds, counter, lhead, lhs_ty)
+            let +br = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_after_v.wrap_add(1), syms, vtypes, ar, ds, counter, 0, "", 1);
+            if br.err != "" { br } else {
+                let (ar1, aid) = Ir.Arena.push(br.arena, 16, br.ty, "enum_tag", f"${gtr.cty}::${gvname}", gtr.bty, 0, br.node, 0, 0);
+                let (ar2, l1) = Ir.Arena.cons(ar1, aid, lhead);
+                let +p1 = if ts.kinds.get_u64(br.pos) == 10 { br.pos.wrap_add(1) } else { br.pos };
+                let +rty = if lhs_ty == "" { br.ty } else { lhs_ty };
+                Ir.LowMatch.arms(fuel.sat_sub(1), ts, p1, syms, vtypes, ar2, br.decls, br.counter, l1, rty)
+            }
         }
+    } else {
+        Ir.LowMatch.arm_adt_p3(fuel, ts, pos, syms, vtypes, ar, ds, counter, lhead, lhs_ty)
     }
 }
 
@@ -151,7 +145,6 @@ fn Ir.LowMatch.arm_adt_p3(fuel: u64,
     } else {
         let +p_tok = ts.texts.get_str(pos);
         let +vname = ts.texts.get_str(pos.wrap_add(2));
-        let +scr_ty = vtypes.get_str("$scr_ty");
         if ts.kinds.get_u64(pos.wrap_add(3)) == 6 {
             let (ar0, pvt, p_arr, pfl) = Ir.LowMatch.pat_fields(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(4), f"${p_tok}::${vname}", syms, vtypes, ar, 0);
             let +br = Ir.Low.expr(fuel.sat_sub(1), 1, ts, p_arr.wrap_add(1), syms, pvt, ar0, ds, counter, 0, "", 1);
@@ -222,10 +215,13 @@ fn Ir.LowMatch.arms(
                     Ir.LowMatch.arms(fuel.sat_sub(1), ts, p1, syms, vtypes, ar2, br.decls, br.counter, l1, rty)
                 }
             }
-        } else if pk == 2 || (pk == 1 && ts.kinds.get_u64(pos.wrap_add(1)) != 12 && ts.kinds.get_u64(pos.wrap_add(1)) != 8 && p_tok != "None" && (((p_tok == "Some" || p_tok == "Ok" || p_tok == "Err") && ts.kinds.get_u64(pos.wrap_add(1)) == 4) == false)) {
-            Ir.LowMatch.arms_lit_or_var(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter, lhead, lhs_ty)
         } else {
-            Ir.LowMatch.arm_adt(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter, lhead, lhs_ty)
+            let +k1 = ts.kinds.get_u64(pos.wrap_add(1));
+            if pk == 2 || (pk == 1 && k1 != 12 && k1 != 8 && p_tok != "None" && (((p_tok == "Some" || p_tok == "Ok" || p_tok == "Err") && k1 == 4) == false)) {
+                Ir.LowMatch.arms_lit_or_var(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter, lhead, lhs_ty)
+            } else {
+                Ir.LowMatch.arm_adt(fuel.sat_sub(1), ts, pos, syms, vtypes, ar, ds, counter, lhead, lhs_ty)
+            }
         }
     }
 }
@@ -404,24 +400,24 @@ fn Ir.LowMatch.collect_cov(rem: u64, +ar: IrArena, lhead: u64, +acc: String) -> 
     } else {
         let +aid = ar.list_val.get_u64(lhead);
         let +nxt = ar.list_nxt.get_u64(lhead);
-        let +pk = ar.s1.get_str(aid);
-        let +p2 = ar.s2.get_str(aid);
-        let +p3 = ar.s3.get_str(aid);
-        let +has_g = ar.a.get_u64(aid) > 0;
-        let +add = if has_g {
-            ""
-        } else if pk == "_" || pk == "var" {
-            "$WILD,"
-        } else if pk == "opt_some" || pk == "opt_none" || pk == "res_ok" || pk == "res_err" || pk == "res_ok_some" || pk == "res_ok_none" {
-            pk.concat(",")
-        } else if pk == "enum_pay" {
-            f"${p3}::${p2},"
-        } else if pk == "enum_tag" {
-            p2.replace("|", ",").concat(",")
+        if ar.a.get_u64(aid) > 0 {
+            Ir.LowMatch.collect_cov(rem.sat_sub(1), ar, nxt, acc)
         } else {
-            ""
-        };
-        Ir.LowMatch.collect_cov(rem.sat_sub(1), ar, nxt, acc.concat(add))
+            let +pk = ar.s1.get_str(aid);
+            let +add = if pk == "_" || pk == "var" {
+                "$WILD,"
+            } else if pk == "opt_some" || pk == "opt_none" || pk == "res_ok" || pk == "res_err" || pk == "res_ok_some" || pk == "res_ok_none" {
+                pk.concat(",")
+            } else if pk == "enum_pay" {
+                f"${ar.s3.get_str(aid)}::${ar.s2.get_str(aid)},"
+            } else if pk == "enum_tag" {
+                let +p2 = ar.s2.get_str(aid);
+                if p2.contains("|") { p2.replace("|", ",").concat(",") } else { p2.concat(",") }
+            } else {
+                ""
+            };
+            Ir.LowMatch.collect_cov(rem.sat_sub(1), ar, nxt, if add == "" { acc } else { acc.concat(add) })
+        }
     }
 }
 

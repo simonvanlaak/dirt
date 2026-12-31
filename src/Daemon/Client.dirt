@@ -328,6 +328,22 @@ fn Daemon.Client.poll_connect_loop(rem: u64, +sock_path: String, my_uid: i64, de
     }
 }
 
+/// Resolves the on-disk executable path of the current Dirt process for detached daemon spawns.
+@public fn Daemon.Client.resolve_self_exe() -> String needs { Process } {
+    let +exe = Core.Hash.running_executable();
+    if exe == "" {
+        ""
+    } else {
+        let +r = Core.Proc.run_out("readlink", exe, "", "", "", "");
+        if r.starts_with("0\n") {
+            let +link = r.slice(2, r.len()).trim().strip_suffix(" (deleted)");
+            if link != "" { link } else { exe }
+        } else {
+            exe
+        }
+    }
+}
+
 fn Daemon.Client.resp_ok(+opt: Option<Daemon.Protocol.Response>) -> bool {
     match opt {
         Option::Some(r) => r.ok && r.code == "OK",
@@ -406,8 +422,8 @@ fn Daemon.Client.rpc_on_fd(fd: i64, +req: Daemon.Protocol.Request, timeout_ms: u
 }
 
 fn Daemon.Client.spawn_daemon(+db_path: String, +exe_path: String, +sock_path: String) -> bool needs { Process } {
-    // WHY: setsid detaches session/pgroup and closing fds > 2 prevents inheriting caller flock/merge locks.
-    let +cmd = "setsid /bin/sh -c 'trap \"\" HUP; for fd in /proc/$$/fd/*; do n=${fd##*/}; case \"$n\" in \"\"|*[!0-9]*) continue;; esac; [ \"$n\" -gt 2 ] && eval \"exec $n>&-\" 2>/dev/null; done; exec \"$@\"' dirtd-serve \"$1\" daemon serve --db \"$2\" --socket \"$3\" </dev/null >/dev/null 2>&1 &";
+    // WHY: Inherit PATH/XDG_RUNTIME_DIR via empty env, detach with setsid, close fds>=3 in bash, and set daemon guards.
+    let +cmd = "setsid /bin/bash -c 'trap \"\" HUP; export DIRT_NO_DAEMON=1 DIRT_DAEMON_SERVER=1; unset DIRT_WARM_ROOT_PAYLOAD; for fd in /proc/$$/fd/*; do n=${fd##*/}; case \"$n\" in \"\"|*[!0-9]*) continue;; esac; [ \"$n\" -gt 2 ] && eval \"exec $n>&-\" 2>/dev/null; done; exec \"$@\"' dirtd-serve \"$1\" daemon serve --db \"$2\" --socket \"$3\" </dev/null >/dev/null 2>&1 &";
     let +argv = Core.Str.empty_strs()
         .push("/bin/sh")
         .push("-c")
@@ -416,10 +432,7 @@ fn Daemon.Client.spawn_daemon(+db_path: String, +exe_path: String, +sock_path: S
         .push(exe_path)
         .push(db_path)
         .push(sock_path);
-    let +env = Core.Str.empty_strs()
-        .push("DIRT_NO_DAEMON=1")
-        .push("DIRT_DAEMON_SERVER=1");
-    match Process.exec(argv, env, false, "", 0, "", "") {
+    match Process.exec(argv, Core.Str.empty_strs(), false, "", 0, "", "") {
         Result::Ok(code) => code == 0,
         Result::Err(_e) => false,
     }

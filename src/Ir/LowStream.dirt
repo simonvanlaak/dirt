@@ -105,7 +105,7 @@ fn Ir.LowStream.check_discarded(
         derr
     } else {
         let +im1 = IrMod { arena: sr.arena, decls: sr.decls, used_rt: Core.Util.empty_u64_map(), err: "" };
-        let +eerr = Ir.Entry.scan(sr.arena.op.len(), ts, im1, entries);
+        let +eerr = Ir.LowStream.entry_scan(ts, im1, entries);
         if eerr != "" {
             eerr
         } else if check_compiled && kw != "law" {
@@ -121,12 +121,37 @@ fn Ir.LowStream.check_discarded(
     }
 }
 
+fn Ir.LowStream.entry_scan(+ts: TokStream, +im: IrMod, +entries: Map<String, String>) -> String {
+    if entries.len() == 0 {
+        ""
+    } else {
+        let +ar = im.arena;
+        let +n = ar.op.len();
+        for err = ""; i in 0..n {
+            let +idx = n -| 1 -| i;
+            let +op = ar.op.get_u64(idx);
+            let +hit = if op == 30 {
+                entries.contains(ar.s1.get_str(idx))
+            } else if op == 35 && ar.d.get_u64(idx) != 0 {
+                entries.contains(ar.s2.get_str(idx))
+            } else {
+                false
+            };
+            if hit && Ir.Entry.flagged(idx, ar, im.decls, entries, false) {
+                break Ir.Entry.message(ts, ar, im.decls, entries, idx)
+            } else {
+                err
+            }
+        }
+    }
+}
+
 fn Ir.LowStream.filter_eff_csv(+csv: String, +syms: SymTables) -> String {
     if csv == "" {
         ""
     } else {
         let +sb = for buf = StrBuf::new(); nm in csv.split(",") {
-            if nm != "" && syms.fn_needs.get_str(nm) != "" { buf.push(nm).push(",") } else { buf }
+            if nm != "" && syms.fn_needs.contains(nm) { buf.push(nm).push(",") } else { buf }
         };
         sb.finish()
     }
@@ -134,7 +159,7 @@ fn Ir.LowStream.filter_eff_csv(+csv: String, +syms: SymTables) -> String {
 
 fn Ir.LowStream.has_gen_lines(+ts: TokStream) -> bool {
     for hit = false; ln in ts.lines {
-        if hit { break true } else { ln == 0 }
+        if ln == 0 { break true } else { hit }
     }
 }
 
@@ -266,7 +291,7 @@ fn Ir.LowStream.mod_stream(
             );
             let +im1 = if im0.err != "" { im0 } else {
                 let +derr = Ir.LowDrop.diag(ts, im0.arena, im0.decls.names, im0.decls.roots);
-                let +eerr = if derr != "" { derr } else { Ir.Entry.scan(im0.arena.op.len(), ts, im0, plan.entries) };
+                let +eerr = if derr != "" { derr } else { Ir.LowStream.entry_scan(ts, im0, plan.entries) };
                 IrMod { arena: im0.arena, decls: im0.decls, used_rt: im0.used_rt, err: eerr }
             };
             if check_compiled { Ir.Compiled.checked(im1, syms, "x86_64") } else { im1 }
@@ -303,16 +328,40 @@ fn Ir.LowStream.push_csv_seeds(+csv: String, +seeds: Vec<String>) -> Vec<String>
     }
 }
 
-fn Ir.LowStream.push_reg_callees(+gname: String, +syms: SymTables, want_eff_only: bool, +callees: StrBuf) -> StrBuf {
-    let +keys_s = syms.struct_fields.get_str("$reg_keys:".concat(gname));
-    if keys_s == "" {
+fn Ir.LowStream.push_reg_callees(+kw: String, +gname: String, +syms: SymTables, want_eff_only: bool, +callees: StrBuf) -> StrBuf {
+    if kw != "dispatch" && kw != "collect" {
         callees
     } else {
-        for buf = callees; rk in keys_s.split("\n") {
-            let +fnm = if rk != "" { syms.struct_fields.get_str(f"$reg_fn:${gname}:${rk}") } else { "" };
-            if fnm != "" && (want_eff_only == false || syms.fn_needs.get_str(fnm) != "") {
-                buf.push(fnm).push(",")
-            } else { buf }
+        let +keys_s = syms.struct_fields.get_str("$reg_keys:".concat(gname));
+        if keys_s == "" {
+            callees
+        } else {
+            for buf = callees; rk in keys_s.split("\n") {
+                let +fnm = if rk != "" { syms.struct_fields.get_str(f"$reg_fn:${gname}:${rk}") } else { "" };
+                if fnm != "" && (want_eff_only == false || syms.fn_needs.contains(fnm)) {
+                    buf.push(fnm).push(",")
+                } else { buf }
+            }
+        }
+    }
+}
+
+fn Ir.LowStream.scan_body_flags(rem: u64, +ts: TokStream, pos: u64, stop: u64, +syms: SymTables, flags: u64, +ext_layer: String) -> (u64, String) {
+    if rem == 0 || pos >= stop {
+        (flags, ext_layer)
+    } else if ts.kinds.get_u64(pos) != 1 {
+        Ir.LowStream.scan_body_flags(rem.sat_sub(1), ts, pos.wrap_add(1), stop, syms, flags, ext_layer)
+    } else {
+        let +t = ts.texts.get_str(pos);
+        if t == "while" {
+            Ir.LowStream.scan_body_flags(rem.sat_sub(1), ts, pos.wrap_add(1), stop, syms, flags.bit_or(1), ext_layer)
+        } else if t == "provide" {
+            let +nel = if ext_layer == "" && ts.kinds.get_u64(pos.wrap_add(1)) == 6 {
+                Ir.LowStream.scan_provide_ext(stop.sat_sub(pos), ts, pos.wrap_add(2), stop, 1, syms)
+            } else { ext_layer };
+            Ir.LowStream.scan_body_flags(rem.sat_sub(1), ts, pos.wrap_add(1), stop, syms, flags.bit_or(2), nel)
+        } else {
+            Ir.LowStream.scan_body_flags(rem.sat_sub(1), ts, pos.wrap_add(1), stop, syms, flags, ext_layer)
         }
     }
 }
@@ -331,23 +380,28 @@ fn Ir.LowStream.scan_body_info(
 ) -> (u64, String, String) {
     if rem == 0 || pos >= stop {
         (flags, ext_layer, callees.finish())
+    } else if want_callees == false {
+        let (fl, el) = Ir.LowStream.scan_body_flags(rem, ts, pos, stop, syms, flags, ext_layer);
+        (fl, el, callees.finish())
+    } else if ts.kinds.get_u64(pos) != 1 {
+        Ir.LowStream.scan_body_info(rem.sat_sub(1), ts, pos.wrap_add(1), stop, syms, true, want_eff_only, flags, ext_layer, callees)
     } else {
-        let +k = ts.kinds.get_u64(pos);
-        if k != 1 {
-            Ir.LowStream.scan_body_info(rem.sat_sub(1), ts, pos.wrap_add(1), stop, syms, want_callees, want_eff_only, flags, ext_layer, callees)
+        let +t = ts.texts.get_str(pos);
+        let +is_prov = t == "provide";
+        let +nf = if t == "while" { flags.bit_or(1) } else if is_prov { flags.bit_or(2) } else { flags };
+        let +nel = if is_prov && ext_layer == "" && ts.kinds.get_u64(pos.wrap_add(1)) == 6 {
+            Ir.LowStream.scan_provide_ext(stop.sat_sub(pos), ts, pos.wrap_add(2), stop, 1, syms)
+        } else { ext_layer };
+        let +nb0 = if ts.kinds.get_u64(pos.wrap_add(1)) == 1 && ts.kinds.get_u64(pos.wrap_add(2)) == 4 {
+            Ir.LowStream.push_reg_callees(t, ts.texts.get_str(pos.wrap_add(1)), syms, want_eff_only, callees)
+        } else { callees };
+        let +take = if want_eff_only {
+            syms.fn_needs.contains(t)
         } else {
-            let +t = ts.texts.get_str(pos);
-            let +nf0 = if t == "while" { flags.bit_or(1) } else if t == "provide" { flags.bit_or(2) } else { flags };
-            let +el = if t == "provide" && ext_layer == "" && ts.kinds.get_u64(pos.wrap_add(1)) == 6 {
-                Ir.LowStream.scan_provide_ext(stop.sat_sub(pos), ts, pos.wrap_add(2), stop, 1, syms)
-            } else { ext_layer };
-            let +is_reg = want_callees && (t == "dispatch" || t == "collect") && ts.kinds.get_u64(pos.wrap_add(1)) == 1 && ts.kinds.get_u64(pos.wrap_add(2)) == 4;
-            let +nc0 = if is_reg { Ir.LowStream.push_reg_callees(ts.texts.get_str(pos.wrap_add(1)), syms, want_eff_only, callees) } else { callees };
-            let +is_fn_or_gfn = syms.fn_ret.contains(t) || (want_eff_only == false && syms.struct_fields.contains("$gfn_pos:".concat(t)));
-            let +take = want_callees && is_fn_or_gfn && (want_eff_only == false || syms.fn_needs.get_str(t) != "");
-            let +nc = if take { nc0.push(t).push(",") } else { nc0 };
-            Ir.LowStream.scan_body_info(rem.sat_sub(1), ts, pos.wrap_add(1), stop, syms, want_callees, want_eff_only, nf0, el, nc)
-        }
+            syms.fn_ret.contains(t) || (ts.kinds.get_u64(pos.wrap_add(1)) == 8 && syms.struct_fields.contains("$gfn_pos:".concat(t)))
+        };
+        let +nc = if take { nb0.push(t).push(",") } else { nb0 };
+        Ir.LowStream.scan_body_info(rem.sat_sub(1), ts, pos.wrap_add(1), stop, syms, true, want_eff_only, nf, nel, nc)
     }
 }
 
@@ -391,7 +445,7 @@ fn Ir.LowStream.scan_fn_decl(rem: u64, +ts: TokStream, pos: u64, +syms: SymTable
         let +np = Core.Ast.skip_to_next_decl(rem, ts, pos.wrap_add(1), 0);
         let (fl, _el, csv) = Ir.LowStream.scan_body_info(np.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(2), np, syms, true, cold_mode == false, 0, "", StrBuf::new());
         let +has_while = fl.bit_and(1) != 0;
-        let +a1 = if csv != "" { acc.adj.insert(fname, csv) } else { acc.adj };
+        let +a1 = if csv.len() > 0 { acc.adj.insert(fname, csv) } else { acc.adj };
         let +s1 = if has_while { Ir.LowStream.push_csv_seeds(csv, acc.seeds) } else { acc.seeds };
         (np, Ir.LowStream.ScanAcc { keep: acc.keep, entries: acc.entries, adj: a1, seeds: s1, main_b: acc.main_b, main_e: acc.main_e, has_ref: acc.has_ref })
     } else {
@@ -400,25 +454,34 @@ fn Ir.LowStream.scan_fn_decl(rem: u64, +ts: TokStream, pos: u64, +syms: SymTable
             (Core.Ast.skip_to_next_decl(rem, ts, pos.wrap_add(1), 0), acc)
         } else {
             let +np = Core.Ast.skip_braced(rem, ts, b0, 1);
-            let +is_eff = is_fn && syms.fn_needs.get_str(fname) != "";
+            let +is_eff = is_fn && syms.fn_needs.contains(fname);
             let +want_c = is_fn && (cold_mode || is_eff);
-            let (fl, ext_l, csv0) = Ir.LowStream.scan_body_info(np.sat_sub(b0).wrap_add(1), ts, b0, np, syms, want_c, false, 0, "", StrBuf::new());
+            let (fl, ext_l, csv0) = if want_c {
+                Ir.LowStream.scan_body_info(np.sat_sub(b0).wrap_add(1), ts, b0, np, syms, true, cold_mode == false, 0, "", StrBuf::new())
+            } else {
+                let (fl0, el0) = Ir.LowStream.scan_body_flags(np.sat_sub(b0).wrap_add(1), ts, b0, np, syms, 0, "");
+                (fl0, el0, "")
+            };
             let +has_while = fl.bit_and(1) != 0;
-            let +has_pure_prov = is_fn && is_eff == false && fl.bit_and(2) != 0 && ext_l == "";
+            let +has_pure_prov = is_fn && is_eff == false && fl.bit_and(2) != 0 && ext_l.len() == 0;
             let +is_main = is_fn && fname == "main";
             let +must_ir = is_main || has_while || (cold_mode && has_pure_prov) || (cold_mode == false && syms.struct_fields.contains("$around:".concat(fname)));
-            let +k1 = if must_ir { acc.keep.insert(fname, 2) } else { acc.keep };
-            let +e1 = if is_fn == false {
-                Ir.Entry.add(acc.entries, fname, f"host_test '${fname}' | hint: move the shared logic into a function that both can call")
-            } else if ext_l != "" {
-                Ir.Entry.add(acc.entries, fname, Ir.Entry.text(fname, ext_l, syms.layer_eff.get_str(ext_l)))
-            } else { acc.entries };
-            let +eff_csv = if (cold_mode && has_pure_prov) || (is_eff && cold_mode == false) { Ir.LowStream.filter_eff_csv(csv0, syms) } else { "" };
-            let +adj_csv = if cold_mode { csv0 } else { eff_csv };
-            let +a1 = if is_fn && adj_csv != "" { acc.adj.insert(fname, adj_csv) } else { acc.adj };
-            let +s0 = if cold_mode && has_while { Ir.LowStream.push_csv_seeds(csv0, acc.seeds) } else { acc.seeds };
-            let +s1 = if cold_mode && has_pure_prov && eff_csv != "" { Ir.LowStream.push_csv_seeds(eff_csv, s0) } else { s0 };
-            (np, Ir.LowStream.ScanAcc { keep: k1, entries: e1, adj: a1, seeds: s1, main_b: if is_main { b0 } else { acc.main_b }, main_e: if is_main { np } else { acc.main_e }, has_ref: acc.has_ref })
+            if must_ir == false && is_fn && ext_l.len() == 0 && csv0.len() == 0 {
+                (np, acc)
+            } else {
+                let +k1 = if must_ir { acc.keep.insert(fname, 2) } else { acc.keep };
+                let +e1 = if is_fn == false {
+                    Ir.Entry.add(acc.entries, fname, f"host_test '${fname}' | hint: move the shared logic into a function that both can call")
+                } else if ext_l.len() > 0 {
+                    Ir.Entry.add(acc.entries, fname, Ir.Entry.text(fname, ext_l, syms.layer_eff.get_str(ext_l)))
+                } else { acc.entries };
+                let +eff_csv = if cold_mode && has_pure_prov { Ir.LowStream.filter_eff_csv(csv0, syms) } else if is_eff && cold_mode == false { csv0 } else { "" };
+                let +adj_csv = if cold_mode { csv0 } else { eff_csv };
+                let +a1 = if is_fn && adj_csv.len() > 0 { acc.adj.insert(fname, adj_csv) } else { acc.adj };
+                let +s0 = if cold_mode && has_while { Ir.LowStream.push_csv_seeds(csv0, acc.seeds) } else { acc.seeds };
+                let +s1 = if cold_mode && has_pure_prov && eff_csv.len() > 0 { Ir.LowStream.push_csv_seeds(eff_csv, s0) } else { s0 };
+                (np, Ir.LowStream.ScanAcc { keep: k1, entries: e1, adj: a1, seeds: s1, main_b: if is_main { b0 } else { acc.main_b }, main_e: if is_main { np } else { acc.main_e }, has_ref: acc.has_ref })
+            }
         }
     }
 }
@@ -436,23 +499,28 @@ fn Ir.LowStream.scan_law_decl(rem: u64, +ts: TokStream, pos: u64, +syms: SymTabl
         let +has_in = b_end > 0 && ts.texts.get_str(b_end) == "proof" && ts.kinds.get_u64(b_end.wrap_add(1)) == 6;
         let +np = if has_in { Core.Ast.skip_braced(rem, ts, b_end.wrap_add(2), 1) } else { b_end };
         let +ppos = Core.Str.str_to_u64(syms.struct_fields.get_str("$proof_pos:".concat(lname)));
-        let +pend = Core.Str.str_to_u64(syms.struct_fields.get_str("$proof_end:".concat(lname)));
+        let +pend = if ppos > 0 { Core.Str.str_to_u64(syms.struct_fields.get_str("$proof_end:".concat(lname))) } else { 0 };
         let (fl, _el, csv) = Ir.LowStream.scan_body_info(b_end.sat_sub(p_brace).wrap_add(1), ts, p_brace, b_end, syms, true, cold_mode == false, 0, "", StrBuf::new());
         let +keep_v = if ppos > 0 || has_in || fl.bit_and(2) != 0 { 2 } else if cold_mode { 1 } else { 0 };
-        let +k0 = if keep_v > 0 { acc.keep.insert(lname, keep_v) } else { acc.keep };
-        let +s0 = Ir.LowStream.push_csv_seeds(csv, acc.seeds);
-        let (k2, s1) = if ppos > 0 && pend > ppos { Ir.LowStream.scan_proof_refs(pend.sat_sub(ppos).wrap_add(1), ts, ppos, pend, syms, k0, s0) } else { (k0, s0) };
-        (np, Ir.LowStream.ScanAcc { keep: k2, entries: acc.entries, adj: acc.adj, seeds: s1, main_b: acc.main_b, main_e: acc.main_e, has_ref: acc.has_ref })
+        if keep_v == 0 && csv == "" && ppos == 0 {
+            (np, acc)
+        } else {
+            let +k0 = if keep_v > 0 { acc.keep.insert(lname, keep_v) } else { acc.keep };
+            let +s0 = Ir.LowStream.push_csv_seeds(csv, acc.seeds);
+            let (k2, s1) = if ppos > 0 && pend > ppos { Ir.LowStream.scan_proof_refs(pend.sat_sub(ppos).wrap_add(1), ts, ppos, pend, syms, k0, s0) } else { (k0, s0) };
+            (np, Ir.LowStream.ScanAcc { keep: k2, entries: acc.entries, adj: acc.adj, seeds: s1, main_b: acc.main_b, main_e: acc.main_e, has_ref: acc.has_ref })
+        }
     }
 }
 
 fn Ir.LowStream.scan_main_relay(rem: u64, +ts: TokStream, pos: u64, stop: u64, +entries: Map<String, String>) -> bool {
-    if rem == 0 || pos >= stop {
+    if entries.len() == 0 {
         false
-    } else if ts.kinds.get_u64(pos) == 1 && entries.contains(ts.texts.get_str(pos)) {
-        true
     } else {
-        Ir.LowStream.scan_main_relay(rem.sat_sub(1), ts, pos.wrap_add(1), stop, entries)
+        let +lim = if rem < stop -| pos { pos +% rem } else { stop };
+        for hit = false; i in pos..lim {
+            if ts.kinds.get_u64(i) == 1 && entries.contains(ts.texts.get_str(i)) { break true } else { hit }
+        }
     }
 }
 
@@ -472,14 +540,17 @@ fn Ir.LowStream.scan_other_decl(rem: u64, +ts: TokStream, pos: u64, +syms: SymTa
         (np, Ir.LowStream.ScanAcc { keep: k1, entries: acc.entries, adj: acc.adj, seeds: s1, main_b: acc.main_b, main_e: acc.main_e, has_ref: acc.has_ref || is_t })
     } else {
         let +np = Core.Ast.skip_to_next_decl(rem, ts, pos.wrap_add(1), 0);
-        let +is_l = kw == "layer";
-        let +lk = "layer ".concat(nm);
-        let +k1 = if is_l && (cold_mode || syms.struct_fields.contains("$around:".concat(lk))) { acc.keep.insert(lk, 2) } else { acc.keep };
-        let +s1 = if is_l && cold_mode {
-            let (_fl, _el, csv) = Ir.LowStream.scan_body_info(np.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(2), np, syms, true, false, 0, "", StrBuf::new());
-            Ir.LowStream.push_csv_seeds(csv, acc.seeds)
-        } else { acc.seeds };
-        (np, Ir.LowStream.ScanAcc { keep: k1, entries: acc.entries, adj: acc.adj, seeds: s1, main_b: acc.main_b, main_e: acc.main_e, has_ref: acc.has_ref })
+        if kw == "layer" {
+            let +lk = "layer ".concat(nm);
+            let +k1 = if cold_mode || syms.struct_fields.contains("$around:".concat(lk)) { acc.keep.insert(lk, 2) } else { acc.keep };
+            let +s1 = if cold_mode {
+                let (_fl, _el, csv) = Ir.LowStream.scan_body_info(np.sat_sub(pos).wrap_add(1), ts, pos.wrap_add(2), np, syms, true, false, 0, "", StrBuf::new());
+                Ir.LowStream.push_csv_seeds(csv, acc.seeds)
+            } else { acc.seeds };
+            (np, Ir.LowStream.ScanAcc { keep: k1, entries: acc.entries, adj: acc.adj, seeds: s1, main_b: acc.main_b, main_e: acc.main_e, has_ref: acc.has_ref })
+        } else {
+            (np, acc)
+        }
     }
 }
 
@@ -494,14 +565,15 @@ fn Ir.LowStream.scan_proof_refs(
 ) -> (Map<String, u64>, Vec<String>) {
     if rem == 0 || pos >= stop {
         (keep, seeds)
+    } else if ts.kinds.get_u64(pos) != 1 {
+        Ir.LowStream.scan_proof_refs(rem.sat_sub(1), ts, pos.wrap_add(1), stop, syms, keep, seeds)
     } else {
-        let +k = ts.kinds.get_u64(pos);
-        let +t = if k == 1 { ts.texts.get_str(pos) } else { "" };
+        let +t = ts.texts.get_str(pos);
         if t == "use" {
             let +at = if ts.texts.get_str(pos.wrap_add(1)) == "<" && ts.texts.get_str(pos.wrap_add(2)) == "-" { pos.wrap_add(3) } else { pos.wrap_add(1) };
             let +lname = ts.texts.get_str(at);
             Ir.LowStream.scan_proof_refs(rem.sat_sub(1), ts, pos.wrap_add(1), stop, syms, if lname != "" { keep.insert(lname, 1) } else { keep }, seeds)
-        } else if k == 1 && syms.fn_ret.contains(t) {
+        } else if syms.fn_ret.contains(t) {
             Ir.LowStream.scan_proof_refs(rem.sat_sub(1), ts, pos.wrap_add(1), stop, syms, keep, seeds.push(t))
         } else {
             Ir.LowStream.scan_proof_refs(rem.sat_sub(1), ts, pos.wrap_add(1), stop, syms, keep, seeds)

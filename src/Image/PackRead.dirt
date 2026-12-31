@@ -1,0 +1,316 @@
+fn Image.PackRead.decode_mapped(
+    +ref_seg: Image.Contract.ImageRef,
+    +compiler_id: String,
+    +seg_hash: String,
+) -> Option<Image.Read.View> needs { Frozen, Arena } {
+    let +base = ref_seg.base;
+    let +total_len = ref_seg.len;
+    let +root_idx = Frozen.open_root(base, total_len);
+    if root_idx == 0 {
+        Option::None
+    } else if Frozen.read_u64(base) != Image.Freeze.magic()
+        || Frozen.read_u64(base.wrap_add(8)) != Image.Contract.layout_abi()
+        || Frozen.read_u64(base.wrap_add(16)) != base
+        || Frozen.read_u64(base.wrap_add(24)) != total_len
+        || Frozen.read_u64(base.wrap_add(40)) != root_idx {
+        Option::None
+    } else {
+        let +computed = Image.PackRead.mapped_digest(base, total_len);
+        if computed != seg_hash || Image.Store.verify_receipt(ref_seg, compiler_id, computed) == false {
+            Option::None
+        } else {
+            let +tab = Image.PackRead.make_ascii_tab();
+            let +ucount = Frozen.read_u64(base.wrap_add(32));
+            let +root_s = Image.PackRead.read_str(base, total_len, Frozen.read_u64(base.wrap_add(48)), tab)?;
+            let +rcpt_s = Image.PackRead.read_str(base, total_len, Frozen.read_u64(base.wrap_add(56)), tab)?;
+            if root_s != ref_seg.root || root_idx < base.wrap_add(16) || Image.PackRead.span_ok(base, total_len, root_idx.sat_sub(16), 32) == false {
+                Option::None
+            } else if Frozen.read_u64(root_idx.sat_sub(16)) != Image.Contract.immortal_rc() {
+                Option::None
+            } else {
+                let +names = Image.PackRead.read_str_vec(base, total_len, Frozen.read_u64(root_idx), tab)?;
+                let +uptrs = Image.PackRead.read_u64_vec(base, total_len, Frozen.read_u64(root_idx.wrap_add(8)))?;
+                if names.len() != ucount || uptrs.len() != ucount {
+                    Option::None
+                } else {
+                    let +units = for acc = Image.Build.empty_units(); i in 0..ucount {
+                        if i > 0 && Core.Str.str_lt(names.get_str(i.sat_sub(1)), names.get_str(i)) == false {
+                            break Image.Build.empty_units()
+                        } else {
+                            match Image.PackRead.read_unit(base, total_len, uptrs.get_u64(i), tab) {
+                                Option::Some(u) => if u.name == names.get_str(i) { acc.push(u) } else { break Image.Build.empty_units() },
+                                Option::None => break Image.Build.empty_units(),
+                            }
+                        }
+                    };
+                    if units.len() == ucount {
+                        Option::Some(Image.Read.View {
+                            root: root_s,
+                            receipt: rcpt_s,
+                            abi: Image.Contract.layout_abi(),
+                            names: names,
+                            units: units,
+                        })
+                    } else {
+                        Option::None
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn Image.PackRead.make_ascii_tab() -> Vec<String> {
+    for acc = Core.Str.empty_strs(); i in 0..128 {
+        acc.push(Image.Read.byte_str(i))
+    }
+}
+
+fn Image.PackRead.mapped_chunk_hex(base: u64, start_w: u64, end_w: u64) -> String needs { Frozen } {
+    let +sb = for cur = StrBuf::new(); i in start_w..end_w {
+        Image.Pack.push_word_hex(cur, Frozen.read_u64(base.wrap_add(i.wrap_mul(8))))
+    };
+    sb.finish()
+}
+
+/// Computes the exact chunked BLAKE3 digest directly over a mapped segment via Frozen.read_u64.
+@public fn Image.PackRead.mapped_digest(base: u64, byte_len: u64) -> String needs { Frozen, Arena } {
+    let +n = byte_len.wrap_div(8);
+    let +chunk = 16384.to_u64();
+    let +chunks = if n == 0 { 0 } else { n.sat_sub(1).wrap_div(chunk).wrap_add(1) };
+    let +s0 = f"w2:${n.to_string()}".blake3();
+    let (h0, h1, h2, h3) = for (a0, a1, a2, a3) = (
+        Image.Pack.parse_hex16(s0, 0),
+        Image.Pack.parse_hex16(s0, 16),
+        Image.Pack.parse_hex16(s0, 32),
+        Image.Pack.parse_hex16(s0, 48)
+    ); ci in 0..chunks {
+        let +lo = ci.wrap_mul(chunk);
+        let +hi0 = lo.wrap_add(chunk);
+        let +hi = if hi0 > n { n } else { hi0 };
+        let +mk = Arena.mark();
+        let +prev = Image.Pack.fmt_hash4(a0, a1, a2, a3);
+        let +ch = Image.PackRead.mapped_chunk_hex(base, lo, hi).blake3();
+        let +nx = f"${prev}|${ch}".blake3();
+        let +n0 = Image.Pack.parse_hex16(nx, 0);
+        let +n1 = Image.Pack.parse_hex16(nx, 16);
+        let +n2 = Image.Pack.parse_hex16(nx, 32);
+        let +n3 = Image.Pack.parse_hex16(nx, 48);
+        let _r = Arena.reset(mk);
+        (n0, n1, n2, n3)
+    };
+    "w:".concat(Image.Pack.fmt_hash4(h0, h1, h2, h3))
+}
+
+/// Verifies, maps, decodes directly via Frozen.read_u64 with O(1) RAM digest, and always unmaps.
+@public fn Image.PackRead.open_view(
+    +ref_seg: Image.Contract.ImageRef,
+    +compiler_id: String,
+    +seg_hash: String,
+) -> Option<Image.Read.View> needs { Frozen, Arena } {
+    if ref_seg.len < 64 || ref_seg.len.wrap_rem(8) != 0 {
+        Option::None
+    } else if Image.Store.map_verified(ref_seg, compiler_id, seg_hash) == false {
+        Option::None
+    } else {
+        let +res = Image.PackRead.decode_mapped(ref_seg, compiler_id, seg_hash);
+        let _unmap = Frozen.unmap(ref_seg.base, ref_seg.len);
+        res
+    }
+}
+
+fn Image.PackRead.push_word_bytes(+sb: StrBuf, w: u64, take: u64, +tab: Vec<String>) -> StrBuf {
+    for cur = sb; b in 0..take {
+        let +bv = w.shr(b.wrap_mul(8)).bit_and(255);
+        if bv < 128 {
+            cur.push(tab.get_str(bv))
+        } else {
+            let +ch = Image.Read.byte_str(bv);
+            if ch.len() == 1 { cur.push(ch) } else { cur }
+        }
+    }
+}
+
+fn Image.PackRead.read_byte_at(ptr: u64, off: u64) -> u64 needs { Frozen } {
+    let +w = Frozen.read_u64(ptr.wrap_add(off.wrap_div(8).wrap_mul(8)));
+    w.shr(off.wrap_rem(8).wrap_mul(8)).bit_and(255)
+}
+
+fn Image.PackRead.read_str(base: u64, total_len: u64, ptr: u64, +tab: Vec<String>) -> Option<String> needs { Frozen } {
+    if Image.Contract.valid_str_payload_addr(ptr) == false
+        || ptr < base.wrap_add(16)
+        || ptr.wrap_rem(8) != 0
+        || Image.PackRead.span_ok(base, total_len, ptr.sat_sub(16), 16) == false
+    {
+        Option::None
+    } else {
+        let +rc = Frozen.read_u64(ptr.sat_sub(16));
+        let +tag = Frozen.read_u64(ptr.sat_sub(8));
+        if rc != Image.Contract.immortal_rc() || Image.Contract.is_str_tag(tag) == false {
+            Option::None
+        } else {
+            let +n = Image.Contract.decode_str_len(tag);
+            let +aligned_n = n.wrap_add(1).wrap_add(7).wrap_div(8).wrap_mul(8);
+            if Image.PackRead.span_ok(base, total_len, ptr, aligned_n) == false {
+                Option::None
+            } else if Image.PackRead.read_byte_at(ptr, n) != 0 {
+                Option::None
+            } else if n == 0 {
+                Option::Some("")
+            } else {
+                let +nw = n.wrap_add(7).wrap_div(8);
+                let +all_ascii = for asc = true; wi in 0..nw {
+                    if asc == false {
+                        break false
+                    } else {
+                        Frozen.read_u64(ptr.wrap_add(wi.wrap_mul(8))).bit_and(9259542123273814144) == 0
+                    }
+                };
+                let +sb = for cur = StrBuf::new(); wi in 0..nw {
+                    let +w = Frozen.read_u64(ptr.wrap_add(wi.wrap_mul(8)));
+                    let +rem = n.sat_sub(wi.wrap_mul(8));
+                    let +take = if rem > 8 { 8 } else { rem };
+                    Image.PackRead.push_word_bytes(cur, w, take, tab)
+                };
+                let +out = sb.finish();
+                if out.len() != n {
+                    Option::None
+                } else if all_ascii {
+                    Option::Some(out)
+                } else {
+                    match Bytes::from_utf8(Bytes::from_str(out)) {
+                        Option::Some(v) => if v.len() == n { Option::Some(v) } else { Option::None },
+                        Option::None => Option::None,
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn Image.PackRead.read_str_vec(base: u64, total_len: u64, vptr: u64, +tab: Vec<String>) -> Option<Vec<String>> needs { Frozen } {
+    if vptr < base.wrap_add(16) || Image.PackRead.span_ok(base, total_len, vptr.sat_sub(16), 40) == false {
+        Option::None
+    } else if Frozen.read_u64(vptr.sat_sub(16)) != Image.Contract.immortal_rc() {
+        Option::None
+    } else {
+        let +ln = Frozen.read_u64(vptr);
+        let +cap = Frozen.read_u64(vptr.wrap_add(8));
+        let +dptr = Frozen.read_u64(vptr.wrap_add(16));
+        if ln != cap || ln > 16777216 {
+            Option::None
+        } else if dptr < base.wrap_add(16) || Image.PackRead.span_ok(base, total_len, dptr.sat_sub(16), 16.wrap_add(ln.wrap_mul(8))) == false {
+            Option::None
+        } else if Frozen.read_u64(dptr.sat_sub(16)) != Image.Contract.immortal_rc() {
+            Option::None
+        } else if ln == 0 {
+            Option::Some(Core.Str.empty_strs())
+        } else {
+            let +out = for acc = Core.Str.empty_strs(); i in 0..ln {
+                let +sp = Frozen.read_u64(dptr.wrap_add(i.wrap_mul(8)));
+                match Image.PackRead.read_str(base, total_len, sp, tab) {
+                    Option::Some(s) => acc.push(s),
+                    Option::None => break Core.Str.empty_strs(),
+                }
+            };
+            if out.len() == ln { Option::Some(out) } else { Option::None }
+        }
+    }
+}
+
+fn Image.PackRead.read_u64_vec(base: u64, total_len: u64, vptr: u64) -> Option<Vec<u64>> needs { Frozen } {
+    if vptr < base.wrap_add(16) || Image.PackRead.span_ok(base, total_len, vptr.sat_sub(16), 40) == false {
+        Option::None
+    } else if Frozen.read_u64(vptr.sat_sub(16)) != Image.Contract.immortal_rc() {
+        Option::None
+    } else {
+        let +ln = Frozen.read_u64(vptr);
+        let +cap = Frozen.read_u64(vptr.wrap_add(8));
+        let +dptr = Frozen.read_u64(vptr.wrap_add(16));
+        if ln != cap || ln > 16777216 {
+            Option::None
+        } else if dptr < base.wrap_add(16) || Image.PackRead.span_ok(base, total_len, dptr.sat_sub(16), 16.wrap_add(ln.wrap_mul(8))) == false {
+            Option::None
+        } else if Frozen.read_u64(dptr.sat_sub(16)) != Image.Contract.immortal_rc() {
+            Option::None
+        } else if ln == 0 {
+            Option::Some(Core.Util.empty_u64s())
+        } else {
+            let +out = for acc = Core.Util.empty_u64s(); i in 0..ln {
+                acc.push(Frozen.read_u64(dptr.wrap_add(i.wrap_mul(8))))
+            };
+            Option::Some(out)
+        }
+    }
+}
+
+fn Image.PackRead.read_unit(base: u64, total_len: u64, uptr: u64, +tab: Vec<String>) -> Option<Ir.Unit.RelocUnit> needs { Frozen } {
+    if uptr < base.wrap_add(16) || Image.PackRead.span_ok(base, total_len, uptr.sat_sub(16), 264) == false {
+        Option::None
+    } else if Frozen.read_u64(uptr.sat_sub(16)) != Image.Contract.immortal_rc() {
+        Option::None
+    } else {
+        let +key = Image.PackRead.read_unit_s(base, total_len, uptr, 0, tab)?;
+        let +name = Image.PackRead.read_unit_s(base, total_len, uptr, 1, tab)?;
+        let +kind = Image.PackRead.read_unit_s(base, total_len, uptr, 2, tab)?;
+        let +iface_hash = Image.PackRead.read_unit_s(base, total_len, uptr, 3, tab)?;
+        let +impl_hash = Image.PackRead.read_unit_s(base, total_len, uptr, 4, tab)?;
+        let +dep_hashes = Image.PackRead.read_unit_sv(base, total_len, uptr, 5, tab)?;
+        let +spec_hashes = Image.PackRead.read_unit_sv(base, total_len, uptr, 6, tab)?;
+        let +tok_kinds = Image.PackRead.read_unit_uv(base, total_len, uptr, 7)?;
+        let +tok_texts = Image.PackRead.read_unit_sv(base, total_len, uptr, 8, tab)?;
+        let +tok_lines = Image.PackRead.read_unit_uv(base, total_len, uptr, 9)?;
+        let +tok_cols = Image.PackRead.read_unit_uv(base, total_len, uptr, 10)?;
+        let +tok_offsets = Image.PackRead.read_unit_uv(base, total_len, uptr, 11)?;
+        let +ir_ops = Image.PackRead.read_unit_uv(base, total_len, uptr, 12)?;
+        let +ir_tys = Image.PackRead.read_unit_sv(base, total_len, uptr, 13, tab)?;
+        let +ir_s1 = Image.PackRead.read_unit_sv(base, total_len, uptr, 14, tab)?;
+        let +ir_s2 = Image.PackRead.read_unit_sv(base, total_len, uptr, 15, tab)?;
+        let +ir_s3 = Image.PackRead.read_unit_sv(base, total_len, uptr, 16, tab)?;
+        let +ir_a = Image.PackRead.read_unit_uv(base, total_len, uptr, 17)?;
+        let +ir_b = Image.PackRead.read_unit_uv(base, total_len, uptr, 18)?;
+        let +ir_c = Image.PackRead.read_unit_uv(base, total_len, uptr, 19)?;
+        let +ir_d = Image.PackRead.read_unit_uv(base, total_len, uptr, 20)?;
+        let +ir_lv = Image.PackRead.read_unit_uv(base, total_len, uptr, 21)?;
+        let +ir_ln = Image.PackRead.read_unit_uv(base, total_len, uptr, 22)?;
+        let +root = Frozen.read_u64(uptr.wrap_add(184));
+        let +flags = Frozen.read_u64(uptr.wrap_add(192));
+        let +ret_ty = Image.PackRead.read_unit_s(base, total_len, uptr, 25, tab)?;
+        let +c_params = Image.PackRead.read_unit_s(base, total_len, uptr, 26, tab)?;
+        let +smt_params = Image.PackRead.read_unit_s(base, total_len, uptr, 27, tab)?;
+        let +smt_decls = Image.PackRead.read_unit_s(base, total_len, uptr, 28, tab)?;
+        let +extra = Image.PackRead.read_unit_s(base, total_len, uptr, 29, tab)?;
+        let +extra2 = Image.PackRead.read_unit_s(base, total_len, uptr, 30, tab)?;
+        Option::Some(Ir.Unit.RelocUnit {
+            key: key, name: name, kind: kind, iface_hash: iface_hash, impl_hash: impl_hash,
+            dep_hashes: dep_hashes, spec_hashes: spec_hashes, tok_kinds: tok_kinds, tok_texts: tok_texts,
+            tok_lines: tok_lines, tok_cols: tok_cols, tok_offsets: tok_offsets,
+            ir_ops: ir_ops, ir_tys: ir_tys, ir_s1: ir_s1, ir_s2: ir_s2, ir_s3: ir_s3,
+            ir_a: ir_a, ir_b: ir_b, ir_c: ir_c, ir_d: ir_d, ir_lv: ir_lv, ir_ln: ir_ln,
+            root: root, flags: flags, ret_ty: ret_ty, c_params: c_params,
+            smt_params: smt_params, smt_decls: smt_decls, extra: extra, extra2: extra2,
+        })
+    }
+}
+
+fn Image.PackRead.read_unit_s(base: u64, total_len: u64, uptr: u64, field: u64, +tab: Vec<String>) -> Option<String> needs { Frozen } {
+    Image.PackRead.read_str(base, total_len, Frozen.read_u64(uptr.wrap_add(field.wrap_mul(8))), tab)
+}
+
+fn Image.PackRead.read_unit_sv(base: u64, total_len: u64, uptr: u64, field: u64, +tab: Vec<String>) -> Option<Vec<String>> needs { Frozen } {
+    Image.PackRead.read_str_vec(base, total_len, Frozen.read_u64(uptr.wrap_add(field.wrap_mul(8))), tab)
+}
+
+fn Image.PackRead.read_unit_uv(base: u64, total_len: u64, uptr: u64, field: u64) -> Option<Vec<u64>> needs { Frozen } {
+    Image.PackRead.read_u64_vec(base, total_len, Frozen.read_u64(uptr.wrap_add(field.wrap_mul(8))))
+}
+
+fn Image.PackRead.span_ok(base: u64, total_len: u64, addr: u64, need: u64) -> bool {
+    addr >= base && need <= total_len && addr.sat_sub(base) <= total_len.sat_sub(need)
+}
+
+law Image.PackRead.span_ok_within_bounds(base: u64, total_len: u64, ptr: u64, size: u64) -> {
+    Image.PackRead.span_ok(base, total_len, ptr, size) == false
+        || (ptr >= base && size <= total_len && ptr.sat_sub(base) <= total_len.sat_sub(size))
+}
+

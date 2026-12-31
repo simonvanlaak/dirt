@@ -1,0 +1,446 @@
+struct Image.Pack.State {
+    words: Vec<u64>,
+    intern: Map<String, u64>,
+    empty_vp: u64,
+}
+
+fn Image.Pack.chunk_hex(+words: Vec<u64>, start: u64, end: u64) -> String {
+    let +sb = for cur = StrBuf::new(); i in start..end {
+        Image.Pack.push_word_hex(cur, words.get_u64(i))
+    };
+    sb.finish()
+}
+
+fn Image.Pack.emit_index(st: Image.Pack.State, base: u64, +name_ptrs: Vec<u64>, +unit_ptrs: Vec<u64>) -> (Image.Pack.State, u64) {
+    let (s1, names_vp) = Image.Pack.emit_u64_vec(st, base, name_ptrs);
+    let (s2, ptrs_vp) = Image.Pack.emit_u64_vec(s1, base, unit_ptrs);
+    let +w0 = Image.Pack.emit_rc_hdr(Image.Pack.pad_align16(s2.words), 0);
+    let +idx_ptr = base.wrap_add(w0.len().wrap_mul(8));
+    let +w1 = Image.Pack.pad_align16(w0.push(names_vp).push(ptrs_vp));
+    (Image.Pack.State { words: w1, intern: s2.intern, empty_vp: s2.empty_vp }, idx_ptr)
+}
+
+fn Image.Pack.emit_rc_hdr(w: Vec<u64>, tag: u64) -> Vec<u64> {
+    w.push(Ir.Image.immortal_rc()).push(tag)
+}
+
+fn Image.Pack.emit_str(st: Image.Pack.State, base: u64, +s: String) -> (Image.Pack.State, u64) {
+    if st.intern.contains(s) {
+        let +p = st.intern.get_u64(s);
+        (st, p)
+    } else {
+        let +w0 = Image.Pack.pad_align16(st.words);
+        let +cur_bytes = w0.len().wrap_mul(8);
+        let +p_off = Image.Freeze.align_str_off(base, cur_bytes.wrap_add(16));
+        let +hdr_off = p_off.sat_sub(16);
+        let +pad_w = hdr_off.sat_sub(cur_bytes).wrap_div(8);
+        let +w1 = Image.Pack.pad_zero_words(w0, pad_w);
+        let +w2 = Image.Pack.emit_rc_hdr(w1, Ir.Image.encode_str_tag(s.len()));
+        let +w3 = Image.Pack.pad_align16(Image.Pack.pack_str_words(w2, s));
+        let +ptr = base.wrap_add(p_off);
+        let +st1 = Image.Pack.State { words: w3, intern: st.intern.insert(s, ptr), empty_vp: st.empty_vp };
+        (st1, ptr)
+    }
+}
+
+fn Image.Pack.emit_str_vec(st: Image.Pack.State, base: u64, +xs: Vec<String>) -> (Image.Pack.State, u64) {
+    if xs.len() == 0 && st.empty_vp != 0 {
+        (st, st.empty_vp)
+    } else {
+        let (st1, ptrs) = for (cur, ps) = (st, Core.Util.empty_u64s()); i in 0..xs.len() {
+            let (ns, ptr) = Image.Pack.emit_str(cur, base, xs.get_str(i));
+            (ns, ps.push(ptr))
+        };
+        Image.Pack.emit_u64_vec(st1, base, ptrs)
+    }
+}
+
+fn Image.Pack.emit_u64_vec(st: Image.Pack.State, base: u64, +xs: Vec<u64>) -> (Image.Pack.State, u64) {
+    let +n = xs.len();
+    if n == 0 && st.empty_vp != 0 {
+        (st, st.empty_vp)
+    } else {
+        let +w0 = Image.Pack.emit_rc_hdr(Image.Pack.pad_align16(st.words), 0);
+        let +data_ptr = base.wrap_add(w0.len().wrap_mul(8));
+        let +w1 = for cur = w0; i in 0..n { cur.push(xs.get_u64(i)) };
+        let +w2 = Image.Pack.emit_rc_hdr(Image.Pack.pad_align16(w1), 0);
+        let +vec_ptr = base.wrap_add(w2.len().wrap_mul(8));
+        let +w3 = Image.Pack.pad_align16(w2.push(n).push(n).push(data_ptr));
+        let +evp = if n == 0 && st.empty_vp == 0 { vec_ptr } else { st.empty_vp };
+        (Image.Pack.State { words: w3, intern: st.intern, empty_vp: evp }, vec_ptr)
+    }
+}
+
+fn Image.Pack.emit_unit(st: Image.Pack.State, base: u64, +u: Ir.Unit.RelocUnit) -> (Image.Pack.State, u64, u64) {
+    let (sa, wa) = Image.Pack.emit_unit_a(st, base, u);
+    let (sb, wb) = Image.Pack.emit_unit_b(sa, base, u, wa);
+    let (sc, wc) = Image.Pack.emit_unit_c(sb, base, u, wb);
+    let (sd, wd) = Image.Pack.emit_unit_d(sc, base, u, wc);
+    let +w0 = Image.Pack.emit_rc_hdr(Image.Pack.pad_align16(sd.words), 0);
+    let +unit_ptr = base.wrap_add(w0.len().wrap_mul(8));
+    let +w1 = for cur = w0; i in 0..wd.len() { cur.push(wd.get_u64(i)) };
+    let +st_out = Image.Pack.State { words: Image.Pack.pad_align16(w1), intern: sd.intern, empty_vp: sd.empty_vp };
+    (st_out, unit_ptr, wd.get_u64(1))
+}
+
+fn Image.Pack.emit_unit_a(st: Image.Pack.State, base: u64, +u: Ir.Unit.RelocUnit) -> (Image.Pack.State, Vec<u64>) {
+    let (s0, p0) = Image.Pack.emit_str(st, base, u.key);
+    let (s1, p1) = Image.Pack.emit_str(s0, base, u.name);
+    let (s2, p2) = Image.Pack.emit_str(s1, base, u.kind);
+    let (s3, p3) = Image.Pack.emit_str(s2, base, u.iface_hash);
+    let (s4, p4) = Image.Pack.emit_str(s3, base, u.impl_hash);
+    let (s5, p5) = Image.Pack.emit_str_vec(s4, base, u.dep_hashes);
+    let (s6, p6) = Image.Pack.emit_str_vec(s5, base, u.spec_hashes);
+    let (s7, p7) = Image.Pack.emit_u64_vec(s6, base, u.tok_kinds);
+    let +ws = Core.Util.empty_u64s().push(p0).push(p1).push(p2).push(p3).push(p4).push(p5).push(p6).push(p7);
+    (s7, ws)
+}
+
+fn Image.Pack.emit_unit_b(st: Image.Pack.State, base: u64, +u: Ir.Unit.RelocUnit, ws: Vec<u64>) -> (Image.Pack.State, Vec<u64>) {
+    let (s0, p8) = Image.Pack.emit_str_vec(st, base, u.tok_texts);
+    let (s1, p9) = Image.Pack.emit_u64_vec(s0, base, u.tok_lines);
+    let (s2, p10) = Image.Pack.emit_u64_vec(s1, base, u.tok_cols);
+    let (s3, p11) = Image.Pack.emit_u64_vec(s2, base, u.tok_offsets);
+    let (s4, p12) = Image.Pack.emit_u64_vec(s3, base, u.ir_ops);
+    let (s5, p13) = Image.Pack.emit_str_vec(s4, base, u.ir_tys);
+    let (s6, p14) = Image.Pack.emit_str_vec(s5, base, u.ir_s1);
+    let (s7, p15) = Image.Pack.emit_str_vec(s6, base, u.ir_s2);
+    (s7, ws.push(p8).push(p9).push(p10).push(p11).push(p12).push(p13).push(p14).push(p15))
+}
+
+fn Image.Pack.emit_unit_c(st: Image.Pack.State, base: u64, +u: Ir.Unit.RelocUnit, ws: Vec<u64>) -> (Image.Pack.State, Vec<u64>) {
+    let (s0, p16) = Image.Pack.emit_str_vec(st, base, u.ir_s3);
+    let (s1, p17) = Image.Pack.emit_u64_vec(s0, base, u.ir_a);
+    let (s2, p18) = Image.Pack.emit_u64_vec(s1, base, u.ir_b);
+    let (s3, p19) = Image.Pack.emit_u64_vec(s2, base, u.ir_c);
+    let (s4, p20) = Image.Pack.emit_u64_vec(s3, base, u.ir_d);
+    let (s5, p21) = Image.Pack.emit_u64_vec(s4, base, u.ir_lv);
+    let (s6, p22) = Image.Pack.emit_u64_vec(s5, base, u.ir_ln);
+    (s6, ws.push(p16).push(p17).push(p18).push(p19).push(p20).push(p21).push(p22))
+}
+
+fn Image.Pack.emit_unit_d(st: Image.Pack.State, base: u64, +u: Ir.Unit.RelocUnit, ws: Vec<u64>) -> (Image.Pack.State, Vec<u64>) {
+    let (s0, p25) = Image.Pack.emit_str(st, base, u.ret_ty);
+    let (s1, p26) = Image.Pack.emit_str(s0, base, u.c_params);
+    let (s2, p27) = Image.Pack.emit_str(s1, base, u.smt_params);
+    let (s3, p28) = Image.Pack.emit_str(s2, base, u.smt_decls);
+    let (s4, p29) = Image.Pack.emit_str(s3, base, u.extra);
+    let (s5, p30) = Image.Pack.emit_str(s4, base, u.extra2);
+    (s5, ws.push(u.root).push(u.flags).push(p25).push(p26).push(p27).push(p28).push(p29).push(p30))
+}
+
+fn Image.Pack.fmt_hash4(h0: u64, h1: u64, h2: u64, h3: u64) -> String {
+    StrBuf::new()
+        .push(Image.Pack.fmt_hex16(h0))
+        .push(Image.Pack.fmt_hex16(h1))
+        .push(Image.Pack.fmt_hex16(h2))
+        .push(Image.Pack.fmt_hex16(h3))
+        .finish()
+}
+
+fn Image.Pack.fmt_hex16(v: u64) -> String {
+    let +sb = for cur = StrBuf::new(); i in 0..16 {
+        let +shift = 15.sat_sub(i).wrap_mul(4);
+        cur.push(Image.Pack.hex_digit(v.shr(shift).bit_and(15)))
+    };
+    sb.finish()
+}
+
+fn Image.Pack.hex_digit(nib: u64) -> String {
+    if nib == 0 { "0" }
+    else if nib == 1 { "1" }
+    else if nib == 2 { "2" }
+    else if nib == 3 { "3" }
+    else if nib == 4 { "4" }
+    else if nib == 5 { "5" }
+    else if nib == 6 { "6" }
+    else if nib == 7 { "7" }
+    else if nib == 8 { "8" }
+    else if nib == 9 { "9" }
+    else if nib == 10 { "a" }
+    else if nib == 11 { "b" }
+    else if nib == 12 { "c" }
+    else if nib == 13 { "d" }
+    else if nib == 14 { "e" }
+    else { "f" }
+}
+
+fn Image.Pack.hex_val(ch: u64) -> u64 {
+    if ch >= 48 && ch <= 57 { ch.sat_sub(48) }
+    else if ch >= 97 && ch <= 102 { ch.sat_sub(87) }
+    else if ch >= 65 && ch <= 70 { ch.sat_sub(55) }
+    else { 0 }
+}
+
+fn Image.Pack.pack_str_words(w: Vec<u64>, +s: String) -> Vec<u64> {
+    let +n = s.len();
+    let +total = n.wrap_add(1);
+    let +nw = total.wrap_add(7).wrap_div(8);
+    for cur = w; wi in 0..nw {
+        let +off = wi.wrap_mul(8);
+        let +word = for acc = 0.to_u64(); b in 0..8 {
+            let +bi = off.wrap_add(b);
+            let +byte = if bi < n { s.byte_at(bi) } else { 0 };
+            acc.bit_or(byte.shl(b.wrap_mul(8)))
+        };
+        cur.push(word)
+    }
+}
+
+/// Packs units into 8-byte little-endian words with string interning and empty-vec sharing.
+@public fn Image.Pack.pack_words(
+    base: u64,
+    +root_hash: String,
+    +receipt: String,
+    +units: Vec<Ir.Unit.RelocUnit>,
+) -> Option<Vec<u64>> {
+    if Ir.Image.valid_range(base, 4096) == false {
+        Option::None
+    } else {
+        let +st0 = Image.Pack.State {
+            words: Image.Pack.pad_zero_words(Core.Util.empty_u64s(), 8),
+            intern: Core.Util.empty_u64_map(),
+            empty_vp: 0,
+        };
+        let (st_e, _ep) = Image.Pack.emit_str(st0, base, "");
+        let (st_ev, _evp) = Image.Pack.emit_u64_vec(st_e, base, Core.Util.empty_u64s());
+        let (st1, root_ptr) = Image.Pack.emit_str(st_ev, base, root_hash);
+        let (st2, receipt_ptr) = Image.Pack.emit_str(st1, base, receipt);
+        let +order = Image.Freeze.sort_unit_indices(units);
+        let (st3, nptrs, uptrs) = for (cur, nps, ups) = (st2, Core.Util.empty_u64s(), Core.Util.empty_u64s()); i in 0..order.len() {
+            match units.get(order.get_u64(i)) {
+                Option::Some(u) => {
+                    let (ns, uptr, nptr) = Image.Pack.emit_unit(cur, base, u);
+                    (ns, nps.push(nptr), ups.push(uptr))
+                },
+                Option::None => (cur, nps, ups),
+            }
+        };
+        let (st4, idx_ptr) = Image.Pack.emit_index(st3, base, nptrs, uptrs);
+        let +rem = st4.words.len().wrap_rem(512);
+        let +pad = if rem == 0 { 0 } else { 512.sat_sub(rem) };
+        let +w5 = Image.Pack.pad_zero_words(st4.words, pad);
+        let +total_len = w5.len().wrap_mul(8);
+        if Ir.Image.valid_range(base, total_len) == false {
+            Option::None
+        } else {
+            let +w6 = w5
+                .set(0, Image.Freeze.magic())
+                .set(1, Ir.Image.layout_abi())
+                .set(2, base)
+                .set(3, total_len)
+                .set(4, units.len())
+                .set(5, idx_ptr)
+                .set(6, root_ptr)
+                .set(7, receipt_ptr);
+            Option::Some(w6)
+        }
+    }
+}
+
+fn Image.Pack.pad4(i: u64) -> String {
+    let +s = i.to_string();
+    if s.len() >= 4 { s }
+    else if s.len() == 3 { "0".concat(s) }
+    else if s.len() == 2 { "00".concat(s) }
+    else { "000".concat(s) }
+}
+
+fn Image.Pack.pad_align16(w: Vec<u64>) -> Vec<u64> {
+    if w.len().wrap_rem(2) == 1 { w.push(0) } else { w }
+}
+
+fn Image.Pack.pad_zero_words(w: Vec<u64>, count: u64) -> Vec<u64> {
+    for cur = w; _i in 0..count { cur.push(0) }
+}
+
+fn Image.Pack.parse_hex16(+s: String, off: u64) -> u64 {
+    for acc = 0.to_u64(); i in 0..16 {
+        let +idx = off.wrap_add(i);
+        let +b = if idx < s.len() { s.byte_at(idx) } else { 48 };
+        acc.shl(4).bit_or(Image.Pack.hex_val(b))
+    }
+}
+
+/// Packs and atomically publishes a compacted word-packed segment with O(1)-RAM digest and disk write.
+@public fn Image.Pack.publish_words(
+    +reg: Image.Store.Registry,
+    +units: Vec<Ir.Unit.RelocUnit>,
+    +compiler_id: String,
+    +root_hash: String,
+) -> Image.Store.CompactResult needs { Fs, Process, Arena } {
+    let +start_base = if reg.leases.is_empty() == false { reg.next_base } else { Image.Contract.base_addr() };
+    let +work_reg = Image.Store.Registry {
+        dir: reg.dir,
+        next_gen: reg.next_gen,
+        next_base: start_base,
+        segments: Image.Store.empty_refs(),
+        leases: reg.leases,
+        retired: reg.retired,
+        next_lease_id: reg.next_lease_id,
+    };
+    match Image.Store.plan_append(work_reg, 4096) {
+        Option::None => Image.Store.CompactResult { reg: reg, seg: Image.Store.none_ref(), seg_hash: "", gc_paths: Core.Str.empty_strs() },
+        Option::Some(pair) => {
+            let (gen, base) = pair;
+            let +abi = Image.Contract.layout_abi();
+            let +pre_receipt = Image.Store.compute_receipt(compiler_id, root_hash, "", abi, base, 0);
+            match Image.Pack.pack_words(base, root_hash, pre_receipt, units) {
+                Option::None => Image.Store.CompactResult { reg: reg, seg: Image.Store.none_ref(), seg_hash: "", gc_paths: Core.Str.empty_strs() },
+                Option::Some(words) => {
+                    let +aligned_len = Image.Store.page_align(words.len().wrap_mul(8));
+                    if Ir.Image.valid_range(base, aligned_len) == false {
+                        Image.Store.CompactResult { reg: reg, seg: Image.Store.none_ref(), seg_hash: "", gc_paths: Core.Str.empty_strs() }
+                    } else {
+                        let +seg_hash = Image.Pack.words_digest(words);
+                        let +receipt = Image.Store.compute_receipt(compiler_id, root_hash, seg_hash, abi, base, aligned_len);
+                        let +hash16 = if seg_hash.len() >= 18 { seg_hash.slice(2, 18) } else { seg_hash };
+                        let +final_path = f"${reg.dir}/seg-${gen.to_string()}-${hash16}.img";
+                        if Image.Pack.write_atomic_words(reg.dir, final_path, gen, receipt, words) == false {
+                            Image.Store.CompactResult { reg: reg, seg: Image.Store.none_ref(), seg_hash: "", gc_paths: Core.Str.empty_strs() }
+                        } else {
+                            let +ref_seg = Image.Contract.ImageRef {
+                                path: final_path,
+                                base: base,
+                                len: aligned_len,
+                                root: root_hash,
+                                receipt: receipt,
+                                abi: abi,
+                            };
+                            let +all_retired = for ps = reg.retired; i in 0..reg.segments.len() {
+                                match reg.segments.get(i) {
+                                    Option::Some(s) => ps.push(s.path),
+                                    Option::None => ps,
+                                }
+                            };
+                            let +staged = Image.Store.Registry {
+                                dir: reg.dir,
+                                next_gen: gen.wrap_add(1),
+                                next_base: base.sat_add(aligned_len),
+                                segments: Image.Store.empty_refs().push(ref_seg),
+                                leases: reg.leases,
+                                retired: all_retired,
+                                next_lease_id: reg.next_lease_id,
+                            };
+                            let (final_reg, gc_paths) = Image.Store.sweep_retired(staged);
+                            Image.Store.CompactResult { reg: final_reg, seg: Option::Some(ref_seg), seg_hash: seg_hash, gc_paths: gc_paths }
+                        }
+                    }
+                },
+            }
+        },
+    }
+}
+
+fn Image.Pack.push_word_hex(sb: StrBuf, word: u64) -> StrBuf {
+    for cur = sb; b in 0..8 {
+        let +byte = word.shr(b.wrap_mul(8)).bit_and(255);
+        cur.push(Image.Pack.hex_digit(byte.shr(4))).push(Image.Pack.hex_digit(byte.bit_and(15)))
+    }
+}
+
+/// Computes a streaming 128 KiB-chunked BLAKE3 digest over packed segment words in O(1) RAM.
+@public fn Image.Pack.words_digest(+words: Vec<u64>) -> String needs { Arena } {
+    let +n = words.len();
+    let +chunk = 16384.to_u64();
+    let +chunks = if n == 0 { 0 } else { n.sat_sub(1).wrap_div(chunk).wrap_add(1) };
+    let +s0 = f"w2:${n.to_string()}".blake3();
+    let (h0, h1, h2, h3) = for (a0, a1, a2, a3) = (
+        Image.Pack.parse_hex16(s0, 0),
+        Image.Pack.parse_hex16(s0, 16),
+        Image.Pack.parse_hex16(s0, 32),
+        Image.Pack.parse_hex16(s0, 48)
+    ); ci in 0..chunks {
+        let +lo = ci.wrap_mul(chunk);
+        let +hi0 = lo.wrap_add(chunk);
+        let +hi = if hi0 > n { n } else { hi0 };
+        let +mk = Arena.mark();
+        let +prev = Image.Pack.fmt_hash4(a0, a1, a2, a3);
+        let +ch = Image.Pack.chunk_hex(words, lo, hi).blake3();
+        let +nx = f"${prev}|${ch}".blake3();
+        let +n0 = Image.Pack.parse_hex16(nx, 0);
+        let +n1 = Image.Pack.parse_hex16(nx, 16);
+        let +n2 = Image.Pack.parse_hex16(nx, 32);
+        let +n3 = Image.Pack.parse_hex16(nx, 48);
+        let _r = Arena.reset(mk);
+        (n0, n1, n2, n3)
+    };
+    "w:".concat(Image.Pack.fmt_hash4(h0, h1, h2, h3))
+}
+
+/// Writes packed segment words atomically to final_path in <=1 MiB chunks using O(1) RAM.
+@public fn Image.Pack.write_atomic_words(
+    +dir: String,
+    +final_path: String,
+    gen: u64,
+    +salt: String,
+    +words: Vec<u64>,
+) -> bool needs { Fs, Process, Arena } {
+    let +n = words.len();
+    let +expect_bytes = n.wrap_mul(8);
+    if Fs.exists(final_path) {
+        expect_bytes > 0 && Core.Fs.size_or(final_path, 0) == expect_bytes
+    } else if Core.Fs.mkdir_ok(dir) == false || expect_bytes == 0 {
+        false
+    } else {
+        let +tag = if salt.len() >= 8 { salt.slice(0, 8) } else { salt };
+        let +pid = Db.CheckSpill.self_pid();
+        let +tmp = f"${final_path}.tmp.${pid}.${gen.to_string()}.${tag}";
+        if n <= 131072 {
+            let +hex = Image.Pack.chunk_hex(words, 0, n);
+            let +ok = Core.Fs.write_ok(tmp, "__DIRT_HEX__:".concat(hex));
+            if ok == false {
+                let _rm = Core.Fs.rm_quiet(tmp);
+                false
+            } else if Fs.exists(final_path) {
+                let _rm = Core.Fs.rm_quiet(tmp);
+                Core.Fs.size_or(final_path, 0) == expect_bytes
+            } else if Core.Fs.rename_ok(tmp, final_path) == false {
+                let _rm = Core.Fs.rm_quiet(tmp);
+                Fs.exists(final_path) && Core.Fs.size_or(final_path, 0) == expect_bytes
+            } else {
+                true
+            }
+        } else {
+            let +chunk = 131072.to_u64();
+            let +parts = n.sat_sub(1).wrap_div(chunk).wrap_add(1);
+            let +wrote_all = for ok = true; ci in 0..parts {
+                if ok == false {
+                    break false
+                } else {
+                    let +mk = Arena.mark();
+                    let +lo = ci.wrap_mul(chunk);
+                    let +hi0 = lo.wrap_add(chunk);
+                    let +hi = if hi0 > n { n } else { hi0 };
+                    let +pfile = f"${tmp}.p${Image.Pack.pad4(ci)}";
+                    let +w_ok = Core.Fs.write_ok(pfile, "__DIRT_HEX__:".concat(Image.Pack.chunk_hex(words, lo, hi)));
+                    let _r = Arena.reset(mk);
+                    w_ok
+                }
+            };
+            if wrote_all == false {
+                let _cl = Core.Proc.run_out("/bin/sh", "-c", "rm -f \"$1\".p*", "dirtd-rm", tmp, "");
+                false
+            } else {
+                let +cat_out = Core.Proc.run_out("/bin/sh", "-c", "cat \"$1\".p* > \"$1\" && rm -f \"$1\".p*", "dirtd-cat", tmp, "");
+                if cat_out.starts_with("0\n") == false {
+                    let _cl = Core.Proc.run_out("/bin/sh", "-c", "rm -f \"$1\" \"$1\".p*", "dirtd-rm", tmp, "");
+                    false
+                } else if Fs.exists(final_path) {
+                    let _rm = Core.Fs.rm_quiet(tmp);
+                    Core.Fs.size_or(final_path, 0) == expect_bytes
+                } else if Core.Fs.rename_ok(tmp, final_path) == false {
+                    let _rm = Core.Fs.rm_quiet(tmp);
+                    Fs.exists(final_path) && Core.Fs.size_or(final_path, 0) == expect_bytes
+                } else {
+                    true
+                }
+            }
+        }
+    }
+}
+
+law Image.Pack.hex_digit_len_one(v: u64) -> {
+    v >= 16 || Image.Pack.hex_digit(v).len() == 1
+}
+

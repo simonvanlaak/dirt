@@ -1,3 +1,36 @@
+layer Cli.WarmCheck.NoFrozen : Frozen {
+    fn probe_immortal() -> bool { false }
+    fn map_ro(path: String, base: u64, len: u64) -> bool { false }
+    fn unmap(base: u64, len: u64) -> bool { false }
+    fn read_u64(addr: u64) -> u64 { 0 }
+    fn open_root(base: u64, len: u64) -> u64 { 0 }
+}
+
+fn Cli.WarmCheck.check_only_warm(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena, Frozen } {
+    if argc < 4 || av.get_str(2).starts_with("--full:") {
+        Cli.Cmd.dispatch_verify(av, "check-only", argc)
+    } else {
+        let +db = av.get_str(2);
+        let +br = av.get_str(3);
+        let as_json = Core.Args.has_flag(av, "--json");
+        let reuse = Core.Args.has_flag(av, "--no-cache") == false;
+        let +payload = Cli.WarmCheck.resolve_env_payload(av);
+        if payload == "" || reuse == false || br.starts_with("_m_") {
+            Db.Query.check_mode(db, br, as_json, reuse)
+        } else {
+            let (manifest, tools) = Db.CheckSpill.capture_check_compact(db, br, f"chk_${br}");
+            // WHY: Check verdict cache before decoding the warm image so cached checks never pay image-load overhead.
+            let (hit, hit_rc) = Db.Overlay.try_cached_check(db, br, as_json, reuse, false, manifest, tools);
+            if hit {
+                hit_rc
+            } else {
+                let +warm_base = Cli.WarmCheck.load_base_for_db(db, br, payload, tools, reuse, true);
+                Db.Overlay.check_result_pre_with_base(db, br, as_json, reuse, false, manifest, tools, warm_base).0
+            }
+        }
+    }
+}
+
 /// Returns true iff the DB's cache sidecar records receipt as trusted for (root, cid).
 @public fn Cli.WarmCheck.is_trusted_receipt(
     +db: String,
@@ -36,7 +69,7 @@
     v == "1" || v == "true" || v == "yes" || v == "on"
 }
 
-/// Loads a verified warm Emit.Overlay.Base for (db, br) from a root payload, or empty_base() on any miss.
+/// Loads a verified Emit.Overlay.Base for (db, br) from a trusted warm root payload, or empty_base() on any failure.
 @public fn Cli.WarmCheck.load_base_for_db(
     +db: String,
     +br: String,
@@ -44,7 +77,7 @@
     +tools_init: String,
     reuse: bool,
     allow_daemon: bool,
-) -> Emit.Overlay.Base needs { Fs, Process, Sqlite, Frozen } {
+) -> Emit.Overlay.Base needs { Fs, Process, Sqlite, Frozen, Arena } {
     if Cli.WarmCheck.should_load_warm(reuse, allow_daemon, payload != "", br.starts_with("_m_")) == false {
         Emit.Overlay.empty_base()
     } else {
@@ -56,10 +89,15 @@
                     Emit.Overlay.empty_base()
                 } else {
                     let +expect_root = Cli.WarmCheck.match_expect_root(db, br, p.ref_seg.root);
-                    if expect_root == ""
-                        || Cli.WarmCheck.is_trusted_receipt(db, expect_root, cid, p.ref_seg.receipt) == false
-                    {
+                    if expect_root == "" {
                         Emit.Overlay.empty_base()
+                    } else if Cli.WarmCheck.is_trusted_receipt(db, expect_root, cid, p.ref_seg.receipt) == false {
+                        Emit.Overlay.empty_base()
+                    } else if p.seg_hash.starts_with("w:") {
+                        match Image.PackRead.open_view(p.ref_seg, cid, p.seg_hash) {
+                            Option::Some(v) => Image.Read.to_overlay_base(v),
+                            Option::None => Emit.Overlay.empty_base(),
+                        }
                     } else {
                         Cli.WarmRead.load_overlay_base(payload, cid, expect_root)
                     }
@@ -146,6 +184,40 @@
         ""
     } else {
         Env.get("DIRT_WARM_ROOT_PAYLOAD")
+    }
+}
+
+fn Cli.WarmCheck.run_check_stats_warm(+av: Vec<String>, +db: String, +br: String) -> (u64, String, String) needs { Fs, Process, Sqlite, Env, Io, Arena, Frozen } {
+    let (rc0, diagnostics, fields0) = if Core.Args.has_flag(av, "--stats") {
+        let +s0 = Db.Stats.snap();
+        let (rc, diag, fields) = Cli.WarmCheck.run_unified_check_warm(av, db, br);
+        let s1 = Db.Stats.snap();
+        let _ps = Io.println(Db.Stats.fmt_phase("check", s0, s1));
+        (rc, diag, fields.concat(",").concat(Db.Stats.fmt_phase_json("check", s0, s1)))
+    } else {
+        Cli.WarmCheck.run_unified_check_warm(av, db, br)
+    };
+    if rc0 != 0 || Core.Args.has_flag(av, "--abba") == false {
+        (rc0, diagnostics, fields0)
+    } else {
+        let +arc = Db.Abba.check_cli(db, br);
+        (arc, diagnostics, fields0.concat(f",\"abba_rc\":${arc}"))
+    }
+}
+
+fn Cli.WarmCheck.run_unified_check_warm(+av: Vec<String>, +db: String, +br: String) -> (u64, String, String) needs { Fs, Process, Sqlite, Env, Io, Arena, Frozen } {
+    let reuse = Core.Args.has_flag(av, "--no-cache") == false;
+    let +payload = Cli.WarmCheck.resolve_env_payload(av);
+    if payload == "" || reuse == false || br.starts_with("_m_") || Core.Args.has_flag(av, "--helper") {
+        Cli.Cmd.run_unified_check_with_base(av, db, br, Emit.Overlay.empty_base())
+    } else {
+        let (manifest, tools_init) = Db.Identity.capture_check(db, br);
+        if Db.Overlay.has_cached_check(db, br, reuse, manifest, tools_init) {
+            Cli.Cmd.run_unified_check_with_base(av, db, br, Emit.Overlay.empty_base())
+        } else {
+            let +warm_base = Cli.WarmCheck.load_base_for_db(db, br, payload, tools_init, reuse, true);
+            Cli.Cmd.run_unified_check_with_base(av, db, br, warm_base)
+        }
     }
 }
 

@@ -20,6 +20,11 @@ fn Cli.DaemonHook.build_ask(+path: String, +g: Vec<String>) -> Daemon.Protocol.A
     Daemon.Protocol.Ask { kind: path, est_mb: est_mb, cpus: cpus, cgroup_path: "", client_pid: 0 }
 }
 
+@register(CliCommand, "daemon build-image")
+fn Cli.DaemonHook.cmd_build_image(+c: Cli.Contract.Call) -> Cli.Contract.Result {
+    Cli.DaemonHook.unavailable(c)
+}
+
 @register(CliCommand, "daemon compact")
 fn Cli.DaemonHook.cmd_compact(+c: Cli.Contract.Call) -> Cli.Contract.Result {
     Cli.DaemonHook.unavailable(c)
@@ -56,23 +61,24 @@ fn Cli.DaemonHook.exec_with_hooks(
     +raw: Vec<String>,
     supervise: bool,
     +q: Cli.Contract.Request,
+    +db_path: String,
     +sock: String,
     my_uid: i64,
     +cid: String,
     +dev_ino: String,
-    +db_path: String,
     +branch: String,
     want_admit: bool,
     want_lock: bool,
-) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena, UnixSock } {
+) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena, UnixSock, Frozen } {
     let +admit_opt = if want_admit {
         let +ask = Cli.DaemonHook.build_ask(s.path, g);
         Daemon.Client.admit(sock, my_uid, cid, dev_ino, branch, ask)
     } else {
         Option::None
     };
-    let +no_cache = Core.Args.has_flag(av, "--no-cache") || Core.Args.has_flag(raw, "--no-cache");
-    let +warm_payload = if supervise && Cli.DaemonHook.wants_warm_root(s.path, no_cache, branch.starts_with("_m_")) {
+    let +skip_warm = Cli.DaemonHook.has_skip_warm_flag(av, raw);
+    let +warm_opt_in = Env.get("DIRT_WARM_IMAGE");
+    let +warm_payload = if supervise && Cli.DaemonHook.wants_warm_root_env(s.path, skip_warm, branch.starts_with("_m_"), warm_opt_in) {
         match admit_opt {
             Option::Some(lease) => Cli.DaemonHook.fetch_warm_root(lease.fd, db_path, cid, dev_ino),
             Option::None => "",
@@ -114,6 +120,22 @@ fn Cli.DaemonHook.fetch_warm_root(admit_fd: i64, +db_path: String, +cid: String,
     }
 }
 
+fn Cli.DaemonHook.has_skip_warm_flag(+av: Vec<String>, +raw: Vec<String>) -> bool {
+    Core.Args.has_flag(av, "--no-cache")
+        || Core.Args.has_flag(raw, "--no-cache")
+        || Core.Args.has_flag(av, "--budgets")
+        || Core.Args.has_flag(raw, "--budgets")
+        || Core.Args.has_flag(av, "--no-laws")
+        || Core.Args.has_flag(raw, "--no-laws")
+        || Core.Args.has_flag(av, "--no-gates")
+        || Core.Args.has_flag(raw, "--no-gates")
+        || Core.Args.has_flag(av, "--gates")
+        || Core.Args.has_flag(raw, "--gates")
+        || Core.Args.has_flag(av, "--fix")
+        || Core.Args.has_flag(raw, "--fix")
+        || Core.Args.has_flag(av, "--helper")
+}
+
 /// Returns true for resource-heavy commands that request an advisory daemon admission ticket.
 @public fn Cli.DaemonHook.is_heavy_admit_cmd(+path: String) -> bool {
     path == "check"
@@ -153,14 +175,16 @@ fn Cli.DaemonHook.fetch_warm_root(admit_fd: i64, +db_path: String, +cid: String,
     +db_path: String,
     +branch: String,
     +exe_path: String,
-) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena, UnixSock, Clock } {
+) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena, UnixSock, Frozen, Clock } {
     if s.path.starts_with("daemon ") {
         Cli.Execute.run_daemon(s, av, g)
     } else {
         let q = Cli.Parse.request(s, Cli.Parse.call(s, "", "", Core.Str.empty_strs(), Core.Str.empty_strs()), av, g, "", Core.Args.flag_value(g, "--branch"));
         let +has_land = Core.Args.has_flag(av, "--land");
+        // WHY: Never hold a daemon write lock while a stdin-reading command (`tee -`, `batch -`) waits for input.
+        let +reads_stdin = Core.Args.has_flag(av, "-") || Core.Args.has_flag(raw, "-");
         let +want_admit = Cli.DaemonHook.is_heavy_admit_cmd(s.path);
-        let +want_lock = Cli.DaemonHook.wants_write_lock(s.path, has_land);
+        let +want_lock = Cli.DaemonHook.wants_write_lock(s.path, has_land) && reads_stdin == false;
         if want_admit == false && want_lock == false {
             Cli.Resources.dispatch_body(s, av, g, raw, q, supervise)
         } else {
@@ -171,7 +195,7 @@ fn Cli.DaemonHook.fetch_warm_root(admit_fd: i64, +db_path: String, +cid: String,
                 let +sess = Cli.Daemon.ensure_session(g_plus_av, db_path, exe_path);
                 if sess.ok && sess.uid >= 0 && sess.dev_ino != "" && sess.sock != "" {
                     let +cid = Daemon.Client.compiler_id();
-                    Cli.DaemonHook.exec_with_hooks(s, av, g, raw, supervise, q, sess.sock, sess.uid, cid, sess.dev_ino, db_path, branch, want_admit, want_lock)
+                    Cli.DaemonHook.exec_with_hooks(s, av, g, raw, supervise, q, db_path, sess.sock, sess.uid, cid, sess.dev_ino, branch, want_admit, want_lock)
                 } else {
                     Cli.Resources.dispatch_body(s, av, g, raw, q, supervise)
                 }
@@ -193,6 +217,11 @@ fn Cli.DaemonHook.unavailable(+c: Cli.Contract.Call) -> Cli.Contract.Result {
 /// Returns true when a command should fetch a warm frozen root payload over its admission fd.
 @public fn Cli.DaemonHook.wants_warm_root(+path: String, no_cache: bool, is_merge_cand: bool) -> bool {
     (path == "check" || path == "check-only") && no_cache == false && is_merge_cand == false
+}
+
+/// Returns true only when warm image opt-in (`DIRT_WARM_IMAGE=1`) and command eligibility both hold.
+@public fn Cli.DaemonHook.wants_warm_root_env(+path: String, no_cache: bool, is_merge_cand: bool, +warm_env: String) -> bool {
+    warm_env == "1" && Cli.DaemonHook.wants_warm_root(path, no_cache, is_merge_cand)
 }
 
 /// Returns true when a command should hold an advisory daemon write lock (never with --land).
@@ -227,5 +256,9 @@ law Cli.DaemonHook.read_cmds_never_take_write_lock(+cmd: String) -> {
 
 law Cli.DaemonHook.warm_root_gate(+path: String, no_cache: bool, is_merge_cand: bool) -> {
     Cli.DaemonHook.wants_warm_root(path, no_cache, is_merge_cand) == ((path == "check" || path == "check-only") && no_cache == false && is_merge_cand == false)
+}
+
+law Cli.DaemonHook.warm_root_requires_opt_in(path: String, no_cache: bool, is_merge_cand: bool, warm_env: String) -> {
+    warm_env == "1" || Cli.DaemonHook.wants_warm_root_env(path, no_cache, is_merge_cand, warm_env) == false
 }
 

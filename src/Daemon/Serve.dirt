@@ -1,8 +1,14 @@
-/// Composed dirtd serve runtime pairing broker control state, frozen image publisher, and image directory.
+/// Composed dirtd runtime pairing broker state, image publisher, per-branch locks, and async builds.
 @public struct Daemon.Serve.Runtime {
     rt: Daemon.Broker.Runtime,
     pub: Daemon.ImagePub.State,
     img_dir: String,
+    self_exe: String,
+    building_root: String,
+    building_started_ms: u64,
+    build_ticket_id: u64,
+    failed_root: String,
+    branch_locks: Daemon.ServeAux.BranchLocks,
 }
 
 fn Daemon.Serve.build_fds_csv(lfd: i64, +clients: Vec<i64>) -> String {
@@ -48,13 +54,18 @@ fn Daemon.Serve.delegate_broker(
     +req: Daemon.Protocol.Request,
     now_ms: u64,
 ) -> (Daemon.Serve.Runtime, Option<Daemon.Protocol.Response>) needs { Fs } {
-    let (rt2, resp) = Daemon.Broker.handle_request(st.rt, req, client_fd, peer_uid, peer_pid, my_uid, now_ms);
-    let +st2 = Daemon.Serve.Runtime { rt: rt2, pub: st.pub, img_dir: st.img_dir };
-    // WHY: Only write_lock BUSY is deferred until FIFO handoff; all other ops reply immediately.
-    if req.op == "write_lock" && resp.ok == false && resp.code == "BUSY" {
-        (st2, Daemon.Serve.none_resp())
+    let +same_cid = req.compiler_id == "" || req.compiler_id == st.rt.server_compiler_id;
+    let +eff_now = if same_cid { now_ms } else { st.rt.srv.last_activity_ms };
+    if req.op == "status" {
+        let +rt1 = if same_cid { Daemon.Serve.with_activity(st.rt, now_ms) } else { st.rt };
+        let +wh = Daemon.ServeAux.first_holder_fd(st.branch_locks);
+        let +body = f"dv=${rt1.srv.last_data_version}\troot=${rt1.srv.root_snapshot}\twrite_holder=${wh.to_string()}\twaiters=${st.branch_locks.waiter_fds.len().to_string()}\ttickets=${rt1.ledger.active.len().to_string()}";
+        let +st1 = Daemon.Serve.make_rt(rt1, st.pub, st, st.building_root, st.building_started_ms, st.build_ticket_id, st.failed_root, st.branch_locks);
+        (st1, Option::Some(Daemon.Serve.mk_resp(rt1, req, true, "OK", body)))
     } else {
-        (st2, Option::Some(resp))
+        let (rt1, resp) = Daemon.Broker.handle_request(st.rt, req, client_fd, peer_uid, peer_pid, my_uid, eff_now);
+        let +st1 = Daemon.Serve.make_rt(rt1, st.pub, st, st.building_root, st.building_started_ms, st.build_ticket_id, st.failed_root, st.branch_locks);
+        (st1, Option::Some(resp))
     }
 }
 
@@ -69,8 +80,11 @@ fn Daemon.Serve.drop_client(
     let +rt1 = Daemon.Broker.drop_client_state(st.rt, fd);
     let (pub1, gc_paths) = Daemon.ImagePub.unpin_client(st.pub, fd);
     let _u = Daemon.ImagePub.unlink_paths(gc_paths);
-    let +st1 = Daemon.Serve.Runtime { rt: rt1, pub: pub1, img_dir: st.img_dir };
-    Daemon.Serve.notify_handoff(128, st1, cs1, prev_holder)
+    let _sw = Daemon.ServeAux.sweep_unleased_segments(st.img_dir, pub1);
+    let +rel = Daemon.ServeAux.release_branch_fd(st.branch_locks, fd);
+    let +st1 = Daemon.Serve.make_rt(rt1, pub1, st, st.building_root, st.building_started_ms, st.build_ticket_id, st.failed_root, rel.bl);
+    let (st2, cs2) = Daemon.Serve.notify_handoff(128, st1, cs1, prev_holder);
+    Daemon.Serve.notify_branch_handoffs(128, st2, cs2, rel.handoffs)
 }
 
 fn Daemon.Serve.effective_idle_ms(idle_ms: u64) -> u64 {
@@ -98,21 +112,31 @@ fn Daemon.Serve.handle_compact(
     +st: Daemon.Serve.Runtime,
     +req: Daemon.Protocol.Request,
     now_ms: u64,
-) -> (Daemon.Serve.Runtime, Option<Daemon.Protocol.Response>) needs { Fs, Sqlite } {
-    let +rt_act = Daemon.Serve.with_activity(st.rt, now_ms);
-    if req.compiler_id == "" || req.compiler_id != rt_act.server_compiler_id {
-        let +st1 = Daemon.Serve.Runtime { rt: rt_act, pub: st.pub, img_dir: st.img_dir };
-        (st1, Option::Some(Daemon.Serve.mk_resp(rt_act, req, false, "ERR", "BAD_COMPILER")))
+) -> (Daemon.Serve.Runtime, Option<Daemon.Protocol.Response>) needs { Fs, Process, Sqlite, Arena } {
+    if req.compiler_id == "" || req.compiler_id != st.rt.server_compiler_id {
+        (st, Option::Some(Daemon.Serve.mk_resp(st.rt, req, false, "ERR", "BAD_COMPILER")))
     } else {
-        let (pub1, _gc) = Daemon.ImagePub.compact_main(st.pub, rt_act.srv.db_path, rt_act.server_compiler_id);
-        let +srv1 = Daemon.Server.set_root_cache(rt_act.srv, pub1.current_root, pub1.current_payload);
-        let +rt1 = Daemon.Serve.with_srv(rt_act, srv1);
-        let +st1 = Daemon.Serve.Runtime { rt: rt1, pub: pub1, img_dir: st.img_dir };
-        let _rec = Daemon.Serve.sync_published_receipt(st1);
-        if pub1.current_root != "" {
-            (st1, Option::Some(Daemon.Serve.mk_resp(rt1, req, true, "OK", pub1.current_root)))
+        let +rt_act = Daemon.Serve.with_activity(st.rt, now_ms);
+        let +cur_main = Db.Identity.source(rt_act.srv.db_path, "main");
+        if st.self_exe != "" && Db.Runner.is_test_bin(st.self_exe) == false {
+            let (st_b, ok_b, msg_b) = Daemon.Serve.start_bg_build(st, rt_act, cur_main, now_ms, true);
+            if ok_b {
+                (st_b, Option::Some(Daemon.Serve.mk_resp(st_b.rt, req, true, "OK", f"scheduled:${cur_main}")))
+            } else {
+                (st_b, Option::Some(Daemon.Serve.mk_resp(st_b.rt, req, false, "ERR", msg_b)))
+            }
         } else {
-            (st1, Option::Some(Daemon.Serve.mk_resp(rt1, req, false, "ERR", "compact failed")))
+            let +pub1 = Daemon.ServeAux.publish_sync_words(st.pub, rt_act.srv.db_path, rt_act.server_compiler_id);
+            let _sw = Daemon.ServeAux.sweep_unleased_segments(st.img_dir, pub1);
+            let +srv1 = Daemon.Server.set_root_cache(rt_act.srv, pub1.current_root, pub1.current_payload);
+            let +rt1 = Daemon.Serve.with_srv(rt_act, srv1);
+            let +st1 = Daemon.Serve.make_rt(rt1, pub1, st, "", 0, 0, "", st.branch_locks);
+            let _rec = Daemon.Serve.sync_published_receipt(st1);
+            if pub1.current_root != "" {
+                (st1, Option::Some(Daemon.Serve.mk_resp(rt1, req, true, "OK", pub1.current_root)))
+            } else {
+                (st1, Option::Some(Daemon.Serve.mk_resp(rt1, req, false, "ERR", "compact failed")))
+            }
         }
     }
 }
@@ -125,20 +149,25 @@ fn Daemon.Serve.handle_request(
     my_uid: i64,
     +req: Daemon.Protocol.Request,
     now_ms: u64,
-) -> (Daemon.Serve.Runtime, Option<Daemon.Protocol.Response>) needs { Fs, Sqlite } {
+) -> (Daemon.Serve.Runtime, Option<Daemon.Protocol.Response>, Vec<Daemon.ServeAux.Handoff>) needs { Fs, Process, Sqlite, Arena } {
     if peer_uid < 0 || my_uid < 0 || peer_uid != my_uid {
-        (st, Option::Some(Daemon.Serve.mk_resp(st.rt, req, false, "DENIED", "uid mismatch")))
+        (st, Option::Some(Daemon.Serve.mk_resp(st.rt, req, false, "DENIED", "uid mismatch")), Daemon.ServeAux.empty_handoffs())
     } else if Daemon.Protocol.proto_compatible(req.proto, Daemon.Protocol.proto_major()) == false {
-        (st, Option::Some(Daemon.Serve.mk_resp(st.rt, req, false, "PROTO_MISMATCH", "proto mismatch")))
+        (st, Option::Some(Daemon.Serve.mk_resp(st.rt, req, false, "PROTO_MISMATCH", "proto mismatch")), Daemon.ServeAux.empty_handoffs())
     } else if req.db_dev_ino != st.rt.srv.db_dev_ino {
-        (st, Option::Some(Daemon.Serve.mk_resp(st.rt, req, false, "STALE", "db_dev_ino mismatch")))
+        (st, Option::Some(Daemon.Serve.mk_resp(st.rt, req, false, "STALE", "db_dev_ino mismatch")), Daemon.ServeAux.empty_handoffs())
     } else if req.op == "root" {
         let pid_u64 = if peer_pid >= 0 { peer_pid.to_u64() } else { 0 };
-        Daemon.Serve.handle_root(st, client_fd, pid_u64, req, now_ms)
+        let (st1, r) = Daemon.Serve.handle_root(st, client_fd, pid_u64, req, now_ms);
+        (st1, r, Daemon.ServeAux.empty_handoffs())
     } else if req.op == "compact" {
-        Daemon.Serve.handle_compact(st, req, now_ms)
+        let (st1, r) = Daemon.Serve.handle_compact(st, req, now_ms);
+        (st1, r, Daemon.ServeAux.empty_handoffs())
+    } else if Daemon.ServeAux.is_write_op(req.op) {
+        Daemon.Serve.handle_write_op(st, client_fd, req, now_ms)
     } else {
-        Daemon.Serve.delegate_broker(st, client_fd, peer_uid, peer_pid, my_uid, req, now_ms)
+        let (st1, r) = Daemon.Serve.delegate_broker(st, client_fd, peer_uid, peer_pid, my_uid, req, now_ms);
+        (st1, r, Daemon.ServeAux.empty_handoffs())
     }
 }
 
@@ -148,42 +177,85 @@ fn Daemon.Serve.handle_root(
     peer_pid: u64,
     +req: Daemon.Protocol.Request,
     now_ms: u64,
-) -> (Daemon.Serve.Runtime, Option<Daemon.Protocol.Response>) needs { Fs, Sqlite } {
-    let +rt_act = Daemon.Serve.with_activity(st.rt, now_ms);
+) -> (Daemon.Serve.Runtime, Option<Daemon.Protocol.Response>) needs { Fs, Process, Sqlite, Arena } {
     if Daemon.Serve.can_serve_root_req(
         req.compiler_id,
-        rt_act.server_compiler_id,
+        st.rt.server_compiler_id,
         req.branch,
         req.expect_snapshot,
     ) == false {
-        let +st1 = Daemon.Serve.Runtime { rt: rt_act, pub: st.pub, img_dir: st.img_dir };
-        (st1, Option::Some(Daemon.Serve.mk_resp(rt_act, req, false, "STALE", "root request rejected")))
+        (st, Option::Some(Daemon.Serve.mk_resp(st.rt, req, false, "STALE", "root request rejected")))
     } else {
+        let +rt_act = Daemon.Serve.with_activity(st.rt, now_ms);
         let +cur_main = Db.Identity.source(rt_act.srv.db_path, "main");
         if cur_main == "" || cur_main != req.expect_snapshot {
-            let +st1 = Daemon.Serve.Runtime { rt: rt_act, pub: st.pub, img_dir: st.img_dir };
+            let +st1 = Daemon.Serve.make_rt(rt_act, st.pub, st, st.building_root, st.building_started_ms, st.build_ticket_id, st.failed_root, st.branch_locks);
             (st1, Option::Some(Daemon.Serve.mk_resp(rt_act, req, false, "STALE", "snapshot mismatch")))
+        } else if st.pub.current_root == cur_main && st.pub.current_payload != "" {
+            let +rt_rel = Daemon.ServeAux.release_build_ticket(rt_act, st.build_ticket_id);
+            Daemon.Serve.pin_and_reply(rt_rel, st.pub, st, client_fd, peer_pid, req, st.failed_root)
         } else {
-            let +st1 = if st.pub.current_root != cur_main || st.pub.current_payload == "" {
-                let +pub1 = Daemon.ImagePub.publish_main(st.pub, rt_act.srv.db_path, rt_act.server_compiler_id);
-                Daemon.Serve.Runtime { rt: rt_act, pub: pub1, img_dir: st.img_dir }
-            } else {
-                Daemon.Serve.Runtime { rt: rt_act, pub: st.pub, img_dir: st.img_dir }
-            };
-            if st1.pub.current_root == cur_main && st1.pub.current_payload != "" {
-                let _rec = Daemon.Serve.sync_published_receipt(st1);
-                let (pub2, payload) = Daemon.ImagePub.pin_client(st1.pub, client_fd, peer_pid);
-                if payload != "" {
-                    let +srv2 = Daemon.Server.set_root_cache(st1.rt.srv, pub2.current_root, payload);
-                    let +rt2 = Daemon.Serve.with_srv(st1.rt, srv2);
-                    let +st2 = Daemon.Serve.Runtime { rt: rt2, pub: pub2, img_dir: st.img_dir };
-                    (st2, Option::Some(Daemon.Serve.mk_resp(rt2, req, true, "OK", payload)))
+            let (m_state, pub_m) = Daemon.ServeAux.adopt_manifest(st.img_dir, cur_main, rt_act.server_compiler_id, st.pub);
+            if m_state == 2 && pub_m.current_root == cur_main && pub_m.current_payload != "" {
+                let +rt_rel = Daemon.ServeAux.release_build_ticket(rt_act, st.build_ticket_id);
+                let +trusted = if pub_m.store.segments.len() > 0 {
+                    match pub_m.store.segments.get(pub_m.store.segments.len().sat_sub(1)) {
+                        Option::Some(seg) => Daemon.ServeAux.is_trusted_receipt(rt_rel.srv.db_path, cur_main, rt_rel.server_compiler_id, seg.receipt),
+                        Option::None => false,
+                    }
+                } else { false };
+                if trusted == false {
+                    let +st_u = Daemon.Serve.make_rt(rt_rel, st.pub, st, "", 0, 0, cur_main, st.branch_locks);
+                    (st_u, Option::Some(Daemon.Serve.mk_resp(rt_rel, req, false, "STALE", "untrusted manifest receipt")))
                 } else {
-                    (st1, Option::Some(Daemon.Serve.mk_resp(st1.rt, req, false, "STALE", "empty root payload")))
+                    Daemon.Serve.pin_and_reply(rt_rel, pub_m, st, client_fd, peer_pid, req, "")
                 }
+            } else if m_state == 1 || st.failed_root == cur_main {
+                let +rt_rel = Daemon.ServeAux.release_build_ticket(rt_act, st.build_ticket_id);
+                let +st1 = Daemon.Serve.make_rt(rt_rel, st.pub, st, "", 0, 0, cur_main, st.branch_locks);
+                (st1, Option::Some(Daemon.Serve.mk_resp(rt_rel, req, false, "STALE", "build previously failed")))
+            } else if st.self_exe != "" && Db.Runner.is_test_bin(st.self_exe) == false {
+                let (st_b, _ok_b, msg_b) = Daemon.Serve.start_bg_build(st, rt_act, cur_main, now_ms, false);
+                (st_b, Option::Some(Daemon.Serve.mk_resp(st_b.rt, req, false, "STALE", msg_b)))
             } else {
-                (st1, Option::Some(Daemon.Serve.mk_resp(st1.rt, req, false, "STALE", "publish failed")))
+                let +pub1 = Daemon.ServeAux.publish_sync_words(st.pub, rt_act.srv.db_path, rt_act.server_compiler_id);
+                let _sw = Daemon.ServeAux.sweep_unleased_segments(st.img_dir, pub1);
+                if pub1.current_root == cur_main && pub1.current_payload != "" {
+                    let +st1 = Daemon.Serve.make_rt(rt_act, pub1, st, "", 0, 0, "", st.branch_locks);
+                    let _rec = Daemon.Serve.sync_published_receipt(st1);
+                    Daemon.Serve.pin_and_reply(rt_act, pub1, st1, client_fd, peer_pid, req, "")
+                } else {
+                    let +st1 = Daemon.Serve.make_rt(rt_act, st.pub, st, "", 0, 0, cur_main, st.branch_locks);
+                    (st1, Option::Some(Daemon.Serve.mk_resp(rt_act, req, false, "STALE", "publish failed")))
+                }
             }
+        }
+    }
+}
+
+fn Daemon.Serve.handle_write_op(
+    +st: Daemon.Serve.Runtime,
+    client_fd: i64,
+    +req: Daemon.Protocol.Request,
+    now_ms: u64,
+) -> (Daemon.Serve.Runtime, Option<Daemon.Protocol.Response>, Vec<Daemon.ServeAux.Handoff>) {
+    let +same_cid = req.compiler_id == "" || req.compiler_id == st.rt.server_compiler_id;
+    let +rt_act = if same_cid { Daemon.Serve.with_activity(st.rt, now_ms) } else { st.rt };
+    if req.op == "write_lock" {
+        let (bl1, granted) = Daemon.ServeAux.acquire_branch(st.branch_locks, req.branch, client_fd, req.id);
+        let +st1 = Daemon.Serve.make_rt(rt_act, st.pub, st, st.building_root, st.building_started_ms, st.build_ticket_id, st.failed_root, bl1);
+        if granted {
+            (st1, Option::Some(Daemon.Serve.mk_resp(rt_act, req, true, "OK", "locked")), Daemon.ServeAux.empty_handoffs())
+        } else {
+            (st1, Daemon.Serve.none_resp(), Daemon.ServeAux.empty_handoffs())
+        }
+    } else {
+        let +rel = Daemon.ServeAux.release_branch_fd(st.branch_locks, client_fd);
+        let +st1 = Daemon.Serve.make_rt(rt_act, st.pub, st, st.building_root, st.building_started_ms, st.build_ticket_id, st.failed_root, rel.bl);
+        if rel.was_holder {
+            (st1, Option::Some(Daemon.Serve.mk_resp(rt_act, req, true, "OK", "unlocked")), rel.handoffs)
+        } else {
+            (st1, Option::Some(Daemon.Serve.mk_resp(rt_act, req, false, "DENIED", "not lock holder")), Daemon.ServeAux.empty_handoffs())
         }
     }
 }
@@ -211,6 +283,35 @@ fn Daemon.Serve.handle_root(
         rt: Daemon.Serve.with_srv(rt0, srv1),
         pub: Daemon.ImagePub.init(img_dir),
         img_dir: img_dir,
+        self_exe: "",
+        building_root: "",
+        building_started_ms: 0,
+        build_ticket_id: 0,
+        failed_root: "",
+        branch_locks: Daemon.ServeAux.empty_branch_locks(),
+    }
+}
+
+fn Daemon.Serve.make_rt(
+    +rt: Daemon.Broker.Runtime,
+    +pub: Daemon.ImagePub.State,
+    +st: Daemon.Serve.Runtime,
+    +building_root: String,
+    building_started_ms: u64,
+    build_ticket_id: u64,
+    +failed_root: String,
+    +branch_locks: Daemon.ServeAux.BranchLocks,
+) -> Daemon.Serve.Runtime {
+    Daemon.Serve.Runtime {
+        rt: rt,
+        pub: pub,
+        img_dir: st.img_dir,
+        self_exe: st.self_exe,
+        building_root: building_root,
+        building_started_ms: building_started_ms,
+        build_ticket_id: build_ticket_id,
+        failed_root: failed_root,
+        branch_locks: branch_locks,
     }
 }
 
@@ -234,6 +335,58 @@ fn Daemon.Serve.mk_resp(
 
 fn Daemon.Serve.none_resp() -> Option<Daemon.Protocol.Response> {
     Option::None
+}
+
+fn Daemon.Serve.notify_branch_handoffs(
+    rem: u64,
+    +st: Daemon.Serve.Runtime,
+    +clients: Vec<i64>,
+    +handoffs: Vec<Daemon.ServeAux.Handoff>,
+) -> (Daemon.Serve.Runtime, Vec<i64>) needs { Fs, UnixSock, Arena } {
+    if rem == 0 || handoffs.len() == 0 {
+        (st, clients)
+    } else {
+        let (st_next, cs_next, next_ho) = for (cur_st, cur_cs, acc_ho) = (
+            st,
+            clients,
+            Daemon.ServeAux.empty_handoffs()
+        ); i in 0..handoffs.len() {
+            match handoffs.get(i) {
+                Option::None => (cur_st, cur_cs, acc_ho),
+                Option::Some(ho) => {
+                    let +mk = Arena.mark();
+                    let +resp = Daemon.Protocol.Response {
+                        proto: Daemon.Protocol.proto_major(),
+                        id: ho.req_id,
+                        ok: true,
+                        code: "OK",
+                        compiler_id: Daemon.Broker.stamp_compiler_id(cur_st.rt.server_compiler_id),
+                        served_snapshot: cur_st.rt.srv.root_snapshot,
+                        payload: "locked",
+                    };
+                    let +rc = UnixSock.send_frame(ho.fd, Daemon.Protocol.encode_resp(resp));
+                    let _a = Arena.reset(mk);
+                    if rc < 0 {
+                        let _cl = UnixSock.close(ho.fd);
+                        let +cs1 = Daemon.Serve.fds_remove(cur_cs, ho.fd);
+                        let +rt1 = Daemon.Broker.drop_client_state(cur_st.rt, ho.fd);
+                        let (pub1, gc_paths) = Daemon.ImagePub.unpin_client(cur_st.pub, ho.fd);
+                        let _u = Daemon.ImagePub.unlink_paths(gc_paths);
+                        let _sw = Daemon.ServeAux.sweep_unleased_segments(cur_st.img_dir, pub1);
+                        let +rel = Daemon.ServeAux.release_branch_fd(cur_st.branch_locks, ho.fd);
+                        let +st1 = Daemon.Serve.make_rt(rt1, pub1, cur_st, cur_st.building_root, cur_st.building_started_ms, cur_st.build_ticket_id, cur_st.failed_root, rel.bl);
+                        let +merged = for ms = acc_ho; j in 0..rel.handoffs.len() {
+                            match rel.handoffs.get(j) { Option::Some(h2) => ms.push(h2), Option::None => ms }
+                        };
+                        (st1, cs1, merged)
+                    } else {
+                        (cur_st, cur_cs, acc_ho)
+                    }
+                },
+            }
+        };
+        Daemon.Serve.notify_branch_handoffs(rem.sat_sub(1), st_next, cs_next, next_ho)
+    }
 }
 
 fn Daemon.Serve.notify_handoff(
@@ -267,7 +420,7 @@ fn Daemon.Serve.notify_handoff(
             let +rt2 = Daemon.Broker.drop_client_state(st.rt, next_fd);
             let (pub2, gc_paths) = Daemon.ImagePub.unpin_client(st.pub, next_fd);
             let _u = Daemon.ImagePub.unlink_paths(gc_paths);
-            let +st2 = Daemon.Serve.Runtime { rt: rt2, pub: pub2, img_dir: st.img_dir };
+            let +st2 = Daemon.Serve.make_rt(rt2, pub2, st, st.building_root, st.building_started_ms, st.build_ticket_id, st.failed_root, st.branch_locks);
             Daemon.Serve.notify_handoff(rem.sat_sub(1), st2, cs2, next_fd)
         }
     }
@@ -291,6 +444,43 @@ fn Daemon.Serve.parse_proc_euid(+status_txt: String) -> i64 {
             } else {
                 found
             }
+        }
+    }
+}
+
+fn Daemon.Serve.pin_and_reply(
+    +rt: Daemon.Broker.Runtime,
+    +pub: Daemon.ImagePub.State,
+    +st: Daemon.Serve.Runtime,
+    client_fd: i64,
+    peer_pid: u64,
+    +req: Daemon.Protocol.Request,
+    +failed_root: String,
+) -> (Daemon.Serve.Runtime, Option<Daemon.Protocol.Response>) {
+    let (pub2, payload) = Daemon.ImagePub.pin_client(pub, client_fd, peer_pid);
+    let +srv2 = Daemon.Server.set_root_cache(rt.srv, pub2.current_root, payload);
+    let +rt2 = Daemon.Serve.with_srv(rt, srv2);
+    let +st2 = Daemon.Serve.make_rt(rt2, pub2, st, "", 0, 0, failed_root, st.branch_locks);
+    (st2, Option::Some(Daemon.Serve.mk_resp(rt2, req, true, "OK", payload)))
+}
+
+fn Daemon.Serve.poll_bg_build(+st: Daemon.Serve.Runtime, ts_ms: u64) -> Daemon.Serve.Runtime needs { Fs } {
+    if st.building_root == "" {
+        st
+    } else {
+        let (m_state, pub_m) = Daemon.ServeAux.adopt_manifest(st.img_dir, st.building_root, st.rt.server_compiler_id, st.pub);
+        if m_state == 2 {
+            let +rt_rel = Daemon.ServeAux.release_build_ticket(st.rt, st.build_ticket_id);
+            Daemon.Serve.make_rt(rt_rel, pub_m, st, "", 0, 0, "", st.branch_locks)
+        } else if m_state == 1 {
+            let +rt_rel = Daemon.ServeAux.release_build_ticket(st.rt, st.build_ticket_id);
+            Daemon.Serve.make_rt(rt_rel, st.pub, st, "", 0, 0, st.building_root, st.branch_locks)
+        } else if ts_ms.sat_sub(st.building_started_ms) >= 120000 {
+            let +rt_rel = Daemon.ServeAux.release_build_ticket(st.rt, st.build_ticket_id);
+            let _sw = Daemon.ServeAux.sweep_unleased_segments(st.img_dir, st.pub);
+            Daemon.Serve.make_rt(rt_rel, st.pub, st, "", 0, 0, st.failed_root, st.branch_locks)
+        } else {
+            st
         }
     }
 }
@@ -366,13 +556,13 @@ fn Daemon.Serve.record_receipt(
     }
 }
 
-/// Acquires the daemon flock, serves broker and image-publisher RPCs on sock_path, and cleans up on exit.
+/// Runs the dirtd broker and image-publisher server loop until stopped or idle.
 @public fn Daemon.Serve.run(
     +db_path: String,
     +sock_path: String,
     idle_ms: u64,
     +server_compiler_id: String,
-) -> u64 needs { Fs, Sqlite, UnixSock, Clock, Arena } {
+) -> u64 needs { Fs, Process, Sqlite, UnixSock, Clock, Arena } {
     if db_path == "" || sock_path == "" || Fs.exists(db_path) == false {
         1
     } else {
@@ -387,7 +577,6 @@ fn Daemon.Serve.record_receipt(
             } else if lock_fd < 0 {
                 1
             } else {
-                // WHY: Safe to unlink stale socket and sweep stale images while holding exclusive .daemon.lock.
                 let _rm_stale = UnixSock.unlink(sock_path);
                 let +img_dir = f"${sock_path}.images";
                 let _mk = Core.Fs.mkdir_ok(img_dir);
@@ -398,9 +587,21 @@ fn Daemon.Serve.record_receipt(
                     1
                 } else {
                     let +now0 = Clock.now();
-                    let +st0 = Daemon.Serve.init_runtime(
+                    let +st_base = Daemon.Serve.init_runtime(
                         db_path, di, img_dir, idle_ms, server_compiler_id, now0, lock_fd,
                     );
+                    let +exe = Daemon.Client.resolve_self_exe();
+                    let +st0 = Daemon.Serve.Runtime {
+                        rt: st_base.rt,
+                        pub: st_base.pub,
+                        img_dir: st_base.img_dir,
+                        self_exe: exe,
+                        building_root: "",
+                        building_started_ms: 0,
+                        build_ticket_id: 0,
+                        failed_root: "",
+                        branch_locks: st_base.branch_locks,
+                    };
                     let (end_st, end_cs) = Daemon.Serve.run_loop(100000000, st0, lfd, Daemon.Serve.empty_fds());
                     let _cl_all = for n = 0; i in 0..end_cs.len() {
                         match end_cs.get(i) {
@@ -410,7 +611,6 @@ fn Daemon.Serve.record_receipt(
                     };
                     let _cl_pub = Daemon.Serve.cleanup_pub_files(end_st.pub);
                     let _sw1 = Daemon.Serve.sweep_img_dir(img_dir);
-                    // WHY: Unlink socket before closing lfd and unlocking lock_fd so no successor races.
                     let _ul = UnixSock.unlink(sock_path);
                     let _cl = UnixSock.close(lfd);
                     let _ulk = UnixSock.flock_unlock(lock_fd);
@@ -426,21 +626,22 @@ fn Daemon.Serve.run_loop(
     +st: Daemon.Serve.Runtime,
     lfd: i64,
     +clients: Vec<i64>,
-) -> (Daemon.Serve.Runtime, Vec<i64>) needs { Fs, Sqlite, UnixSock, Clock, Arena } {
+) -> (Daemon.Serve.Runtime, Vec<i64>) needs { Fs, Process, Sqlite, UnixSock, Clock, Arena } {
     if rem == 0 || st.rt.srv.stop_requested {
         (st, clients)
     } else {
-        let +now_ms = Clock.now();
-        if st.rt.srv.idle_timeout_ms > 0
+        let +now = Clock.now();
+        let +idle_expired = st.rt.srv.idle_timeout_ms > 0
             && st.rt.srv.write_holder_fd < 0
+            && st.branch_locks.holder_branches.len() == 0
             && st.rt.ledger.active.len() == 0
             && st.pub.store.leases.len() == 0
-            && now_ms.sat_sub(st.rt.srv.last_activity_ms) >= st.rt.srv.idle_timeout_ms
-        {
+            && now.sat_sub(st.rt.srv.last_activity_ms) >= st.rt.srv.idle_timeout_ms;
+        if idle_expired && clients.len() == 0 {
             (st, clients)
         } else {
-            let (st2, cs2) = Daemon.Serve.step(st, lfd, clients, now_ms);
-            Daemon.Serve.run_loop(rem.sat_sub(1), st2, lfd, cs2)
+            let (st1, cs1) = Daemon.Serve.step(st, lfd, clients, now);
+            Daemon.Serve.run_loop(rem.sat_sub(1), st1, lfd, cs1)
         }
     }
 }
@@ -459,7 +660,7 @@ fn Daemon.Serve.serve_client_one(
     +clients: Vec<i64>,
     my_uid: i64,
     now_ms: u64,
-) -> (Daemon.Serve.Runtime, Vec<i64>) needs { Fs, Sqlite, UnixSock, Arena } {
+) -> (Daemon.Serve.Runtime, Vec<i64>) needs { Fs, Process, Sqlite, UnixSock, Arena } {
     let +frame = UnixSock.recv_frame(cfd, Daemon.Protocol.max_frame_bytes(), 250);
     if frame == "TIMEOUT" {
         (st, Daemon.Serve.fds_remove(clients, cfd).push(cfd))
@@ -486,7 +687,7 @@ fn Daemon.Serve.serve_client_one(
             Option::Some(req) => {
                 let +puid = UnixSock.peer_uid(cfd);
                 let +ppid = UnixSock.peer_pid(cfd);
-                let (st2, opt_resp) = Daemon.Serve.handle_request(st, cfd, puid, ppid, my_uid, req, now_ms);
+                let (st2, opt_resp, handoffs) = Daemon.Serve.handle_request(st, cfd, puid, ppid, my_uid, req, now_ms);
                 let +sent = match opt_resp {
                     Option::None => 0,
                     Option::Some(resp) => {
@@ -497,13 +698,48 @@ fn Daemon.Serve.serve_client_one(
                     },
                 };
                 if sent < 0 {
-                    Daemon.Serve.drop_client(st2, cfd, clients, st.rt.srv.write_holder_fd)
-                } else if st.rt.srv.write_holder_fd == cfd && st2.rt.srv.write_holder_fd != cfd {
-                    let +cs1 = Daemon.Serve.fds_remove(clients, cfd).push(cfd);
-                    Daemon.Serve.notify_handoff(128, st2, cs1, st.rt.srv.write_holder_fd)
+                    let (st3, cs3) = Daemon.Serve.drop_client(st2, cfd, clients, st.rt.srv.write_holder_fd);
+                    Daemon.Serve.notify_branch_handoffs(128, st3, cs3, handoffs)
                 } else {
                     let +cs1 = Daemon.Serve.fds_remove(clients, cfd).push(cfd);
-                    (st2, cs1)
+                    Daemon.Serve.notify_branch_handoffs(128, st2, cs1, handoffs)
+                }
+            },
+        }
+    }
+}
+
+fn Daemon.Serve.start_bg_build(
+    +st: Daemon.Serve.Runtime,
+    +rt_act: Daemon.Broker.Runtime,
+    +cur_main: String,
+    now_ms: u64,
+    clear_manifest: bool,
+) -> (Daemon.Serve.Runtime, bool, String) needs { Fs, Process } {
+    if st.building_root != "" && now_ms.sat_sub(st.building_started_ms) < 120000 {
+        let +st1 = Daemon.Serve.make_rt(rt_act, st.pub, st, st.building_root, st.building_started_ms, st.build_ticket_id, st.failed_root, st.branch_locks);
+        (st1, false, "building")
+    } else {
+        let +rt_clean = Daemon.ServeAux.release_build_ticket(rt_act, st.build_ticket_id);
+        let +ask = Daemon.Protocol.Ask { kind: "build-image", est_mb: 512, cpus: 1, cgroup_path: "", client_pid: 0 };
+        let (l1, opt_tk) = Daemon.Admit.try_admit(rt_clean.ledger, ask);
+        match opt_tk {
+            Option::None => {
+                let +st_d = Daemon.Serve.make_rt(Daemon.ServeAux.with_build_ledger(rt_clean, l1), st.pub, st, "", 0, 0, st.failed_root, st.branch_locks);
+                (st_d, false, "build deferred by admission")
+            },
+            Option::Some(tk) => {
+                let +mp = Daemon.ServeAux.manifest_path(st.img_dir);
+                let _rm = if clear_manifest { Core.Fs.rm_quiet(mp) } else { false };
+                let +sp = Daemon.ServeAux.spawn_build_image(st.self_exe, rt_clean.srv.db_path, st.img_dir, mp);
+                if sp {
+                    let +rt2 = Daemon.ServeAux.with_build_ledger(rt_clean, l1);
+                    let +st2 = Daemon.Serve.make_rt(rt2, st.pub, st, cur_main, now_ms, tk.id, "", st.branch_locks);
+                    (st2, true, "build scheduled")
+                } else {
+                    let +rt_fail = Daemon.ServeAux.release_build_ticket(Daemon.ServeAux.with_build_ledger(rt_clean, l1), tk.id);
+                    let +st_f = Daemon.Serve.make_rt(rt_fail, st.pub, st, "", 0, 0, st.failed_root, st.branch_locks);
+                    (st_f, false, "build spawn failed")
                 }
             },
         }
@@ -516,7 +752,7 @@ fn Daemon.Serve.serve_client_one(
     lfd: i64,
     +clients: Vec<i64>,
     now_ms: u64,
-) -> (Daemon.Serve.Runtime, Vec<i64>) needs { Fs, Sqlite, UnixSock, Clock, Arena } {
+) -> (Daemon.Serve.Runtime, Vec<i64>) needs { Fs, Process, Sqlite, UnixSock, Clock, Arena } {
     let +ts_ms = if now_ms > 0 { now_ms } else { Clock.now() };
     let +mk_obs = Arena.mark();
     let +srv_probe = Daemon.Server.refresh_observer(st.rt.srv);
@@ -525,13 +761,8 @@ fn Daemon.Serve.serve_client_one(
         || srv_probe.stop_requested != st.rt.srv.stop_requested;
     let _ro = Arena.reset(mk_obs);
     let +st1 = if obs_changed {
-        // WHY: Keep content-keyed st.pub intact on feature-branch writes; handle_root verifies Db.Identity.source("main").
         let +srv1 = Daemon.Server.refresh_observer(st.rt.srv);
-        Daemon.Serve.Runtime {
-            rt: Daemon.Serve.with_srv(st.rt, srv1),
-            pub: st.pub,
-            img_dir: st.img_dir,
-        }
+        Daemon.Serve.make_rt(Daemon.Serve.with_srv(st.rt, srv1), st.pub, st, st.building_root, st.building_started_ms, st.build_ticket_id, st.failed_root, st.branch_locks)
     } else {
         st
     };
@@ -547,26 +778,27 @@ fn Daemon.Serve.serve_client_one(
         let +rdy = UnixSock.poll_ready(Daemon.Serve.build_fds_csv(lfd, clients), poll_ms);
         let _rp = Arena.reset(mk_p);
         if rdy == -110 {
-            let +st_reap = if st1.rt.ledger.active.len() == 0 {
-                st1
+            let +st_bg = Daemon.Serve.poll_bg_build(st1, ts_ms);
+            let +st_reap = if st_bg.rt.ledger.active.len() == 0 {
+                st_bg
             } else {
                 let +mk_r = Arena.mark();
-                let +l_probe = Daemon.Admit.reap_dead(st1.rt.ledger);
-                let +reaped = l_probe.active.len() != st1.rt.ledger.active.len();
+                let +l_probe = Daemon.Admit.reap_dead(st_bg.rt.ledger);
+                let +reaped = l_probe.active.len() != st_bg.rt.ledger.active.len();
                 let _rr = Arena.reset(mk_r);
                 if reaped {
-                    let +l1 = Daemon.Admit.reap_dead(st1.rt.ledger);
-                    let +owners1 = Daemon.Serve.prune_owners(l1, st1.rt.ticket_owner);
+                    let +l1 = Daemon.Admit.reap_dead(st_bg.rt.ledger);
+                    let +owners1 = Daemon.Serve.prune_owners(l1, st_bg.rt.ticket_owner);
                     let +rt_r = Daemon.Broker.Runtime {
-                        srv: st1.rt.srv,
+                        srv: st_bg.rt.srv,
                         ledger: l1,
-                        server_compiler_id: st1.rt.server_compiler_id,
+                        server_compiler_id: st_bg.rt.server_compiler_id,
                         ticket_owner: owners1,
-                        lock_fd: st1.rt.lock_fd,
+                        lock_fd: st_bg.rt.lock_fd,
                     };
-                    Daemon.Serve.Runtime { rt: rt_r, pub: st1.pub, img_dir: st1.img_dir }
+                    Daemon.Serve.make_rt(rt_r, st_bg.pub, st_bg, st_bg.building_root, st_bg.building_started_ms, st_bg.build_ticket_id, st_bg.failed_root, st_bg.branch_locks)
                 } else {
-                    st1
+                    st_bg
                 }
             };
             (st_reap, clients)
@@ -597,7 +829,7 @@ fn Daemon.Serve.sweep_img_dir(+img_dir: String) -> u64 needs { Fs } {
     let +entries = Core.Fs.dir_or_empty(img_dir);
     for removed = 0; i in 0..entries.len() {
         let +name = entries.get_str(i);
-        if name.starts_with("seg-") {
+        if name.starts_with("seg-") || name.starts_with("ready.manifest") {
             let _rm = Core.Fs.rm_quiet(f"${img_dir}/${name}");
             removed.sat_add(1)
         } else {

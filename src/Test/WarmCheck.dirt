@@ -10,13 +10,43 @@ layer Test.WarmCheck.MockEnv(no_daemon: String, payload: String) : Env {
     }
 }
 
+fn Test.WarmCheck.check_env_runners(
+    +db: String,
+    +payload: String,
+    +forged_payload: String,
+    +av_nt: Vec<String>,
+) -> u64 needs { Fs, Process, Sqlite, Io, Arena, Frozen } {
+    let +av_co_feat = Core.Str.empty_strs().push("dirt").push("check-only").push(db).push("feat");
+    let +av_co_bad = Core.Str.empty_strs().push("dirt").push("check-only").push(db).push("feat_bad_law");
+    let (rc_u_ok, _d1, _m1) = provide { Test.WarmCheck.MockEnv("", payload) } {
+        Cli.WarmCheck.run_unified_check_warm(av_nt, db, "feat")
+    };
+    let +rc_co_ok = provide { Test.WarmCheck.MockEnv("", payload) } {
+        Cli.WarmCheck.check_only_warm(av_co_feat, av_co_feat.len())
+    };
+    let (rc_u_forge, _d2, _m2) = provide { Test.WarmCheck.MockEnv("", forged_payload) } {
+        Cli.WarmCheck.run_unified_check_warm(av_nt, db, "feat_bad_law")
+    };
+    let +rc_co_forge = provide { Test.WarmCheck.MockEnv("", forged_payload) } {
+        Cli.WarmCheck.check_only_warm(av_co_bad, av_co_bad.len())
+    };
+    let +rc_co_nod = provide { Test.WarmCheck.MockEnv("1", payload) } {
+        Cli.WarmCheck.check_only_warm(av_co_feat, av_co_feat.len())
+    };
+    assert_eq(rc_u_ok, 0, "run_unified_check_warm passes with trusted DIRT_WARM_ROOT_PAYLOAD")
+        .wrap_add(assert_eq(rc_co_ok, 0, "check_only_warm passes with trusted DIRT_WARM_ROOT_PAYLOAD"))
+        .wrap_add(assert_eq(rc_u_forge, 6, "run_unified_check_warm rejects forged payload on false law"))
+        .wrap_add(assert_eq(rc_co_forge, 6, "check_only_warm rejects forged payload on false law"))
+        .wrap_add(assert_eq(rc_co_nod, 0, "check_only_warm ignores payload when DIRT_NO_DAEMON=1"))
+}
+
 fn Test.WarmCheck.check_fail_closed(
     +db: String,
     +seg_path: String,
     +payload: String,
     +tools_init: String,
     +bytes: Vec<u64>,
-) -> u64 needs { Fs, Process, Sqlite, Frozen } {
+) -> u64 needs { Fs, Process, Sqlite, Frozen, Arena } {
     let +no_reuse = Cli.WarmCheck.load_base_for_db(db, "feat", payload, tools_init, false, true);
     let +no_daemon = Cli.WarmCheck.load_base_for_db(db, "feat", payload, tools_init, true, false);
     let +merge_cand = Cli.WarmCheck.load_base_for_db(db, "_m_cand", payload, tools_init, true, true);
@@ -72,16 +102,130 @@ fn Test.WarmCheck.check_forged_rejection(
                             let (rc_ubl, _dg_ubl, _m_ubl) = Cli.Cmd.run_unified_check_with_base(
                                 av_nt, db, "feat_bad_law", fbase_bl,
                             );
+                            let +rc_env_forge = Test.WarmCheck.check_env_runners(db, "", fpay, av_nt);
                             assert(self_consistent && fref.root == main_root && fref.receipt != trusted_receipt, "forged segment has distinct self-consistent receipt for main_root")
                                 .wrap_add(assert(Cli.WarmCheck.is_trusted_receipt(db, main_root, cid, fref.receipt) == false, "forged receipt is not trusted"))
                                 .wrap_add(assert_eq(fbase_bl.units.len(), 0, "forged payload rejected for feat_bad_law"))
                                 .wrap_add(assert_eq(fbase_ft.units.len(), 0, "forged payload rejected for feat"))
                                 .wrap_add(assert_eq(rc_bl, 6, "false law on feat_bad_law fails with LawFalsified (rc=6)"))
                                 .wrap_add(assert_eq(rc_ubl, 6, "run_unified_check_with_base rejects false law with LawFalsified (rc=6)"))
+                                .wrap_add(rc_env_forge)
                         },
                     }
                 },
             }
+        },
+    }
+}
+
+fn Test.WarmCheck.check_warm_live_consume(
+    +dir: String,
+    +cid: String,
+    +av_nt: Vec<String>,
+) -> u64 needs { Fs, Process, Sqlite, Env, Io, Arena, Frozen } {
+    let +db_p = dir.concat("/poison.db");
+    let +db_p2 = dir.concat("/poison2.db");
+    let _sp = Test.WarmCheck.seed_db(db_p);
+    let _sp2 = Test.WarmCheck.seed_db(db_p2);
+    let _bp = Db.Vcs.db_branch_create(db_p, "poison_src");
+    let _tp = Db.Store.db_tee_src_core(db_p, "poison_src", "App.keep", "fn App.keep(x: u64) -> u64 { x.wrap_add(11) }", "pk");
+    let +main_root = Db.Identity.source(db_p, "main");
+    match Image.Build.build_branch_units(db_p, "main", cid) {
+        Option::None => assert(false, "poison build main failed"),
+        Option::Some(bu_m) => match Image.Build.build_branch_units(db_p, "poison_src", cid) {
+            Option::None => assert(false, "poison build poison_src failed"),
+            Option::Some(bu_p) => {
+                let +keep_key = for acc = ""; i in 0..bu_m.units.len() {
+                    match bu_m.units.get(i) {
+                        Option::Some(u) => if u.name == "App.keep" { u.key } else { acc },
+                        Option::None => acc,
+                    }
+                };
+                let +keep_p = for acc = Image.Build.empty_units(); i in 0..bu_p.units.len() {
+                    match bu_p.units.get(i) {
+                        Option::Some(u) => if u.name == "App.keep" {
+                            acc.push(Ir.Unit.RelocUnit {
+                                key: keep_key,
+                                name: u.name,
+                                kind: u.kind,
+                                iface_hash: u.iface_hash,
+                                impl_hash: u.impl_hash,
+                                dep_hashes: u.dep_hashes,
+                                spec_hashes: u.spec_hashes,
+                                tok_kinds: u.tok_kinds,
+                                tok_texts: u.tok_texts,
+                                tok_lines: u.tok_lines,
+                                tok_cols: u.tok_cols,
+                                tok_offsets: u.tok_offsets,
+                                ir_ops: u.ir_ops,
+                                ir_tys: u.ir_tys,
+                                ir_s1: u.ir_s1,
+                                ir_s2: u.ir_s2,
+                                ir_s3: u.ir_s3,
+                                ir_a: u.ir_a,
+                                ir_b: u.ir_b,
+                                ir_c: u.ir_c,
+                                ir_d: u.ir_d,
+                                ir_lv: u.ir_lv,
+                                ir_ln: u.ir_ln,
+                                root: u.root,
+                                flags: u.flags,
+                                ret_ty: u.ret_ty,
+                                c_params: u.c_params,
+                                smt_params: u.smt_params,
+                                smt_decls: u.smt_decls,
+                                extra: u.extra,
+                                extra2: u.extra2,
+                            })
+                        } else { acc },
+                        Option::None => acc,
+                    }
+                };
+                let +merged = for acc = Image.Build.empty_units(); i in 0..bu_m.units.len() {
+                    match bu_m.units.get(i) {
+                        Option::Some(u) => if u.name == "App.keep" {
+                            match keep_p.get(0) {
+                                Option::Some(pu) => acc.push(pu),
+                                Option::None => acc.push(u),
+                            }
+                        } else { acc.push(u) },
+                        Option::None => acc,
+                    }
+                };
+                let +res = Image.Pack.publish_words(Image.Store.init(dir.concat("/pseg")), merged, cid, main_root);
+                match res.seg {
+                    Option::None => assert(false, "poison publish_words failed"),
+                    Option::Some(ref_p) => {
+                        let +rec_ok = Cli.WarmCheck.record_trusted_receipt(db_p, main_root, cid, ref_p.receipt)
+                            && Cli.WarmCheck.record_trusted_receipt(db_p2, main_root, cid, ref_p.receipt);
+                        let +ppay = Cli.WarmRead.encode_root_payload(ref_p, res.seg_hash);
+                        let +av_co = Core.Str.empty_strs().push("dirt").push("check-only").push(db_p).push("feat_bad_law");
+                        // WHY: Run warm first, then cold on the same DB to prove warm verdicts never seal or leak into cold/merge caches.
+                        let +rc_co_warm = provide { Test.WarmCheck.MockEnv("", ppay) } {
+                            Cli.WarmCheck.check_only_warm(av_co, av_co.len())
+                        };
+                        let +rc_co_cold_after = provide { Test.WarmCheck.MockEnv("1", ppay) } {
+                            Cli.WarmCheck.check_only_warm(av_co, av_co.len())
+                        };
+                        let +m_after = Db.Identity.check_inputs(db_p, "feat_bad_law");
+                        let +proved_k = Db.ProvedLaws.key(db_p, "feat_bad_law", m_after);
+                        let +merge_reused = Db.ProvedLaws.reuse(db_p, "feat_bad_law", proved_k, true, false);
+                        let +passed_after = Db.Identity.passed(db_p, m_after);
+                        let (rc_u_warm, _d1, _m1) = provide { Test.WarmCheck.MockEnv("", ppay) } {
+                            Cli.WarmCheck.run_unified_check_warm(av_nt, db_p2, "feat_bad_law")
+                        };
+                        let (rc_u_cold_after, _d2, _m2) = provide { Test.WarmCheck.MockEnv("1", ppay) } {
+                            Cli.WarmCheck.run_unified_check_warm(av_nt, db_p2, "feat_bad_law")
+                        };
+                        assert(rec_ok && res.seg_hash.starts_with("w:"), "word-packed poison receipt recorded")
+                            .wrap_add(assert_eq(rc_co_warm, 0, "check_only_warm truly consumed word-packed DIRT_WARM_ROOT_PAYLOAD"))
+                            .wrap_add(assert_eq(rc_co_cold_after, 6, "cold check_only after warm poison still fails with LawFalsified (B1)"))
+                            .wrap_add(assert(merge_reused == false && passed_after == false, "warm verdict never seals Db.ProvedLaws or Db.Identity (B1)"))
+                            .wrap_add(assert_eq(rc_u_warm, 0, "run_unified_check_warm truly consumed word-packed DIRT_WARM_ROOT_PAYLOAD"))
+                            .wrap_add(assert_eq(rc_u_cold_after, 6, "cold run_unified_check after warm poison still fails with LawFalsified (B1)"))
+                    },
+                }
+            },
         },
     }
 }
@@ -195,6 +339,7 @@ host_test Test.WarmCheck.e2e_db_mmap_check() {
                                 let +rc_forge = Test.WarmCheck.check_forged_rejection(
                                     db_warm, forged_dir, main_root, cid, ref1.receipt, tools_init, av_nt,
                                 );
+                                let +rc_env_ok = Test.WarmCheck.check_env_runners(db_warm, payload, payload, av_nt).wrap_add(Test.WarmCheck.check_warm_live_consume(dir, cid, av_nt));
                                 let +rc_fc = Test.WarmCheck.check_fail_closed(
                                     db_warm, ref1.path, payload, tools_init, bytes,
                                 );
@@ -208,6 +353,7 @@ host_test Test.WarmCheck.e2e_db_mmap_check() {
                                     .wrap_add(assert(rc_cm == 0 && rc_wm == 0 && dg_cm == dg_wm && ca_cm == false && ca_wm == false, "main warm vs cold parity"))
                                     .wrap_add(assert(rc_ce != 0 && rc_we == rc_ce && dg_ce != "" && dg_we == dg_ce && ca_ce == false && ca_we == false, "feat_err warm vs cold parity"))
                                     .wrap_add(rc_forge)
+                                    .wrap_add(rc_env_ok)
                                     .wrap_add(rc_fc)
                             },
                         }

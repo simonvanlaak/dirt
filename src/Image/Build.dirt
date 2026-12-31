@@ -84,6 +84,15 @@
     }
 }
 
+/// Loads a branch snapshot and builds IR-only RelocUnits (multi_err=true, no token slices) for warm images.
+@public fn Image.Build.build_branch_ir_units(
+    +db: String,
+    +branch: String,
+    +compiler_id: String,
+) -> Option<Image.Build.BranchUnits> needs { Sqlite } {
+    Image.Build.build_branch_units_opts(db, branch, compiler_id, true, false)
+}
+
 /// Loads a Dirt DB branch snapshot and builds its pre-opt RelocUnits with multi_err=true for dirt check parity.
 @public fn Image.Build.build_branch_units(
     +db: String,
@@ -93,12 +102,22 @@
     Image.Build.build_branch_units_mode(db, branch, compiler_id, true)
 }
 
-/// Loads a Dirt DB branch snapshot and builds its pre-opt RelocUnits with the requested multi_err mode.
+/// Loads a Dirt DB branch snapshot and builds its pre-opt RelocUnits with explicit multi_err mode.
 @public fn Image.Build.build_branch_units_mode(
     +db: String,
     +branch: String,
     +compiler_id: String,
     multi_err: bool,
+) -> Option<Image.Build.BranchUnits> needs { Sqlite } {
+    Image.Build.build_branch_units_opts(db, branch, compiler_id, multi_err, true)
+}
+
+fn Image.Build.build_branch_units_opts(
+    +db: String,
+    +branch: String,
+    +compiler_id: String,
+    multi_err: bool,
+    include_tokens: bool,
 ) -> Option<Image.Build.BranchUnits> needs { Sqlite } {
     let +ok_in = db != "" && branch != "" && Image.Build.can_build_image(compiler_id, false) && Db.Store.branch_exists(db, branch);
     if ok_in == false {
@@ -109,9 +128,24 @@
             Option::None
         } else {
             let +snap_hash = Core.Hash.content_hash(src);
-            match Image.Build.build_units_from_src(src, compiler_id, snap_hash, false, multi_err) {
-                Option::None => Option::None,
-                Option::Some(units) => Option::Some(Image.Build.BranchUnits { snapshot_hash: snap_hash, units: units }),
+            let (s, ts) = Emit.Remote.parsed(src, false);
+            if Image.Build.can_build_image(compiler_id, ts.err != "") == false {
+                Option::None
+            } else {
+                let +memo = Core.Str.empty_str_map().insert("$compiler_id", compiler_id);
+                let +lr = Emit.Build.lower_selected(s, ts, false, multi_err, memo);
+                if Image.Build.can_build_image(compiler_id, lr.im.err != "") == false {
+                    Option::None
+                } else {
+                    match Image.Build.extract_all_units_opts(ts, lr.im, lr.syms, snap_hash, false, multi_err, memo, include_tokens) {
+                        Option::None => Option::None,
+                        Option::Some(units) => if Image.Build.strictly_sorted_unique(units) {
+                            Option::Some(Image.Build.BranchUnits { snapshot_hash: snap_hash, units: units })
+                        } else {
+                            Option::None
+                        },
+                    }
+                }
             }
         }
     }
@@ -255,6 +289,19 @@ fn Image.Build.extract_all_units(
     multi_err: bool,
     +memo: Map<String, String>,
 ) -> Option<Vec<Ir.Unit.RelocUnit>> {
+    Image.Build.extract_all_units_opts(ts, im, syms, root_hash, run_opt, multi_err, memo, true)
+}
+
+fn Image.Build.extract_all_units_opts(
+    +ts: TokStream,
+    +im: IrMod,
+    +syms: SymTables,
+    +root_hash: String,
+    run_opt: bool,
+    multi_err: bool,
+    +memo: Map<String, String>,
+    include_tokens: bool,
+) -> Option<Vec<Ir.Unit.RelocUnit>> {
     let +seed = Emit.Overlay.Base {
         root: root_hash,
         abi: Ir.Image.layout_abi(),
@@ -293,7 +340,8 @@ fn Image.Build.extract_all_units(
                         ra.deps,
                         ra.specs,
                     );
-                    (acc.push(Image.Build.attach_tokens(u0, ts, st, en)), seen.insert(nm, 1), bad)
+                    let +u1 = if include_tokens { Image.Build.attach_tokens(u0, ts, st, en) } else { u0 };
+                    (acc.push(u1), seen.insert(nm, 1), bad)
                 } else {
                     (acc, seen.insert(nm, 1), bad)
                 }

@@ -1,7 +1,91 @@
+fn Test.DaemonServe.check_branch_locks_and_manifest(
+    +tmp_dir: String,
+    +db: String,
+    +cid: String,
+    +dev_ino: String,
+    +main_root: String,
+) -> u64 needs { Fs, Process, Sqlite, Arena } {
+    let +m_dir = f"${tmp_dir}/manifest_dir";
+    let _mk = Core.Fs.mkdir_ok(m_dir);
+    let +st0 = Daemon.Serve.init_runtime(db, dev_ino, m_dir, 60000, cid, 100, -1);
+
+    let +wl_f1 = Test.DaemonServe.mk_req(20, "write_lock", cid, dev_ino, "feat", "", "");
+    let (st1, r_f1, _h1) = Daemon.Serve.handle_request(st0, 10, 1000, 100, 1000, wl_f1, 200);
+    let +f1_ok = match r_f1 { Option::Some(r) => r.ok && r.code == "OK", Option::None => false };
+
+    let +wl_g1 = Test.DaemonServe.mk_req(21, "write_lock", cid, dev_ino, "other", "", "");
+    let (st2, r_g1, _h2) = Daemon.Serve.handle_request(st1, 11, 1000, 101, 1000, wl_g1, 201);
+    let +g1_ok = match r_g1 { Option::Some(r) => r.ok && r.code == "OK", Option::None => false };
+
+    let +wl_f2 = Test.DaemonServe.mk_req(22, "write_lock", cid, dev_ino, "feat", "", "");
+    let (st3, r_f2, _h3) = Daemon.Serve.handle_request(st2, 12, 1000, 102, 1000, wl_f2, 202);
+    let +f2_queued = match r_f2 { Option::None => true, Option::Some(_r) => false };
+
+    let +req_st = Test.DaemonServe.mk_req(29, "status", cid, dev_ino, "", "", "");
+    let (_st_s, r_st, _hs) = Daemon.Serve.handle_request(st3, 99, 1000, 109, 1000, req_st, 202);
+    let +status_ok = match r_st {
+        Option::Some(r) => r.ok && r.payload.contains("write_holder=10") && r.payload.contains("waiters=1"),
+        Option::None => false,
+    };
+
+    let +wu_bad = Test.DaemonServe.mk_req(28, "write_unlock", cid, dev_ino, "feat", "", "");
+    let (_st_b, r_bad_u, _hb) = Daemon.Serve.handle_request(st3, 99, 1000, 109, 1000, wu_bad, 202);
+    let +non_holder_denied = match r_bad_u {
+        Option::Some(r) => r.ok == false && r.code == "DENIED",
+        Option::None => false,
+    };
+
+    let +wu_f1 = Test.DaemonServe.mk_req(23, "write_unlock", cid, dev_ino, "feat", "", "");
+    let (st4, r_u1, h_u1) = Daemon.Serve.handle_request(st3, 10, 1000, 100, 1000, wu_f1, 203);
+    let +u1_ok = match r_u1 { Option::Some(r) => r.ok && r.code == "OK", Option::None => false };
+    let +ho_ok = h_u1.len() == 1 && match h_u1.get(0) { Option::Some(h) => h.fd == 12 && h.req_id == 22, Option::None => false };
+
+    assert(f1_ok && g1_ok && f2_queued && u1_ok && ho_ok && st4.branch_locks.holder_branches.len() == 2, "per-branch write locks allow parallel branches and FIFO handoff")
+        .wrap_add(assert(status_ok && non_holder_denied, "status shows live branch locks and non-holder unlock returns DENIED (B3)"))
+        .wrap_add(Test.DaemonServe.check_manifest_and_orphans(m_dir, db, cid, dev_ino, main_root, st0))
+}
+
 fn Test.DaemonServe.check_clock_layer() -> bool {
     provide { FixedClock(42) } {
         Clock.now() == 42
     }
+}
+
+fn Test.DaemonServe.check_manifest_and_orphans(
+    +m_dir: String,
+    +db: String,
+    +cid: String,
+    +dev_ino: String,
+    +main_root: String,
+    +st0: Daemon.Serve.Runtime,
+) -> u64 needs { Fs, Process, Sqlite, Arena } {
+    let +bad_cid = "0000000000000000000000000000000000000000000000000000000000000000";
+    let +req_bad_cid = Test.DaemonServe.mk_req(24, "root", bad_cid, dev_ino, "main", main_root, "");
+    let (st_cid, _r_cid, _h_cid) = Daemon.Serve.handle_request(st0, 1, 1000, 100, 1000, req_bad_cid, 99999);
+    let +wl_bad_cid = Test.DaemonServe.mk_req(26, "write_lock", bad_cid, dev_ino, "feat", "", "");
+    let (st_cid_w, _r_cw, _h_cw) = Daemon.Serve.handle_request(st0, 1, 1000, 100, 1000, wl_bad_cid, 99999);
+    let +cid_no_bump = st_cid.rt.srv.last_activity_ms == 100 && st_cid_w.rt.srv.last_activity_ms == 100;
+
+    let +orphan = f"${m_dir}/seg-0-orphan.img";
+    let _wo = Core.Fs.write_ok(orphan, "orphan");
+    let +mp = Daemon.ServeAux.manifest_path(m_dir);
+    let _wf = Core.Fs.write_ok(mp, f"FAIL\n${main_root}\n${cid}\n");
+    let +req_root = Test.DaemonServe.mk_req(25, "root", cid, dev_ino, "main", main_root, "");
+    let (st_fail, r_fail, _hf) = Daemon.Serve.handle_request(st0, 1, 1000, 100, 1000, req_root, 300);
+    let +fail_sticky = match r_fail {
+        Option::Some(r) => r.ok == false && r.code == "STALE" && st_fail.failed_root == main_root && st_fail.pub.store.next_gen == 1,
+        Option::None => false,
+    };
+    let +orphan_swept_fail = Fs.exists(orphan) == false;
+
+    let _wo2 = Core.Fs.write_ok(orphan, "orphan2");
+    let (bi_rc, _bi_msg) = Cli.Daemon.build_image_entry(db, m_dir, mp, cid);
+    let (m_state, pub_ok) = Daemon.ServeAux.adopt_manifest(m_dir, main_root, cid, st0.pub);
+    let +adopt_ok = bi_rc == 0 && m_state == 2 && pub_ok.current_root == main_root && pub_ok.current_payload != "" && Fs.exists(orphan) == false;
+
+    assert(cid_no_bump, "mismatched compiler_id on root or write_lock does not reset idle timer (NB2)")
+        .wrap_add(assert(fail_sticky && orphan_swept_fail, "FAIL manifest marks failed_root and sweeps orphan segments (B5)"))
+        .wrap_add(assert(adopt_ok, "build_image_entry writes OK manifest adopted by adopt_manifest and sweeps orphans (B4/B5)"))
 }
 
 fn Test.DaemonServe.check_run_and_negative(
@@ -10,7 +94,7 @@ fn Test.DaemonServe.check_run_and_negative(
     +cid: String,
     +dev_ino: String,
     +main_root: String,
-) -> u64 needs { Fs, Sqlite, UnixSock, Clock, Arena } {
+) -> u64 needs { Fs, Process, Sqlite, UnixSock, Clock, Arena } {
     let +sock_idle = f"${tmp_dir}/idle.sock";
     let +stale_dir = f"${sock_idle}.images";
     let _mk = Core.Fs.mkdir_ok(stale_dir);
@@ -30,33 +114,35 @@ fn Test.DaemonServe.check_run_and_negative(
 
     let +st0 = Daemon.Serve.init_runtime(db, dev_ino, stale_dir, 60000, cid, Clock.now(), -1);
     let +req_stale = Test.DaemonServe.mk_req(10, "root", cid, dev_ino, "main", "0000000000000000000000000000000000000000000000000000000000000000", "");
-    let (st_stale, opt_stale) = Daemon.Serve.handle_request(st0, 1, 1000, 100, 1000, req_stale, 1000);
+    let (st_stale, opt_stale, _h0) = Daemon.Serve.handle_request(st0, 1, 1000, 100, 1000, req_stale, 1000);
     let +stale_ok = match opt_stale {
         Option::Some(r) => r.ok == false && r.code == "STALE" && st_stale.pub.store.next_gen == 1,
         Option::None => false,
     };
     let +req_uid = Test.DaemonServe.mk_req(11, "root", cid, dev_ino, "main", main_root, "");
-    let (_st_u, opt_uid) = Daemon.Serve.handle_request(st0, 1, 1001, 100, 1000, req_uid, 1000);
+    let (_st_u, opt_uid, _h1) = Daemon.Serve.handle_request(st0, 1, 1001, 100, 1000, req_uid, 1000);
     let +uid_ok = match opt_uid {
         Option::Some(r) => r.ok == false && r.code == "DENIED",
         Option::None => false,
     };
     let +req_abs = Test.DaemonServe.mk_req(12, "root", "absent", dev_ino, "main", main_root, "");
-    let (st_abs, opt_abs) = Daemon.Serve.handle_request(st0, 1, 1000, 100, 1000, req_abs, 1000);
+    let (st_abs, opt_abs, _h2) = Daemon.Serve.handle_request(st0, 1, 1000, 100, 1000, req_abs, 1000);
     let +abs_ok = match opt_abs {
         Option::Some(r) => r.ok == false && r.code == "STALE" && st_abs.pub.store.next_gen == 1,
         Option::None => false,
     };
     let +req_br = Test.DaemonServe.mk_req(13, "root", cid, dev_ino, "feat", main_root, "");
-    let (st_br, opt_br) = Daemon.Serve.handle_request(st0, 1, 1000, 100, 1000, req_br, 1000);
+    let (st_br, opt_br, _h3) = Daemon.Serve.handle_request(st0, 1, 1000, 100, 1000, req_br, 1000);
     let +br_ok = match opt_br {
         Option::Some(r) => r.ok == false && r.code == "STALE" && st_br.pub.store.next_gen == 1,
         Option::None => false,
     };
+    let +rc_extra = Test.DaemonServe.check_branch_locks_and_manifest(tmp_dir, db, cid, dev_ino, main_root);
     assert(idle_ok, "Daemon.Serve.run idle exit cleans socket and sweeps stale images")
         .wrap_add(assert(dup_ok, "Daemon.Serve.run with held .daemon.lock exits 0 and preserves socket"))
         .wrap_add(assert(stale_ok, "stale root request returns STALE without rebuilding main"))
         .wrap_add(assert(uid_ok && abs_ok && br_ok, "handle_request rejects wrong uid, absent cid, and non-main branch"))
+        .wrap_add(rc_extra)
 }
 
 fn Test.DaemonServe.check_warm_reuse_and_parity(
@@ -119,7 +205,7 @@ fn Test.DaemonServe.rpc_step(
     +clients: Vec<i64>,
     cfd: i64,
     +req: Daemon.Protocol.Request,
-) -> (Daemon.Serve.Runtime, Vec<i64>, Option<Daemon.Protocol.Response>) needs { Fs, Sqlite, UnixSock, Clock, Arena } {
+) -> (Daemon.Serve.Runtime, Vec<i64>, Option<Daemon.Protocol.Response>) needs { Fs, Process, Sqlite, UnixSock, Clock, Arena } {
     let +sent = UnixSock.send_frame(cfd, Daemon.Protocol.encode_req(req));
     if sent < 0 {
         (st, clients, Test.DaemonServe.none_resp())
@@ -141,7 +227,7 @@ fn Test.DaemonServe.run_compact_release_stop(
     +main_root: String,
     +old_seg_path: String,
     ticket_id: u64,
-) -> (Daemon.Serve.Runtime, Vec<i64>, u64) needs { Fs, Sqlite, UnixSock, Clock, Arena } {
+) -> (Daemon.Serve.Runtime, Vec<i64>, u64) needs { Fs, Process, Sqlite, UnixSock, Clock, Arena } {
     let +req_cmp = Test.DaemonServe.mk_req(10, "compact", cid, dev_ino, "", "", "");
     let (st4, cs4, opt_cmp) = Test.DaemonServe.rpc_step(st3, lfd, cs3, cfd, req_cmp);
     let +cmp_ok = match opt_cmp {

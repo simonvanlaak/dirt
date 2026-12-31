@@ -1,7 +1,52 @@
 // WHY: Each level of nesting costs at most two steps and at least two characters.
 fn Check.Subst.fill(+ty: String, +tmap: Map<String, String>) -> String { Check.Types.subst_type_name(ty.len() *% 2 +% 2, ty, tmap) }
 
+fn Check.Subst.find_comma_in(rem: u64, +s: String, idx: u64, end: u64, depth: u64) -> u64 {
+    if rem == 0 || idx >= end {
+        end
+    } else {
+        let +b = s.byte_at(idx);
+        if b == 60 {
+            Check.Subst.find_comma_in(rem -| 1, s, idx +% 1, end, depth +% 1)
+        } else if b == 62 {
+            Check.Subst.find_comma_in(rem -| 1, s, idx +% 1, end, depth -| 1)
+        } else if b == 44 && depth == 0 {
+            idx
+        } else {
+            Check.Subst.find_comma_in(rem -| 1, s, idx +% 1, end, depth)
+        }
+    }
+}
+
 fn Check.Subst.joined_args(+first: String, +rest: String) -> String { f"${first},${rest}" }
+
+fn Check.Subst.mangle_fast(+s: String) -> String {
+    let +n = s.len();
+    let +first_bad = for idx = n; i in 0..n {
+        if Syntax.Ascii.is_ident_cont(s.byte_at(i)) == false { break i } else { idx }
+    };
+    if first_bad == n {
+        s
+    } else {
+        Check.Subst.mangle_runs(n -| first_bad +% 1, n, s, first_bad, first_bad, StrBuf::new().push(s.slice(0, first_bad)))
+    }
+}
+
+fn Check.Subst.mangle_runs(rem: u64, n: u64, +s: String, i: u64, run_start: u64, +buf: StrBuf) -> String {
+    if rem == 0 || i >= n {
+        let +b1 = if run_start < n { buf.push(s.slice(run_start, n)) } else { buf };
+        b1.finish()
+    } else {
+        let +b = s.byte_at(i);
+        if Syntax.Ascii.is_ident_cont(b) {
+            Check.Subst.mangle_runs(rem -| 1, n, s, i +% 1, run_start, buf)
+        } else {
+            let +b0 = if run_start < i { buf.push(s.slice(run_start, i)) } else { buf };
+            let +b1 = if b == 32 { b0 } else { b0.push("_") };
+            Check.Subst.mangle_runs(rem -| 1, n, s, i +% 1, i +% 1, b1)
+        }
+    }
+}
 
 fn Check.Subst.params(+names: String, +args: String) -> Map<String, String> { Check.Types.build_tparam_map(names.len() +% 1, names, 0, args, 0, Core.Str.empty_str_map()) }
 

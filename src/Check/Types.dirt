@@ -1,5 +1,11 @@
 fn Check.Types.arr_inner(+bty: String) -> String {
-    if bty.starts_with("Vec<") && bty.len() > 5 {
+    if bty.len() <= 5 {
+        "u64"
+    } else if bty == "Vec<u64>" {
+        "u64"
+    } else if bty == "Vec<String>" {
+        "String"
+    } else if bty.starts_with("Vec<") {
         bty.slice(4, bty.len().sat_sub(1))
     } else {
         "u64"
@@ -36,71 +42,81 @@ fn Check.Types.build_tparam_map(
 }
 
 fn Check.Types.c_type_of(+bty: String) -> String {
-    if bty == "bool" {
-        "bool"
-    } else if bty == "Unit" || bty == "()" {
-        "uint8_t"
-    } else if bty == "u8" {
-        "uint8_t"
-    } else if bty == "u32" {
-        "uint32_t"
-    } else if bty == "u64" || bty == "Nat" || bty == "IntLit" {
-        "uint64_t"
-    } else if bty == "i64" {
-        "int64_t"
-    } else if bty == "f64" {
-        "double"
-    } else if bty == "String" {
-        "const char*"
-    } else if bty == "Vec" || bty.starts_with("Vec<") {
-        "DirtArray*"
-    } else if bty == "Map" || bty.starts_with("Map<") {
-        "DirtMap*"
-    } else if bty == "Set" || bty.starts_with("Set<") {
-        "DirtSet*"
-    } else if bty == "Bytes" {
-        "DirtBytes*"
-    } else if bty == "Tape" {
-        "DirtTape*"
-    } else if bty == "StrBuf" {
-        "DirtStrBuf*"
-    } else if bty == "Box" || bty.starts_with("Box<") {
-        "void*"
-    } else if bty.starts_with("Option<") {
-        "Opt__".concat(Syntax.Types.mangle_type_name(Core.Ast.opt_inner(bty)))
-    } else if bty.starts_with("Result<") {
-        f"Res__${Syntax.Types.mangle_type_name(Core.Util.res_ok_ty(bty))}__${Syntax.Types.mangle_type_name(Core.Util.res_err_ty(bty))}"
-    } else if bty.starts_with("Tuple<") {
-        let +n = Check.Types.tup_arity(bty);
-        let +m0 = Syntax.Types.mangle_type_name(Check.Types.tup_elem_at(bty, 0));
-        let +m1 = Syntax.Types.mangle_type_name(Check.Types.tup_elem_at(bty, 1));
-        if n == 4 {
-            f"Tuple__${m0}__${m1}__${Syntax.Types.mangle_type_name(Check.Types.tup_elem_at(bty, 2))}__${Syntax.Types.mangle_type_name(Check.Types.tup_elem_at(bty, 3))}"
-        } else if n == 3 {
-            f"Tuple__${m0}__${m1}__${Syntax.Types.mangle_type_name(Check.Types.tup_elem_at(bty, 2))}"
-        } else {
-            f"Tuple__${m0}__${m1}"
-        }
-    } else if bty.contains("<") {
-        Syntax.Types.mangle_type_name(bty)
+    if bty.contains("<") {
+        if bty.starts_with("Vec<") { "DirtArray*" }
+        else if bty.starts_with("Map<") { "DirtMap*" }
+        else if bty.starts_with("Set<") { "DirtSet*" }
+        else if bty.starts_with("Box<") { "void*" }
+        else if bty.starts_with("Option<") { "Opt__".concat(Check.Subst.mangle_fast(Core.Ast.opt_inner(bty))) }
+        else if bty.starts_with("Result<") { f"Res__${Check.Subst.mangle_fast(Core.Util.res_ok_ty(bty))}__${Check.Subst.mangle_fast(Core.Util.res_err_ty(bty))}" }
+        else if bty.starts_with("Tuple<") {
+            let +end = bty.len() -| 1;
+            let +k0 = Check.Subst.find_comma_in(end -| 6 +% 1, bty, 6, end, 0);
+            let +m0 = Check.Subst.mangle_fast(bty.slice(6, k0));
+            let +k1 = if k0 < end { Check.Subst.find_comma_in(end -| k0, bty, k0 +% 1, end, 0) } else { end };
+            let +m1 = if k0 < end { Check.Subst.mangle_fast(bty.slice(k0 +% 1, k1)) } else { "u64" };
+            if k1 >= end { f"Tuple__${m0}__${m1}" } else {
+                let +k2 = Check.Subst.find_comma_in(end -| k1, bty, k1 +% 1, end, 0);
+                let +m2 = Check.Subst.mangle_fast(bty.slice(k1 +% 1, k2));
+                if k2 >= end { f"Tuple__${m0}__${m1}__${m2}" } else {
+                    let +k3 = Check.Subst.find_comma_in(end -| k2, bty, k2 +% 1, end, 0);
+                    f"Tuple__${m0}__${m1}__${m2}__${Check.Subst.mangle_fast(bty.slice(k2 +% 1, k3))}"
+                }
+            }
+        } else { Check.Subst.mangle_fast(bty) }
     } else if bty.contains("|") {
-        "ErrU__".concat(Syntax.Types.mangle_type_name(bty))
+        "ErrU__".concat(Check.Subst.mangle_fast(bty))
     } else {
-        bty
+        let +c0 = bty.byte_at(0);
+        if c0 == 117 {
+            if bty == "u64" { "uint64_t" } else if bty == "u8" { "uint8_t" } else if bty == "u32" { "uint32_t" } else { bty }
+        } else if c0 == 83 {
+            if bty == "String" { "const char*" } else if bty == "StrBuf" { "DirtStrBuf*" } else if bty == "Set" { "DirtSet*" } else { bty }
+        } else if c0 == 98 {
+            if bty == "bool" { "bool" } else { bty }
+        } else if c0 == 86 {
+            if bty == "Vec" { "DirtArray*" } else { bty }
+        } else if c0 == 77 {
+            if bty == "Map" { "DirtMap*" } else { bty }
+        } else if c0 == 85 {
+            if bty == "Unit" { "uint8_t" } else { bty }
+        } else if c0 == 66 {
+            if bty == "Bytes" { "DirtBytes*" } else if bty == "Box" { "void*" } else { bty }
+        } else if c0 == 105 {
+            if bty == "i64" { "int64_t" } else { bty }
+        } else if c0 == 102 {
+            if bty == "f64" { "double" } else { bty }
+        } else if c0 == 84 {
+            if bty == "Tape" { "DirtTape*" } else { bty }
+        } else if c0 == 78 {
+            if bty == "Nat" { "uint64_t" } else { bty }
+        } else if c0 == 73 {
+            if bty == "IntLit" { "uint64_t" } else { bty }
+        } else if c0 == 40 {
+            if bty == "()" { "uint8_t" } else { bty }
+        } else {
+            bty
+        }
     }
 }
 
 fn Check.Types.check_binop_ok(k: u64, +lty: String, +rty: String) -> bool {
-    if k == 22 || k == 23 {
+    if k == 18 || k == 19 {
+        lty == rty || Check.Types.types_compat(lty, rty)
+    } else if k == 22 || k == 23 {
         lty == "bool" && rty == "bool"
+    } else if k == 8 || k == 9 || k == 20 || k == 21 {
+        if lty == "f64" {
+            rty == "f64"
+        } else {
+            Syntax.Types.is_int_type(lty) && Syntax.Types.is_int_type(rty) && (lty == rty || Check.Types.types_compat(lty, rty))
+        }
+    } else if k >= 37 && k <= 41 {
+        Syntax.Types.is_int_type(lty) && Syntax.Types.is_int_type(rty) && (lty == rty || Check.Types.types_compat(lty, rty))
     } else if k == 24 {
         (lty == "Nat" && (rty == "Nat" || rty == "IntLit")) || (rty == "Nat" && lty == "IntLit")
-    } else if (k == 8 || k == 9 || k == 20 || k == 21) && lty == "f64" {
-        rty == "f64"
-    } else if k == 8 || k == 9 || k == 20 || k == 21 || (k >= 37 && k <= 41) {
-        Syntax.Types.is_int_type(lty) && Syntax.Types.is_int_type(rty) && Check.Types.types_compat(lty, rty)
     } else {
-        Check.Types.types_compat(lty, rty)
+        lty == rty || Check.Types.types_compat(lty, rty)
     }
 }
 
@@ -110,10 +126,17 @@ fn Check.Types.check_effs_allowed(rem: u64, +csv: String, idx: u64, +vt: Map<Str
         true
     } else {
         let +end = Core.Str.scan_csv_item(rem, csv, idx);
-        let +en = csv.slice(idx, end);
-        if vt.contains("$eff:".concat(en)) {
-            let +ni = if end < clen { end.wrap_add(1) } else { clen };
-            Check.Types.check_effs_allowed(rem.sat_sub(1), csv, ni, vt)
+        let +en = if idx == 0 && end == clen { csv } else { csv.slice(idx, end) };
+        let +c0 = en.byte_at(0);
+        let +key = if c0 == 73 && en == "Io" { "$eff:Io" }
+            else if c0 == 70 && en == "Fs" { "$eff:Fs" }
+            else if c0 == 65 && en == "Arena" { "$eff:Arena" }
+            else if c0 == 83 && en == "Sqlite" { "$eff:Sqlite" }
+            else if c0 == 80 && en == "Process" { "$eff:Process" }
+            else if c0 == 67 && en == "Clock" { "$eff:Clock" }
+            else { "$eff:".concat(en) };
+        if vt.contains(key) {
+            if end >= clen { true } else { Check.Types.check_effs_allowed(rem.sat_sub(1), csv, end.wrap_add(1), vt) }
         } else {
             false
         }
@@ -425,9 +448,12 @@ fn Check.Types.gfn_arg_ok(+syms: SymTables, +param_ty: String, +arg_ty: String) 
 }
 
 fn Check.Types.invalid_map_key(+receiver: String, +method_tag: String, +key: String) -> bool {
-    let +map = receiver == "Map" || receiver.starts_with("Map<");
-    let +keyed = "|insert|get|contains|get_str|get_u64|get_opt_str|get_opt_u64|".contains(method_tag);
-    map && keyed && (key != "String" || (receiver != "Map" && receiver.starts_with("Map<String,") == false))
+    if key == "String" && (receiver == "Map" || receiver.starts_with("Map<String,")) {
+        false
+    } else {
+        let +map = receiver == "Map" || receiver.starts_with("Map<");
+        map && "|insert|get|contains|get_str|get_u64|get_opt_str|get_opt_u64|".contains(method_tag)
+    }
 }
 
 fn Check.Types.is_rc_ro_method(+m: String) -> bool {
@@ -435,14 +461,14 @@ fn Check.Types.is_rc_ro_method(+m: String) -> bool {
 }
 
 fn Check.Types.map_val_ty(+bty: String) -> String {
-    if bty.starts_with("Map<") && bty.len() > 5 {
-        let +inner = bty.slice(4, bty.len().sat_sub(1));
-        let +ci = Core.Ast.find_top_comma(inner.len().wrap_add(1), inner, 0, 0);
-        if ci < inner.len() {
-            inner.slice(ci.wrap_add(1), inner.len())
-        } else {
-            "u64"
-        }
+    if bty == "Map<String,String>" {
+        "String"
+    } else if bty == "Map<String,u64>" {
+        "u64"
+    } else if bty.starts_with("Map<") && bty.len() > 5 {
+        let +end = bty.len() -| 1;
+        let +ci = Check.Subst.find_comma_in(end -| 4 +% 1, bty, 4, end, 0);
+        if ci < end { bty.slice(ci +% 1, end) } else { "u64" }
     } else {
         "u64"
     }
@@ -580,7 +606,9 @@ fn Check.Types.tup_second(+bty: String) -> String {
 }
 
 fn Check.Types.types_compat(+a: String, +b: String) -> bool {
-    if Check.Types.elem_compat(a, b) {
+    if a == b {
+        true
+    } else if Check.Types.elem_compat(a, b) {
         true
     } else if a.starts_with("Tuple<") && b.starts_with("Tuple<") {
         let +n = Check.Types.tup_arity(a);

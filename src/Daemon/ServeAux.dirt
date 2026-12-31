@@ -1,0 +1,735 @@
+struct Daemon.ServeAux.BranchLocks {
+    holder_branches: Vec<String>,
+    holder_fds: Vec<i64>,
+    waiter_branches: Vec<String>,
+    waiter_fds: Vec<i64>,
+    waiter_ids: Vec<u64>,
+}
+
+struct Daemon.ServeAux.Handoff {
+    fd: i64,
+    req_id: u64,
+}
+
+struct Daemon.ServeAux.Waiters {
+    wbs: Vec<String>,
+    wfds: Vec<i64>,
+    wids: Vec<u64>,
+}
+
+struct Daemon.ServeAux.PopRes {
+    fd: i64,
+    req_id: u64,
+    rest: Daemon.ServeAux.Waiters,
+}
+
+struct Daemon.ServeAux.RelRes {
+    bl: Daemon.ServeAux.BranchLocks,
+    was_holder: bool,
+    handoffs: Vec<Daemon.ServeAux.Handoff>,
+}
+
+struct Daemon.ServeAux.Holders {
+    hbs: Vec<String>,
+    hfs: Vec<i64>,
+}
+
+fn Daemon.ServeAux.acquire_branch(
+    +bl: Daemon.ServeAux.BranchLocks,
+    +branch: String,
+    client_fd: i64,
+    req_id: u64,
+) -> (Daemon.ServeAux.BranchLocks, bool) {
+    if client_fd < 0 {
+        (bl, false)
+    } else {
+        let +br = Daemon.ServeAux.norm_branch(branch);
+        let +cur = Daemon.ServeAux.get_holder_fd(bl, br);
+        if cur < 0 {
+            let +bl1 = Daemon.ServeAux.BranchLocks {
+                holder_branches: bl.holder_branches.push(br),
+                holder_fds: bl.holder_fds.push(client_fd),
+                waiter_branches: bl.waiter_branches,
+                waiter_fds: bl.waiter_fds,
+                waiter_ids: bl.waiter_ids,
+            };
+            (bl1, true)
+        } else if cur == client_fd {
+            (bl, true)
+        } else if Daemon.ServeAux.has_waiter(bl, br, client_fd) {
+            (bl, false)
+        } else {
+            let +bl1 = Daemon.ServeAux.BranchLocks {
+                holder_branches: bl.holder_branches,
+                holder_fds: bl.holder_fds,
+                waiter_branches: bl.waiter_branches.push(br),
+                waiter_fds: bl.waiter_fds.push(client_fd),
+                waiter_ids: bl.waiter_ids.push(req_id),
+            };
+            (bl1, false)
+        }
+    }
+}
+
+fn Daemon.ServeAux.adopt_manifest(
+    +img_dir: String,
+    +cur_main: String,
+    +server_compiler_id: String,
+    +pub: Daemon.ImagePub.State,
+) -> (u64, Daemon.ImagePub.State) needs { Fs } {
+    let +mp = Daemon.ServeAux.manifest_path(img_dir);
+    if Fs.exists(mp) == false || cur_main.len() == 0 || server_compiler_id.len() == 0 {
+        (0, pub)
+    } else {
+        let +lines = Core.Fs.read_or(mp, "").split("\n");
+        if lines.len() >= 3 && lines.get_str(0) == "FAIL" && lines.get_str(1) == cur_main && lines.get_str(2) == server_compiler_id {
+            let _sw = Daemon.ServeAux.sweep_unleased_segments(img_dir, pub);
+            (1, pub)
+        } else {
+            Daemon.ServeAux.parse_ok_manifest(img_dir, lines, cur_main, server_compiler_id, pub)
+        }
+    }
+}
+
+fn Daemon.ServeAux.empty_branch_locks() -> Daemon.ServeAux.BranchLocks {
+    Daemon.ServeAux.BranchLocks {
+        holder_branches: Core.Str.empty_strs(),
+        holder_fds: Daemon.ServeAux.empty_i64s(),
+        waiter_branches: Core.Str.empty_strs(),
+        waiter_fds: Daemon.ServeAux.empty_i64s(),
+        waiter_ids: Core.Util.empty_u64s(),
+    }
+}
+
+fn Daemon.ServeAux.empty_handoffs() -> Vec<Daemon.ServeAux.Handoff> {
+    Vec::new()
+}
+
+fn Daemon.ServeAux.empty_i64s() -> Vec<i64> {
+    Vec::new()
+}
+
+fn Daemon.ServeAux.filter_waiters_fd(
+    +wbs: Vec<String>,
+    +wfds: Vec<i64>,
+    +wids: Vec<u64>,
+    drop_fd: i64,
+) -> Daemon.ServeAux.Waiters {
+    let +init = Daemon.ServeAux.Waiters {
+        wbs: Core.Str.empty_strs(),
+        wfds: Daemon.ServeAux.empty_i64s(),
+        wids: Core.Util.empty_u64s(),
+    };
+    for cur = init; i in 0..wfds.len() {
+        let +wfd = match wfds.get(i) { Option::Some(v) => v, Option::None => -1 };
+        if wfd == drop_fd {
+            cur
+        } else {
+            Daemon.ServeAux.Waiters {
+                wbs: cur.wbs.push(wbs.get_str(i)),
+                wfds: cur.wfds.push(wfd),
+                wids: cur.wids.push(wids.get_u64(i)),
+            }
+        }
+    }
+}
+
+fn Daemon.ServeAux.first_holder_fd(+bl: Daemon.ServeAux.BranchLocks) -> i64 {
+    if bl.holder_fds.len() == 0 {
+        -1
+    } else {
+        match bl.holder_fds.get(0) { Option::Some(v) => v, Option::None => -1 }
+    }
+}
+
+fn Daemon.ServeAux.get_holder_fd(+bl: Daemon.ServeAux.BranchLocks, +br: String) -> i64 {
+    let +n = bl.holder_branches.len();
+    if n == 0 {
+        -1
+    } else if n == 1 {
+        if bl.holder_branches.get_str(0) == br {
+            match bl.holder_fds.get(0) { Option::Some(v) => v, Option::None => -1 }
+        } else {
+            -1
+        }
+    } else if n == 2 {
+        if bl.holder_branches.get_str(0) == br {
+            match bl.holder_fds.get(0) { Option::Some(v) => v, Option::None => -1 }
+        } else if bl.holder_branches.get_str(1) == br {
+            match bl.holder_fds.get(1) { Option::Some(v) => v, Option::None => -1 }
+        } else {
+            -1
+        }
+    } else {
+        for found = -1; i in 0..n {
+            if found >= 0 {
+                found
+            } else if bl.holder_branches.get_str(i) == br {
+                match bl.holder_fds.get(i) { Option::Some(v) => v, Option::None => -1 }
+            } else {
+                -1
+            }
+        }
+    }
+}
+
+fn Daemon.ServeAux.has_branch(+bs: Vec<String>, +b: String) -> bool {
+    let +n = bs.len();
+    if n == 0 {
+        false
+    } else if n == 1 {
+        bs.get_str(0) == b
+    } else {
+        for hit = false; i in 0..n {
+            hit || bs.get_str(i) == b
+        }
+    }
+}
+
+fn Daemon.ServeAux.has_waiter(+bl: Daemon.ServeAux.BranchLocks, +br: String, fd: i64) -> bool {
+    let +n = bl.waiter_fds.len();
+    if n == 0 {
+        false
+    } else if n == 1 {
+        let +w0 = match bl.waiter_fds.get(0) { Option::Some(v) => v, Option::None => -1 };
+        bl.waiter_branches.get_str(0) == br && w0 == fd
+    } else if n == 2 {
+        let +w0 = match bl.waiter_fds.get(0) { Option::Some(v) => v, Option::None => -1 };
+        let +w1 = match bl.waiter_fds.get(1) { Option::Some(v) => v, Option::None => -1 };
+        (bl.waiter_branches.get_str(0) == br && w0 == fd)
+            || (bl.waiter_branches.get_str(1) == br && w1 == fd)
+    } else {
+        for found = false; i in 0..n {
+            let +wfd = match bl.waiter_fds.get(i) { Option::Some(v) => v, Option::None => -1 };
+            found || (bl.waiter_branches.get_str(i) == br && wfd == fd)
+        }
+    }
+}
+
+fn Daemon.ServeAux.is_trusted_receipt(
+    +db: String,
+    +root: String,
+    +cid: String,
+    +receipt: String,
+) -> bool needs { Fs, Sqlite } {
+    if db.len() == 0
+        || db == ":memory:"
+        || db.starts_with("postgres://")
+        || db.starts_with("postgresql://")
+        || Db.Overlay.is_hex64(root) == false
+        || Db.Overlay.is_hex64(cid) == false
+        || Db.Overlay.is_hex64(receipt) == false
+    {
+        false
+    } else {
+        let +cp = if db.ends_with(".cache.db") { db } else { f"${db}.cache.db" };
+        if Fs.exists(cp) == false {
+            false
+        } else {
+            let +got = Core.Sql.run_ro(
+                cp,
+                Core.Sql.from("image_receipts")
+                    .select("receipt")
+                    .where_eq("root_hash", root)
+                    .where_eq("compiler_id", cid)
+                    .limit(1),
+            ).trim();
+            got == receipt
+        }
+    }
+}
+
+fn Daemon.ServeAux.is_write_op(+op: String) -> bool {
+    op == "write_lock" || op == "write_unlock"
+}
+
+fn Daemon.ServeAux.manifest_path(+img_dir: String) -> String {
+    f"${img_dir}/ready.manifest"
+}
+
+fn Daemon.ServeAux.norm_branch(+branch: String) -> String {
+    if branch == "" { "_default" } else { branch }
+}
+
+fn Daemon.ServeAux.parse_ok_manifest(
+    +img_dir: String,
+    +lines: Vec<String>,
+    +cur_main: String,
+    +server_compiler_id: String,
+    +pub: Daemon.ImagePub.State,
+) -> (u64, Daemon.ImagePub.State) needs { Fs } {
+    if lines.len() < 9 || lines.get_str(0) != "OK" || lines.get_str(1) != cur_main || lines.get_str(2) != server_compiler_id {
+        (0, pub)
+    } else {
+        let +seg_path = lines.get_str(3);
+        let +base = Core.Str.str_to_u64(lines.get_str(4));
+        let +slen = Core.Str.str_to_u64(lines.get_str(5));
+        let +receipt = lines.get_str(6);
+        let +seg_hash = lines.get_str(7);
+        let +payload = lines.get_str(8);
+        if seg_path.len() == 0 || Fs.exists(seg_path) == false || base == 0 || slen < 64 || receipt.len() == 0 || seg_hash.len() == 0 || payload.len() == 0 {
+            (0, pub)
+        } else {
+            let +ref_seg = Image.Contract.ImageRef {
+                path: seg_path,
+                base: base,
+                len: slen,
+                root: cur_main,
+                receipt: receipt,
+                abi: Image.Contract.layout_abi(),
+            };
+            let +all_retired = for ps = pub.store.retired; i in 0..pub.store.segments.len() {
+                match pub.store.segments.get(i) {
+                    Option::Some(s) => if s.path == seg_path { ps } else { ps.push(s.path) },
+                    Option::None => ps,
+                }
+            };
+            let +staged = Image.Store.Registry {
+                dir: pub.store.dir,
+                next_gen: pub.store.next_gen.wrap_add(1),
+                next_base: base.sat_add(slen),
+                segments: Image.Store.init(pub.store.dir).segments.push(ref_seg),
+                leases: pub.store.leases,
+                retired: all_retired,
+                next_lease_id: pub.store.next_lease_id,
+            };
+            let (final_reg, gc_paths) = Image.Store.sweep_retired(staged);
+            let _rm = Daemon.ImagePub.unlink_paths(gc_paths);
+            let +pub1 = Daemon.ImagePub.State {
+                store: final_reg,
+                current_root: cur_main,
+                current_payload: payload,
+                current_seg_hash: seg_hash,
+                current_seg_path: seg_path,
+                client_leases: pub.client_leases,
+                client_lease_paths: pub.client_lease_paths,
+                client_lease_pids: pub.client_lease_pids,
+            };
+            let _sw = Daemon.ServeAux.sweep_unleased_segments(img_dir, pub1);
+            (2, pub1)
+        }
+    }
+}
+
+fn Daemon.ServeAux.pop_branch_waiter(
+    +ws: Daemon.ServeAux.Waiters,
+    +br: String,
+) -> Daemon.ServeAux.PopRes {
+    let +empty_ws = Daemon.ServeAux.Waiters {
+        wbs: Core.Str.empty_strs(),
+        wfds: Daemon.ServeAux.empty_i64s(),
+        wids: Core.Util.empty_u64s(),
+    };
+    let +n = ws.wbs.len();
+    if n == 0 {
+        Daemon.ServeAux.PopRes { fd: -1, req_id: 0, rest: ws }
+    } else if n == 1 {
+        if ws.wbs.get_str(0) == br {
+            let +f0 = match ws.wfds.get(0) { Option::Some(v) => v, Option::None => -1 };
+            Daemon.ServeAux.PopRes { fd: f0, req_id: ws.wids.get_u64(0), rest: empty_ws }
+        } else {
+            Daemon.ServeAux.PopRes { fd: -1, req_id: 0, rest: ws }
+        }
+    } else if n == 2 {
+        let +f0 = match ws.wfds.get(0) { Option::Some(v) => v, Option::None => -1 };
+        let +f1 = match ws.wfds.get(1) { Option::Some(v) => v, Option::None => -1 };
+        if ws.wbs.get_str(0) == br {
+            let +r1 = Daemon.ServeAux.Waiters {
+                wbs: Core.Str.empty_strs().push(ws.wbs.get_str(1)),
+                wfds: Daemon.ServeAux.empty_i64s().push(f1),
+                wids: Core.Util.empty_u64s().push(ws.wids.get_u64(1)),
+            };
+            Daemon.ServeAux.PopRes { fd: f0, req_id: ws.wids.get_u64(0), rest: r1 }
+        } else if ws.wbs.get_str(1) == br {
+            let +r0 = Daemon.ServeAux.Waiters {
+                wbs: Core.Str.empty_strs().push(ws.wbs.get_str(0)),
+                wfds: Daemon.ServeAux.empty_i64s().push(f0),
+                wids: Core.Util.empty_u64s().push(ws.wids.get_u64(0)),
+            };
+            Daemon.ServeAux.PopRes { fd: f1, req_id: ws.wids.get_u64(1), rest: r0 }
+        } else {
+            Daemon.ServeAux.PopRes { fd: -1, req_id: 0, rest: ws }
+        }
+    } else {
+        let +init = Daemon.ServeAux.PopRes { fd: -1, req_id: 0, rest: empty_ws };
+        for acc = init; i in 0..n {
+            let +wb = ws.wbs.get_str(i);
+            let +wfd = match ws.wfds.get(i) { Option::Some(v) => v, Option::None => -1 };
+            let +wid = ws.wids.get_u64(i);
+            if acc.fd < 0 && wb == br {
+                Daemon.ServeAux.PopRes { fd: wfd, req_id: wid, rest: acc.rest }
+            } else {
+                Daemon.ServeAux.PopRes {
+                    fd: acc.fd,
+                    req_id: acc.req_id,
+                    rest: Daemon.ServeAux.Waiters {
+                        wbs: acc.rest.wbs.push(wb),
+                        wfds: acc.rest.wfds.push(wfd),
+                        wids: acc.rest.wids.push(wid),
+                    },
+                }
+            }
+        }
+    }
+}
+
+fn Daemon.ServeAux.publish_sync_words(
+    +pub: Daemon.ImagePub.State,
+    +db_path: String,
+    +compiler_id: String,
+) -> Daemon.ImagePub.State needs { Fs, Process, Sqlite, Arena } {
+    match Image.Build.build_branch_ir_units(db_path, "main", compiler_id) {
+        Option::None => Daemon.ImagePub.invalidate(pub),
+        Option::Some(bu) => {
+            let +res = Image.Pack.publish_words(pub.store, bu.units, compiler_id, bu.snapshot_hash);
+            match res.seg {
+                Option::None => Daemon.ImagePub.invalidate(pub),
+                Option::Some(ref_seg) => {
+                    let _rm = Daemon.ImagePub.unlink_paths(res.gc_paths);
+                    if bu.snapshot_hash == "" || res.seg_hash == "" || ref_seg.path == "" {
+                        Daemon.ImagePub.invalidate(pub)
+                    } else {
+                        Daemon.ImagePub.State {
+                            store: res.reg,
+                            current_root: bu.snapshot_hash,
+                            current_payload: Daemon.ImagePub.encode_root_payload(ref_seg, res.seg_hash),
+                            current_seg_hash: res.seg_hash,
+                            current_seg_path: ref_seg.path,
+                            client_leases: pub.client_leases,
+                            client_lease_paths: pub.client_lease_paths,
+                            client_lease_pids: pub.client_lease_pids,
+                        }
+                    }
+                },
+            }
+        },
+    }
+}
+
+fn Daemon.ServeAux.release_branch_fd(
+    +bl: Daemon.ServeAux.BranchLocks,
+    client_fd: i64,
+) -> Daemon.ServeAux.RelRes {
+    if client_fd < 0 {
+        Daemon.ServeAux.RelRes { bl: bl, was_holder: false, handoffs: Daemon.ServeAux.empty_handoffs() }
+    } else {
+        let +ws0 = Daemon.ServeAux.filter_waiters_fd(bl.waiter_branches, bl.waiter_fds, bl.waiter_ids, client_fd);
+        let +bl0 = Daemon.ServeAux.BranchLocks {
+            holder_branches: bl.holder_branches,
+            holder_fds: bl.holder_fds,
+            waiter_branches: ws0.wbs,
+            waiter_fds: ws0.wfds,
+            waiter_ids: ws0.wids,
+        };
+        let +init = Daemon.ServeAux.RelRes {
+            bl: bl0,
+            was_holder: false,
+            handoffs: Daemon.ServeAux.empty_handoffs(),
+        };
+        for acc = init; i in 0..bl.holder_branches.len() {
+            let +br = bl.holder_branches.get_str(i);
+            let +step = Daemon.ServeAux.release_branch_one(acc.bl, br, client_fd);
+            if step.was_holder == false {
+                acc
+            } else {
+                let +ho1 = for hs = acc.handoffs; j in 0..step.handoffs.len() {
+                    match step.handoffs.get(j) { Option::Some(h) => hs.push(h), Option::None => hs }
+                };
+                Daemon.ServeAux.RelRes { bl: step.bl, was_holder: true, handoffs: ho1 }
+            }
+        }
+    }
+}
+
+fn Daemon.ServeAux.release_branch_one(
+    +bl: Daemon.ServeAux.BranchLocks,
+    +branch: String,
+    client_fd: i64,
+) -> Daemon.ServeAux.RelRes {
+    let +br = Daemon.ServeAux.norm_branch(branch);
+    if client_fd < 0 || Daemon.ServeAux.get_holder_fd(bl, br) != client_fd {
+        Daemon.ServeAux.RelRes { bl: bl, was_holder: false, handoffs: Daemon.ServeAux.empty_handoffs() }
+    } else {
+        let +cur_ws = Daemon.ServeAux.Waiters {
+            wbs: bl.waiter_branches,
+            wfds: bl.waiter_fds,
+            wids: bl.waiter_ids,
+        };
+        let +popped = Daemon.ServeAux.pop_branch_waiter(cur_ws, br);
+        let +h1 = Daemon.ServeAux.set_holder_fd(bl, br, popped.fd);
+        let +bl1 = Daemon.ServeAux.BranchLocks {
+            holder_branches: h1.hbs,
+            holder_fds: h1.hfs,
+            waiter_branches: popped.rest.wbs,
+            waiter_fds: popped.rest.wfds,
+            waiter_ids: popped.rest.wids,
+        };
+        let +ho = if popped.fd < 0 {
+            Daemon.ServeAux.empty_handoffs()
+        } else {
+            Daemon.ServeAux.empty_handoffs().push(Daemon.ServeAux.Handoff { fd: popped.fd, req_id: popped.req_id })
+        };
+        Daemon.ServeAux.RelRes { bl: bl1, was_holder: true, handoffs: ho }
+    }
+}
+
+fn Daemon.ServeAux.release_build_ticket(
+    +rt: Daemon.Broker.Runtime,
+    tid: u64,
+) -> Daemon.Broker.Runtime {
+    if tid == 0 {
+        rt
+    } else {
+        Daemon.Broker.Runtime {
+            srv: rt.srv,
+            ledger: Daemon.Admit.release(rt.ledger, tid),
+            server_compiler_id: rt.server_compiler_id,
+            ticket_owner: rt.ticket_owner,
+            lock_fd: rt.lock_fd,
+        }
+    }
+}
+
+fn Daemon.ServeAux.set_holder_fd(
+    +bl: Daemon.ServeAux.BranchLocks,
+    +br: String,
+    new_fd: i64,
+) -> Daemon.ServeAux.Holders {
+    let +n = bl.holder_branches.len();
+    if n == 0 {
+        if new_fd < 0 {
+            Daemon.ServeAux.Holders { hbs: Core.Str.empty_strs(), hfs: Daemon.ServeAux.empty_i64s() }
+        } else {
+            Daemon.ServeAux.Holders { hbs: Core.Str.empty_strs().push(br), hfs: Daemon.ServeAux.empty_i64s().push(new_fd) }
+        }
+    } else if n == 1 {
+        let +b0 = bl.holder_branches.get_str(0);
+        if b0 == br {
+            if new_fd < 0 {
+                Daemon.ServeAux.Holders { hbs: Core.Str.empty_strs(), hfs: Daemon.ServeAux.empty_i64s() }
+            } else {
+                Daemon.ServeAux.Holders { hbs: Core.Str.empty_strs().push(br), hfs: Daemon.ServeAux.empty_i64s().push(new_fd) }
+            }
+        } else if new_fd < 0 {
+            Daemon.ServeAux.Holders { hbs: bl.holder_branches, hfs: bl.holder_fds }
+        } else {
+            Daemon.ServeAux.Holders { hbs: bl.holder_branches.push(br), hfs: bl.holder_fds.push(new_fd) }
+        }
+    } else {
+        Daemon.ServeAux.set_holder_fd_loop(n, 0, bl, br, new_fd, Core.Str.empty_strs(), Daemon.ServeAux.empty_i64s(), false)
+    }
+}
+
+fn Daemon.ServeAux.set_holder_fd_loop(
+    rem: u64,
+    i: u64,
+    +bl: Daemon.ServeAux.BranchLocks,
+    +br: String,
+    new_fd: i64,
+    +bs: Vec<String>,
+    +fs: Vec<i64>,
+    seen: bool,
+) -> Daemon.ServeAux.Holders {
+    if rem == 0 || i >= bl.holder_branches.len() {
+        if seen || new_fd < 0 {
+            Daemon.ServeAux.Holders { hbs: bs, hfs: fs }
+        } else {
+            Daemon.ServeAux.Holders { hbs: bs.push(br), hfs: fs.push(new_fd) }
+        }
+    } else {
+        let +bi = bl.holder_branches.get_str(i);
+        let +fi = match bl.holder_fds.get(i) { Option::Some(v) => v, Option::None => -1 };
+        if bi == br {
+            if new_fd < 0 {
+                Daemon.ServeAux.set_holder_fd_loop(rem.sat_sub(1), i.wrap_add(1), bl, br, new_fd, bs, fs, true)
+            } else {
+                Daemon.ServeAux.set_holder_fd_loop(rem.sat_sub(1), i.wrap_add(1), bl, br, new_fd, bs.push(br), fs.push(new_fd), true)
+            }
+        } else {
+            Daemon.ServeAux.set_holder_fd_loop(rem.sat_sub(1), i.wrap_add(1), bl, br, new_fd, bs.push(bi), fs.push(fi), seen)
+        }
+    }
+}
+
+fn Daemon.ServeAux.spawn_build_image(
+    +exe_path: String,
+    +db_path: String,
+    +img_dir: String,
+    +out_path: String,
+) -> bool needs { Process } {
+    if exe_path == "" || db_path == "" || img_dir == "" || out_path == "" {
+        false
+    } else {
+        // WHY: Run heavy image build in a detached child with inherited PATH so dirtd never blocks and stays <30 MB RSS.
+        let +cmd = "setsid /bin/bash -c 'trap \"\" HUP; export DIRT_NO_DAEMON=1 DIRT_DAEMON_SERVER=1; unset DIRT_WARM_ROOT_PAYLOAD; for fd in /proc/$$/fd/*; do n=${fd##*/}; case \"$n\" in \"\"|*[!0-9]*) continue;; esac; [ \"$n\" -gt 2 ] && eval \"exec $n>&-\" 2>/dev/null; done; exec \"$@\"' dirtd-build \"$1\" daemon build-image --db \"$2\" --dir \"$3\" --out \"$4\" </dev/null >/dev/null 2>&1 &";
+        let +argv = Core.Str.empty_strs()
+            .push("/bin/sh")
+            .push("-c")
+            .push(cmd)
+            .push("dirtd-build-spawn")
+            .push(exe_path)
+            .push(db_path)
+            .push(img_dir)
+            .push(out_path);
+        match Process.exec(argv, Core.Str.empty_strs(), false, "", 0, "", "") {
+            Result::Ok(code) => code == 0,
+            Result::Err(_e) => false,
+        }
+    }
+}
+
+fn Daemon.ServeAux.sweep_unleased_segments(
+    +img_dir: String,
+    +pub: Daemon.ImagePub.State,
+) -> u64 needs { Fs } {
+    if img_dir == "" {
+        0
+    } else {
+        let +entries = Core.Fs.dir_or_empty(img_dir);
+        for removed = 0; i in 0..entries.len() {
+            let +name = entries.get_str(i);
+            if name.starts_with("seg-") && name.ends_with(".img") {
+                let +full = f"${img_dir}/${name}";
+                if full == pub.current_seg_path || Image.Store.is_path_leased(pub.store, full) {
+                    removed
+                } else {
+                    let _rm = Core.Fs.rm_quiet(full);
+                    removed.sat_add(1)
+                }
+            } else {
+                removed
+            }
+        }
+    }
+}
+
+fn Daemon.ServeAux.with_build_ledger(
+    +rt: Daemon.Broker.Runtime,
+    +ledger: Daemon.Admit.Ledger,
+) -> Daemon.Broker.Runtime {
+    Daemon.Broker.Runtime {
+        srv: rt.srv,
+        ledger: ledger,
+        server_compiler_id: rt.server_compiler_id,
+        ticket_owner: rt.ticket_owner,
+        lock_fd: rt.lock_fd,
+    }
+}
+
+law Daemon.ServeAux.distinct_branches_never_conflict(
+    b1: String,
+    b2: String,
+    a: i64,
+    b: i64,
+    ra: u64,
+    rb: u64,
+) -> {
+    let +n1 = Daemon.ServeAux.norm_branch(b1);
+    let +n2 = Daemon.ServeAux.norm_branch(b2);
+    if a < 0 || b < 0 || n1 == n2 {
+        true
+    } else {
+        let +r1 = Daemon.ServeAux.acquire_branch(Daemon.ServeAux.empty_branch_locks(), b1, a, ra);
+        let +r2 = Daemon.ServeAux.acquire_branch(r1.0, b2, b, rb);
+        r1.1 && r2.1
+            && Daemon.ServeAux.get_holder_fd(r2.0, n1) == a
+            && Daemon.ServeAux.get_holder_fd(r2.0, n2) == b
+    }
+}
+
+law Daemon.ServeAux.fifo_handoff_order(
+    br: String,
+    a: i64,
+    b: i64,
+    c: i64,
+    rb: u64,
+    rc: u64,
+) -> {
+    if a < 0 || b < 0 || c < 0 || a == b || a == c || b == c {
+        true
+    } else {
+        let +nb = Daemon.ServeAux.norm_branch(br);
+        let +bl = Daemon.ServeAux.BranchLocks {
+            holder_branches: Core.Str.empty_strs().push(nb),
+            holder_fds: Daemon.ServeAux.empty_i64s().push(a),
+            waiter_branches: Core.Str.empty_strs().push(nb).push(nb),
+            waiter_fds: Daemon.ServeAux.empty_i64s().push(b).push(c),
+            waiter_ids: Core.Util.empty_u64s().push(rb).push(rc),
+        };
+        let +rel1 = Daemon.ServeAux.release_branch_one(bl, br, a);
+        let +rel2 = Daemon.ServeAux.release_branch_one(rel1.bl, br, b);
+        let +rel3 = Daemon.ServeAux.release_branch_one(rel2.bl, br, c);
+        rel1.was_holder
+            && Daemon.ServeAux.get_holder_fd(rel1.bl, nb) == b
+            && rel2.was_holder
+            && Daemon.ServeAux.get_holder_fd(rel2.bl, nb) == c
+            && rel3.was_holder
+            && Daemon.ServeAux.get_holder_fd(rel3.bl, nb) == -1
+    }
+}
+
+law Daemon.ServeAux.non_holder_unlock_denied(
+    br: String,
+    a: i64,
+    b: i64,
+    ra: u64,
+) -> {
+    if a < 0 || b < 0 || a == b {
+        true
+    } else {
+        let +nb = Daemon.ServeAux.norm_branch(br);
+        let +r1 = Daemon.ServeAux.acquire_branch(Daemon.ServeAux.empty_branch_locks(), br, a, ra);
+        let +rel = Daemon.ServeAux.release_branch_one(r1.0, br, b);
+        rel.was_holder == false && Daemon.ServeAux.get_holder_fd(rel.bl, nb) == a
+    }
+}
+
+law Daemon.ServeAux.pop_branch_waiter_fifo(
+    br: String,
+    b: i64,
+    c: i64,
+    rb: u64,
+    rc: u64,
+) -> {
+    let +ws = Daemon.ServeAux.Waiters {
+        wbs: Core.Str.empty_strs().push(br).push(br),
+        wfds: Daemon.ServeAux.empty_i64s().push(b).push(c),
+        wids: Core.Util.empty_u64s().push(rb).push(rc),
+    };
+    let +p1 = Daemon.ServeAux.pop_branch_waiter(ws, br);
+    let +p2 = Daemon.ServeAux.pop_branch_waiter(p1.rest, br);
+    p1.fd == b && p1.req_id == rb && p2.fd == c && p2.req_id == rc && p2.rest.wfds.len() == 0
+}
+
+law Daemon.ServeAux.release_frees_when_no_waiters(
+    br: String,
+    a: i64,
+    ra: u64,
+) -> {
+    if a < 0 {
+        true
+    } else {
+        let +nb = Daemon.ServeAux.norm_branch(br);
+        let +r1 = Daemon.ServeAux.acquire_branch(Daemon.ServeAux.empty_branch_locks(), br, a, ra);
+        let +rel = Daemon.ServeAux.release_branch_one(r1.0, br, a);
+        r1.1 && rel.was_holder && Daemon.ServeAux.get_holder_fd(rel.bl, nb) == -1 && rel.handoffs.len() == 0
+    }
+}
+
+law Daemon.ServeAux.same_branch_mutual_exclusion(
+    br: String,
+    a: i64,
+    b: i64,
+    ra: u64,
+    rb: u64,
+) -> {
+    if a < 0 || b < 0 || a == b {
+        true
+    } else {
+        let +nb = Daemon.ServeAux.norm_branch(br);
+        let +r1 = Daemon.ServeAux.acquire_branch(Daemon.ServeAux.empty_branch_locks(), br, a, ra);
+        let +r2 = Daemon.ServeAux.acquire_branch(r1.0, br, b, rb);
+        r1.1 && r2.1 == false && Daemon.ServeAux.get_holder_fd(r2.0, nb) == a
+    }
+}
+

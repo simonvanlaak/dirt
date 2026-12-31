@@ -195,7 +195,9 @@ fn Db.Build.db_check_finish_ir(
             let mk_sql = Arena.mark();
             let +sql_rc = Db.SqlPolicy.check_no_raw_sql(db, branch);
             let _r_sql = Arena.reset(mk_sql);
-            if sql_rc != 0 { 7 } else {
+            if sql_rc != 0 { 7 } else if Db.Overlay.is_warm_no_persist_slot(slot) {
+                0
+            } else {
                 let +problem = Db.Identity.record_check(db, branch, ch);
                 if problem != "" {
                     let _e = if problem.starts_with("CheckInputsChanged") { true } else { Io.println(Db.LawReq.fmt_gate_err(branch, "CheckRecordFailed", problem, "Check workspace access and retry dirt check.", as_json)) };
@@ -467,28 +469,29 @@ fn Db.Build.run_check_body_with_base(+db: String, +branch: String, +manifest: St
     let mk_body = Arena.mark();
     let +src = Db.Store.db_load_branch_src(db, branch);
     let _p1 = if profile { Db.Stats.proof_sample("-", "after_src", src.len(), 0) } else { true };
-    let +res = if run == "" || src.starts_with("ERROR") {
+    let (res, used_warm) = if run == "" || src.starts_with("ERROR") {
         let _e = Io.println("error: DbReadFailed");
-        Db.Build.CheckRunRes { rc: 3, diags: "", cov_enc: 0, prior_n: 0, keys_n: 0, inc_ok: false, spilled: false, spill_batches: 0 }
+        (Db.Build.CheckRunRes { rc: 3, diags: "", cov_enc: 0, prior_n: 0, keys_n: 0, inc_ok: false, spilled: false, spill_batches: 0 }, false)
     } else if manifest.starts_with(f"{\"schema\":\"dirt.inputs.v1\",\"source_blake3\":\"${src.blake3()}\"") == false {
-        Db.Build.CheckRunRes { rc: 9, diags: "", cov_enc: 0, prior_n: 0, keys_n: 0, inc_ok: false, spilled: false, spill_batches: 0 }
+        (Db.Build.CheckRunRes { rc: 9, diags: "", cov_enc: 0, prior_n: 0, keys_n: 0, inc_ok: false, spilled: false, spill_batches: 0 }, false)
     } else {
-        let +allow_warm = reuse && branch.starts_with("_m_") == false;
-        let +warm_cid = if allow_warm && base.receipt != "" && base.units.len() > 0 { Db.Overlay.compiler_id_from_tools(tools) } else { "" };
-        let +warm_delta = if allow_warm && Db.Overlay.should_use_overlay(base.receipt, base.units.len(), warm_cid) {
-            Db.Overlay.delta_for_branch(db, branch, base)
+        let (inc_ok, inc_im, inc_syms) = Db.Build.try_incr_lower(db, branch, reuse);
+        if inc_ok {
+            let (r, d, c) = Db.Build.finish_check_ir(db, branch, run, ch, tools, as_json, true, true, slot, trusted, Ir.Compiled.checked(inc_im, inc_syms, "x86_64"), inc_syms, "", Core.Str.empty_str_map(), 0, true, profile);
+            (Db.Build.CheckRunRes { rc: r, diags: d, cov_enc: c, prior_n: 0, keys_n: 0, inc_ok: true, spilled: false, spill_batches: 0 }, false)
         } else {
-            Emit.Overlay.empty_delta("")
-        };
-        if allow_warm && warm_cid != "" && base.root != "" && warm_delta.base_root == base.root {
-            Db.Overlay.run_warm_body(db, branch, run, ch, tools, as_json, reuse, slot, trusted, profile, src, spill_path, warm_cid, base, warm_delta)
-        } else {
-            let (inc_ok, inc_im, inc_syms) = Db.Build.try_incr_lower(db, branch, reuse);
-            if inc_ok {
-                let (r, d, c) = Db.Build.finish_check_ir(db, branch, run, ch, tools, as_json, true, true, slot, trusted, Ir.Compiled.checked(inc_im, inc_syms, "x86_64"), inc_syms, "", Core.Str.empty_str_map(), 0, true, profile);
-                Db.Build.CheckRunRes { rc: r, diags: d, cov_enc: c, prior_n: 0, keys_n: 0, inc_ok: true, spilled: false, spill_batches: 0 }
+            let +allow_warm = reuse && branch.starts_with("_m_") == false;
+            let +warm_cid = if allow_warm && base.receipt != "" && base.units.len() > 0 { Db.Overlay.compiler_id_from_tools(tools) } else { "" };
+            let +warm_delta = if allow_warm && Db.Overlay.should_use_overlay(base.receipt, base.units.len(), warm_cid) {
+                Db.Overlay.delta_for_branch(db, branch, base)
             } else {
-                Db.CheckSpill.run_full_body(db, branch, run, ch, tools, as_json, reuse, slot, trusted, profile, src, spill_path, defs_spill)
+                Emit.Overlay.empty_delta("")
+            };
+            if allow_warm && warm_cid != "" && base.root != "" && warm_delta.base_root == base.root {
+                let +w_slot = Db.Overlay.effective_slot(true, slot);
+                (Db.Overlay.run_warm_body(db, branch, run, ch, tools, as_json, reuse, w_slot, trusted, profile, src, spill_path, warm_cid, base, warm_delta), true)
+            } else {
+                (Db.CheckSpill.run_full_body(db, branch, run, ch, tools, as_json, reuse, slot, trusted, profile, src, spill_path, defs_spill), false)
             }
         }
     };
@@ -501,9 +504,20 @@ fn Db.Build.run_check_body_with_base(+db: String, +branch: String, +manifest: St
     let +spill_batches = res.spill_batches;
     let _r_body = if rc0 == 0 || spilled { Arena.reset(mk_body) } else { false };
     let +diags = if rc0 == 0 || spilled { "" } else { res.diags };
-    let +rc1 = if spilled { Db.CheckSpill.run_spilled(db, branch, run, ch, tools, as_json, reuse, slot, trusted, profile, spill_path, spill_batches) } else { rc0 };
-    let +rc = if rc1 != 0 { rc1 } else { Db.Build.finish_verified_snap(db, branch, run, as_json, prior_n, keys_n, inc_ok) };
-    let +covered = if rc == 0 && cov_enc > 0 { cov_enc.sat_sub(1).to_string() } else { "" };
+    let +eff_slot = Db.Overlay.effective_slot(used_warm, slot);
+    let +rc1 = if spilled { Db.CheckSpill.run_spilled(db, branch, run, ch, tools, as_json, reuse, eff_slot, trusted, profile, spill_path, spill_batches) } else { rc0 };
+    let +rc = if rc1 != 0 {
+        rc1
+    } else if Db.Overlay.may_seal_verdict(used_warm) {
+        Db.Build.finish_verified_snap(db, branch, run, as_json, prior_n, keys_n, inc_ok)
+    } else {
+        let +drifted = Db.CheckDrift.changed(db, branch, run) != "";
+        if drifted { 9 } else {
+            let _p = if as_json { Io.println(f"{\"ok\":true,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}") } else { Io.println("check: ok") };
+            0
+        }
+    };
+    let +covered = if rc == 0 && cov_enc > 0 && Db.Overlay.may_seal_verdict(used_warm) { cov_enc.sat_sub(1).to_string() } else { "" };
     (Db.CheckDrift.settle(db, branch, run, manifest, rc, as_json), diags, covered)
 }
 
