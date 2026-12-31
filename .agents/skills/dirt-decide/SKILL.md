@@ -35,13 +35,14 @@ Research, then axioms, then the long term. Return one decision, not a menu.
 
 ## 2. Test options against the axioms
 
-1. List three to six options. Include "change nothing" and at least one
-   combination.
+1. List three to six options. Include "change nothing", at least one breaking
+   clean-slate option, and at least one combination.
 2. Read the axioms from `AGENTS.md` on `origin/main`. Do not use a remembered
    copy, because they change.
 3. For each option, mark each axiom **helps**, **neutral** or **breaks**, with a
    reason. Skip axioms that are neutral for every option.
-4. Drop options that break an axiom. Do not add up marks.
+4. Drop options that break an axiom or keep two mechanisms for one job (except
+   temporary `.github/seed` bootstrap overlap). Do not add up marks.
 5. Remove an option when another is at least as good on every axiom and better
    on one (**helps** beats **neutral**). If one option is left, it wins: go to
    step 4. Otherwise take only the options left into step 3.
@@ -57,7 +58,7 @@ Of the options left, pick the best for the language in the long run. Ask:
 - Which still works with 100 agents and ten times the code?
 - Which mistake would be hardest to undo?
 
-Effort sets the order of the work, not the winner.
+Effort and migration cost set the order of the work, not the winner.
 
 ## 4. Report
 

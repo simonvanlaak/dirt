@@ -6,6 +6,11 @@ For all Dirt inspection, queries, and edits, load the [`dirt` skill](.agents/ski
 
 Once work on a Dirt branch is done, get one review from a different model (see below), then run `dirt merge` into `main` immediately without asking for approval (`dirt merge` enforces all verification gates, but not the review). For changes that touch only Git-tracked files and not `dirt.db`, such as this file, commit and push to `main` with Git after the review instead.
 
+## Change posture
+
+- Dirt is pre-1.0. Prefer breaking changes, caller migrations, and deleting the old path over compatibility shims, fallback flags, or two mechanisms for one job. Only keep an old path temporarily when `.github/seed` needs it to bootstrap (delete once the pin advances); break published bags with a version bump and stated migration.
+- Take bold, clean-slate bets on design, syntax, CLI, and refactors; branches and `dirt check` make them cheap. Never weaken soundness, proofs, cryptography, capability boundaries, or `dirt.db` integrity—when both apply, guarantees win (not keeping the old path).
+
 ## Model review before merge
 
 Every change, including docs and config, gets exactly one review by a different model before it merges:
@@ -17,7 +22,7 @@ Every change, including docs and config, gets exactly one review by a different 
 | Neon (any Gemini model) | Opus | `claudeAgent` / `claude-opus-5-6` |
 
 - The author is the model that wrote most of the change. If the reviewer is unavailable, use the remaining model in the table and say so. Never review your own change or merge unreviewed.
-- For Dirt changes, run `dirt check` first. Give the reviewer the branch, the intent, and the diff, without your own verdict. Ask for what the gates cannot prove: wrong or weak contracts, laws that miss the intent, unneeded capabilities, and scope creep.
+- For Dirt changes, run `dirt check` first. Give the reviewer the branch, the intent, and the diff, without your own verdict. Ask for what the gates cannot prove: wrong or weak contracts, laws that miss the intent, unneeded capabilities, and unrelated changes. Diff size or breakage alone is not a finding when the change matches the intent.
 - The reviewer reads the list of edited and removed laws and tests that `dirt check --gates` and `dirt merge` print, and flags each one that hides a lost guarantee. The reviewer also flags any rule that should hold for all inputs but is tested only by examples, when a law or refinement would prove it.
 - The reviewer is read-only: it reports findings and does not edit, merge, or start another review. If `dirt merge` opens a PR that needs a model verdict, the same reviewer records it with `dirt pr approve` or `dirt pr reject`; that is part of the same review.
 - The author fixes valid findings, or states why a finding is rejected, reruns `dirt check` for Dirt changes, and merges. Do not start a second review round.
