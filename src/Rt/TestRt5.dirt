@@ -484,28 +484,34 @@ host_test Rt.TestRt5.selftest_sqlite_pragmas_and_wal_limit() {
 
 host_test Rt.TestRt5.selftest_stdlib_backend_crypto_jwt_rfc3339_regex() {
     provide { RealFs } { provide { RealProcess } {
-        let +src = r#"fn main() -> String {
-    provide { RealCrypto } { provide { RealClock } {
+        let +src = r#"fn matches(p: String, t: String) -> String needs { Regex } { match Regex.is_match(p, t) { Ok(b) => b.to_string(), Err(e) => e.msg } }
+fn main() -> String {
+    provide { RealCrypto, RealRegex } { provide { RealClock } {
         let +u = Crypto.uuid_v4();
-        let +tok = Crypto.jwt_sign_hs256("{\"sub\":\"u1\"}", "s3cr3t");
-        let +vok = Crypto.jwt_verify_hs256(tok, "s3cr3t");
-        let +vbad = Crypto.jwt_verify_hs256(tok, "wrong");
         let +ph = Crypto.pw_hash("hunter2", "salt1");
         let +pok = Crypto.pw_verify("hunter2", ph);
         let +pbad = Crypto.pw_verify("wrong", ph);
         let +dt = Clock.format_rfc3339(1700000000);
-        let +ue = Crypto.url_encode("a b+c");
-        let +rx1 = Crypto.regex_match("^[a-z]+@[a-z]+\\.[a-z]+$", "ada@dirt.dev");
-        let +rx0 = Crypto.regex_match("^[0-9]+$", "abc");
-        f"${u.len().to_string()}|${vok}|${vbad}|${pok.to_string()}|${pbad.to_string()}|${dt}|${ue}|${rx1.to_string()}|${rx0.to_string()}"
+        let +rx1 = matches("^[a-z]+@[a-z]+\\.[a-z]+$", "ada@dirt.dev");
+        let +rx0 = matches("^[0-9]+$", "abc");
+        let +bad = matches("(", "abc");
+        let +nul = matches("^a$", "a\0b");
+        f"${u.len().to_string()}|${pok.to_string()}|${pbad.to_string()}|${dt}|${rx1}|${rx0}|${bad}|${nul}"
     } }
 }
 "#;
         let +cr = Emit.Build.compile_dirt_source(src);
         let +ok_c = cr.err == "" && Emit.Build.compile_direct_bin(src, "/tmp/dt_std_ext.bin") == 0;
         let +out = if ok_c { Core.Proc.run_out("/tmp/dt_std_ext.bin", "", "", "", "", "") } else { cr.err };
+        let moved = "jwt_sign_hs256>Jwt.sign_|jwt_verify_rs256>@dirt/jwt|aws_sigv4_headers>SigV4.headers|url_encode>Url.encode|regex_match>Regex.is_match".split("|");
+        let +hints = for ok = true; row in moved {
+            let p = row.split(">");
+            let old = "fn main() -> u64 { provide { RealCrypto } { let _r = Crypto.".concat(p.get_str(0)).concat("(\"a\"); 0 } }");
+            ok && Emit.Build.compile_dirt_source(old).err.contains(p.get_str(1))
+        };
         assert_eq(cr.err, "", "stdlib ext compiles")
-            .wrap_add(assert(out.contains("36|{\"sub\":\"u1\"}|ERROR: InvalidSignature|1|0|2023-11-14T22:13:20Z|a%20b%2Bc|1|0"), f"stdlib ext output: ${out}"))
+            .wrap_add(assert(hints, "removed Crypto operations name their replacement"))
+            .wrap_add(assert(out.contains("36|1|0|2023-11-14T22:13:20Z|1|0|Invalid regular expression|NUL byte in pattern or text"), f"stdlib ext output: ${out}"))
     } }
 }
 

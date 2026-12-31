@@ -18,75 +18,6 @@
 
 @runtime(ext) fn Rt.Ops.ext__MemTrace__trace_id() -> u64 { Rt.Ops.rt_trace_part(Rt.Ops.rt_active_trace(), 3, 35) }
 
-@runtime(ext) fn Rt.Ops.ext__RealCrypto__jwt_sign_hs256(payload: u64, secret: u64) -> u64 {
-    let +hdr = __dirt_str_ptr("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9");
-    let +pb = Rt.Crypto.rt_b64url_enc(payload, Rt.Core.rt__str_len(payload));
-    let +msg = Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(hdr, __dirt_str_ptr(".")), pb);
-    let +sig = Rt.Crypto.rt_hmac_raw(secret, Rt.Core.rt__str_len(secret), msg, Rt.Core.rt__str_len(msg));
-    if sig == 0 {
-        Rt.Coll.rt_empty_str()
-    } else {
-        let +sb64 = Rt.Crypto.rt_b64url_enc(sig, 32);
-        Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(msg, __dirt_str_ptr(".")), sb64)
-    }
-}
-
-@runtime(ext) fn Rt.Ops.ext__RealCrypto__jwt_sign_rs256(pem_privkey: u64, payload_json: u64) -> u64 {
-    let +hdr = __dirt_str_ptr("eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.");
-    let +msg = Rt.Core.rt__str_concat(hdr, Rt.Crypto.rt_b64url_enc(payload_json, Rt.Core.rt__str_len(payload_json)));
-    // WHY: 2048 bytes holds a signature from OpenSSL's largest RSA key, 16384 bits.
-    let +sig = __dirt_alloc(2048);
-    let +slen = __dirt_alloc(8);
-    let _n = __dirt_st64(slen, 0, 2048);
-    if Rt.Crypto.rt_rs256(0, true, pem_privkey, msg, sig, slen) == 1 {
-        Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(msg, __dirt_str_ptr(".")), Rt.Crypto.rt_b64url_enc(sig, __dirt_ld64(slen, 0)))
-    } else {
-        Rt.Coll.rt_empty_str()
-    }
-}
-
-@runtime(ext) fn Rt.Ops.ext__RealCrypto__jwt_verify_hs256(token: u64, secret: u64) -> u64 {
-    let +ps = Rt.Coll.rt__str_split(token, __dirt_str_ptr("."));
-    if Rt.Core.rt__array_len(ps) != 3 {
-        __dirt_str_ptr("ERROR: InvalidToken")
-    } else {
-        let +h = Rt.Coll.rt__array_get_str(ps, 0);
-        let +p = Rt.Coll.rt__array_get_str(ps, 1);
-        let +s = Rt.Coll.rt__array_get_str(ps, 2);
-        let +msg = Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(h, __dirt_str_ptr(".")), p);
-        let +sig = Rt.Crypto.rt_hmac_raw(secret, Rt.Core.rt__str_len(secret), msg, Rt.Core.rt__str_len(msg));
-        if !Rt.Crypto.rt_jwt_alg_is(h, __dirt_str_ptr("HS256")) {
-            __dirt_str_ptr("ERROR: InvalidToken")
-        } else if sig == 0 {
-            __dirt_str_ptr("ERROR: InvalidSignature")
-        } else {
-            let +exp = Rt.Crypto.rt_b64url_enc(sig, 32);
-            if Rt.Core.rt__str_len(exp) == 43 && Rt.Crypto.rt_ct_eq(s, exp) == 1 { Rt.Crypto.rt_b64url_dec_str(p) } else { __dirt_str_ptr("ERROR: InvalidSignature") }
-        }
-    }
-}
-
-@runtime(ext) fn Rt.Ops.ext__RealCrypto__jwt_verify_rs256(pem_pubkey: u64, token: u64) -> u64 {
-    let +ps = Rt.Coll.rt__str_split(token, __dirt_str_ptr("."));
-    if Rt.Core.rt__array_len(ps) != 3 {
-        Rt.Coll.rt_empty_str()
-    } else {
-        let +h = Rt.Coll.rt__array_get_str(ps, 0);
-        let +p = Rt.Coll.rt__array_get_str(ps, 1);
-        let +s = Rt.Coll.rt__array_get_str(ps, 2);
-        let +msg = Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(h, __dirt_str_ptr(".")), p);
-        let +sl = Rt.Core.rt__str_len(s);
-        let +sig = __dirt_alloc(sl.wrap_add(4));
-        let +sn = Rt.Crypto.rt_b64url_dec_loop(sl.wrap_add(1), s, 0, sl, sig, 0, 0, 0);
-        let +canonical = sl.wrap_rem(4) != 1 && Rt.Core.rt__str_eq(Rt.Crypto.rt_b64url_enc(sig, sn), s) == 1;
-        if canonical && Rt.Crypto.rt_jwt_alg_is(h, __dirt_str_ptr("RS256")) && Rt.Crypto.rt_rs256(0, false, pem_pubkey, msg, sig, sn) == 1 {
-            Rt.Crypto.rt_b64url_dec_str(p)
-        } else {
-            Rt.Coll.rt_empty_str()
-        }
-    }
-}
-
 @runtime(ext) fn Rt.Ops.ext__RealCrypto__pw_hash(pw: u64, salt: u64) -> u64 {
     let +hk = __dirt_gget(857);
     if hk != 0 && __dirt_gget(849) != 0 {
@@ -126,31 +57,6 @@
     let +buf = __dirt_alloc(8);
     let _r = Rt.Crypto.rt_fill_random(buf, 8);
     __dirt_ld64(buf, 0)
-}
-
-@runtime(ext) fn Rt.Ops.ext__RealCrypto__regex_match(pat: u64, text: u64) -> u64 {
-    let +lc = Rt.Crypto.rt_libc();
-    let +f_comp = __dirt_dlsym(lc, __dirt_str_ptr("regcomp"));
-    let +f_exec = __dirt_dlsym(lc, __dirt_str_ptr("regexec"));
-    let +f_free = __dirt_dlsym(lc, __dirt_str_ptr("regfree"));
-    if f_comp == 0 || f_exec == 0 {
-        0
-    } else {
-        let +preg = __dirt_alloc(128);
-        let +rc = __dirt_ccall(f_comp, preg, pat, 9, 0, 0, 0).bit_and(4294967295);
-        if rc != 0 {
-            0
-        } else {
-            let +m = __dirt_ccall(f_exec, preg, text, 0, 0, 0, 0).bit_and(4294967295);
-            let _fr = if f_free != 0 { __dirt_ccall(f_free, preg, 0, 0, 0, 0, 0) } else { 0 };
-            if m == 0 { 1 } else { 0 }
-        }
-    }
-}
-
-@runtime(ext) fn Rt.Ops.ext__RealCrypto__url_encode(s: u64) -> u64 {
-    let +n = Rt.Core.rt__str_len(s);
-    Rt.Ops.rt_url_enc_loop(n.wrap_add(1), s, 0, n, Rt.Core.rt_str_alloc(n.wrap_mul(3).wrap_add(2)), 0)
 }
 
 @runtime(ext) fn Rt.Ops.ext__RealCrypto__uuid_v4() -> u64 {
@@ -212,6 +118,28 @@
 
 @runtime(ext) fn Rt.Ops.ext__RealOps__trigger_shutdown() -> u64 { let _s = __dirt_gset(647, 1); 1 }
 
+@runtime(ext) fn Rt.Ops.ext__RealRegex__is_match(pat: u64, text: u64) -> u64 {
+    let +lc = Rt.Crypto.rt_libc();
+    let +f_comp = __dirt_dlsym(lc, __dirt_str_ptr("regcomp"));
+    let +f_exec = __dirt_dlsym(lc, __dirt_str_ptr("regexec"));
+    let +f_free = __dirt_dlsym(lc, __dirt_str_ptr("regfree"));
+    let +f_len = __dirt_dlsym(lc, __dirt_str_ptr("strlen"));
+    let +found = f_comp != 0 && f_exec != 0 && f_free != 0 && f_len != 0;
+    // WHY: libc stops at the first NUL byte and would match only part of the text.
+    let +whole = found && __dirt_ccall(f_len, pat, 0, 0, 0, 0, 0) == Rt.Core.rt__str_len(pat)
+        && __dirt_ccall(f_len, text, 0, 0, 0, 0, 0) == Rt.Core.rt__str_len(text);
+    let +preg = __dirt_alloc(128);
+    let +ready = whole && __dirt_ccall(f_comp, preg, pat, 9, 0, 0, 0).bit_and(4294967295) == 0;
+    let +rc = if ready { __dirt_ccall(f_exec, preg, text, 0, 0, 0, 0).bit_and(4294967295) } else { 2 };
+    let _f = if ready { __dirt_ccall(f_free, preg, 0, 0, 0, 0, 0) } else { 0 };
+    // WHY: regexec returns 0 for a match, 1 for no match and other codes for a failure.
+    if rc < 2 { Rt.Test.rt__res_ok(if rc == 0 { 1 } else { 0 }) } else {
+        let +msg = if !found { "libc has no regex functions" } else if !whole { "NUL byte in pattern or text" }
+            else if !ready { "Invalid regular expression" } else { "Regular expression match failed" };
+        Rt.Test.rt__res_err1(__dirt_str_ptr(msg), __dirt_str_ptr("Regex.is_match"))
+    }
+}
+
 @runtime(ext) fn Rt.Ops.ext__RealTrace__current() -> u64 { Rt.Ops.rt_active_trace() }
 
 @runtime(ext) fn Rt.Ops.ext__RealTrace__span_id() -> u64 { Rt.Ops.rt_trace_part(Rt.Ops.rt_active_trace(), 36, 52) }
@@ -237,29 +165,6 @@
             Rt.Core.rt__str_slice(tp, start, end)
         } else {
             __dirt_str_ptr("")
-        }
-    }
-}
-
-@runtime(ext) fn Rt.Ops.rt_url_enc_loop(rem: u64, s: u64, i: u64, n: u64, out: u64, j: u64) -> u64 {
-    if rem == 0 || i >= n {
-        let _z = __dirt_st8(out, j, 0);
-        out
-    } else {
-        let +c = __dirt_ld8(s, i);
-        let +ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 || c == 46 || c == 126;
-        if ok {
-            let _w = __dirt_st8(out, j, c);
-            Rt.Ops.rt_url_enc_loop(rem.sat_sub(1), s, i.wrap_add(1), n, out, j.wrap_add(1))
-        } else {
-            let +h1 = c.shr(4).bit_and(15);
-            let +h2 = c.bit_and(15);
-            let +d1 = if h1 < 10 { h1.wrap_add(48) } else { h1.wrap_add(55) };
-            let +d2 = if h2 < 10 { h2.wrap_add(48) } else { h2.wrap_add(55) };
-            let _0 = __dirt_st8(out, j, 37);
-            let _1 = __dirt_st8(out, j.wrap_add(1), d1);
-            let _2 = __dirt_st8(out, j.wrap_add(2), d2);
-            Rt.Ops.rt_url_enc_loop(rem.sat_sub(1), s, i.wrap_add(1), n, out, j.wrap_add(3))
         }
     }
 }
