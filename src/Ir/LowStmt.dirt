@@ -88,6 +88,11 @@ fn Ir.LowStmt.for_expr(
     }
 }
 
+fn Ir.LowStmt.inv_at(+kw: String, +effs: String, is_rt: bool, start: u64) -> String {
+    // WHY: Only these functions get entry and step laws for a loop. An empty result refuses every invariant.
+    if kw == "fn" && (effs == "" || effs == "Diverge") && !is_rt { start.to_string() } else { "" }
+}
+
 fn Ir.LowStmt.is_leave_kw(+kw: String) -> bool {
     kw == "break" || kw == "return"
 }
@@ -467,7 +472,7 @@ fn Ir.LowStmt.while_expr(
             } else {
                 let +has_inv = ts.texts.get_str(cr.pos) == "invariant";
                 if has_inv == false && vtypes.contains("$eff:Diverge") == false {
-                    Ir.Arena.low_err(cr.arena, cr.decls, pos, cr.counter, Core.Fmt.fmt_diag("MissingCapability", ts, pos, "'while' loop requires capability 'Diverge'", "add 'needs { Diverge }', an 'invariant <expr>' clause, or run 'dirt check --fix' for internal callers"))
+                    Ir.Arena.low_err(cr.arena, cr.decls, pos, cr.counter, Core.Fmt.fmt_diag("MissingCapability", ts, pos, "'while' loop requires capability 'Diverge'", "add 'needs { Diverge }', an 'invariant <expr>' clause if the loop is the whole fn body, or run 'dirt check --fix' for internal callers"))
                 } else {
                     let +ir = if has_inv {
                         Ir.Low.expr(fuel.sat_sub(1), 1, ts, cr.pos.wrap_add(1), syms, wvt, cr.arena, cr.decls, cr.counter, 0, "", 1)
@@ -482,6 +487,8 @@ fn Ir.LowStmt.while_expr(
                         let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, ir.pos.wrap_add(1), syms, wvt, ir.arena, ir.decls, ir.counter, 0, "", 1);
                         if br.err != "" {
                             br
+                        } else if has_inv && Ir.LowStmt.whole_body(vtypes.get_str("$inv_at"), pos, ts.kinds.get_u64(br.pos.wrap_add(1))) == false {
+                            Ir.Arena.low_err(br.arena, br.decls, pos, br.counter, Core.Fmt.fmt_diag("UncheckedInvariant", ts, cr.pos, "this while invariant would not be proved: the loop is not the whole body of a fn that needs nothing except Diverge", "move the loop into its own fn, or remove the invariant and add 'needs { Diverge }'"))
                         } else if has_acc && Check.Types.types_compat(br.ty, acc_ty) == false {
                             Ir.Arena.low_err(br.arena, br.decls, br.pos, br.counter, Core.Fmt.fmt_diag("TypeMismatch", ts, pos, f"while body returns '${br.ty}', expected accumulator type '${acc_ty}'", ""))
                         } else {
@@ -497,11 +504,17 @@ fn Ir.LowStmt.while_expr(
     }
 }
 
+fn Ir.LowStmt.whole_body(+at: String, pos: u64, next: u64) -> bool { at == pos.to_string() && next == 7 }
+
 law Ir.LowStmt.bind_local_shadow(+ty1: String, +ty2: String, +mark: String) -> {
     let +vt0 = Map::new().insert("$p0", "a").insert("$no_cvar", "1").insert("$public:a", mark).insert("$nonzero:a", mark).insert("$subterm:a", mark);
     let +vt1 = Ir.LowStmt.bind_local(vt0, "a", ty1, "a$1");
     let +vt2 = Ir.LowStmt.bind_local(vt1, "a", ty2, "a");
     vt2.get_str("a") == ty2 && vt2.get_str("$cvar:a") == "a" && vt2.get_str("$no_cvar") == "" && vt2.get_str("$p0") == "" && vt2.get_str("$public:a") == "" && vt2.get_str("$nonzero:a") == "" && vt2.get_str("$subterm:a") == ""
+}
+
+law Ir.LowStmt.inv_at_spec(+kw: String, +effs: String, is_rt: bool, start: u64) -> {
+    Ir.LowStmt.inv_at(kw, effs, is_rt, start) == (if is_rt || kw != "fn" { "" } else if effs == "" || effs == "Diverge" { start.to_string() } else { "" })
 }
 
 law Ir.LowStmt.return_env_spec(+ret: String, +near: String) -> {
@@ -514,5 +527,9 @@ law Ir.LowStmt.return_err_spec(+got: String) -> {
     Ir.LowStmt.return_err(ts, 0, Map::new().insert("$fn_ret", ""), got) == ""
         && Ir.LowStmt.return_err(ts, 0, Map::new().insert("$fn_ret", got), got) == ""
         && Ir.LowStmt.return_err(ts, 0, Map::new().insert("$fn_ret", "Port"), "IntLit").starts_with("TypeMismatch")
+}
+
+law Ir.LowStmt.whole_body_spec(+at: String, pos: u64, next: u64) -> {
+    if Ir.LowStmt.whole_body(at, pos, next) { at == pos.to_string() && next == 7 } else { at != pos.to_string() || next != 7 }
 }
 

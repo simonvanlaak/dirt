@@ -1,3 +1,14 @@
+fn Rt.TestProof.stray_loops() -> Vec<String> {
+    // WHY: Each invariant is false when the loop ends, and no law would be generated for it.
+    Vec::new().push("fn f(n: u64) -> u64 { let +lim = n; while i = 0; i < lim invariant i < lim { i +| 1 } }")
+        .push("fn f(b: bool) -> u64 { if b { while i = 0; i < 5 invariant i < 5 { i +| 1 } } else { 0 } }")
+        .push("fn f() -> u64 { while i = 0; i < 5 invariant i < 5 { i +| 1 }.wrap_add(1) }")
+        .push("fn f<T>(x: T) -> u64 { let +lim = 5; while i = 0; i < lim invariant i < lim { i +| 1 } }\nfn g() -> u64 { f<u64>(1) }")
+        .push("effect Tick { fn up(n: u64) -> u64; }\nlayer M : Tick { fn up(n: u64) -> u64 { while i = 0; i < n invariant i < n { i +| 1 } } }")
+        .push("effect Tick { fn now() -> u64; }\nfn f(n: u64) -> u64 needs { Tick } { while i = 0; i < n invariant i < n { i +| Tick.now() } }")
+        .push("struct P { n: u64 }\ntrait T { fn up(self) -> u64; }\nimpl T for P { fn up(self) -> u64 { while i = 0; i < 5 invariant i < 5 { i +| 1 } } }")
+}
+
 host_test Rt.TestProof.selftest_bend_proof_kernel() {
     provide { RealFs } { provide { RealProcess } { provide { RealEnv } { provide { RealIo } {
         let +b0 = Env.get("DIRT_BRANCH_BIN");
@@ -25,7 +36,10 @@ host_test Rt.TestProof.selftest_while_loop_invariants() {
         let +f3 = Db.Runner.run_negative_case(dirt, "while_inv_bad_entry_rejected", "/tmp/dt_while_b1.dirt", p_bad_ent, "6\n", "count_bad1$while_entry");
         let +p_bad_stp = "fn count_bad2(n: u64) -> u64 { while i = 0; i < n invariant i == 0 { i.sat_add(1) } }\nfn main() -> u64 { count_bad2(5) }\n";
         let +f4 = Db.Runner.run_negative_case(dirt, "while_inv_bad_step_rejected", "/tmp/dt_while_b2.dirt", p_bad_stp, "6\n", "count_bad2$while_step");
-        f1.wrap_add(f2).wrap_add(f3).wrap_add(f4)
+        let +f5 = for bad = 0; code in Rt.TestProof.stray_loops() {
+            bad.wrap_add(Db.Runner.run_negative_case(dirt, "while_inv_stray_rejected", "/tmp/dt_while_b3.dirt", code.concat("\nfn main() -> u64 { 0 }\n"), "5\n", "UncheckedInvariant"))
+        };
+        f1.wrap_add(f2).wrap_add(f3).wrap_add(f4).wrap_add(f5)
     } } } }
 }
 

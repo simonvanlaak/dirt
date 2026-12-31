@@ -7,6 +7,10 @@ fn Ir.LowCover.missing_variant(+ts: TokStream, pos: u64, +scr_ty: String, +miss:
     }
 }
 
+fn Ir.LowCover.side(+cov: String, +kind: String) -> bool {
+    cov.contains(f",${kind},") || (cov.contains(f",${kind}_some,") && cov.contains(f",${kind}_none,"))
+}
+
 law Ir.LowCover.int_needs_wild(in_law: bool) -> {
     let +sy = SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new(), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
     let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(14).push(2), texts: Vec::new().push("match").push("c").push("{").push("Re").push("=>").push("1"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
@@ -24,6 +28,20 @@ law Ir.LowCover.missing_variant_in_law(in_law: bool) -> {
 
 law Ir.LowCover.missing_variant_named(+ts: TokStream, in_law: bool) -> {
     Ir.LowCover.missing_variant(ts, 0, "Co", "Re", in_law).contains("is missing variant 'Co::Re'")
+}
+
+law Ir.LowCover.nested_err_needs_both(in_law: bool) -> {
+    let +sy = SymTables { eff_ret: Map::new(), eff_methods: Map::new(), layer_eff: Map::new(), layer_extern: Map::new(), fn_ret: Map::new(), fn_needs: Map::new(), fn_export: Map::new(), struct_fields: Map::new(), enum_set: Map::new(), c_types: "", c_effs: "", c_fwd: StrBuf::new(), wasm_fwd: StrBuf::new(), smt_sorts: "", smt_ctors: "", main_ret: "", err: "" };
+    let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(6).push(1).push(14).push(2), texts: Vec::new().push("match").push("c").push("{").push("Re").push("=>").push("1"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
+    let (a0, i0) = Ir.Arena.push(Ir.Arena.new(), 16, "u64", "res_ok", "v", "", 0, 0, 0, 0);
+    let (a1, h1) = Ir.Arena.cons(a0, i0, 0);
+    let (a2, i2) = Ir.Arena.push(a1, 16, "u64", "res_err_some", "e", "", 0, 0, 0, 0);
+    let (a3b, h3) = Ir.Arena.cons(a2, i2, h1);
+    let +a3 = a3b;
+    let (a4, i4) = Ir.Arena.push(a3, 16, "u64", "res_err_none", "", "", 0, 0, 0, 0);
+    let (a5, h5) = Ir.Arena.cons(a4, i4, h3);
+    Ir.LowMatch.check_exhaustive(ts, 0, sy, "Result<u64,Option<u64>>", a5, h5, in_law) == ""
+        && Ir.LowMatch.check_exhaustive(ts, 0, sy, "Result<u64,Option<u64>>", a3, h3, in_law).contains("cover Ok and Err")
 }
 
 law Ir.LowCover.no_missing_variant(+ts: TokStream, pos: u64, +scr_ty: String, in_law: bool) -> {
@@ -68,6 +86,12 @@ law Ir.LowCover.result_missing(in_law: bool) -> {
     let (ac0, hd0) = Ir.Arena.cons(ap0, id0, 0);
     let +r = Ir.LowMatch.check_exhaustive(ts, 0, sy, "Result<u64,Er>", ac0, hd0, in_law);
     r.contains("cover Ok and Err")
+}
+
+law Ir.LowCover.result_sides(ok: bool, ok_some: bool, ok_none: bool, err: bool, err_some: bool, err_none: bool) -> {
+    let +cov = ",".concat(if ok { "res_ok," } else { "" }).concat(if ok_some { "res_ok_some," } else { "" }).concat(if ok_none { "res_ok_none," } else { "" })
+        .concat(if err { "res_err," } else { "" }).concat(if err_some { "res_err_some," } else { "" }).concat(if err_none { "res_err_none," } else { "" });
+    Ir.LowCover.side(cov, "res_ok") == (ok || (ok_some && ok_none)) && Ir.LowCover.side(cov, "res_err") == (err || (err_some && err_none))
 }
 
 law Ir.LowCover.string_needs_wild(in_law: bool) -> {

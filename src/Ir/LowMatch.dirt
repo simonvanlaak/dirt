@@ -359,8 +359,7 @@ fn Ir.LowMatch.check_exhaustive(+ts: TokStream, pos: u64, +syms: SymTables, +scr
             Core.Fmt.fmt_diag("NonExhaustiveMatch", ts, pos, "match on Option must cover Some and None", "add Option::Some(...) and Option::None")
         }
     } else if scr_ty.starts_with("Result<") {
-        let +ok_ok = cov.contains(",res_ok,") || (cov.contains(",res_ok_some,") && cov.contains(",res_ok_none,"));
-        if ok_ok && cov.contains(",res_err,") {
+        if Ir.LowCover.side(cov, "res_ok") && Ir.LowCover.side(cov, "res_err") {
             ""
         } else {
             Core.Fmt.fmt_diag("NonExhaustiveMatch", ts, pos, "match on Result must cover Ok and Err", "add Result::Ok(...) and Result::Err(...)")
@@ -406,7 +405,7 @@ fn Ir.LowMatch.collect_cov(rem: u64, +ar: IrArena, lhead: u64, +acc: String) -> 
             let +pk = ar.s1.get_str(aid);
             let +add = if pk == "_" || pk == "var" {
                 "$WILD,"
-            } else if pk == "opt_some" || pk == "opt_none" || pk == "res_ok" || pk == "res_err" || pk == "res_ok_some" || pk == "res_ok_none" {
+            } else if pk.starts_with("opt_") || pk.starts_with("res_") {
                 pk.concat(",")
             } else if pk == "enum_pay" {
                 f"${ar.s3.get_str(aid)}::${ar.s2.get_str(aid)},"
@@ -532,7 +531,7 @@ fn Ir.LowMatch.gfn_call(
             } else {
                 // WHY: The caller owns the arguments, which are lowered before the body. Record where the body begins.
                 let +ds0 = Ir.Arena.decls_mark_mono(arg_r.decls, mname, arg_r.arena.op.len());
-                let +gvt0 = Core.Str.empty_str_map().insert("$params", tparams).insert("$args", targs).insert("$cur_fn", mname).insert("$cur_ret", ret_bty).insert("$fn_ret", ret_bty).insert("$tail", "0");
+                let +gvt0 = Core.Str.empty_str_map().insert("$params", tparams).insert("$args", targs).insert("$cur_fn", mname).insert("$cur_ret", ret_bty).insert("$fn_ret", ret_bty).insert("$tail", "0").insert("$inv_at", gtr.pos.wrap_add(1).to_string());
                 let (gvt, c_params, smt_params) = Ir.LowMatch.gfn_build_env(pnames.len().wrap_add(1), pnames, ptys, 0, tmap, syms.enum_set, gvt0, "", "");
                 let +br = Ir.LowMod.body(fuel.sat_sub(1), ts, gtr.pos.wrap_add(1), f"fn '${txt}<${targs}>'", ret_bty, syms, gvt, arg_r.arena, ds0);
                 if br.err != "" {

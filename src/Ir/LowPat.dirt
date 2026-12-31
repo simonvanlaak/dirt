@@ -39,6 +39,18 @@ fn Ir.LowPat.name_pos(rem: u64, +ts: TokStream, pos: u64, +name: String, fallbac
     }
 }
 
+fn Ir.LowPat.nested_err(+ts: TokStream, p: u64, +payload: String) -> String {
+    let +name = ts.texts.get_str(p);
+    if Ir.LowPat.nested_fits(payload, name, ts.kinds.get_u64(p.wrap_add(1)), ts.kinds.get_u64(p.wrap_add(2)), ts.kinds.get_u64(p.wrap_add(3))) { "" } else {
+        Core.Fmt.fmt_diag("UnknownPattern", ts, p, f"'${name}' is not an Option pattern for the payload type '${payload}'", "use Some(x) or None on an Option payload, or a lowercase binding")
+    }
+}
+
+fn Ir.LowPat.nested_fits(+payload: String, +name: String, k1: u64, k2: u64, k3: u64) -> bool {
+    let shape = if name == "None" { k1 == 5 } else { name == "Some" && k1 == 4 && k2 == 1 && k3 == 5 };
+    shape && (payload == "" || payload.starts_with("Option<"))
+}
+
 fn Ir.LowPat.pat_hint(+variants: String, +scr_ty: String, +name: String) -> String {
     if f",${variants},".contains(f",${name},") {
         f"use ${scr_ty}::${name}"
@@ -153,6 +165,18 @@ law Ir.LowPat.name_pos_fallback(fallback: u64) -> {
 law Ir.LowPat.name_pos_skips_qualified(fallback: u64) -> {
     let +ts = TokStream { kinds: Vec::new().push(1).push(1).push(12).push(1).push(6).push(1).push(14), texts: Vec::new().push("match").push("Co").push("::").push("Re").push("{").push("Re").push("=>"), lines: Vec::new(), cols: Vec::new(), offsets: Vec::new(), err: "" };
     Ir.LowPat.name_pos(7, ts, 0, "Re", fallback) == 5
+}
+
+law Ir.LowPat.nested_accepts_valid(k2: u64, k3: u64) -> {
+    Ir.LowPat.nested_fits("Option<u64>", "None", 5, k2, k3) && Ir.LowPat.nested_fits("Option<u64>", "Some", 4, 1, 5)
+}
+
+law Ir.LowPat.nested_known_ctor(+payload: String, +name: String, k1: u64, k2: u64, k3: u64) -> {
+    if Ir.LowPat.nested_fits(payload, name, k1, k2, k3) { (name == "None" && k1 == 5) || (name == "Some" && k2 == 1 && k3 == 5) } else { true }
+}
+
+law Ir.LowPat.nested_needs_option(+name: String, k1: u64, k2: u64, k3: u64) -> {
+    Ir.LowPat.nested_fits("u64", name, k1, k2, k3) == false && Ir.LowPat.nested_fits("Result<u64,u64>", name, k1, k2, k3) == false
 }
 
 law Ir.LowPat.pat_hint_cases(+ty: String) -> {

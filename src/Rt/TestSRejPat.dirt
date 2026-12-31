@@ -1,3 +1,7 @@
+fn Rt.TestSRejPat.nested_case(+dirt: String, +name: String, +src: String, +ty: String, +arm: String) -> u64 needs { Fs, Process, Env, Io } {
+    Db.Runner.run_negative_case(dirt, f"reject_nested_${name}", f"/tmp/dt_nested_${name}.dirt", src.replace("TY", ty).replace("ARM", arm), "5\n", "UnknownPattern")
+}
+
 host_test Rt.TestSRejPat.suite_accept_local_names() {
     provide { RealFs, RealProcess, RealEnv, RealIo } {
         let +branch_bin = Env.get("DIRT_BRANCH_BIN");
@@ -136,6 +140,17 @@ host_test Rt.TestSRejPat.suite_reject_more_local_names() {
             .wrap_add(Db.Runner.run_negative_case(dirt, "names_after_proof_r", "/tmp/dt_names_after_proof_r.dirt", "fn f(o: Option<u64>) -> u64 { match o { Some(v) => v, None => 0 } }\nlaw Aa.x(o: Option<u64>) -> { f(o) == f(o) +% 0 } proof { match o { Some(v) => {==}, None => {==} } }\nfn g(Demo: u64) -> u64 { Demo }\nfn main() -> u64 { 1 }\n", "5\n", "local name 'Demo'"))
             .wrap_add(Db.Runner.run_negative_case(dirt, "names_guard_upper_r", "/tmp/dt_names_guard_upper_r.dirt", "fn f(o: Option<u64>) -> u64 { match o { Some(Demo) if Demo > 0 => Demo, _ => 0 } }\nfn main() -> u64 { 0 }\n", "5\n", "'Demo' is not a binding name"))
             .wrap_add(Db.Runner.run_negative_case(dirt, "names_after_proof_match_r", "/tmp/dt_names_after_proof_match_r.dirt", "fn f(o: Option<u64>) -> u64 { match o { Some(v) => v, None => 0 } }\nlaw Aa.x(o: Option<u64>) -> { f(o) == f(o) +% 0 } proof { match o { Some(v) => {==}, None => {==} } }\nfn g(o: Option<Option<u64>>) -> u64 { match o { Some(None) => 1, _ => 2 } }\nfn main() -> u64 { 1 }\n", "5\n", "'None' is not a binding name"))
+    }
+}
+
+host_test Rt.TestSRejPat.suite_reject_nested_option() {
+    provide { RealFs, RealProcess, RealEnv, RealIo } {
+        let +own = Env.get("DIRT_BRANCH_BIN");
+        let +dirt = if own != "" { own } else { let +self = Env.get("DIRT_SELF_BIN"); if self != "" { self } else { "./bin/dirt" } };
+        let +err = "fn f(r: Result<u64, TY>) -> u64 { match r { Ok(v) => v, Err(Some(e)) => 1, Err(ARM) => 0 } }\nfn main() -> u64 { 0 }\n";
+        let +ok = "fn f(r: Result<TY, u64>) -> u64 { match r { Err(e) => e, Ok(Some(v)) => 1, Ok(ARM) => 0 } }\nfn main() -> u64 { 0 }\n";
+        Rt.TestSRejPat.nested_case(dirt, "err_type", err, "u64", "None").wrap_add(Rt.TestSRejPat.nested_case(dirt, "ok_type", ok, "u64", "None"))
+            .wrap_add(Rt.TestSRejPat.nested_case(dirt, "err_name", err, "Option<u64>", "Option::Bogus")).wrap_add(Rt.TestSRejPat.nested_case(dirt, "ok_name", ok, "Option<u64>", "Option::Bogus"))
     }
 }
 
