@@ -67,6 +67,25 @@ fn observe(c:RemoteCommand) -> String {
         && out.contains("RemoteCommand::Send\thandled-by\tobserve") { 0 } else { 1 }
 }
 
+test Test.reconcile_legacy_observation() {
+    let first=r#"{"event":"applying","time":1,"source":"s","stage":"staging","identity":"IDENT","artifact":"ARTIF","desired":"DESIR","previous":"v0"}"#
+        .replace("IDENT","a".blake3()).replace("ARTIF","b".blake3()).replace("DESIR","c".blake3());
+    let done=first.replace("applying","applied").replace("v0","v1");
+    let seen=done.replace("v1","v2");
+    let start=f"1\tapplying\t${first}\n2\tapplied\t${done}";
+    let (ok,_h1)=Workspace.Reconcile.decode("staging",f"${start}\n3\tapplied\t${seen}");
+    let (next,_h2)=Workspace.Reconcile.decode("staging",f"${start}\n3\tapplied\t${seen}\n4\tapplying\t${first}\n5\tapplied\t${done}");
+    let (art,_h3)=Workspace.Reconcile.decode("staging",f"${start}\n3\tapplied\t${seen.replace("b".blake3(),"d".blake3())}");
+    let (cfg,_h4)=Workspace.Reconcile.decode("staging",f"${start}\n3\tapplied\t${seen.replace("c".blake3(),"d".blake3())}");
+    let (who,_h5)=Workspace.Reconcile.decode("staging",f"${start}\n3\tapplied\t${seen.replace("a".blake3(),"d".blake3())}");
+    let (dup,_h6)=Workspace.Reconcile.decode("staging",f"${start}\n3\tapplied\t${done}");
+    let (lone,_h7)=Workspace.Reconcile.decode("staging",f"1\tapplied\t${done}");
+    assert(ok.valid && ok.observed=="v2" && ok.applied==done,"observation adopted, deployment kept") +|
+        assert(next.valid && next.observed=="v1","later deployment") +|
+        assert(!art.valid && !cfg.valid && !who.valid,"changed artifact, config or target") +|
+        assert(!dup.valid && !lone.valid,"replayed receipt and missing deployment")
+}
+
 host_test Test.web_enum_tags() {
     provide { RealProcess } {
         let +src = r#"enum Stage { Start, Frame, Waiting, Ready }

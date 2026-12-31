@@ -115,6 +115,13 @@ fn Workspace.Reconcile.invalid()->Workspace.Reconcile.Log {
     Workspace.Reconcile.Log{applied:"",observed:"",open:"",valid:false}
 }
 
+// WHY: Before infra reconcile, an external version change was recorded as a second applied row for the same deployment.
+fn Workspace.Reconcile.observe(+log:Workspace.Reconcile.Log,same:bool,+observed:String)->Workspace.Reconcile.Log {
+    if log.valid && same && log.open=="" && log.applied!="" && observed.trim()!="" && observed!=log.observed {
+        Workspace.Reconcile.Log{applied:log.applied,observed:observed,open:"",valid:true}
+    } else {Workspace.Reconcile.invalid()}
+}
+
 fn Workspace.Reconcile.pending(+stage:String)->DbQuery {
     Core.Sql.from("infra_pending").select("ticket IS NOT NULL").where_eq("stage",stage)
 }
@@ -154,6 +161,9 @@ fn Workspace.Reconcile.release(+log:Workspace.Reconcile.Log,+stage:String,+kind:
             if r.stage!=stage || r.event!=kind || r.time==0 || r.to_json()!=raw {Workspace.Reconcile.invalid()}
             else if kind=="applying" && log.open.is_empty() && fields {
                 Workspace.Reconcile.Log{applied:log.applied,observed:log.observed,open:raw,valid:true}
+            } else if kind=="applied" && log.open.is_empty() {
+                let was=Workspace.Infra.parse(log.applied);
+                Workspace.Reconcile.observe(log,was.identity==r.identity && was.artifact==r.artifact && was.desired==r.desired,r.previous)
             } else {Workspace.Reconcile.finish(log,r,raw)}
         }
     }
@@ -196,6 +206,13 @@ law Workspace.Reconcile.deployment_only(applied:String,pending:String,observed:S
 law Workspace.Reconcile.drift_target(stage:String,target:String,identity:String,fingerprint:String,observed:String,live:String,changed:bool)->{
     Workspace.Reconcile.classify(stage,target,identity,fingerprint,observed,live,changed)!="drift" ||
         (stage==target && identity!="" && identity==fingerprint && observed!=live)
+}
+
+law Workspace.Reconcile.observation_only(valid:bool,same:bool,applied:String,pending:String,prior:String,observed:String)->{
+    let log=Workspace.Reconcile.Log{applied:applied,observed:prior,open:pending,valid:valid};
+    let next=Workspace.Reconcile.observe(log,same,observed);
+    next.valid==(valid && same && pending=="" && applied!="" && observed.trim()!="" && observed!=prior) &&
+        (!next.valid || (next.applied==applied && next.observed==observed && next.open==""))
 }
 
 law Workspace.Reconcile.provenance(valid:bool,matches:bool,applied:String,pending:String,prior:String,old:String,observed:String,reason:String,journal:String,head:String)->{
