@@ -1,3 +1,7 @@
+fn Test.ProofPool.cache_col(+cdb: String, +tbl: String, +col: String, +law: String) -> String needs { Sqlite } {
+    Core.Sql.run_ro(cdb, Core.Sql.from(tbl).select(col).where_eq("branch", "main").where_eq("law_name", law).limit(1))
+}
+
 fn Test.ProofPool.in_solo_last(+parts: Vec<String>) -> bool needs { Fs } {
     Test.ProofPool.in_solo_range(Core.Str.str_to_u64(parts.get_str(parts.len() -| 1).split("\n").get_str(0)))
 }
@@ -7,6 +11,96 @@ fn Test.ProofPool.in_solo_range(mb: u64) -> bool needs { Fs } {
     let +budget = Core.Str.str_to_u64(limits).wrap_div(1048576);
     let +cap = if budget == 0 { 4096 } else { budget };
     mb >= Db.ProofPool.room(budget) && mb <= cap
+}
+
+fn Test.ProofPool.run_check_cmd(+dirt: String, +db: String, +br: String, +extra: String) -> String needs { Process, Sqlite } {
+    let _cl = Core.Sql.close_all();
+    let +cmd = "env -u DIRT_HOST_TESTS DIRT_TELEMETRY=0 \"$0\" check \"$1\" \"$2\" --no-tests --no-gates ".concat(extra);
+    Core.Proc.run_out("sh", "-c", cmd, dirt, db, br)
+}
+
+fn Test.ProofPool.set_prover_seed(+db: String, +exe_h: String, +tag: String) -> String needs { Sqlite } {
+    let +row = Db.ProverKey.row(exe_h, Core.Hash.content_hash("whole compiler"), Core.Hash.content_hash(tag));
+    Core.Sql.run(db, Core.Sql.insert_or_replace("meta").set("key", "seed_prover").set("value", row))
+}
+
+test Test.ProofPool.cert_hint_cases() {
+    let +c1 = Db.ProofPool.cert_hint("BV64");
+    let +c2 = Db.ProofPool.cert_hint("U12.A");
+    let +p1 = Db.ProofPool.parse_hint(c1);
+    let +p2 = Db.ProofPool.parse_hint(c2);
+    let +ps = Db.ProofPool.parse_hint("BV64");
+    let +pe = Db.ProofPool.parse_hint("");
+    let +pb = Db.ProofPool.parse_hint("!");
+    let +base = Core.Str.empty_str_map().insert("L.same", "SAME_STEPS");
+    let +certs = Core.Str.empty_str_map()
+        .insert("L.miss", "BV64")
+        .insert("L.empty", "")
+        .insert("L.nl", "A\nB")
+        .insert("L.bang", "!A")
+        .insert("L.same", "OTHER");
+    let +missed = Core.Str.empty_strs().push("L.same").push("L.miss").push("L.empty").push("L.nl").push("L.bang").push("L.none");
+    let +merged = Db.ProofPool.merge_cert_hints(base, missed, certs);
+    assert(c1 == "!BV64" && c2 == "!U12.A" && Db.ProofPool.cert_hint("") == "" && Db.ProofPool.cert_hint("A\nB") == "" && Db.ProofPool.cert_hint("!A") == "", "cert_hint prefixes valid steps and rejects empty, newline, or bang")
+        +% assert(p1.0 == "BV64" && !p1.1 && p2.0 == "U12.A" && !p2.1 && ps.0 == "BV64" && ps.1 && pe.0 == "" && !pe.1 && pb.0 == "" && !pb.1, "parse_hint classifies cert vs same-compiler hints")
+        +% assert(Db.ProofPool.hint_kind(true, true) == "replayed" && Db.ProofPool.hint_kind(true, false) == "derived" && Db.ProofPool.hint_kind(false, true) == "derived" && Db.ProofPool.hint_kind(false, false) == "derived", "hint_kind only marks same-compiler hits as replayed")
+        +% assert(merged.get_str("L.same") == "SAME_STEPS" && merged.get_str("L.miss") == "!BV64" && !merged.contains("L.empty") && !merged.contains("L.nl") && !merged.contains("L.bang") && !merged.contains("L.none"), "merge_cert_hints preserves existing hints and only adds valid cert hints for missed laws")
+}
+
+host_test Test.ProofPool.selftest_cross_compiler_certs() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-xcert-XXXXXX", "", "", ""));
+        if !dir.starts_with("/tmp/apparent-dev-dirt-xcert-") { 1 } else {
+            let +db = dir.concat("/fixture.db");
+            let +cdb = Db.Cache.path(db);
+            let +dirt = Test.SuiteLang.suite_dirt_bin();
+            let +exe_h = Core.Hash.probe_file_hash(dirt);
+            let _init = Db.Store.db_init(db);
+            let _seed = Db.Vcs.db_branch_create(db, "seed");
+            let +src = "@@tee\nfn Emit.Build.compile_dirt_source(x: u64) -> u64 { x }\nlaw App.bv(x: u64) -> { x +% 0 == x }\nlaw App.guard(s: String) -> { if !s.contains(\"ab\") { (if s.contains(\"ab\") { 1 } else { 2 }) == 2 } else { true } }\n";
+            let _s = Db.Store.db_batch_core(db, "seed", src, "seed", false, false);
+            let _pm = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("seed", "seed", "_m0_seed", Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+            let _am = Db.Store.ensure_def_attrs(db, "main");
+            let _pa = Test.ProofPool.set_prover_seed(db, exe_h, "prover-engine-a");
+            let +out1 = Test.ProofPool.run_check_cmd(dirt, db, "main", "");
+            let +vh1 = Test.ProofPool.cache_col(cdb, "verdicts", "hash", "App.bv");
+            let +hg1 = Test.ProofPool.cache_col(cdb, "proof_hints", "goal", "App.bv");
+            let +orig = Test.ProofPool.cache_col(cdb, "proof_certificates", "steps", "App.bv");
+            let _alt_h = Core.Sql.run(cdb, Core.Sql.insert_or_replace("proof_hints").set("branch", "main").set("law_name", "App.bv").set("goal", "old-goal").set("steps", "BV64"));
+            let _del_c = Core.Sql.run(cdb, Core.Sql.delete_from("proof_certificates").where_eq("branch", "main").where_eq("law_name", "App.bv"));
+            let _pb = Test.ProofPool.set_prover_seed(db, exe_h, "prover-engine-b");
+            let +out2 = Test.ProofPool.run_check_cmd(dirt, db, "main", "");
+            let +vh2 = Test.ProofPool.cache_col(cdb, "verdicts", "hash", "App.bv");
+            let +hg2 = Test.ProofPool.cache_col(cdb, "proof_hints", "goal", "App.bv");
+            let +hs2 = Test.ProofPool.cache_col(cdb, "proof_hints", "steps", "App.bv");
+            let +out2w = Test.ProofPool.run_check_cmd(dirt, db, "main", "");
+            let _pc = Test.ProofPool.set_prover_seed(db, exe_h, "prover-engine-c");
+            let +out3 = Test.ProofPool.run_check_cmd(dirt, db, "main", "--no-cache");
+            let +cs3 = Test.ProofPool.cache_col(cdb, "proof_certificates", "steps", "App.bv");
+            let _bad_h = Core.Sql.run(cdb, Core.Sql.insert_or_replace("proof_hints").set("branch", "main").set("law_name", "App.bv").set("goal", "old-goal").set("steps", "CORRUPT_INVALID"));
+            let _bad_c = Core.Sql.run(cdb, Core.Sql.insert_or_replace("proof_certificates").set("branch", "main").set("law_name", "App.bv").set("subject", "bad").set("steps", "CORRUPT_INVALID"));
+            let _pd = Test.ProofPool.set_prover_seed(db, exe_h, "prover-engine-d");
+            let +out4 = Test.ProofPool.run_check_cmd(dirt, db, "main", "");
+            let +cs4 = Test.ProofPool.cache_col(cdb, "proof_certificates", "steps", "App.bv");
+            let _mb = Db.Vcs.db_branch_create(db, "_m_feat");
+            let _ml = Db.Store.db_tee_src_core(db, "_m_feat", "App.bv2", "law App.bv2(x: u64) -> { x +% 0 == x }", "bv2");
+            let _mc = Core.Sql.run(cdb, Core.Sql.insert_or_replace("proof_certificates").set("branch", "feat").set("law_name", "App.bv2").set("subject", "feat-subj").set("steps", "BV64"));
+            let +outm = Test.ProofPool.run_check_cmd(dirt, db, "_m_feat", "");
+            let +hsm = Core.Sql.run_ro(cdb, Core.Sql.from("proof_hints").select("steps").where_eq("branch", "_m_feat").where_eq("law_name", "App.bv2").limit(1));
+            let _ob = Db.Vcs.db_branch_create(db, "open_br");
+            let _ol = Db.Store.db_tee_src_core(db, "open_br", "App.open", "law App.open(v: Vec<u64>, i: u64) -> { v.get_u64(i) == 0 || i < v.len() }", "open");
+            let _oc = Core.Sql.run(cdb, Core.Sql.insert_or_replace("proof_certificates").set("branch", "open_br").set("law_name", "App.open").set("subject", "forged").set("steps", "BV64"));
+            let +out5 = Test.ProofPool.run_check_cmd(dirt, db, "open_br", "");
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(out1.starts_with("0\n") && out1.contains("laws: 2/2 passed") && !out1.contains("cached") && orig != "" && orig != "BV64", f"initial check derives non-BV64 steps: orig=${orig} out1=${out1}")
+                +% assert(out2.starts_with("0\n") && out2.contains("laws: 2/2 passed") && !out2.contains("cached") && hs2 == "BV64", f"cross-compiler proof_hints replay uses stored witness without proof_certificates: hs2=${hs2} out2=${out2}")
+                +% assert(vh2 != "" && vh2 != vh1 && hg2 != "" && hg2 != hg1 && out2w.starts_with("0\n") && out2w.contains("(2 cached)"), f"new verdicts and hints persisted under new prover key: vh1=${vh1} vh2=${vh2} out2w=${out2w}")
+                +% assert(out3.starts_with("0\n") && out3.contains("laws: 2/2 passed") && !out3.contains("cached") && cs3 == orig, f"--no-cache ignores stored hints and certs: cs3=${cs3} orig=${orig} out3=${out3}")
+                +% assert(out4.starts_with("0\n") && out4.contains("laws: 2/2 passed") && !out4.contains("cached") && cs4 == orig, f"corrupted hint and cert rejected and fall back to derive: cs4=${cs4} orig=${orig} out4=${out4}")
+                +% assert(outm.starts_with("0\n") && outm.contains("laws: 3/3 passed") && hsm == "BV64", f"merge stage _m_feat falls back to source branch proof_certificates: hsm=${hsm} outm=${outm}")
+                +% assert(out5.starts_with("6\n") && out5.contains("ProofRequired (App.open)"), f"unprovable law with forged cert fails closed: ${out5}")
+        }
+    }
 }
 
 host_test Test.ProofPool.selftest_solo_no_dup() {

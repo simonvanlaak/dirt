@@ -1,28 +1,25 @@
 fn Cli.Resources.execute(+raw: Vec<String>, +g: Vec<String>, +q: Cli.Contract.Request, +exe: String) -> (u64, String) needs { Env, Fs, Process, Sqlite } {
-    let +mem = Core.Args.flag_value(g, "--memory-mb");
     let +jobs = Core.Args.flag_value(g, "--jobs");
     let +limit = Env.get("DIRT_MAX_MEM_MB");
-    let +cap = Core.Str.str_to_u64(limit);
-    let +mb = if mem != "" { mem } else if limit != "" { limit } else { "4096" };
+    let +mb = if limit != "" { limit } else { "4096" };
     let +num = Core.Str.str_to_u64(mb);
     let +pool = if jobs != "" { jobs } else { Env.get("DIRT_TEST_JOBS") };
     let +workers = if pool != "" { pool } else { Cli.Resources.workers(num, Db.QueueHost.free_mb()).to_string() };
-    if Core.Str.str_to_u64(jobs) > 16 || mem.len() > 12 || (cap > 0 && num > cap) {
-        let +reason = if cap > 0 && num > cap { f"requested ${mb} MiB exceeds DIRT_MAX_MEM_MB=${limit}" } else { "use --jobs 1..16 and a positive --memory-mb of at most 12 digits" };
-        Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure("InvalidResourceBudget", f"InvalidResourceBudget (${reason})"))
+    if Core.Str.str_to_u64(jobs) > 16 {
+        Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure("InvalidResourceBudget", "InvalidResourceBudget (use --jobs 1..16)"))
     } else {
-        let +args = Cli.Parse.scan(raw.len(), raw, 1, "--jobs:positive --memory-mb:positive", true, Core.Str.empty_strs(), Core.Str.empty_strs(), "");
+        let +args = Cli.Parse.scan(raw.len(), raw, 1, "--jobs:positive", true, Core.Str.empty_strs(), Core.Str.empty_strs(), "");
         let +merge = q.spec.path == "merge";
-        let +env = Core.Str.empty_strs().push("/usr/bin/env").push(if merge { "DIRT_RESOURCE_CHILD=1+" } else { "DIRT_RESOURCE_CHILD=1" }).push(f"DIRT_MERGE_ASK=${mem} ${limit} ${pool}");
-        let +m = if mem == "" { env } else { env.push(f"DIRT_MAX_MEM_MB=${mem}") };
-        let +j = if merge || jobs == "" && pool != "" { m } else { m.push(f"DIRT_TEST_JOBS=${workers}") };
+        // WHY: Leading space keeps Ask.want empty (0) for parse_ask.
+        let +env = Core.Str.empty_strs().push("/usr/bin/env").push(if merge { "DIRT_RESOURCE_CHILD=1+" } else { "DIRT_RESOURCE_CHILD=1" }).push(f"DIRT_MERGE_ASK= ${limit} ${pool}");
+        let +j = if merge || jobs == "" && pool != "" { env } else { env.push(f"DIRT_TEST_JOBS=${workers}") };
         let +av = Cli.Args.drop_prefix_loop(args.args.len(), args.args, 0, j.push(exe));
         match Process.exec(av, Core.Str.empty_strs(), false, "", 0, "", "") {
             Ok(code) => {
                 let +rc = if code < 0 { 127 } else { Core.Str.str_to_u64(code.to_string()) };
                 if rc == 137 && Core.Args.has_flag(raw, "--wait-job") == false {
-                    let +hint = if merge { "the queue already retried with more memory. See merge_budget above. Submit again with a larger --memory-mb or when the host has more free memory." } else if workers != "1" { "retry with --jobs 1 to reduce parallel test pressure" } else { "check OS limits and the declared memory budget before raising --memory-mb" };
-                    let +msg = if merge { "error: ResourceExit (merge exited 137, the queue chose its limits)" } else { f"error: ResourceExit (${q.spec.path} exited 137, requested DIRT_MAX_MEM_MB=${mb} per process, test jobs=${workers})" };
+                    let +hint = if merge { "the queue already retried with more memory. See merge_budget above. Optimize the code or proofs to reduce memory use, or submit again when the host has more free memory." } else if workers != "1" { "retry with --jobs 1 to reduce parallel test pressure" } else { "memory limit exceeded; optimize the code or proofs to reduce memory use" };
+                    let +msg = if merge { "error: ResourceExit (merge exited 137, the queue chose its limits)" } else { f"error: ResourceExit (${q.spec.path} exited 137, memory limit ${mb} MiB per process, test jobs=${workers})" };
                     let +detail = f"{\"phase\":\"${q.spec.path.json_escape()}\",\"memory_mb\":\"${mb.json_escape()}\",\"jobs\":\"${workers.json_escape()}\",\"recovery\":\"${hint}\"}";
                     let +result = Cli.Contract.Result { status: rc, code: "ResourceExit", lines: Core.Str.empty_strs().push(msg), records: Core.Str.empty_strs(), details: detail, diagnostics: "" };
                     Cli.Render.whole(Cli.Execution.offline(q), result)
@@ -62,10 +59,10 @@ fn Cli.Resources.route(+raw: Vec<String>, supervise: bool) -> (u64, String) need
         let code = if Core.Args.has_flag(Core.Commands.index().split(" "), verb) { "UnknownSubcommand" } else { "UnknownCommand" };
         Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure(code, Cli.Suggest.unknown_command(code, verb, av.get_str(2), near)))
     } else {
-        let +limits = Core.Args.has_flag(g, "--jobs") || Core.Args.has_flag(g, "--memory-mb");
+        let +limits = Core.Args.has_flag(g, "--jobs");
         let +heavy = Core.Args.has_flag("check check-only test build merge tee".split(" "), s.path);
         if limits && heavy == false {
-            Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure("ResourceFlags", "ResourceFlags (use --jobs or --memory-mb with check, check-only, test, build, merge or tee)"))
+            Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure("ResourceFlags", "ResourceFlags (use --jobs with check, check-only, test, build, merge or tee)"))
         } else if limits && supervise == false {
             Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure("ResourceFlags", "ResourceFlags (resource overrides require the CLI executable)"))
         } else if supervise && heavy && (limits || (s.path != "tee" && Env.get("DIRT_RESOURCE_CHILD") == "")) {

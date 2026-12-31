@@ -6,6 +6,10 @@ fn Db.ProofPool.alone(+smt: String) -> bool {
     Db.ProofPool.cost(smt) >= 8192
 }
 
+fn Db.ProofPool.cert_hint(+steps: String) -> String {
+    if steps == "" || steps.contains("\n") || steps.starts_with("!") { "" } else { "!".concat(steps) }
+}
+
 fn Db.ProofPool.cost(+smt: String) -> u64 {
     smt.len() *% smt.split("(define-fun-rec ").len()
 }
@@ -28,6 +32,10 @@ fn Db.ProofPool.hint_branches(+branch: String) -> Vec<String> {
     if branch != "" && branch != "main" && branch != "$shared" { b2.push(branch) } else { b2 }
 }
 
+fn Db.ProofPool.hint_kind(known: bool, same_hint: bool) -> String {
+    if known && same_hint { "replayed" } else { "derived" }
+}
+
 fn Db.ProofPool.jobs(want: u64, slots: u64) -> u64 {
     let most = if want == 0 { 4 } else if want > 16 { 16 } else { want };
     if slots == 0 { 1 } else if slots < most { slots } else { most }
@@ -42,6 +50,19 @@ fn Db.ProofPool.load_hint_rows(+db: String, +branch: String) -> String needs { S
         if raw == "" || raw == "OK" || raw.starts_with("ERROR") { acc } else { acc.push(raw).push("\n") }
     };
     buf.finish()
+}
+
+fn Db.ProofPool.merge_cert_hints(+hints: Map<String, String>, +missed: Vec<String>, +certs: Map<String, String>) -> Map<String, String> {
+    for acc = hints; name in missed {
+        if acc.contains(name) { acc } else {
+            let h = Db.ProofPool.cert_hint(certs.get_str(name));
+            if h == "" { acc } else { acc.insert(name, h) }
+        }
+    }
+}
+
+fn Db.ProofPool.parse_hint(+hint: String) -> (String, bool) {
+    if hint.starts_with("!") { (hint.slice(1, hint.len()), false) } else { (hint, hint != "") }
 }
 
 fn Db.ProofPool.plan(+dir: String, +todo: Vec<String>, +smts: Vec<String>, single: bool) -> (bool, bool) needs { Fs, Arena } {
@@ -81,7 +102,7 @@ fn Db.ProofPool.ready(+db: String, +branch: String, +cr: CompileRes, +z3: String
         let p = row.split("|");
         if p.len() == 3 { (g.insert(p.get_str(0), p.get_str(1)), s.insert(p.get_str(0), p.get_str(2))) } else { (g, s) }
     };
-    let (todo, hints) = for (ids, known) = (Core.Str.empty_strs(), Core.Str.empty_str_map()); i in 0..cr.law_names.len() {
+    let (todo, hints, missed) = for (ids, known, miss) = (Core.Str.empty_strs(), Core.Str.empty_str_map(), Core.Str.empty_strs()); i in 0..cr.law_names.len() {
         let mark = Arena.mark();
         let name = cr.law_names.get_str(i);
         let smt = cr.law_smts.get_str(i);
@@ -92,13 +113,20 @@ fn Db.ProofPool.ready(+db: String, +branch: String, +cr: CompileRes, +z3: String
         let done = profile || trusted.len() > 0 && if engine != "" { trusted.contains("stage:".concat(Smt.Cert.subject(name, smt))) }
             else { reuse && (trusted.contains(f"goal:${name}|${goal}") || trusted.contains(f"pass:${name}|${Core.Hash.z3_verdict_key(smt, z3, "500000", compiler)}")
                 || (same && trusted.contains(Db.Receipt.key(name, smt, steps.get_str(name))))) };
-        let state = if done { 0.to_u64() } else if same { 2 } else { 1 };
         let _drop = Arena.reset(mark);
-        if state == 0 { (ids, known) } else { (ids.push(i.to_string()), if state == 2 { known.insert(cr.law_names.get_str(i), steps.get_str(cr.law_names.get_str(i))) } else { known }) }
+        if done { (ids, known, miss) } else {
+            let nm = cr.law_names.get_str(i);
+            let h = Db.ProofPool.step_hint(reuse, same, engine, steps.get_str(nm));
+            if h != "" { (ids.push(i.to_string()), known.insert(nm, h), miss) }
+            else { (ids.push(i.to_string()), known, miss.push(nm)) }
+        }
     };
+    let +all_hints = if reuse && engine == "" && db != "" && missed.len() > 0 {
+        Db.ProofPool.merge_cert_hints(hints, missed, Db.Receipt.cert_hints(db, branch))
+    } else { hints };
     let _cl = if todo.len() > 0 { Core.Sql.close_all() } else { "OK" };
     let +want = if todo.len() == 0 { "" } else { Core.Text.first_out_line(Core.Proc.run_out("printenv", "DIRT_TEST_JOBS", "", "", "", "")) };
-    Db.ProofPool.solve(todo, cr.law_names, cr.law_smts, hints, if todo.len() == 0 { "" } else { Db.Runner.self_exe_path() }, want)
+    Db.ProofPool.solve(todo, cr.law_names, cr.law_smts, all_hints, if todo.len() == 0 { "" } else { Db.Runner.self_exe_path() }, want)
 }
 
 fn Db.ProofPool.room(budget: u64) -> u64 {
@@ -183,6 +211,10 @@ fn Db.ProofPool.solve(+todo: Vec<String>, +names: Vec<String>, +smts: Vec<String
     }
 }
 
+fn Db.ProofPool.step_hint(reuse: bool, same: bool, +engine: String, +raw: String) -> String {
+    if same { raw } else if reuse && engine == "" { Db.ProofPool.cert_hint(raw) } else { "" }
+}
+
 fn Db.ProofPool.verdict(+db: String, +br: String, +name: String, +script: String, +key: String, +goal: String, +engine: String, reuse: bool, +trusted: Map<String, u64>, profile: bool, +ready: Map<String, String>) -> (u64, u64) needs { Fs, Process, Io, Sqlite, Arena } {
     let +told = if ready.len() == 0 { "" } else { ready.get_str(Smt.Cert.subject(name, script)) };
     let parts = told.split("\n");
@@ -218,7 +250,10 @@ fn Db.ProofPool.work(+list: String) -> u64 needs { Fs, Arena } {
             let subject = Smt.Cert.subject(name, script);
             let out = f"${dir}${id}.out";
             let (quick, plan) = Db.Verdict.probe(script);
-            let known = quick == "" && hint != "" && Smt.Derive.manual_valid(script) && Smt.Replay.check(script, hint);
+            let (raw_hint, same_hint) = Db.ProofPool.parse_hint(hint);
+            let km = Arena.mark();
+            let known = quick == "" && raw_hint != "" && Smt.Derive.manual_valid(script) && Smt.Replay.check(script, raw_hint);
+            let _dk = Arena.reset(km);
             let derived = if quick != "" || known { "" } else {
                 let c = Smt.Derive.issue(script);
                 let rm = Arena.mark();
@@ -226,9 +261,9 @@ fn Db.ProofPool.work(+list: String) -> u64 needs { Fs, Arena } {
                 let _dr = Arena.reset(rm);
                 if ok_c { c } else { "" }
             };
-            let first = if quick != "" { quick } else if known { hint } else { derived };
+            let first = if quick != "" { quick } else if known { raw_hint } else { derived };
             let code = if first == "" && plan == 2 { Db.Verdict.opaque(script) } else { first };
-            let told = if code != "" { f"${if known { "replayed" } else { "derived" }}\n${code}" } else {
+            let told = if code != "" { f"${Db.ProofPool.hint_kind(known, same_hint)}\n${code}" } else {
                 // WHY: Keep the verdict even if the search for a counterexample then runs out of memory.
                 let plain = f"failed\nopen\nerror: ProofRequired (${name}) | no counterexample search result | hint: add a lemma or a manual proof${Core.Verdict.tag(Core.Verdict.Kind::Unknown)}";
                 let _early = Core.Fs.write_ok(out, Core.Hash.content_hash(subject.concat(plain)).concat("\n").concat(plain));
@@ -240,6 +275,14 @@ fn Db.ProofPool.work(+list: String) -> u64 needs { Fs, Arena } {
             if ok { rc } else { 3 }
         }
     }
+}
+
+law Db.ProofPool.cert_hint_spec(steps: String) -> {
+    let tagged = Db.ProofPool.cert_hint(steps);
+    let (raw, same) = Db.ProofPool.parse_hint(tagged);
+    let ok = steps != "" && !steps.contains("\n") && !steps.starts_with("!");
+    !same
+        && (if ok { tagged.starts_with("!") && tagged == "!".concat(steps) && raw == tagged.slice(1, tagged.len()) } else { tagged == "" && raw == "" })
 }
 
 law Db.ProofPool.hint_branches_spec(branch: String) -> {
@@ -254,6 +297,14 @@ law Db.ProofPool.hint_branches_spec(branch: String) -> {
         && ((named && staged && src != "" && src != "main" && src != "$shared") == false || (bs.len() == 4 && bs.get_str(2) == src))
 }
 
+law Db.ProofPool.hint_kind_spec(known: bool, same_hint: bool) -> {
+    let k = Db.ProofPool.hint_kind(known, same_hint);
+    (k == "replayed" || k == "derived")
+        && (same_hint || k == "derived")
+        && (known || k == "derived")
+        && (!known || !same_hint || k == "replayed")
+}
+
 law Db.ProofPool.jobs_spec(want: u64, slots: u64) -> {
     let got = Db.ProofPool.jobs(want, slots);
     got >= 1 && got <= 16
@@ -266,6 +317,15 @@ law Db.ProofPool.jobs_spec(want: u64, slots: u64) -> {
         && (want == 0 || want > 16 || slots == 0 || slots >= want || got == slots)
         && (want <= 16 || slots < 16 || got == 16)
         && (want <= 16 || slots == 0 || slots >= 16 || got == slots)
+}
+
+law Db.ProofPool.parse_hint_spec(hint: String) -> {
+    let (raw, same) = Db.ProofPool.parse_hint(hint);
+    (same == (hint != "" && !hint.starts_with("!")))
+        && (hint != "" || (raw == "" && !same))
+        && (hint != "!" || (raw == "" && !same))
+        && (!same || raw == hint)
+        && (!hint.starts_with("!") || raw == hint.slice(1, hint.len()))
 }
 
 law Db.ProofPool.room_spec(budget: u64) -> {
