@@ -1,16 +1,46 @@
-@runtime(ext) fn Rt.Kdf.scrypt(pw: u64, salt: u64) -> u64 {
-    // WHY: scrypt takes more arguments than __dirt_ccall passes. The last three are N, r and p.
+@runtime(ext) fn Rt.Kdf.argon2id_prefix() -> u64 { __dirt_str_ptr("$argon2id$v=19$m=19456,t=2,p=1$") }
+
+@runtime(ext) fn Rt.Kdf.derive(pw: u64, prefix: u64, salt_b64: u64) -> u64 {
+    // WHY: The salt is encoded again, so a stored hash with another spelling of the same salt does not match.
+    let +n = Rt.Core.rt__str_len(salt_b64);
+    let +salt = __dirt_alloc(n.wrap_add(4));
+    let +sn = Rt.Crypto.rt_b64url_dec_loop(n.wrap_add(1), salt_b64, 0, n, salt, 0, 0, 0);
+    let +key = __dirt_alloc(32);
+    let +ok = if Rt.Core.rt__str_eq(prefix, Rt.Kdf.argon2id_prefix()) == 1 {
+        Rt.Crypto.rt_lc_ok(__dirt_str_ptr("argon2id"), Rt.Kdf.params(pw, salt, sn, 19456, 2, 1), key, 32, 0, 0)
+    } else if Rt.Core.rt__str_eq(prefix, Rt.Kdf.scrypt_prefix()) == 1 {
+        Rt.Crypto.rt_lc_ok(__dirt_str_ptr("awslc_scrypt"), Rt.Kdf.params(pw, salt, sn, 32768, 8, 3), key, 32, 67108864, 0)
+    } else { false };
+    let _e = Rt.Crypto.rt_lc(__dirt_str_ptr("awslc_ERR_clear_error"), 0, 0, 0, 0, 0);
+    let +out = if ok {
+        let +head = Rt.Core.rt__str_concat(prefix, Rt.Crypto.rt_b64_enc(salt, sn));
+        Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(head, __dirt_str_ptr("$")), Rt.Crypto.rt_b64_enc(key, 32))
+    } else { Rt.Coll.rt_empty_str() };
+    let _c = Rt.Crypto.rt_cleanse(key, 32);
+    out
+}
+
+@runtime(ext) fn Rt.Kdf.params(pw: u64, salt: u64, salt_len: u64, a: u64, b: u64, c: u64) -> u64 {
+    // WHY: Both functions take more arguments than __dirt_ccall passes. vendor/crypto/shim.c reads these seven words.
     let +k = __dirt_alloc(56);
     let _0 = __dirt_st64(k, 0, pw);
     let _1 = __dirt_st64(k, 8, Rt.Core.rt__str_len(pw));
     let _2 = __dirt_st64(k, 16, salt);
-    let _3 = __dirt_st64(k, 24, Rt.Core.rt__str_len(salt));
-    let _4 = __dirt_st64(k, 32, 32768);
-    let _5 = __dirt_st64(k, 40, 8);
-    let _6 = __dirt_st64(k, 48, 3);
-    let +out = __dirt_alloc(32);
-    let +ok = Rt.Crypto.rt_lc_ok(__dirt_str_ptr("awslc_scrypt"), k, out, 32, 67108864, 0);
-    let _e = Rt.Crypto.rt_lc(__dirt_str_ptr("awslc_ERR_clear_error"), 0, 0, 0, 0, 0);
-    if ok { out } else { 0 }
+    let _3 = __dirt_st64(k, 24, salt_len);
+    let _4 = __dirt_st64(k, 32, a);
+    let _5 = __dirt_st64(k, 40, b);
+    let _6 = __dirt_st64(k, 48, c);
+    k
 }
+
+@runtime(ext) fn Rt.Kdf.phc(pw: u64, prefix: u64, salt_b64: u64) -> u64 {
+    // WHY: A hash takes tens of milliseconds, so a worker process computes it while other fibers run.
+    let +hk = __dirt_gget(857);
+    if hk != 0 && __dirt_gget(849) != 0 {
+        let +pr = __dirt_ccall(hk, 4, pw, prefix, salt_b64, 0, 0);
+        if pr != 0 && __dirt_ld64(pr, 0) == 1 { __dirt_ld64(pr, 8) } else { Rt.Coll.rt_empty_str() }
+    } else { Rt.Kdf.derive(pw, prefix, salt_b64) }
+}
+
+@runtime(ext) fn Rt.Kdf.scrypt_prefix() -> u64 { __dirt_str_ptr("$scrypt$ln=15,r=8,p=3$") }
 

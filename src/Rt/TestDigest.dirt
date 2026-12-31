@@ -95,20 +95,24 @@ fn main()->u64 { provide {RealCrypto, RealFs, RealArgs, RealIo, RealAsync} {
  let _h=Io.println(Crypto.pw_hash(pw,Args.arg(2)));
  let _v=Io.println(Crypto.pw_verify(pw,stored).to_string());
  let r1=Crypto.pw_hash(pw,""); let r2=Crypto.pw_hash(pw,"");
- let _r=Io.println((r1!=r2 && r1.len()==96 && Crypto.pw_verify(pw,r1) && !Crypto.pw_verify("other",r1)).to_string());
+ let _r=Io.println((r1!=r2 && r1.len()==97 && Crypto.pw_verify(pw,r1) && !Crypto.pw_verify("other",r1)).to_string());
  0
 } }''')
  std=lambda b:base64.b64encode(b).rstrip(b'=').decode()
  def phc(pw,salt,p=3):return '$scrypt$ln=15,r=8,p=%d$%s$%s'%(p,std(salt),std(hashlib.scrypt(pw.encode(),salt=salt,n=2**15,r=8,p=p,maxmem=2**26,dklen=32)))
  def pw(*a):return sp.check_output(['./pwbin',*a],timeout=20,text=True).splitlines()
- one=phc('hunter2',b'salt1'); odd=phc('pé',b'a$b?>~\xc3\xbf')
+ one=phc('hunter2',b'salt1')
+ arg='$argon2id$v=19$m=19456,t=2,p=1$c2FsdDEyMzQ$lOYgC9HogbcWyG9GSVfIgn+AyUw9wQChiIwV5WO9FaQ' # printed by the argon2 program of phc-winner-argon2
+ odd='$argon2id$v=19$m=19456,t=2,p=1$YSRiPz5+w78$c5cXQ9bjjhPGTOR0wyke3i2QK3P9XLSWJ5sK1tHx3D0'
+ odd_old=phc('pé',b'a$b?>~\xc3\xbf')
  old='$s256$salt1$'+hmac.new(b'salt1',b'hunter2',hashlib.sha256).hexdigest()
  def same(a,b):assert a==b,(a,b)
- same(pw('hunter2','salt1',one),[one,'1','1'])
- same(pw('pé','a$b?>~ÿ',odd),[odd,'1','1'])
- same(pw('hunter2','salt1',old),[one,'1','1'])
- for x in (phc('other',b'salt1'),phc('hunter2',b'salt1',1),one[:-1],one+'A',one+'$',one.replace('scrypt','argon2id'),old[:-1],old[:-1]+('0' if old[-1]!='0' else '1'),'$s256$salt1$','$scrypt$ln=15,r=8,p=3$$',''):
-  assert pw('hunter2','salt1',x)[1]=='0',x
+ same(pw('hunter2','salt1234',arg),[arg,'1','1'])
+ same(pw('hunter2','salt123',one),['','1','1'])
+ for x in (odd,odd_old): same(pw('pé','a$b?>~ÿ',x),[odd,'1','1'])
+ same(pw('hunter2','salt1234',old),[arg,'1','1'])
+ for x in (arg[:-1],arg+'A',arg+'$',arg[:-1]+'R',arg.replace('t=2','t=1'),arg.replace('m=19456','m=8'),arg.replace('v=19','v=16'),arg.replace('argon2id','argon2i'),arg.replace('c2FsdDEyMzQ','c2FsdDEyMzR'),'$argon2id$v=19$m=19456,t=2,p=1$YSRiPz5+w78$c5cXQ9bjjhPGTOR0wyke3i2QK3P9XLSWJ5sK1tHx3D0',phc('other',b'salt1'),phc('hunter2',b'salt1',1),one[:-1],one+'A',one+'$',one.replace('scrypt','argon2id'),old[:-1],old[:-1]+('0' if old[-1]!='0' else '1'),'$s256$salt1$','$scrypt$ln=15,r=8,p=3$$',''):
+  assert pw('hunter2','salt1234',x)[1]=='0',x
  def no_entropy():
   libc=ctypes.CDLL(None,use_errno=True)
   code=b''.join(struct.pack('HBBI',*i) for i in ((32,0,0,0),(21,0,1,318),(6,0,0,0x50001),(6,0,0,0x7fff0000)))
@@ -183,12 +187,12 @@ fn main()->u64 {
  let hv_empty=Crypto.hmac_sha256_verify("k","m","");
  let hv_pref=Crypto.hmac_sha256_verify("k","m","sha256="); 
  let hv_zero=Crypto.hmac_sha256_verify("k","m","0000000000000000000000000000000000000000000000000000000000000000");
- let ph=Crypto.pw_hash("hunter2","salt1");
+ let ph=Crypto.pw_hash("hunter2","salt1234");
  let pv_bad=Crypto.pw_verify("WRONG","$s256$salt1$");
  let pv_same=Crypto.pw_verify("hunter2","$s256$salt1$");
  let pv_empty=Crypto.pw_verify("hunter2","");
  let failed=match Crypto.sha256_init() { Err(_) => true, Ok(_) => false };
- if failed && old=="" && hm=="" && !hv_empty && !hv_pref && !hv_zero && ph=="" && !pv_bad && !pv_same && !pv_empty &&  !Crypto.pw_verify("hunter2","$scrypt$ln=15,r=8,p=3$c2FsdDE$wXT2RNJFnR47iBQOr/6tQuaKx7hIG/R/PXTwCLei3oA") {0}else{1}
+ if failed && old=="" && hm=="" && !hv_empty && !hv_pref && !hv_zero && ph=="" && !pv_bad && !pv_same && !pv_empty && !Crypto.pw_verify("hunter2","$argon2id$v=19$m=19456,t=2,p=1$c2FsdDEyMzQ$lOYgC9HogbcWyG9GSVfIgn+AyUw9wQChiIwV5WO9FaQ") && !Crypto.pw_verify("hunter2","$scrypt$ln=15,r=8,p=3$c2FsdDE$wXT2RNJFnR47iBQOr/6tQuaKx7hIG/R/PXTwCLei3oA") {0}else{1}
  } }''')
  build('capacity',r'''fn open_hash()->u64 needs {Crypto} { match Crypto.sha256_init() { Ok(id)=>id, Err(_)=>0 } }
 fn feed(id:u64,b:Bytes)->bool needs {Crypto} { match Crypto.sha256_update(id,b) {Ok(v)=>v,Err(_)=>false} }

@@ -19,33 +19,23 @@
 @runtime(ext) fn Rt.Ops.ext__MemTrace__trace_id() -> u64 { Rt.Ops.rt_trace_part(Rt.Ops.rt_active_trace(), 3, 35) }
 
 @runtime(ext) fn Rt.Ops.ext__RealCrypto__pw_hash(pw: u64, salt: u64) -> u64 {
-    let +hk = __dirt_gget(857);
-    if hk != 0 && __dirt_gget(849) != 0 {
-        let +pr = __dirt_ccall(hk, 4, pw, salt, 0, 0, 0);
-        if pr != 0 && __dirt_ld64(pr, 0) == 1 { __dirt_ld64(pr, 8) } else { Rt.Coll.rt_empty_str() }
-    } else {
-        let +st = if Rt.Core.rt__str_len(salt) != 0 { salt } else {
-            let +rnd = __dirt_alloc(16);
-            if Rt.Crypto.rt_fill_random_loop(32, rnd, 0, 16) == 1 { Rt.Crypto.rt_b64url_enc(rnd, 16) } else { 0 }
-        };
-        let +key = if st == 0 { 0 } else { Rt.Kdf.scrypt(pw, st) };
-        if key == 0 {
-            Rt.Coll.rt_empty_str()
-        } else {
-            let +pre = Rt.Core.rt__str_concat(__dirt_str_ptr("$scrypt$ln=15,r=8,p=3$"), Rt.Crypto.rt_b64_enc(st, Rt.Core.rt__str_len(st)));
-            Rt.Core.rt__str_concat(Rt.Core.rt__str_concat(pre, __dirt_str_ptr("$")), Rt.Crypto.rt_b64_enc(key, 32))
-        }
-    }
+    let +n = Rt.Core.rt__str_len(salt);
+    let +st = if n != 0 { Rt.Crypto.rt_b64_enc(salt, n) } else {
+        let +rnd = __dirt_alloc(16);
+        if Rt.Crypto.rt_fill_random_loop(32, rnd, 0, 16) == 1 { Rt.Crypto.rt_b64_enc(rnd, 16) } else { 0 }
+    };
+    if st == 0 { Rt.Coll.rt_empty_str() } else { Rt.Kdf.phc(pw, Rt.Kdf.argon2id_prefix(), st) }
 }
 
 @runtime(ext) fn Rt.Ops.ext__RealCrypto__pw_verify(pw: u64, stored: u64) -> u64 {
+    // WHY: Hashes stored before Argon2id must keep verifying so that applications can rehash at login.
     let +ps = Rt.Coll.rt__str_split(stored, __dirt_str_ptr("$"));
     let +n = Rt.Core.rt__array_len(ps);
-    if n == 5 && Rt.Core.rt__str_starts_with(stored, __dirt_str_ptr("$scrypt$ln=15,r=8,p=3$")) == 1 {
-        let +exp = Rt.Ops.ext__RealCrypto__pw_hash(pw, Rt.Crypto.rt_b64url_dec_str(Rt.Coll.rt__array_get_str(ps, 3)));
+    let +prefix = if n == 6 { Rt.Kdf.argon2id_prefix() } else if n == 5 { Rt.Kdf.scrypt_prefix() } else { 0 };
+    if prefix != 0 && Rt.Core.rt__str_starts_with(stored, prefix) == 1 {
+        let +exp = Rt.Kdf.phc(pw, prefix, Rt.Coll.rt__array_get_str(ps, n.sat_sub(2)));
         if Rt.Core.rt__str_len(exp) == 0 { 0 } else { Rt.Crypto.rt_ct_eq(exp, stored) }
     } else if n == 4 && Rt.Core.rt__str_starts_with(stored, __dirt_str_ptr("$s256$")) == 1 {
-        // WHY: Hashes stored before scrypt must keep verifying so that applications can rehash at login.
         let +old = Rt.Crypto.ext__RealCrypto__hmac_sha256(Rt.Coll.rt__array_get_str(ps, 2), pw);
         if Rt.Core.rt__str_len(old) != 64 { 0 } else { Rt.Crypto.rt_ct_eq(old, Rt.Coll.rt__array_get_str(ps, 3)) }
     } else {
