@@ -1,0 +1,41 @@
+law Test.Opt7Verifier.quick_falsify_guards(s: String) -> {
+    Smt.Derive.quick_falsify_safe(s)
+        == (!s.contains("(div ")
+            && !s.contains("(arr.p")
+            && !s.contains("arr__empty")
+            && !s.contains("(map.")
+            && !s.contains("map__empty")
+            && !s.contains("(define-fun-rec ")
+            && !s.contains(";OMITTED:")
+            && !s.contains("\"true\" \"false\")"))
+}
+
+host_test Test.Opt7Verifier.selftest_false_laws_and_budget() {
+    provide { RealSqlite, RealProcess, RealFs, RealIo, RealEnv, RealArena } {
+        let +s_false = "(set-logic ALL)\n(declare-const v__x Int)\n(assert (>= v__x 0))\n(assert (not (= v__x (+ v__x 1))))\n(check-sat)\n";
+        let +s_true = "(set-logic ALL)\n(declare-const v__x Int)\n(assert (>= v__x 0))\n(assert (not (= v__x v__x)))\n(check-sat)\n";
+        let +s_div = "(set-logic ALL)\n(declare-const v__x Int)\n(assert (not (= (div v__x 2) 0)))\n(check-sat)\n";
+        let +qf_false = Smt.Derive.quick_falsify_safe(s_false) && Smt.Eval.find_counterexample(s_false) != "";
+        let +qf_true = Smt.Derive.quick_falsify_safe(s_true) && Smt.Eval.find_counterexample(s_true) != "";
+        let +qf_div = Smt.Derive.quick_falsify_safe(s_div);
+        let +src = "enum Tag { A, B { v: u64 } }\nfn debit(x: u64, n: u64) -> u64 { if x > n { x.wrap_sub(n) } else { x } }\nfn add1(x: u64) -> u64 { x.sat_add(1) }\nfn half(x: u64) -> u64 { x.wrap_div(2) }\nfn tag_v(t: Tag) -> u64 { match t { Tag::A => 0, Tag::B { v: x } => x } }\nlaw f1_debit_exact(x: u64, n: u64) -> { debit(x, n) == (if n <= x { x.wrap_sub(n) } else { x }) && debit(12, 4) == 8 && debit(4, 4) == 0 && debit(2, 4) == 2 }\nlaw f2_conservation(x: u32, n: u32) -> { let a = x.to_u64(); let b = n.to_u64(); debit(a, b).wrap_add(if b <= a { b } else { 0 }) == a }\nlaw f3_sat_strict(x: u64) -> { add1(x) > x }\nlaw f4_wrap_mono(x: u64) -> { x.wrap_add(1) > x }\nlaw f5_sub_comm(x: u64, y: u64) -> { x.sat_sub(y) == y.sat_sub(x) }\nlaw f6_div_mul(x: u64) -> { half(x).wrap_mul(2) == x }\nlaw f7_vec_wrong(x: u64) -> { Vec::new().push(x).len() == 2 }\nlaw f8_map_wrong(x: u64) -> { Map::new().insert(\"a\", x).len() == 2 }\nlaw f9_bool_imp(a: bool, b: bool) -> { a || b }\nlaw f10_str_ne(s: String) -> { s != \"a\" }\nlaw f11_adt_pos(t: Tag) -> { tag_v(t) > 0 }\nlaw f12_signed_neg(x: i64) -> { x >= 0 }\n";
+        let (im, syms) = Emit.Build.lower_dirt_ir_opts(src, false, true);
+        let +cr = if im.err == "" { Ir.EmitSmt.mod(im, syms) } else { CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im.err } };
+        let +n = cr.law_names.len();
+        let (rejected, bad_name) = for (cnt, bad) = (0.to_u64(), ""); i in 0..n {
+            let mark = Arena.mark();
+            let +code = Smt.Derive.issue(cr.law_smts.get_str(i));
+            let _reset = Arena.reset(mark);
+            if code == "" { (cnt +| 1, bad) } else { (cnt, cr.law_names.get_str(i)) }
+        };
+        let +before_alloc = MemStats::alloc_count();
+        let +c0 = Smt.Derive.issue(cr.law_smts.get_str(0));
+        let +delta_alloc = MemStats::alloc_count() -| before_alloc;
+        assert(qf_false && !qf_true && !qf_div, "quick_falsify_safe direct examples")
+            .wrap_add(assert(cr.err == "", cr.err))
+            .wrap_add(assert_eq(n, 12, "12 false laws emitted"))
+            .wrap_add(assert_eq(rejected, 12, f"all 12 false laws rejected (proved=${bad_name})"))
+            .wrap_add(assert(c0 == "" && delta_alloc < 50000, f"f1_debit_exact fast refutation allocs=${delta_alloc}"))
+    }
+}
+

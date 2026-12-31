@@ -78,9 +78,9 @@ fn Cli.Explain.law(+db: String, +br: String, +name: String) -> Cli.Contract.Resu
     let +script = for s = ""; i in 0..cr.law_names.len() { if cr.law_names.get_str(i) == name { break cr.law_smts.get_str(i) } else { s } };
     if cr.err != "" || script.is_empty() { Cli.Explain.report(name, Core.Verdict.name(Core.Verdict.Kind::Unknown), goal, if cr.err.is_empty() { "the prover got no goal for this law" } else { Cli.Explain.bounded(cr.err) }, "fix that error, then dirt check") }
     else {
-        let +open = Cli.Explain.unmet(db, br, cr, name);
+        let (open, cert) = Cli.Explain.unmet(db, br, cr, name);
         if open.is_empty() {
-            let +first = if Proof.Replay.uncertified(db, br, cr, name).is_empty() { "" } else { "dirt check, then " };
+            let +first = if cert { "" } else { "dirt check, then " };
             Cli.Explain.report(name, Core.Verdict.name(Core.Verdict.Kind::Proved), goal, "", f"${first}dirt proof show ${name}")
         } else {
         let +found = provide { Smt.Falsify.RetainedArena } { Smt.Falsify.search(script) };
@@ -174,22 +174,27 @@ fn Cli.Explain.shrinks(+param: String, +arg: String) -> bool {
     arg != name && arg.contains(f"(- ${name} ")
 }
 
-fn Cli.Explain.unmet(+db: String, +br: String, +cr: CompileRes, +name: String) -> String needs { Sqlite, Arena } {
+fn Cli.Explain.unmet(+db: String, +br: String, +cr: CompileRes, +name: String) -> (String, bool) needs { Sqlite, Arena } {
     // WHY: A proof assumes the laws it cites, so it counts only while each of those is proved too.
-    let (left, _, bad) = for (todo, seen, bad) = (name.concat("\n"), Core.Str.empty_str_map(), ""); _k in 0..cr.law_names.len() *% 64 +% 64 {
+    let (left, _, bad, cert) = for (todo, seen, bad, cert) = (name.concat("\n"), Core.Str.empty_str_map(), "", true); _k in 0..cr.law_names.len() *% 64 +% 64 {
         let +law = todo.split("\n").get_str(0);
         let +rest = todo.slice(law.len() +| 1, todo.len());
         let +script = for s = ""; i in 0..cr.law_names.len() { if cr.law_names.get_str(i) == law { cr.law_smts.get_str(i) } else { s } };
-        if bad != "" || todo == "" { break (todo, seen, bad) }
-        else if law == "" || seen.contains(law) { (rest, seen, bad) }
+        if bad != "" || todo == "" { break (todo, seen, bad, cert) }
+        else if law == "" || seen.contains(law) { (rest, seen, bad, cert) }
         else {
             let mark = Arena.mark();
-            let ok = Cli.Explain.holds(db, br, law, script);
+            let +row = Core.Sql.run_ro(db, Core.Sql.from("proof_certificates").select("subject, steps").where_eq("branch", br).where_eq("law_name", law).limit(1));
+            let +cols = row.split("\t");
+            let +has_row = cols.len() >= 2 && !row.starts_with("ERROR");
+            let +replayed = has_row && !script.is_empty() && !cols.get_str(1).is_empty() && Smt.Derive.manual_valid(script) && Smt.Replay.check(script, cols.get_str(1));
+            let +exact = replayed && cols.get_str(0) == Smt.Cert.subject(law, script);
+            let +ok = replayed || Cli.Explain.holds(db, br, law, script);
             let _reset = Arena.reset(mark);
-            if ok { (Proof.Replay.cited(script).concat(rest), seen.insert(law, "1"), bad) } else { (rest, seen, law) }
+            if ok { (Proof.Replay.cited(script).concat(rest), seen.insert(law, "1"), bad, cert && exact) } else { (rest, seen, law, false) }
         }
     };
-    if bad.is_empty() { left.trim() } else { bad }
+    (if bad.is_empty() { left.trim() } else { bad }, cert)
 }
 
 fn Cli.Explain.unproved(+name: String, +script: String, +laws: Vec<String>, +source: String, +proof: String) -> (String, String) needs { Arena } {

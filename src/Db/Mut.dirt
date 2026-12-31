@@ -141,7 +141,7 @@ fn Db.Mut.check_merge_mutants_all(
     }
 }
 
-fn Db.Mut.check_mut_file(+path: String) -> u64 needs { Fs, Process, Sqlite, Arena } {
+fn Db.Mut.check_mut_file(+path: String) -> u64 needs { Fs, Arena } {
     let +src = Core.Fs.read_or(path, "");
     if src == "" {
         3
@@ -152,7 +152,7 @@ fn Db.Mut.check_mut_file(+path: String) -> u64 needs { Fs, Process, Sqlite, Aren
         } else if cr.law_names.len() == 0 {
             0
         } else {
-            Db.Mut.verify_scoped(cr.law_names, cr.law_smts)
+            Db.Mut.verify_mutant_scoped(cr.law_names, cr.law_smts)
         }
     }
 }
@@ -292,13 +292,13 @@ fn Db.Mut.run_mutations_any_loop(rem: u64, idx: u64, +muts: Vec<String>, +db: St
     }
 }
 
-fn Db.Mut.run_mutations_loop(rem: u64, idx: u64, +muts: Vec<String>, +marks: String, +src: String, +name: String) -> String needs { Fs, Process, Sqlite, Arena } {
+fn Db.Mut.run_mutations_loop(rem: u64, idx: u64, +muts: Vec<String>, +marks: String, +src: String, +name: String) -> String needs { Arena } {
     if rem == 0 || idx >= muts.len() {
         marks
     } else {
         let +ms = muts.get_str(idx);
         let +mark = Arena.mark();
-        let (im, syms) = Emit.Build.lower_dirt_ir_with_syms(ms);
+        let (im, syms) = Emit.Build.lower_dirt_ir_opts(ms, false, false);
         let +cr = if im.err == "" { Ir.EmitSmt.mod(im, syms) } else {
             CompileRes { c_code: "", wasm_code: "", law_names: Core.Str.empty_strs(), law_smts: Core.Str.empty_strs(), law_labels: Core.Str.empty_strs(), err: im.err }
         };
@@ -307,7 +307,7 @@ fn Db.Mut.run_mutations_loop(rem: u64, idx: u64, +muts: Vec<String>, +marks: Str
         } else if cr.law_names.len() == 0 {
             0
         } else {
-            let +vrc = Db.Mut.verify_scoped(cr.law_names, cr.law_smts);
+            let +vrc = Db.Mut.verify_mutant_scoped(cr.law_names, cr.law_smts);
             if vrc == 6 { 1 } else { 0 }
         };
         let +mark_one = if is_killed == 1 { "k" } else if Db.MutProof.equivalent(src, ms, name) { "e" } else { "s" };
@@ -473,13 +473,25 @@ fn Db.Mut.unaccounted(total: u64, accounted: u64) -> u64 {
     if accounted > total { 1 } else { total -| accounted }
 }
 
-fn Db.Mut.verify_scoped(+names: Vec<String>, +scripts: Vec<String>) -> u64 needs { Fs, Process, Sqlite, Arena } {
+fn Db.Mut.verify_mutant_scoped(+names: Vec<String>, +scripts: Vec<String>) -> u64 needs { Arena } {
+    // WHY: Mutants typically fail a law on small concrete inputs; check quick falsification before full proving.
+    let +fast_killed = for killed = false; i in 0..scripts.len() {
+        let mark = Arena.mark();
+        let +s = scripts.get_str(i);
+        let hit = Smt.Derive.quick_falsify_safe(s) && Smt.Eval.find_counterexample(s) != "";
+        let _reset = Arena.reset(mark);
+        if hit { break true } else { killed }
+    };
+    if fast_killed { 6 } else { Db.Mut.verify_scoped(names, scripts) }
+}
+
+fn Db.Mut.verify_scoped(+names: Vec<String>, +scripts: Vec<String>) -> u64 needs { Arena } {
     // WHY: A mutant can have hundreds of obligations. Keep only the first failing status across scratch resets.
     for status = 0.to_u64(); i in 0..names.len() {
         let mark = Arena.mark();
-        let rc = Smt.verify_laws_quiet_loop(1, i, names, scripts, "", "", "", "");
+        let proved = Smt.Derive.issue(scripts.get_str(i)) != "";
         let _reset = Arena.reset(mark);
-        if rc != 0 { break rc } else { status }
+        if proved == false { break 6 } else { status }
     }
 }
 

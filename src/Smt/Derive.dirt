@@ -20,11 +20,12 @@ fn Smt.Derive.issue(+script: String) -> String {
 
 fn Smt.Derive.issue_at_depth(+script: String, shallow: bool) -> String {
     let (goal, bounds) = Smt.Replay.start(script, shallow);
-    if goal == "" { "" } else {
+    if goal == "" || goal == "false" { "" } else {
         let word_try = !shallow && script.starts_with("(set-logic ALL)\n") && !script.contains(" String)");
-        let (qcode, _ql) = if word_try { Smt.Derive.search(48, 256, goal, bounds) } else { ("", 0.to_u64()) };
+        let (qcode, _ql) = if !shallow { Smt.Derive.search(48, 256, goal, bounds) } else { ("", 0.to_u64()) };
         if qcode != "" && qcode.len() <= 32768 && Smt.Replay.read(48, goal, bounds, qcode, 0) == qcode.len() { qcode }
         else if word_try && Smt.Bv.prove(script) { "BV64" }
+        else if !shallow && Smt.Derive.quick_falsify_safe(script) && Smt.Eval.find_counterexample(script) != "" { "" }
         else {
             let (code, _left) = Smt.Derive.search(48, 32768, goal, bounds);
             if code != "" && code.len() <= 32768 && Smt.Replay.read(48, goal, bounds, code, 0) == code.len() { code }
@@ -102,6 +103,18 @@ fn Smt.Derive.once(+script: String) -> String {
         let step = "U".concat(code);
         if code != "" && Smt.Replay.check_one(script, step) { step } else { "" }
     }
+}
+
+fn Smt.Derive.quick_falsify_safe(+script: String) -> bool {
+    // WHY: Guard concrete evaluation against constructs where Smt.Eval approximates.
+    !script.contains("(div ")
+        && !script.contains("(arr.p")
+        && !script.contains("arr__empty")
+        && !script.contains("(map.")
+        && !script.contains("map__empty")
+        && !script.contains("(define-fun-rec ")
+        && !script.contains(";OMITTED:")
+        && !script.contains("\"true\" \"false\")")
 }
 
 fn Smt.Derive.quick_try(+script: String, once_mode: bool) -> String {
