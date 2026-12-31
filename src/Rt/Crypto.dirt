@@ -24,6 +24,11 @@
     if dig == 0 { Rt.Coll.rt_empty_str() } else { Rt.Crypto.rt_bytes_to_hex_loop(33, dig, 0, 32, Rt.Core.rt_str_alloc(65)) }
 }
 
+@runtime(ext) fn Rt.Crypto.rt_b64_enc(src: u64, n: u64) -> u64 {
+    let +u = Rt.Crypto.rt_b64url_enc(src, n);
+    Rt.Coll.rt__str_replace(Rt.Coll.rt__str_replace(u, __dirt_str_ptr("-"), __dirt_str_ptr("+")), __dirt_str_ptr("_"), __dirt_str_ptr("/"))
+}
+
 @runtime(ext) fn Rt.Crypto.rt_b64url_ch(v: u64) -> u64 {
     let +n = v.bit_and(63);
     if n < 26 { n.wrap_add(65) }
@@ -191,6 +196,23 @@
     }
 }
 
+@runtime(ext) fn Rt.Crypto.rt_jwt_alg_is(header_b64: u64, alg: u64) -> bool {
+    let +got = Rt.Data.rt__json_get_str(Rt.Crypto.rt_b64url_dec_str(header_b64), __dirt_str_ptr("alg"));
+    __dirt_ld64(got, 0) == 1 && Rt.Core.rt__str_eq(__dirt_ld64(got, 8), alg) == 1
+}
+
+@runtime(ext) fn Rt.Crypto.rt_lc(name: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
+    // WHY: A missing library or symbol returns 0, which every caller treats as failure.
+    let +lib = Rt.Crypto.rt_libcrypto();
+    let +f = if lib != 0 { __dirt_dlsym(lib, name) } else { 0 };
+    if f != 0 { __dirt_ccall(f, a, b, c, d, e, 0) } else { 0 }
+}
+
+@runtime(ext) fn Rt.Crypto.rt_lc_ok(name: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> bool {
+    // WHY: OpenSSL reports errors as 0 or a negative int, so only 1 is success.
+    Rt.Crypto.rt_lc(name, a, b, c, d, e).bit_and(4294967295) == 1
+}
+
 @runtime(ext) fn Rt.Crypto.rt_libc() -> u64 {
     let +h0 = __dirt_gget(655);
     if h0 != 0 { h0 } else {
@@ -227,6 +249,51 @@
         let _s = __dirt_gset(658, h1);
         h1
     }
+}
+
+@runtime(ext) fn Rt.Crypto.rt_rs256(sign: bool, pem: u64, msg: u64, sig: u64, len_or_ptr: u64) -> bool {
+    let +pn = Rt.Core.rt__str_len(pem);
+    let +bio = if pn > 0 && pn <= 2147483647 { Rt.Crypto.rt_lc(__dirt_str_ptr("BIO_new_mem_buf"), pem, pn, 0, 0, 0) } else { 0 };
+    let +read = if sign { __dirt_str_ptr("PEM_read_bio_PrivateKey") } else { __dirt_str_ptr("PEM_read_bio_PUBKEY") };
+    let +init = if sign { __dirt_str_ptr("EVP_DigestSignInit") } else { __dirt_str_ptr("EVP_DigestVerifyInit") };
+    let +run = if sign { __dirt_str_ptr("EVP_DigestSign") } else { __dirt_str_ptr("EVP_DigestVerify") };
+    // WHY: The empty passphrase stops a terminal prompt for an encrypted key.
+    let +key = if bio != 0 { Rt.Crypto.rt_lc(read, bio, 0, 0, __dirt_str_ptr(""), 0) } else { 0 };
+    let +ctx = if key != 0 { Rt.Crypto.rt_lc(__dirt_str_ptr("EVP_MD_CTX_new"), 0, 0, 0, 0, 0) } else { 0 };
+    let +md = Rt.Crypto.rt_lc(__dirt_str_ptr("EVP_sha256"), 0, 0, 0, 0, 0);
+    let +pctx = __dirt_alloc(8);
+    let _p = __dirt_st64(pctx, 0, 0);
+    let +ok = ctx != 0 && md != 0
+        && Rt.Crypto.rt_lc_ok(init, ctx, pctx, md, 0, key)
+        && Rt.Crypto.rt_lc_ok(__dirt_str_ptr("EVP_PKEY_CTX_set_rsa_padding"), __dirt_ld64(pctx, 0), 1, 0, 0, 0)
+        && Rt.Crypto.rt_lc_ok(run, ctx, sig, len_or_ptr, msg, Rt.Core.rt__str_len(msg));
+    let _f1 = if ctx != 0 { Rt.Crypto.rt_lc(__dirt_str_ptr("EVP_MD_CTX_free"), ctx, 0, 0, 0, 0) } else { 0 };
+    let _f2 = if key != 0 { Rt.Crypto.rt_lc(__dirt_str_ptr("EVP_PKEY_free"), key, 0, 0, 0, 0) } else { 0 };
+    let _f3 = if bio != 0 { Rt.Crypto.rt_lc(__dirt_str_ptr("BIO_free"), bio, 0, 0, 0, 0) } else { 0 };
+    // WHY: Stale errors in the shared queue would make a later SSL_get_error report a TLS failure.
+    let _e = Rt.Crypto.rt_lc(__dirt_str_ptr("ERR_clear_error"), 0, 0, 0, 0, 0);
+    ok
+}
+
+@runtime(ext) fn Rt.Crypto.rt_scrypt(pw: u64, salt: u64) -> u64 {
+    // WHY: __dirt_ccall passes 6 arguments, EVP_PBE_scrypt takes 10. AWS-LC has only the latter.
+    let +pn = Rt.Core.rt__str_len(pw);
+    let +sn = Rt.Core.rt__str_len(salt);
+    let +ctx = if pn <= 2147483647 && sn <= 2147483647 { Rt.Crypto.rt_lc(__dirt_str_ptr("EVP_PKEY_CTX_new_id"), 973, 0, 0, 0, 0) } else { 0 };
+    let +out = __dirt_alloc(40);
+    let _n = __dirt_st64(out, 32, 32);
+    let +ok = ctx != 0
+        && Rt.Crypto.rt_lc_ok(__dirt_str_ptr("EVP_PKEY_derive_init"), ctx, 0, 0, 0, 0)
+        && Rt.Crypto.rt_lc_ok(__dirt_str_ptr("EVP_PKEY_CTX_set1_pbe_pass"), ctx, pw, pn, 0, 0)
+        && Rt.Crypto.rt_lc_ok(__dirt_str_ptr("EVP_PKEY_CTX_set1_scrypt_salt"), ctx, salt, sn, 0, 0)
+        && Rt.Crypto.rt_lc_ok(__dirt_str_ptr("EVP_PKEY_CTX_set_scrypt_N"), ctx, 32768, 0, 0, 0)
+        && Rt.Crypto.rt_lc_ok(__dirt_str_ptr("EVP_PKEY_CTX_set_scrypt_r"), ctx, 8, 0, 0, 0)
+        && Rt.Crypto.rt_lc_ok(__dirt_str_ptr("EVP_PKEY_CTX_set_scrypt_p"), ctx, 3, 0, 0, 0)
+        && Rt.Crypto.rt_lc_ok(__dirt_str_ptr("EVP_PKEY_CTX_set_scrypt_maxmem_bytes"), ctx, 67108864, 0, 0, 0)
+        && Rt.Crypto.rt_lc_ok(__dirt_str_ptr("EVP_PKEY_derive"), ctx, out, out.wrap_add(32), 0, 0);
+    let _f = if ctx != 0 { Rt.Crypto.rt_lc(__dirt_str_ptr("EVP_PKEY_CTX_free"), ctx, 0, 0, 0, 0) } else { 0 };
+    let _e = Rt.Crypto.rt_lc(__dirt_str_ptr("ERR_clear_error"), 0, 0, 0, 0, 0);
+    if ok && __dirt_ld64(out, 32) == 32 { out } else { 0 }
 }
 
 @runtime(ext) fn Rt.Crypto.rt_sha256_raw(ptr: u64, ln: u64) -> u64 {

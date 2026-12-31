@@ -39,6 +39,92 @@ host_test Rt.TestDigest.selftest_libcrypto_ffi_core() {
     }
 }
 
+host_test Rt.TestDigest.selftest_libcrypto_scrypt_rs256() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +bin = Env.get("DIRT_BRANCH_BIN");
+        let +probe = r#"import base64,ctypes,hashlib,hmac,os,struct,subprocess as sp,sys,tempfile
+from pathlib import Path
+b64=lambda b:base64.urlsafe_b64encode(b).rstrip(b'=').decode()
+with tempfile.TemporaryDirectory(prefix='apparent-dev-dirt-rs256-',dir='/tmp') as tmp:
+ os.chdir(tmp)
+ def ssl(*a,**k):return sp.run(['openssl',*a],check=True,capture_output=True,**k).stdout
+ def build(name,src):
+  Path(name+'.dirt').write_text(src)
+  sp.run([sys.argv[1],name+'.dirt',name+'bin'],check=True)
+ for k in ('a','b'):
+  ssl('genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:2048','-out',k+'.pem')
+  ssl('pkey','-in',k+'.pem','-pubout','-out',k+'.pub')
+ ssl('genpkey','-algorithm','EC','-pkeyopt','ec_paramgen_curve:P-256','-out','ec.pem')
+ ssl('pkey','-in','ec.pem','-pubout','-out','ec.pub')
+ ssl('pkey','-in','a.pem','-aes-256-cbc','-passout','pass:x','-out','enc.pem')
+ build('jwt',r'''fn read(p:String)->String needs {Fs} { match Fs.read_file(p) {Ok(s)=>s,Err(_)=>"MISSING"} }
+fn main()->u64 { provide {RealCrypto, RealFs, RealArgs, RealIo, RealAsync} {
+ let op=Args.arg(1); let key=read(Args.arg(2)); let text=Args.arg(3);
+ let sid=Async.scope_new(9000);
+ let run=|| { if op=="sign" {Crypto.jwt_sign_rs256(key,text)} else if op=="verify" {Crypto.jwt_verify_rs256(key,text)} else {Crypto.jwt_verify_hs256(text,"secret")} };
+ let direct=run();
+ let tid=Async.scope_spawn(sid,run);
+ let fiber=Async.scope_await(sid,tid);
+ let _c=Async.scope_close(sid);
+ let _p=Io.println(if direct==fiber {direct} else {"FIBER_MISMATCH"});
+ 0
+} }''')
+ def jwt(op,key,text):
+  r=sp.run(['./jwtbin',op,key,text],check=True,timeout=20,stdin=sp.DEVNULL,capture_output=True,text=True)
+  assert r.stderr=='',r.stderr
+  return r.stdout[:-1]
+ def token(header,payload,key='a.pem'):
+  m=b64(header.encode())+'.'+b64(payload.encode())
+  return m+'.'+b64(ssl('dgst','-sha256','-sign',key,input=m.encode()))
+ rs='{"alg":"RS256","typ":"JWT"}'; claims='{"iss":"1","n":"é"}'
+ good=token(rs,claims)
+ assert jwt('sign','a.pem',claims)==good
+ for k in ('ec.pem','enc.pem','a.pub','jwt.dirt','none'):assert jwt('sign',k,claims)=='',k
+ assert jwt('verify','a.pub',good)==claims
+ for k in ('b.pub','ec.pub','a.pem','jwt.dirt','none'):assert jwt('verify',k,good)=='',k
+ h,p,s=good.split('.')
+ flip=bytearray(base64.urlsafe_b64decode(s+'==')); flip[9]^=1
+ bad=[h+'.'+b64(b'{"iss":"2"}')+'.'+s,h+'.'+p+'.'+b64(bytes(flip)),h+'.'+p+'.',h+'.'+p,good+'.x',good+'=',good+'A',h+'.'+p+'.'+s[:-4],token(rs,claims,'ec.pem')]
+ bad+=[token(x,claims) for x in ('{"alg":"HS256"}','{"alg":"none"}','{"typ":"JWT"}','{"x":{"alg":"RS256"}}','{"alg":"none","x":{"alg":"RS256"}}','{"alg":"rs256"}','[]','')]
+ for t in bad:assert jwt('verify','a.pub',t)=='',t
+ def hs(header):
+  m=b64(header.encode())+'.'+b64(claims.encode())
+  return m+'.'+b64(hmac.new(b'secret',m.encode(),hashlib.sha256).digest())
+ assert jwt('hs','none',hs('{"alg":"HS256"}'))==claims
+ for x in (rs,'{"alg":"none"}','{}'):assert jwt('hs','none',hs(x))=='ERROR: InvalidToken',x
+ build('pw',r'''fn main()->u64 { provide {RealCrypto, RealArgs, RealIo} {
+ let pw=Args.arg(1); let stored=Args.arg(3);
+ let _h=Io.println(Crypto.pw_hash(pw,Args.arg(2)));
+ let _v=Io.println(Crypto.pw_verify(pw,stored).to_string());
+ let r1=Crypto.pw_hash(pw,""); let r2=Crypto.pw_hash(pw,"");
+ let _r=Io.println((r1!=r2 && r1.len()==96 && Crypto.pw_verify(pw,r1) && !Crypto.pw_verify("other",r1)).to_string());
+ 0
+} }''')
+ std=lambda b:base64.b64encode(b).rstrip(b'=').decode()
+ def phc(pw,salt,p=3):return '$scrypt$ln=15,r=8,p=%d$%s$%s'%(p,std(salt),std(hashlib.scrypt(pw.encode(),salt=salt,n=2**15,r=8,p=p,maxmem=2**26,dklen=32)))
+ def pw(*a):return sp.check_output(['./pwbin',*a],timeout=20,text=True).splitlines()
+ one=phc('hunter2',b'salt1'); odd=phc('pé',b'a$b?>~\xc3\xbf')
+ old='$s256$salt1$'+hmac.new(b'salt1',b'hunter2',hashlib.sha256).hexdigest()
+ def same(a,b):assert a==b,(a,b)
+ same(pw('hunter2','salt1',one),[one,'1','1'])
+ same(pw('pé','a$b?>~ÿ',odd),[odd,'1','1'])
+ same(pw('hunter2','salt1',old),[one,'1','1'])
+ for x in (phc('other',b'salt1'),phc('hunter2',b'salt1',1),one[:-1],one+'A',one+'$',one.replace('scrypt','argon2id'),old[:-1],old[:-1]+('0' if old[-1]!='0' else '1'),'$s256$salt1$','$scrypt$ln=15,r=8,p=3$$',''):
+  assert pw('hunter2','salt1',x)[1]=='0',x
+ def no_entropy():
+  libc=ctypes.CDLL(None,use_errno=True)
+  code=b''.join(struct.pack('HBBI',*i) for i in ((32,0,0,0),(21,0,1,318),(6,0,0,0x50001),(6,0,0,0x7fff0000)))
+  buf=ctypes.create_string_buffer(code)
+  prog=ctypes.create_string_buffer(struct.pack('HxxxxxxQ',4,ctypes.addressof(buf)))
+  assert libc.prctl(38,1,0,0,0)==0 and libc.prctl(22,2,ctypes.byref(prog),0,0)==0
+ r=sp.run(['./pwbin','hunter2','',one],preexec_fn=no_entropy,timeout=20,capture_output=True,text=True)
+ assert (r.returncode,r.stdout,r.stderr)==(0,'\n1\n0\n',''),r
+"#;
+        let +out = Core.Proc.run_out("python3", "-c", probe, bin, "", "");
+        assert(out.starts_with("0\n"), out)
+    }
+}
+
 host_test Rt.TestDigest.selftest_streaming_sha256() {
     provide { RealProcess, RealEnv, RealIo } {
         let +bin = Env.get("DIRT_BRANCH_BIN");
@@ -107,7 +193,7 @@ fn main()->u64 {
  let jv=Crypto.jwt_verify_hs256("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1MSJ9.AAAA","s3cr3t");
  let sv=Crypto.aws_sigv4_headers("GET","https://s3.example.com/k","us-east-1","s3","AK","SK","e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","20261224T120000Z");
  let failed=match Crypto.sha256_init() { Err(_) => true, Ok(_) => false };
- if failed && old=="" && hm=="" && !hv_empty && !hv_pref && !hv_zero && ph=="" && !pv_bad && !pv_same && !pv_empty && jt=="" && jv=="ERROR: InvalidSignature" && sv=="" {0}else{1}
+ if failed && old=="" && hm=="" && !hv_empty && !hv_pref && !hv_zero && ph=="" && !pv_bad && !pv_same && !pv_empty && Crypto.jwt_sign_rs256("k","{}")=="" && Crypto.jwt_verify_rs256("k","eyJhbGciOiJSUzI1NiJ9.e30.AAAA")=="" && !Crypto.pw_verify("hunter2","$scrypt$ln=15,r=8,p=3$c2FsdDE$wXT2RNJFnR47iBQOr/6tQuaKx7hIG/R/PXTwCLei3oA") && jt=="" && jv=="ERROR: InvalidSignature" && sv=="" {0}else{1}
  } }''')
  build('capacity',r'''fn open_hash()->u64 needs {Crypto} { match Crypto.sha256_init() { Ok(id)=>id, Err(_)=>0 } }
 fn feed(id:u64,b:Bytes)->bool needs {Crypto} { match Crypto.sha256_update(id,b) {Ok(v)=>v,Err(_)=>false} }
