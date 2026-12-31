@@ -22,6 +22,12 @@ Every change, including docs and config, gets exactly one review by a different 
 - The reviewer is read-only: it reports findings and does not edit, merge, or start another review. If `dirt merge` opens a PR that needs a model verdict, the same reviewer records it with `dirt pr approve` or `dirt pr reject`; that is part of the same review.
 - The author fixes valid findings, or states why a finding is rejected, reruns `dirt check` for Dirt changes, and merges. Do not start a second review round.
 
+## Cryptography
+
+- Never implement a cryptographic primitive (hash, MAC, cipher, signature, key exchange, KDF, random generator, constant-time compare) in Dirt code. Native code calls libcrypto through `Rt.Crypto`. Workers call WebCrypto through `Cf.Host.template`.
+- Every crypto call fails closed when the library, a symbol, or the call itself fails. Keys never reach files, process arguments, or subprocesses.
+- BLAKE3 in `Rt.Data` is the only exception. Use it for content addressing, never for secrets, passwords, or authentication.
+
 ## Axioms
 1. Syntax, tooling, and diagnostics optimize for agent priors and established conventions, not human ergonomics.
 2. Code is canonical, queryable structure, not text files.
