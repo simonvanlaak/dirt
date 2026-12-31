@@ -20,8 +20,9 @@ fn Compiler.Objects.compile(+im: IrMod, +syms: SymTables) -> (String, String) ne
 fn Compiler.Objects.link(+im: IrMod, +syms: SymTables, +slot: String, +prior: String) -> (String, String, String, (u64, u64)) {
     // WHY: Relink only modeled scalar IR. Resolve every displacement in the current module.
     let +old = if slot != "" && prior.len() > 65 && prior.slice(64, 65) == "\n" { Ir.Native.unpack(prior, slot) } else { Core.Str.empty_str_map() };
-    let (objects, data, hits) = Ir.Native.plan(im, syms, old);
-    let (hex, err) = Ir.Amd64Mod.compile_objects(im, syms, objects);
+    let +fast = Ir.OptPass.run(im);
+    let (objects, data, hits) = Ir.Native.plan(fast, syms, old);
+    let (hex, err) = if fast.err != "" { ("", fast.err) } else { Ir.Amd64Mod.compile_objects(fast, syms, objects) };
     let +payload = if err == "" && data != "" && data.len() <= 2097087 { slot.concat(data).blake3().concat("\n").concat(data) } else { "" };
     (hex, err, payload, (hits, objects.len()))
 }

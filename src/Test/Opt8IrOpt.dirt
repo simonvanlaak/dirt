@@ -1,0 +1,65 @@
+fn Test.Opt8IrOpt.count_op(+ar: IrArena, target: u64) -> u64 {
+    for c = 0; i in 1..ar.op.len() {
+        if ar.op.get_u64(i) == target { c.wrap_add(1) } else { c }
+    }
+}
+
+fn Test.Opt8IrOpt.in_order(+roots: Vec<u64>) -> bool {
+    for ok = true; i in 1..roots.len() {
+        if roots.get_u64(i) != 0 && roots.get_u64(i) < roots.get_u64(i -| 1) { break false } else { ok }
+    }
+}
+
+fn Test.Opt8IrOpt.repros() -> String {
+    "enum E { P { v: u64 }, N }\neffect Ord { fn neg(x: i64) -> bool; }\nlayer Sg : Ord { fn neg(x: i64) -> bool { x < 0 } }\nfn flt(a: f64, b: f64) -> bool { a < b }\nfn neg(x: i64) -> bool { x < 0 }\nfn lit(+x: u64) -> u64 { for a = x; i in 0..1 { let +n = 3; let +m = 3; if n == m && n <= m && !(n < m) && !(n != m) { a } else { 99 } } }\nfn sgn(+x: i64) -> u64 { for a = 0; i in 0..3 { if neg(x) { a +| 1 } else { a } } }\nfn fl(+x: f64, +y: f64) -> u64 { for a = 0; i in 0..3 { if flt(x, y) { a +| 1 } else { a } } }\nfn eff(+x: i64) -> u64 needs { Ord } { for a = 0; i in 0..3 { if Ord.neg(x) { a +| 1 } else { a } } }\nfn pay(+e: E) -> u64 { let +k = 3; for a = 0; i in 0..1 { match e { E::P { v } => v.wrap_add(k), E::N => k } } }\nfn shadow(+x: u64) -> u64 { let +y = x; for x = 0; i in 0..3 { x.wrap_add(y) } }\nfn index(+i: u64) -> u64 { let +y = i; for a = 0; i in 0..3 { a.wrap_add(y).wrap_add(i) } }\nfn inv() -> u64 { let +lim = 22; while i = 0; i < lim invariant i <= lim { i +| 1 } }\nfn assoc(+x: u64) -> u64 { for a = x; i in 0..1 { let +off = 0; a.wrap_add(off).wrap_add(1).wrap_add(2) } }\nfn dead(+x: u64, +z: u64) -> u64 { for a = z; i in 0..1 { (if true { a } else { let +q = x.wrap_mul(z); q.wrap_add(q) }).wrap_add(1).wrap_add(2) } }\nfn dbl() -> u64 { while i = 1; i < 60 invariant i <= 200 { i.wrap_mul(2).wrap_add(1) } }\nfn bit(+k: u64, ok: bool) -> u64 { if ok { 0 } else { 1.shl(k) } }\nfn main() -> u64 {\n    let +a = bit(0, lit(7) == 7) +| bit(1, sgn(-4) == 3 && sgn(4) == 0) +| bit(2, fl(-2.5, -1.5) == 3);\n    let +b = bit(3, pay(E::P { v: 4 }) == 7 && pay(E::N) == 3) +| bit(4, shadow(5) == 15 && index(5) == 18);\n    let +c = bit(5, inv() == 22 && dbl() == 63) +| bit(6, assoc(4) == 7 && dead(4, 5) == 8);\n    let +d = provide { Sg } { bit(7, eff(-4) == 3) };\n    a +| b +| c +| d\n}"
+}
+
+fn Test.Opt8IrOpt.tasks_linked(+ar: IrArena) -> bool {
+    // WHY: The wasm target reads the mapping body of a par_map task through d.
+    for ok = true; i in 1..ar.op.len() {
+        if ar.op.get_u64(i) == 30 && ar.d.get_u64(i) > 1 && ar.op.get_u64(ar.d.get_u64(i)) != 35 { break false } else { ok }
+    }
+}
+
+host_test Test.Opt8IrOpt.selftest_ir_opt_passes() {
+    provide { RealArena } {
+        let (ok1, v1) = Ir.OptPass.Fold.fold_u_val("wrap_add", "u8", 250, 10);
+        let (ok2, v2) = Ir.OptPass.Fold.fold_u_val("sat_add", "u8", 250, 10);
+        let (ok3, v3) = Ir.OptPass.Fold.fold_u_val("wrap_div", "u64", 99, 0);
+        let (ok4, v4) = Ir.OptPass.Fold.fold_u_val("wrap_rem", "u64", 99, 0);
+        let (ok6, v6) = Ir.OptPass.Fold.fold_u_val("shl", "u8", 1, 9);
+        let +f_chk = assert(ok1 && v1 == 4, "u8 wrap_add")
+            .wrap_add(assert(ok2 && v2 == 255, "u8 sat_add"))
+            .wrap_add(assert(ok3 && v3 == 0, "u64 wrap_div 0"))
+            .wrap_add(assert(ok4 && v4 == 0, "u64 wrap_rem 0"))
+            .wrap_add(assert(ok6 && v6 == 2, "u8 shl mask 7"));
+        let +src_fold = "fn main() -> u64 { for a = 0; i in 0..3 { let +k = if true { 20.wrap_add(1) } else { 999 }; let +z = k.wrap_add(0); z.wrap_mul(2).wrap_add(0) } }";
+        let (rawim_f, _sf) = Emit.Build.lower_dirt_ir_arena(src_fold);
+        let +im_f = Ir.OptPass.run(rawim_f);
+        let +fold_chk = assert_eq(im_f.err, "", "fold ok")
+            .wrap_add(assert_eq(Test.Opt8IrOpt.count_op(im_f.arena, 23), 0, "loop body folds to a literal"))
+            .wrap_add(assert_eq(Test.Opt8IrOpt.count_op(im_f.arena, 10), 0, "folded lets are gone"));
+        let +src_inl = "fn mix(a: u64, b: u64) -> u64 { a.wrap_add(b) }\nfn run_tco(rem: u64, acc: u64) -> u64 { if rem == 0 { acc } else { run_tco(rem.sat_sub(1), mix(acc, 1)) } }\nfn main() -> u64 { run_tco(10, 0) }";
+        let (rawim_i, _si) = Emit.Build.lower_dirt_ir_arena(src_inl);
+        let +im_i = Ir.OptPass.run(rawim_i);
+        let +inl_chk = assert_eq(im_i.err, "", "tco inline ok")
+            .wrap_add(assert_eq(Test.Opt8IrOpt.count_op(im_i.arena, 30), 2, "mix inlined inside run_tco (only TCO + main calls remain)"));
+        let +src_eff = "effect Step { fn mix(a: u64, b: u64) -> u64; }\nlayer Fast : Step { fn mix(a: u64, b: u64) -> u64 { a.wrap_add(b) } }\nfn run_e(rem: u64, acc: u64) -> u64 needs { Step } { if rem == 0 { acc } else { run_e(rem.sat_sub(1), Step.mix(acc, 1)) } }\nfn main() -> u64 { provide { Fast } { run_e(10, 0) } }";
+        let (rawim_e, _se) = Emit.Build.lower_dirt_ir_arena(src_eff);
+        let +im_e = Ir.OptPass.run(rawim_e);
+        let +eff_chk = assert_eq(im_e.err, "", "mono eff ok")
+            .wrap_add(assert_eq(Test.Opt8IrOpt.count_op(im_e.arena, 31), 0, "monomorphic EffCall devirtualized in TCO loop"));
+        let +src_poly = "effect Step { fn mix(a: u64, b: u64) -> u64; }\nlayer A : Step { fn mix(a: u64, b: u64) -> u64 { a.wrap_add(b) } }\nlayer B : Step { fn mix(a: u64, b: u64) -> u64 { a.wrap_sub(b) } }\nfn run_e(rem: u64, acc: u64) -> u64 needs { Step } { if rem == 0 { acc } else { run_e(rem.sat_sub(1), Step.mix(acc, 1)) } }\nfn main() -> u64 { let +p = provide { A } { run_e(5, 10) }; let +q = provide { B } { run_e(5, 10) }; p.wrap_add(q) }";
+        let (rawim_p, _sp) = Emit.Build.lower_dirt_ir_arena(src_poly);
+        let +im_p = Ir.OptPass.run(rawim_p);
+        let +poly_chk = assert_eq(im_p.err, "", "poly eff ok")
+            .wrap_add(assert(Test.Opt8IrOpt.count_op(im_p.arena, 31) >= 1, "polymorphic EffCall preserved"));
+        let +src_task = "fn go(n: u64, a: u64) -> u64 { if n == 0 { a.wrap_add(0) } else { go(n -| 1, a.wrap_add(0)) } }\nfn up(+v: Vec<String>) -> Vec<String> needs { Async } { for o = v; i in 0..1 { let +k = i.wrap_add(0); if k == 9 { o } else { Async.par_map(o, |x| x.concat(\"!\")) } } }\nfn main() -> u64 { provide { MemAsync } { up(Vec::new().push(\"a\")).len().wrap_add(go(2, 0)) } }";
+        let (raw_t, _st) = Emit.Build.lower_dirt_ir_arena(src_task);
+        let +im_t = Ir.OptPass.run(raw_t);
+        let +task_chk = assert_eq(im_t.err, "", "task ok")
+            .wrap_add(assert(im_t.arena.op.len() != raw_t.arena.op.len() && Test.Opt8IrOpt.tasks_linked(im_t.arena), "renumbered par_map tasks keep their mapping body"));
+        task_chk.wrap_add(f_chk).wrap_add(fold_chk).wrap_add(inl_chk).wrap_add(eff_chk).wrap_add(poly_chk)
+    }
+}
+

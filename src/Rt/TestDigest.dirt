@@ -92,6 +92,31 @@ fn main()->u64 { provide {RealCrypto, RealFs, RealArgs, RealIo, RealAsync} {
   return m+'.'+b64(hmac.new(b'secret',m.encode(),hashlib.sha256).digest())
  assert jwt('hs','none',hs('{"alg":"HS256"}'))==claims
  for x in (rs,'{"alg":"none"}','{}'):assert jwt('hs','none',hs(x))=='ERROR: InvalidToken',x
+ build('rsa',r'''fn read(p:String)->String needs {Fs} { match Fs.read_file(p) {Ok(s)=>s,Err(_)=>"MISSING"} }
+fn main()->u64 { provide {RealCrypto, RealFs, RealArgs, RealIo} {
+ let key=read(Args.arg(2)); let text=Args.arg(3);
+ let _p=Io.println(if Args.arg(1)=="sign" { match Crypto.rsa_sha256_sign(key,text) {Ok(s)=>s,Err(e)=>"ERR ".concat(e.msg)} }
+  else { match Crypto.rsa_sha256_verify(key,text,Args.arg(4)) {Ok(v)=>v.to_string(),Err(e)=>"ERR ".concat(e.msg)} });
+ 0
+} }''')
+ def rsa(*a):
+  r=sp.run(['./rsabin',*a],check=True,timeout=20,stdin=sp.DEVNULL,capture_output=True,text=True)
+  assert r.stderr=='',r.stderr
+  return r.stdout[:-1]
+ sig=ssl('dgst','-sha256','-sign','a.pem',input='mé'.encode()).hex()
+ assert rsa('sign','a.pem','mé')==sig and rsa('verify','a.pub','mé',sig)=='1'
+ for x in ('',sig[:-1],sig[:-2],sig+'00',sig+'0',sig.upper(),'zz'+sig[2:],'0'*512,'f'*512,sig[:-1]+('0' if sig[-1]!='0' else '1')):assert rsa('verify','a.pub','mé',x)=='0',x
+ assert rsa('verify','a.pub','m',sig)=='0' and rsa('verify','b.pub','mé',sig)=='0'
+ for k in ('ec.pub','a.pem','none'):assert rsa('verify',k,'mé',sig).startswith('ERR RSA operation failed'),k
+ for k in ('ec.pem','enc.pem','a.pub','none'):assert rsa('sign',k,'mé').startswith('ERR RSA operation failed'),k
+ for bits in ('1024','2047'):
+  ssl('genpkey','-algorithm','RSA','-pkeyopt','rsa_keygen_bits:'+bits,'-out','s.pem'); ssl('pkey','-in','s.pem','-pubout','-out','s.pub')
+  weak=ssl('dgst','-sha256','-sign','s.pem',input=b'm').hex()
+  for r in (rsa('sign','s.pem','m'),rsa('verify','s.pub','m',weak),rsa('verify','s.pub','m','00'*256),rsa('verify','s.pub','m','')):assert r=='ERR RSA key is shorter than 2048 bits',r
+ assert rsa('verify','a.pub','mé','ab'*40000)=='0'
+ Path('libcrypto.so.3').write_bytes(b'')
+ for a in (['sign','a.pem','mé'],['verify','a.pub','mé',sig]):
+  assert sp.check_output(['./rsabin',*a],env=dict(os.environ,LD_LIBRARY_PATH=tmp),text=True).startswith('ERR RSA operation failed'),a
  build('pw',r'''fn main()->u64 { provide {RealCrypto, RealArgs, RealIo} {
  let pw=Args.arg(1); let stored=Args.arg(3);
  let _h=Io.println(Crypto.pw_hash(pw,Args.arg(2)));
@@ -193,7 +218,7 @@ fn main()->u64 {
  let jv=Crypto.jwt_verify_hs256("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1MSJ9.AAAA","s3cr3t");
  let sv=Crypto.aws_sigv4_headers("GET","https://s3.example.com/k","us-east-1","s3","AK","SK","e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","20261224T120000Z");
  let failed=match Crypto.sha256_init() { Err(_) => true, Ok(_) => false };
- if failed && old=="" && hm=="" && !hv_empty && !hv_pref && !hv_zero && ph=="" && !pv_bad && !pv_same && !pv_empty && Crypto.jwt_sign_rs256("k","{}")=="" && Crypto.jwt_verify_rs256("k","eyJhbGciOiJSUzI1NiJ9.e30.AAAA")=="" && !Crypto.pw_verify("hunter2","$scrypt$ln=15,r=8,p=3$c2FsdDE$wXT2RNJFnR47iBQOr/6tQuaKx7hIG/R/PXTwCLei3oA") && jt=="" && jv=="ERROR: InvalidSignature" && sv=="" {0}else{1}
+ if failed && old=="" && hm=="" && !hv_empty && !hv_pref && !hv_zero && ph=="" && !pv_bad && !pv_same && !pv_empty &&  Crypto.jwt_sign_rs256("k","{}")=="" && Crypto.jwt_verify_rs256("k","eyJhbGciOiJSUzI1NiJ9.e30.AAAA")=="" && !Crypto.pw_verify("hunter2","$scrypt$ln=15,r=8,p=3$c2FsdDE$wXT2RNJFnR47iBQOr/6tQuaKx7hIG/R/PXTwCLei3oA") && jt=="" && jv=="ERROR: InvalidSignature" && sv=="" {0}else{1}
  } }''')
  build('capacity',r'''fn open_hash()->u64 needs {Crypto} { match Crypto.sha256_init() { Ok(id)=>id, Err(_)=>0 } }
 fn feed(id:u64,b:Bytes)->bool needs {Crypto} { match Crypto.sha256_update(id,b) {Ok(v)=>v,Err(_)=>false} }

@@ -1,0 +1,357 @@
+struct Ir.OptPass.St {
+    ext: IrArena,
+    l_ops: Vec<u64>,
+    ov_lv: Map<String, u64>,
+    seq: u64,
+}
+
+struct Ir.OptPass.Ctx {
+    ar: IrArena,
+    base: u64,
+    ds: IrDecls,
+    inl: Map<String, u64>,
+    eff: Map<String, u64>,
+    allow_inl: bool,
+    cur_fn: String,
+}
+
+fn Ir.OptPass.patch_arg_list(fuel: u64, +ctx: Ir.OptPass.Ctx, lhead: u64, +args: Vec<u64>, idx: u64, st: Ir.OptPass.St, mk: u64) -> (Ir.OptPass.St, u64) {
+    if fuel == 0 || lhead == 0 || idx >= args.len() {
+        (st, mk)
+    } else {
+        let +v0 = ctx.ar.list_val.get_u64(lhead);
+        let +v1 = args.get_u64(idx);
+        let +st1 = if v1 != v0 { Ir.OptPass.Patch.set_lv(st, lhead, v1) } else { st };
+        Ir.OptPass.patch_arg_list(fuel.sat_sub(1), ctx, ctx.ar.list_nxt.get_u64(lhead), args, idx.wrap_add(1), st1, Ir.OptPass.Scan.max2(mk, v1))
+    }
+}
+
+fn Ir.OptPass.run(m: IrMod) -> IrMod {
+    // WHY: Runs only before native code. Proofs and the wasm target read the program as it was written.
+    if m.err != "" || m.decls.roots.len() == 0 {
+        m
+    } else {
+        let +ar0 = m.arena;
+        let +ds = m.decls;
+        let +urt = m.used_rt;
+        let (inl, eff) = Ir.OptPass.Scan.build_tables(ar0, ds);
+        let +base = ar0.op.len();
+        let +fuel = base.wrap_mul(4).wrap_add(256);
+        let +emp_s = Core.Util.empty_u64_map();
+        let +has_inls = inl.len() > 0 || eff.len() > 0;
+        let (st_fin, out_roots) = for acc = (Ir.OptPass.Patch.empty_st(1), ds.roots); i in 0..ds.roots.len() {
+            let (st, rs) = acc;
+            let +root = rs.get_u64(i);
+            let +kd = ds.kinds.get_str(i);
+            if root == 0 || root >= base || Ir.OptPass.Scan.is_law_kind(kd) || ar0.op.get_u64(root) <= 7
+                || (ds.flags.get_u64(i).bit_and(16) == 0 && Ir.OptPass.Scan.is_hot(fuel, ar0, root) == false) {
+                (st, rs)
+            } else {
+                let +nm = ds.names.get_str(i);
+                let +fl = ds.flags.get_u64(i);
+                let +not_const = kd != "const";
+                let +is_rt = fl.bit_and(16) != 0;
+                let +hot = not_const && has_inls && (is_rt || Ir.Opt.node_has_tco(fuel, ar0, root));
+                let +ctx = Ir.OptPass.Ctx { ar: ar0, base: base, ds: ds, inl: inl, eff: eff, allow_inl: hot, cur_fn: nm };
+                let (st1, nroot) = Ir.OptPass.walk_node(fuel, ctx, root, emp_s, emp_s, st);
+                let +rs1 = if nroot != root { rs.set(i, nroot) } else { rs };
+                let +st2 = if st1.ov_lv.len() == 0 { st1 } else { Ir.OptPass.St { ext: st1.ext, l_ops: st1.l_ops, ov_lv: emp_s, seq: st1.seq } };
+                (st2, rs1)
+            }
+        };
+        if st_fin.ext.op.len() <= 1 && st_fin.l_ops.len() == 0 { m } else {
+        let +src = Ir.OptPass.Patch.commit(ar0, st_fin.ext, st_fin.l_ops);
+        let (packed, starts) = Ir.OptPass.Pack.decls(src, ds, out_roots);
+        IrMod {
+            arena: packed.ar,
+            decls: IrDecls {
+                kinds: ds.kinds, names: ds.names, ret_tys: ds.ret_tys, c_params: ds.c_params,
+                smt_params: ds.smt_params, smt_decls: ds.smt_decls, extra: ds.extra, extra2: ds.extra2,
+                roots: Ir.OptPass.Pack.roots(out_roots, packed.nodes), flags: ds.flags, mono_names: starts,
+            },
+            used_rt: urt,
+            err: Ir.Own.verify(packed.ar.op.len(), packed.ar, 1),
+        }
+        }
+    }
+}
+
+fn Ir.OptPass.walk_arg_vec(fuel: u64, +ctx: Ir.OptPass.Ctx, lhead: u64, +sub: Map<String, u64>, +tgs: Map<String, u64>, st: Ir.OptPass.St, args: Vec<u64>) -> (Ir.OptPass.St, Vec<u64>) {
+    if fuel == 0 || lhead == 0 { (st, args) } else {
+        let (st1, v1) = Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, ctx.ar.list_val.get_u64(lhead), sub, tgs, st);
+        Ir.OptPass.walk_arg_vec(fuel.sat_sub(1), ctx, ctx.ar.list_nxt.get_u64(lhead), sub, tgs, st1, args.push(v1))
+    }
+}
+
+fn Ir.OptPass.walk_call(fuel: u64, +ctx: Ir.OptPass.Ctx, nid: u64, op: u64, +sub: Map<String, u64>, +tgs: Map<String, u64>, st: Ir.OptPass.St) -> (Ir.OptPass.St, u64) {
+    if fuel == 0 { (st, nid) } else {
+        let +a0 = ctx.ar.a.get_u64(nid);
+        let +s1 = ctx.ar.s1.get_str(nid);
+        let +s2 = ctx.ar.s2.get_str(nid);
+        let +didx1 = if ctx.allow_inl == false { 0 }
+            else if op == 30 { if ctx.ar.d.get_u64(nid) == 0 && s1 != ctx.cur_fn && ctx.inl.contains(s1) { ctx.inl.get_u64(s1) } else { 0 } }
+            else { let +k = f"${s1}.${s2}"; if ctx.eff.contains(k) { ctx.eff.get_u64(k) } else { 0 } };
+        if didx1 > 0 {
+            let (st1, args) = Ir.OptPass.walk_arg_vec(fuel.sat_sub(1), ctx, a0, sub, tgs, st, Core.Util.empty_u64s());
+            let (ok, st2, rn) = Ir.OptPass.Inl.call(fuel.sat_sub(1), ctx, didx1.sat_sub(1), args, st1);
+            if ok {
+                (st2, rn)
+            } else {
+                let (st3, mk) = Ir.OptPass.patch_arg_list(fuel.sat_sub(1), ctx, a0, args, 0, st2, 0);
+                Ir.OptPass.Patch.place_p(ctx, st3, nid, a0, ctx.ar.b.get_u64(nid), ctx.ar.c.get_u64(nid), ctx.ar.d.get_u64(nid), mk)
+            }
+        } else {
+            let (st1, mk) = Ir.OptPass.walk_list(fuel.sat_sub(1), ctx, a0, sub, tgs, st, 0);
+            Ir.OptPass.Patch.place_p(ctx, st1, nid, a0, ctx.ar.b.get_u64(nid), ctx.ar.c.get_u64(nid), ctx.ar.d.get_u64(nid), mk)
+        }
+    }
+}
+
+fn Ir.OptPass.walk_if(fuel: u64, +ctx: Ir.OptPass.Ctx, nid: u64, +sub: Map<String, u64>, +tgs: Map<String, u64>, st: Ir.OptPass.St) -> (Ir.OptPass.St, u64) {
+    if fuel == 0 { (st, nid) } else {
+        let +b0 = ctx.ar.b.get_u64(nid);
+        let +c0 = ctx.ar.c.get_u64(nid);
+        let (st1, cn) = Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, ctx.ar.a.get_u64(nid), sub, tgs, st);
+        if Ir.OptPass.Patch.n_op(ctx, st1, cn) == 3 {
+            let +take_then = Ir.OptPass.Patch.n_a(ctx, st1, cn) == 1;
+            Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, if take_then { b0 } else { c0 }, sub, tgs, st1)
+        } else {
+            let (st2, tn) = Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, b0, sub, tgs, st1);
+            let (st3, en) = Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, c0, sub, tgs, st2);
+            Ir.OptPass.Patch.place_p(ctx, st3, nid, cn, tn, en, ctx.ar.d.get_u64(nid), Ir.OptPass.Scan.max2(cn, Ir.OptPass.Scan.max2(tn, en)))
+        }
+    }
+}
+
+fn Ir.OptPass.walk_kids(fuel: u64, +ctx: Ir.OptPass.Ctx, nid: u64, op: u64, +sub: Map<String, u64>, +tgs: Map<String, u64>, st: Ir.OptPass.St) -> (Ir.OptPass.St, u64) {
+    if fuel == 0 { (st, nid) } else {
+        let +kids = Ir.Mention.kids(op);
+        if kids == 0 || kids == 64 { (st, nid) } else {
+            let +a0 = ctx.ar.a.get_u64(nid);
+            let +b0 = ctx.ar.b.get_u64(nid);
+            let +c0 = ctx.ar.c.get_u64(nid);
+            let +d0 = ctx.ar.d.get_u64(nid);
+            if kids == 1 {
+                if a0 == 0 { (st, nid) } else {
+                    let +aop = ctx.ar.op.get_u64(a0);
+                    if aop <= 5 || aop == 7 || aop == 47 || (aop == 6 && sub.len() == 0) { (st, nid) } else {
+                        let (s1, na) = Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, a0, sub, tgs, st);
+                        Ir.OptPass.Patch.place_p(ctx, s1, nid, na, b0, c0, d0, na)
+                    }
+                }
+            } else if kids == 16 {
+                if a0 == 0 { (st, nid) } else {
+                    let (s1, mk) = Ir.OptPass.walk_list(fuel.sat_sub(1), ctx, a0, sub, tgs, st, 0);
+                    Ir.OptPass.Patch.place_p(ctx, s1, nid, a0, b0, c0, d0, mk)
+                }
+            } else if kids == 33 {
+                let (s1, na) = if a0 > 0 { Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, a0, sub, tgs, st) } else { (st, 0) };
+                let (s2, mk) = Ir.OptPass.walk_list(fuel.sat_sub(1), ctx, b0, sub, tgs, s1, na);
+                Ir.OptPass.Patch.place_p(ctx, s2, nid, na, b0, c0, d0, mk)
+            } else {
+                let (s1, na) = if kids.bit_and(1) != 0 && a0 > 0 { Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, a0, sub, tgs, st) } else { (st, a0) };
+                let (s2, nb) = if kids.bit_and(2) != 0 && b0 > 0 { Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, b0, sub, tgs, s1) } else { (s1, b0) };
+                let (s3, nc) = if kids.bit_and(4) != 0 && c0 > 0 { Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, c0, sub, tgs, s2) } else { (s2, c0) };
+                let (s4, nd) = if kids.bit_and(8) != 0 && d0 > 0 { Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, d0, sub, tgs, s3) } else { (s3, d0) };
+                let +mk = Ir.OptPass.Scan.max2(Ir.OptPass.Scan.max2(if kids.bit_and(1) != 0 { na } else { 0 }, if kids.bit_and(2) != 0 { nb } else { 0 }), Ir.OptPass.Scan.max2(if kids.bit_and(4) != 0 { nc } else { 0 }, if kids.bit_and(8) != 0 { nd } else { 0 }));
+                Ir.OptPass.Patch.place_p(ctx, s4, nid, na, nb, nc, nd, mk)
+            }
+        }
+    }
+}
+
+fn Ir.OptPass.walk_let(fuel: u64, +ctx: Ir.OptPass.Ctx, nid: u64, +sub: Map<String, u64>, +tgs: Map<String, u64>, st: Ir.OptPass.St) -> (Ir.OptPass.St, u64) {
+    if fuel == 0 { (st, nid) } else {
+        let +d0 = ctx.ar.d.get_u64(nid);
+        let +nm = ctx.ar.s2.get_str(nid);
+        let +s3 = ctx.ar.s3.get_str(nid);
+        let +a0 = ctx.ar.a.get_u64(nid);
+        let +b0 = ctx.ar.b.get_u64(nid);
+        let +aop = ctx.ar.op.get_u64(a0);
+        let (st1, rn) = if aop <= 5 || aop == 7 || aop == 47 || (aop == 6 && sub.len() == 0) { (st, a0) }
+            else { Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, a0, sub, tgs, st) };
+        let +is_sc = d0.bit_and(2) == 0 && Ir.OptPass.Fold.is_scalar_ty(s3);
+        let +rop = Ir.OptPass.Patch.n_op(ctx, st1, rn);
+        let +p_leaf = is_sc && Ir.OptPass.Scan.can_prop_rhs(s3, rop, Ir.OptPass.Patch.n_ty(ctx, st1, rn), Ir.OptPass.Patch.n_d(ctx, st1, rn));
+        let (sub0, tgs0) = Ir.OptPass.Scan.drop_bind(sub, tgs, nm);
+        if p_leaf {
+            let +tgs1 = if rop == 6 { tgs0.insert(Ir.OptPass.Patch.n_s2(ctx, st1, rn), 1) } else { tgs0 };
+            let (st2, bn) = Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, b0, sub0.insert(nm, rn), tgs1, st1);
+            // WHY: A shadowing binder can stop the substitution early, so some uses may remain.
+            if Ir.OptPass.Patch.has_var_p(64, ctx, st2, bn, nm) {
+                Ir.OptPass.Patch.place_p(ctx, st2, nid, rn, bn, 0, d0, Ir.OptPass.Scan.max2(rn, bn))
+            } else {
+                (st2, bn)
+            }
+        } else {
+            let (st2, bn) = Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, b0, sub0, tgs0, st1);
+            if d0.bit_and(2) == 0 && Ir.OptPass.Scan.is_dead_ty(s3) && Ir.OptPass.Patch.is_pure_p(32, ctx, st2, rn) && Ir.OptPass.Patch.has_var_p(64, ctx, st2, bn, nm) == false {
+                (st2, bn)
+            } else {
+                Ir.OptPass.Patch.place_p(ctx, st2, nid, rn, bn, 0, d0, Ir.OptPass.Scan.max2(rn, bn))
+            }
+        }
+    }
+}
+
+fn Ir.OptPass.walk_list(fuel: u64, +ctx: Ir.OptPass.Ctx, lhead: u64, +sub: Map<String, u64>, +tgs: Map<String, u64>, st: Ir.OptPass.St, mk: u64) -> (Ir.OptPass.St, u64) {
+    if fuel == 0 || lhead == 0 { (st, mk) } else {
+        let +v0 = ctx.ar.list_val.get_u64(lhead);
+        let +vop = if v0 < ctx.base { ctx.ar.op.get_u64(v0) } else { 0 };
+        if v0 == 0 || vop <= 5 || vop == 7 || vop == 47 || (vop == 6 && sub.len() == 0) {
+            Ir.OptPass.walk_list(fuel.sat_sub(1), ctx, ctx.ar.list_nxt.get_u64(lhead), sub, tgs, st, Ir.OptPass.Scan.max2(mk, v0))
+        } else {
+            let (st1, v1) = Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, v0, sub, tgs, st);
+            let +st2 = if v1 != v0 { Ir.OptPass.Patch.set_lv(st1, lhead, v1) } else { st1 };
+            Ir.OptPass.walk_list(fuel.sat_sub(1), ctx, ctx.ar.list_nxt.get_u64(lhead), sub, tgs, st2, Ir.OptPass.Scan.max2(mk, v1))
+        }
+    }
+}
+
+fn Ir.OptPass.walk_loops(fuel: u64, +ctx: Ir.OptPass.Ctx, nid: u64, op: u64, +sub: Map<String, u64>, +tgs: Map<String, u64>, st: Ir.OptPass.St) -> (Ir.OptPass.St, u64) {
+    if fuel == 0 { (st, nid) } else {
+        let +a0 = ctx.ar.a.get_u64(nid);
+        let +b0 = ctx.ar.b.get_u64(nid);
+        let +c0 = ctx.ar.c.get_u64(nid);
+        let +d0 = ctx.ar.d.get_u64(nid);
+        let +s1 = ctx.ar.s1.get_str(nid);
+        let +s2 = ctx.ar.s2.get_str(nid);
+        let +hctx = if ctx.allow_inl || (ctx.inl.len() == 0 && ctx.eff.len() == 0) {
+            ctx
+        } else {
+            Ir.OptPass.Ctx { ar: ctx.ar, base: ctx.base, ds: ctx.ds, inl: ctx.inl, eff: ctx.eff, allow_inl: true, cur_fn: ctx.cur_fn }
+        };
+        if op == 18 {
+            let (st0, nd) = if d0 > 0 { Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, d0, sub, tgs, st) } else { (st, 0) };
+            let (s_b, t_b) = Ir.OptPass.Scan.drop_bind(sub, tgs, s1);
+            let (st1, na) = Ir.OptPass.walk_node(fuel.sat_sub(1), hctx, a0, s_b, t_b, st0);
+            let (st2, nb) = Ir.OptPass.walk_node(fuel.sat_sub(1), hctx, b0, s_b, t_b, st1);
+            // WHY: The invariant in c names the same variables as the body.
+            let (st3, nc) = if c0 > 0 { Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, c0, s_b, t_b, st2) } else { (st2, 0) };
+            Ir.OptPass.Patch.place_p(ctx, st3, nid, na, nb, nc, nd, Ir.OptPass.Scan.max2(Ir.OptPass.Scan.max2(nd, nc), Ir.OptPass.Scan.max2(na, nb)))
+        } else if op == 19 {
+            let (st1, na) = if a0 > 0 { Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, a0, sub, tgs, st) } else { (st, 0) };
+            let (st2, nb) = Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, b0, sub, tgs, st1);
+            let (st3, nc) = Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, c0, sub, tgs, st2);
+            let (s_a, t_a) = Ir.OptPass.Scan.drop_bind(sub, tgs, s1);
+            let (s_b, t_b) = Ir.OptPass.Scan.drop_bind(s_a, t_a, s2);
+            let (st4, nd) = Ir.OptPass.walk_node(fuel.sat_sub(1), hctx, d0, s_b, t_b, st3);
+            Ir.OptPass.Patch.place_p(ctx, st4, nid, na, nb, nc, nd, Ir.OptPass.Scan.max2(Ir.OptPass.Scan.max2(na, nb), Ir.OptPass.Scan.max2(nc, nd)))
+        } else if op == 20 {
+            let (st1, na) = if a0 > 0 { Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, a0, sub, tgs, st) } else { (st, 0) };
+            let (st2, nb) = Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, b0, sub, tgs, st1);
+            let (s_a, t_a) = Ir.OptPass.Scan.drop_bind(sub, tgs, s1);
+            let (s_b, t_b) = Ir.OptPass.Scan.drop_bind(s_a, t_a, s2);
+            let (st3, nc) = Ir.OptPass.walk_node(fuel.sat_sub(1), hctx, c0, s_b, t_b, st2);
+            Ir.OptPass.Patch.place_p(ctx, st3, nid, na, nb, nc, d0, Ir.OptPass.Scan.max2(na, Ir.OptPass.Scan.max2(nb, nc)))
+        } else {
+            let (st1, na) = Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, a0, sub, tgs, st);
+            let (st2, nb) = if b0 > 0 { Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, b0, sub, tgs, st1) } else { (st1, 0) };
+            let (s_b, t_b) = Ir.OptPass.Scan.drop_csv(sub, tgs, s2);
+            let (st3, nc) = if c0 > 0 { Ir.OptPass.walk_node(fuel.sat_sub(1), hctx, c0, s_b, t_b, st2) } else { (st2, 0) };
+            Ir.OptPass.Patch.place_p(ctx, st3, nid, na, nb, nc, d0, Ir.OptPass.Scan.max2(na, Ir.OptPass.Scan.max2(nb, nc)))
+        }
+    }
+}
+
+fn Ir.OptPass.walk_node(fuel: u64, +ctx: Ir.OptPass.Ctx, nid: u64, +sub: Map<String, u64>, +tgs: Map<String, u64>, st: Ir.OptPass.St) -> (Ir.OptPass.St, u64) {
+    if fuel == 0 || nid == 0 || nid >= ctx.base {
+        (st, nid)
+    } else {
+        let +op = ctx.ar.op.get_u64(nid);
+        if op == 6 {
+            let +nm = ctx.ar.s2.get_str(nid);
+            let +rn = if sub.len() > 0 && sub.contains(nm) { sub.get_u64(nm) } else { 0 };
+            if rn > 0 {
+                let +rop = Ir.OptPass.Patch.n_op(ctx, st, rn);
+                if rop == 1 { Ir.OptPass.Patch.push_ext(ctx, st, 1, ctx.ar.ty.get_str(nid), Ir.OptPass.Patch.n_s1(ctx, st, rn), "", "", 0, 0, 0, 0) }
+                else if rop == 3 { Ir.OptPass.Patch.push_ext(ctx, st, 3, "bool", "", "", "", Ir.OptPass.Patch.n_a(ctx, st, rn), 0, 0, 0) }
+                else { Ir.OptPass.Patch.push_ext(ctx, st, 6, ctx.ar.ty.get_str(nid), Ir.OptPass.Patch.n_s1(ctx, st, rn), Ir.OptPass.Patch.n_s2(ctx, st, rn), "", 0, 0, 0, 0) }
+            } else { (st, nid) }
+        } else if op <= 7 || op == 47 { (st, nid) }
+        else if op == 10 { Ir.OptPass.walk_let(fuel.sat_sub(1), ctx, nid, sub, tgs, st) }
+        else if op == 14 { Ir.OptPass.walk_if(fuel.sat_sub(1), ctx, nid, sub, tgs, st) }
+        else if op == 30 || op == 31 { Ir.OptPass.walk_call(fuel.sat_sub(1), ctx, nid, op, sub, tgs, st) }
+        else if op == 21 || op == 22 || op == 23 || op == 24 || op == 25 { Ir.OptPass.walk_ops(fuel.sat_sub(1), ctx, nid, op, sub, tgs, st) }
+        else if op == 18 || op == 19 || op == 20 || op == 35 { Ir.OptPass.walk_loops(fuel.sat_sub(1), ctx, nid, op, sub, tgs, st) }
+        else if op == 11 || op == 12 || op == 16 { Ir.OptPass.walk_p1(fuel.sat_sub(1), ctx, nid, op, sub, tgs, st) }
+        else { Ir.OptPass.walk_kids(fuel.sat_sub(1), ctx, nid, op, sub, tgs, st) }
+    }
+}
+
+fn Ir.OptPass.walk_ops(fuel: u64, +ctx: Ir.OptPass.Ctx, nid: u64, op: u64, +sub: Map<String, u64>, +tgs: Map<String, u64>, st: Ir.OptPass.St) -> (Ir.OptPass.St, u64) {
+    if fuel == 0 { (st, nid) } else {
+        let +a0 = ctx.ar.a.get_u64(nid);
+        let +b0 = ctx.ar.b.get_u64(nid);
+        let +c0 = ctx.ar.c.get_u64(nid);
+        let +d0 = ctx.ar.d.get_u64(nid);
+        let +ty = ctx.ar.ty.get_str(nid);
+        let +s1 = ctx.ar.s1.get_str(nid);
+        let +s2 = ctx.ar.s2.get_str(nid);
+        let +aop = ctx.ar.op.get_u64(a0);
+        let (st1, l) = if aop <= 5 || aop == 7 || aop == 47 || (aop == 6 && sub.len() == 0) { (st, a0) }
+            else { Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, a0, sub, tgs, st) };
+        if op == 22 {
+            let +lo = Ir.OptPass.Patch.n_op(ctx, st1, l);
+            if lo == 3 {
+                Ir.OptPass.Patch.push_ext(ctx, st1, 3, "bool", "", "", "", if Ir.OptPass.Patch.n_a(ctx, st1, l) == 0 { 1 } else { 0 }, 0, 0, 0)
+            } else if lo == 22 {
+                (st1, Ir.OptPass.Patch.n_a(ctx, st1, l))
+            } else {
+                Ir.OptPass.Patch.place_p(ctx, st1, nid, l, 0, c0, d0, l)
+            }
+        } else if op == 24 {
+            let +cty = Ir.OptPass.Fold.cast_target(s1);
+            if cty != "" && Ir.OptPass.Patch.n_ty(ctx, st1, l) == cty { (st1, l) }
+            else if cty != "" && Ir.OptPass.Patch.n_op(ctx, st1, l) == 1 && Ir.OptPass.Patch.n_d(ctx, st1, l) == 0 {
+                let +v = Ir.OptPass.Fold.p_u64(Ir.OptPass.Patch.n_s1(ctx, st1, l)).bit_and(Ir.OptPass.Fold.uint_mask(cty));
+                Ir.OptPass.Patch.push_ext(ctx, st1, 1, cty, v.to_string(), "", "", 0, 0, 0, 0)
+            } else {
+                Ir.OptPass.Patch.place_p(ctx, st1, nid, l, 0, c0, d0, l)
+            }
+        } else {
+            let +bop = if b0 > 0 { ctx.ar.op.get_u64(b0) } else { 0 };
+            let (st2, r) = if b0 == 0 || bop <= 5 || bop == 7 || bop == 47 || (bop == 6 && sub.len() == 0) { (st1, b0) }
+                else { Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, b0, sub, tgs, st1) };
+            if op == 23 { Ir.OptPass.Fold.fold_int_p(ctx, st2, nid, if s2 != "" { s2 } else { ty }, s1, l, r) }
+            else if op == 21 { Ir.OptPass.Fold.fold_bin_p(ctx, st2, nid, (ty, s1, s2), l, r, c0, d0) }
+            else { Ir.OptPass.Patch.place_p(ctx, st2, nid, l, r, c0, d0, Ir.OptPass.Scan.max2(l, r)) }
+        }
+    }
+}
+
+fn Ir.OptPass.walk_p1(fuel: u64, +ctx: Ir.OptPass.Ctx, nid: u64, op: u64, +sub: Map<String, u64>, +tgs: Map<String, u64>, st: Ir.OptPass.St) -> (Ir.OptPass.St, u64) {
+    if fuel == 0 { (st, nid) } else {
+        let +a0 = ctx.ar.a.get_u64(nid);
+        let +b0 = ctx.ar.b.get_u64(nid);
+        let +c0 = ctx.ar.c.get_u64(nid);
+        let +d0 = ctx.ar.d.get_u64(nid);
+        if op == 11 {
+            let (st1, na) = Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, a0, sub, tgs, st);
+            let (s1, t1) = Ir.OptPass.Scan.drop_bind(sub, tgs, ctx.ar.s1.get_str(nid));
+            let (s2, t2) = Ir.OptPass.Scan.drop_bind(s1, t1, ctx.ar.s2.get_str(nid));
+            let (s3, t3) = Ir.OptPass.Scan.drop_csv(s2, t2, ctx.ar.s3.get_str(nid));
+            let (st2, nb) = Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, b0, s3, t3, st1);
+            Ir.OptPass.Patch.place_p(ctx, st2, nid, na, nb, c0, d0, Ir.OptPass.Scan.max2(na, nb))
+        } else if op == 12 {
+            let (st1, na) = Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, a0, sub, tgs, st);
+            let (st2, nb) = Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, b0, sub, tgs, st1);
+            let (s1, t1) = Ir.OptPass.Scan.drop_bind(sub, tgs, ctx.ar.s2.get_str(nid));
+            let (st3, nc) = Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, c0, s1, t1, st2);
+            Ir.OptPass.Patch.place_p(ctx, st3, nid, na, nb, nc, d0, Ir.OptPass.Scan.max2(na, Ir.OptPass.Scan.max2(nb, nc)))
+        } else {
+            let +pk = ctx.ar.s1.get_str(nid);
+            let (s1, t1) = if pk == "enum_pay" {
+                (Core.Util.empty_u64_map(), Core.Util.empty_u64_map())
+            } else if Ir.OptPass.Scan.is_arm_bind(pk) {
+                Ir.OptPass.Scan.drop_bind(sub, tgs, ctx.ar.s2.get_str(nid))
+            } else {
+                (sub, tgs)
+            };
+            let (st1, na) = if a0 > 0 { Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, a0, s1, t1, st) } else { (st, 0) };
+            let (st2, nb) = if b0 > 0 { Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, b0, s1, t1, st1) } else { (st1, 0) };
+            Ir.OptPass.Patch.place_p(ctx, st2, nid, na, nb, c0, d0, Ir.OptPass.Scan.max2(na, nb))
+        }
+    }
+}
+

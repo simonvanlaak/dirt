@@ -1,0 +1,71 @@
+struct Ir.OptPass.Pack.Out {
+    ar: IrArena,
+    nodes: Vec<u64>,
+    lists: Vec<u64>,
+}
+
+fn Ir.OptPass.Pack.child(fuel: u64, +src: IrArena, kind: u64, v: u64, out: Ir.OptPass.Pack.Out) -> Ir.OptPass.Pack.Out {
+    if fuel == 0 || v == 0 || kind == 0 { out }
+    else if kind == 1 { Ir.OptPass.Pack.node(fuel -| 1, src, v, out) }
+    else { Ir.OptPass.Pack.list(fuel -| 1, src, v, out) }
+}
+
+fn Ir.OptPass.Pack.decls(+src: IrArena, +ds: IrDecls, +roots: Vec<u64>) -> (Ir.OptPass.Pack.Out, Map<String, u64>) {
+    // WHY: Later passes find the owner of a node by position, so each body must sit just before its root.
+    let +fuel = src.op.len().wrap_mul(4).wrap_add(256);
+    let +out0 = Ir.OptPass.Pack.Out { ar: Ir.Arena.new(), nodes: Ir.OptPass.Pack.zeros(src.op.len()), lists: Ir.OptPass.Pack.zeros(src.list_val.len()) };
+    for (out, starts) = (out0, ds.mono_names); i in 0..roots.len() {
+        let +nm = ds.names.get_str(i);
+        let +first = out.ar.op.len();
+        let +next = Ir.OptPass.Pack.node(fuel, src, roots.get_u64(i), out);
+        (next, if starts.contains(nm) && starts.get_u64(nm) != 0 { starts.insert(nm, first) } else { starts })
+    }
+}
+
+fn Ir.OptPass.Pack.list(fuel: u64, +src: IrArena, lhead: u64, out: Ir.OptPass.Pack.Out) -> Ir.OptPass.Pack.Out {
+    if fuel == 0 || lhead == 0 || out.lists.get_u64(lhead) != 0 { out } else {
+        let +val = src.list_val.get_u64(lhead);
+        let +nxt = src.list_nxt.get_u64(lhead);
+        let o1 = Ir.OptPass.Pack.node(fuel -| 1, src, val, out);
+        let o2 = Ir.OptPass.Pack.list(fuel -| 1, src, nxt, o1);
+        let +nv = o2.nodes.get_u64(val);
+        let +nn = o2.lists.get_u64(nxt);
+        let (ar, id) = Ir.Arena.cons(o2.ar, nv, nn);
+        Ir.OptPass.Pack.Out { ar: ar, nodes: o2.nodes, lists: o2.lists.set(lhead, id) }
+    }
+}
+
+fn Ir.OptPass.Pack.node(fuel: u64, +src: IrArena, nid: u64, out: Ir.OptPass.Pack.Out) -> Ir.OptPass.Pack.Out {
+    if fuel == 0 || nid == 0 || out.nodes.get_u64(nid) != 0 { out } else {
+        let +op = src.op.get_u64(nid);
+        let +a = src.a.get_u64(nid);
+        let +b = src.b.get_u64(nid);
+        let +c = src.c.get_u64(nid);
+        let +d = src.d.get_u64(nid);
+        // WHY: A par_map task call keeps the node of its mapping body in d. Other calls hold only 0 or 1.
+        let +dk = if op == 30 && d > 1 { 1 } else { Ir.Unit.operand_kind(op, 3) };
+        let o1 = Ir.OptPass.Pack.child(fuel -| 1, src, Ir.Unit.operand_kind(op, 0), a, out);
+        let o2 = Ir.OptPass.Pack.child(fuel -| 1, src, Ir.Unit.operand_kind(op, 1), b, o1);
+        let o3 = Ir.OptPass.Pack.child(fuel -| 1, src, Ir.Unit.operand_kind(op, 2), c, o2);
+        let o4 = Ir.OptPass.Pack.child(fuel -| 1, src, dk, d, o3);
+        let +na = Ir.OptPass.Pack.slot(Ir.Unit.operand_kind(op, 0), a, o4);
+        let +nb = Ir.OptPass.Pack.slot(Ir.Unit.operand_kind(op, 1), b, o4);
+        let +nc = Ir.OptPass.Pack.slot(Ir.Unit.operand_kind(op, 2), c, o4);
+        let +nd = Ir.OptPass.Pack.slot(dk, d, o4);
+        let (ar, id) = Ir.Arena.push(o4.ar, op, src.ty.get_str(nid), src.s1.get_str(nid), src.s2.get_str(nid), src.s3.get_str(nid), na, nb, nc, nd);
+        Ir.OptPass.Pack.Out { ar: ar, nodes: o4.nodes.set(nid, id), lists: o4.lists }
+    }
+}
+
+fn Ir.OptPass.Pack.roots(+old: Vec<u64>, +nodes: Vec<u64>) -> Vec<u64> {
+    for v = Core.Util.empty_u64s(); i in 0..old.len() { v.push(nodes.get_u64(old.get_u64(i))) }
+}
+
+fn Ir.OptPass.Pack.slot(kind: u64, v: u64, +out: Ir.OptPass.Pack.Out) -> u64 {
+    if kind == 1 { out.nodes.get_u64(v) } else if kind == 2 { out.lists.get_u64(v) } else { v }
+}
+
+fn Ir.OptPass.Pack.zeros(n: u64) -> Vec<u64> {
+    for v = Core.Util.empty_u64s(); i in 0..n { v.push(0) }
+}
+

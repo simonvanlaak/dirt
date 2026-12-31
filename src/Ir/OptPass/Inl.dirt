@@ -1,0 +1,118 @@
+fn Ir.OptPass.Inl.call(fuel: u64, +ctx: Ir.OptPass.Ctx, didx: u64, +args: Vec<u64>, st: Ir.OptPass.St) -> (bool, Ir.OptPass.St, u64) {
+    let (pns, pts) = Ir.OptPass.Scan.parse_cparams(ctx.ds.c_params.get_str(didx));
+    let +croot = ctx.ds.roots.get_u64(didx);
+    if pns.len() != args.len() || croot == 0 {
+        (false, st, 0)
+    } else {
+        let +bd0 = Ir.OptPass.Scan.InlBind { orig: Core.Str.empty_strs(), fresh: Core.Str.empty_strs(), tys: Core.Str.empty_strs(), rhs: Core.Util.empty_u64s() };
+        let (pm, fm, bd, sq1) = for acc = (Core.Util.empty_u64_map(), Core.Str.empty_str_map(), bd0, st.seq); i in 0..pns.len() {
+            let (cp, cf, cb, sq) = acc;
+            let +pn = pns.get_str(i);
+            let +pt = pts.get_str(i);
+            let +an = args.get_u64(i);
+            if Ir.OptPass.Scan.can_prop_rhs(pt, Ir.OptPass.Patch.n_op(ctx, st, an), Ir.OptPass.Patch.n_ty(ctx, st, an), Ir.OptPass.Patch.n_d(ctx, st, an)) {
+                (cp.insert(pn, an), cf, cb, sq)
+            } else {
+                let +fnm = f"__i${sq.to_string()}_${pn}";
+                let +cb1 = Ir.OptPass.Scan.InlBind { orig: cb.orig.push(pn), fresh: cb.fresh.push(fnm), tys: cb.tys.push(pt), rhs: cb.rhs.push(an) };
+                (cp, cf.insert(pn, fnm), cb1, sq.wrap_add(1))
+            }
+        };
+        let +st_s = Ir.OptPass.St { ext: st.ext, l_ops: st.l_ops, ov_lv: st.ov_lv, seq: sq1 };
+        let (st1, bn) = Ir.OptPass.Inl.emit(fuel.sat_sub(1), ctx, croot, pm, fm, st_s);
+        let (st2, rn) = Ir.OptPass.Inl.wrap_binds(ctx, st1, bn, bd);
+        (true, st2, rn)
+    }
+}
+
+fn Ir.OptPass.Inl.emit(fuel: u64, +ctx: Ir.OptPass.Ctx, nid: u64, +pm: Map<String, u64>, +fm: Map<String, String>, st: Ir.OptPass.St) -> (Ir.OptPass.St, u64) {
+    if fuel == 0 || nid == 0 { (st, nid) } else {
+        let +op = ctx.ar.op.get_u64(nid);
+        let +ty = ctx.ar.ty.get_str(nid);
+        let +s1 = ctx.ar.s1.get_str(nid);
+        let +s2 = ctx.ar.s2.get_str(nid);
+        if op == 6 {
+            let +an = if pm.contains(s2) { pm.get_u64(s2) } else { 0 };
+            if an > 0 {
+                let +aop = Ir.OptPass.Patch.n_op(ctx, st, an);
+                if aop == 1 {
+                    let +aty = Ir.OptPass.Patch.n_ty(ctx, st, an);
+                    Ir.OptPass.Patch.push_ext(ctx, st, 1, if aty == "IntLit" { ty } else { aty }, Ir.OptPass.Patch.n_s1(ctx, st, an), "", "", 0, 0, 0, 0)
+                } else if aop == 3 {
+                    Ir.OptPass.Patch.push_ext(ctx, st, 3, "bool", "", "", "", Ir.OptPass.Patch.n_a(ctx, st, an), 0, 0, 0)
+                } else {
+                    Ir.OptPass.Patch.push_ext(ctx, st, 6, ty, Ir.OptPass.Patch.n_s1(ctx, st, an), Ir.OptPass.Patch.n_s2(ctx, st, an), "", 0, 0, 0, 0)
+                }
+            } else if fm.contains(s2) {
+                Ir.OptPass.Patch.push_ext(ctx, st, 6, ty, s1, fm.get_str(s2), "", 0, 0, 0, 0)
+            } else {
+                Ir.OptPass.Patch.push_ext(ctx, st, 6, ty, s1, s2, "", 0, 0, 0, 0)
+            }
+        } else if op == 1 || op == 2 || op == 3 || op == 5 || op == 7 {
+            Ir.OptPass.Patch.push_ext(ctx, st, op, ty, s1, s2, ctx.ar.s3.get_str(nid), ctx.ar.a.get_u64(nid), ctx.ar.b.get_u64(nid), ctx.ar.c.get_u64(nid), ctx.ar.d.get_u64(nid))
+        } else if op == 10 {
+            Ir.OptPass.Inl.emit_let(fuel.sat_sub(1), ctx, nid, pm, fm, st)
+        } else if op == 14 {
+            let (st1, cn) = Ir.OptPass.Inl.emit(fuel.sat_sub(1), ctx, ctx.ar.a.get_u64(nid), pm, fm, st);
+            if Ir.OptPass.Patch.n_op(ctx, st1, cn) == 3 {
+                Ir.OptPass.Inl.emit(fuel.sat_sub(1), ctx, if Ir.OptPass.Patch.n_a(ctx, st1, cn) == 1 { ctx.ar.b.get_u64(nid) } else { ctx.ar.c.get_u64(nid) }, pm, fm, st1)
+            } else {
+                let (st2, tn) = Ir.OptPass.Inl.emit(fuel.sat_sub(1), ctx, ctx.ar.b.get_u64(nid), pm, fm, st1);
+                let (st3, en) = Ir.OptPass.Inl.emit(fuel.sat_sub(1), ctx, ctx.ar.c.get_u64(nid), pm, fm, st2);
+                Ir.OptPass.Patch.push_ext(ctx, st3, 14, ty, s1, s2, "", cn, tn, en, 0)
+            }
+        } else {
+            let +b0 = ctx.ar.b.get_u64(nid);
+            let +c0 = ctx.ar.c.get_u64(nid);
+            let (st1, l) = Ir.OptPass.Inl.emit(fuel.sat_sub(1), ctx, ctx.ar.a.get_u64(nid), pm, fm, st);
+            if op == 22 || op == 24 {
+                Ir.OptPass.Patch.push_ext(ctx, st1, op, ty, s1, s2, "", l, 0, c0, 0)
+            } else {
+                let (st2, r) = if b0 > 0 { Ir.OptPass.Inl.emit(fuel.sat_sub(1), ctx, b0, pm, fm, st1) } else { (st1, 0) };
+                if op == 23 { Ir.OptPass.Fold.fold_int_p(ctx, st2, 0, if s2 != "" { s2 } else { ty }, s1, l, r) }
+                else if op == 21 { Ir.OptPass.Fold.fold_bin_p(ctx, st2, 0, (ty, s1, s2), l, r, c0, ctx.ar.d.get_u64(nid)) }
+                else { Ir.OptPass.Patch.push_ext(ctx, st2, op, ty, s1, s2, ctx.ar.s3.get_str(nid), l, r, c0, ctx.ar.d.get_u64(nid)) }
+            }
+        }
+    }
+}
+
+fn Ir.OptPass.Inl.emit_let(fuel: u64, +ctx: Ir.OptPass.Ctx, nid: u64, +pm: Map<String, u64>, +fm: Map<String, String>, st: Ir.OptPass.St) -> (Ir.OptPass.St, u64) {
+    if fuel == 0 { (st, 0) } else {
+        let +s1 = ctx.ar.s1.get_str(nid);
+        let +s2 = ctx.ar.s2.get_str(nid);
+        let +s3 = ctx.ar.s3.get_str(nid);
+        let (st1, rn) = Ir.OptPass.Inl.emit(fuel.sat_sub(1), ctx, ctx.ar.a.get_u64(nid), pm, fm, st);
+        if Ir.OptPass.Scan.can_prop_rhs(s3, Ir.OptPass.Patch.n_op(ctx, st1, rn), Ir.OptPass.Patch.n_ty(ctx, st1, rn), Ir.OptPass.Patch.n_d(ctx, st1, rn)) {
+            Ir.OptPass.Inl.emit(fuel.sat_sub(1), ctx, ctx.ar.b.get_u64(nid), pm.insert(s2, rn), fm, st1)
+        } else {
+            let +sq = st1.seq;
+            let +fnm = f"__i${sq.to_string()}_${s1}";
+            let +st_s = Ir.OptPass.St { ext: st1.ext, l_ops: st1.l_ops, ov_lv: st1.ov_lv, seq: sq.wrap_add(1) };
+            let +pm1 = if pm.contains(s2) { pm.insert(s2, 0) } else { pm };
+            let (st2, bn) = Ir.OptPass.Inl.emit(fuel.sat_sub(1), ctx, ctx.ar.b.get_u64(nid), pm1, fm.insert(s2, fnm), st_s);
+            if Ir.OptPass.Scan.is_dead_ty(s3) && Ir.OptPass.Patch.is_pure_p(32, ctx, st2, rn) && Ir.OptPass.Patch.has_var_p(64, ctx, st2, bn, fnm) == false {
+                (st2, bn)
+            } else {
+                Ir.OptPass.Patch.push_ext(ctx, st2, 10, Ir.OptPass.Patch.n_ty(ctx, st2, bn), s1, fnm, s3, rn, bn, 0, ctx.ar.d.get_u64(nid))
+            }
+        }
+    }
+}
+
+fn Ir.OptPass.Inl.wrap_binds(+ctx: Ir.OptPass.Ctx, st: Ir.OptPass.St, body_nid: u64, +bd: Ir.OptPass.Scan.InlBind) -> (Ir.OptPass.St, u64) {
+    let +nb = bd.orig.len();
+    for acc = (st, body_nid); j in 0..nb {
+        let (cur, cid) = acc;
+        let +idx = nb.sat_sub(1).sat_sub(j);
+        let +fnm = bd.fresh.get_str(idx);
+        let +rhs = bd.rhs.get_u64(idx);
+        if Ir.OptPass.Patch.is_pure_p(32, ctx, cur, rhs) && Ir.OptPass.Patch.has_var_p(64, ctx, cur, cid, fnm) == false {
+            (cur, cid)
+        } else {
+            let +bty = Ir.OptPass.Patch.n_ty(ctx, cur, cid);
+            Ir.OptPass.Patch.push_ext(ctx, cur, 10, bty, bd.orig.get_str(idx), fnm, bd.tys.get_str(idx), rhs, cid, 0, 0)
+        }
+    }
+}
+

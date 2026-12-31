@@ -1,0 +1,231 @@
+struct Ir.OptPass.Scan.InlBind {
+    orig: Vec<String>,
+    fresh: Vec<String>,
+    tys: Vec<String>,
+    rhs: Vec<u64>,
+}
+
+fn Ir.OptPass.Scan.body_cost(fuel: u64, +ar: IrArena, nid: u64, acc: u64, lim: u64) -> u64 {
+    let +bad = lim.wrap_add(1);
+    if nid == 0 {
+        acc
+    } else if fuel == 0 || acc > lim || nid >= ar.op.len() {
+        bad
+    } else {
+        let +op = ar.op.get_u64(nid);
+        let +c1 = acc.wrap_add(1);
+        if op == 1 || op == 2 || op == 3 || op == 5 || op == 6 || op == 7 {
+            c1
+        } else if op == 22 || op == 24 {
+            Ir.OptPass.Scan.body_cost(fuel.sat_sub(1), ar, ar.a.get_u64(nid), c1, lim)
+        } else if op == 21 {
+            if ar.d.get_u64(nid) != 0 { bad } else {
+                let +c2 = Ir.OptPass.Scan.body_cost(fuel.sat_sub(1), ar, ar.a.get_u64(nid), c1, lim);
+                Ir.OptPass.Scan.body_cost(fuel.sat_sub(1), ar, ar.b.get_u64(nid), c2, lim)
+            }
+        } else if op == 23 || op == 25 {
+            let +c2 = Ir.OptPass.Scan.body_cost(fuel.sat_sub(1), ar, ar.a.get_u64(nid), c1, lim);
+            Ir.OptPass.Scan.body_cost(fuel.sat_sub(1), ar, ar.b.get_u64(nid), c2, lim)
+        } else if op == 10 {
+            if ar.d.get_u64(nid).bit_and(2) != 0 || Ir.OptPass.Fold.is_scalar_ty(ar.s3.get_str(nid)) == false {
+                bad
+            } else {
+                let +c2 = Ir.OptPass.Scan.body_cost(fuel.sat_sub(1), ar, ar.a.get_u64(nid), c1, lim);
+                Ir.OptPass.Scan.body_cost(fuel.sat_sub(1), ar, ar.b.get_u64(nid), c2, lim)
+            }
+        } else if op == 14 {
+            let +c2 = Ir.OptPass.Scan.body_cost(fuel.sat_sub(1), ar, ar.a.get_u64(nid), c1, lim);
+            let +c3 = Ir.OptPass.Scan.body_cost(fuel.sat_sub(1), ar, ar.b.get_u64(nid), c2, lim);
+            Ir.OptPass.Scan.body_cost(fuel.sat_sub(1), ar, ar.c.get_u64(nid), c3, lim)
+        } else {
+            bad
+        }
+    }
+}
+
+fn Ir.OptPass.Scan.build_tables(+ar: IrArena, +ds: IrDecls) -> (Map<String, u64>, Map<String, u64>) {
+    let +provs = Ir.OptPass.Scan.scan_providers(ar, ds);
+    let +lim = 24;
+    let +inl = for m = Core.Util.empty_u64_map(); i in 0..ds.names.len() {
+        let +root = ds.roots.get_u64(i);
+        if ds.kinds.get_str(i) == "fn" && ds.extra.get_str(i) == "" && root > 0 && root < ar.op.len()
+            && Ir.OptPass.Fold.is_scalar_ty(ds.ret_tys.get_str(i))
+            && Ir.OptPass.Scan.is_scalar_cparams(ds.c_params.get_str(i))
+            && Ir.OptPass.Scan.body_cost(64, ar, root, 0, lim) <= lim {
+            m.insert(ds.names.get_str(i), i.wrap_add(1))
+        } else {
+            m
+        }
+    };
+    let +eff = if provs.len() == 0 {
+        Core.Util.empty_u64_map()
+    } else {
+        let +lay_m = for m = Core.Util.empty_u64_map(); i in 0..ds.names.len() {
+            let +root = ds.roots.get_u64(i);
+            if ds.kinds.get_str(i) == "layer_method" && ds.extra2.get_str(i) == "" && root > 0 && root < ar.op.len()
+                && Ir.OptPass.Fold.is_scalar_ty(ds.ret_tys.get_str(i))
+                && Ir.OptPass.Scan.is_scalar_cparams(ds.c_params.get_str(i))
+                && Ir.OptPass.Scan.body_cost(64, ar, root, 0, lim) <= lim {
+                m.insert(f"${ds.extra.get_str(i)}.${ds.names.get_str(i)}", i.wrap_add(1))
+            } else {
+                m
+            }
+        };
+        if lay_m.len() == 0 {
+            Core.Util.empty_u64_map()
+        } else {
+            for m = Core.Util.empty_u64_map(); i in 1..ar.op.len() {
+                if ar.op.get_u64(i) != 31 {
+                    m
+                } else {
+                    let +ef = ar.s1.get_str(i);
+                    let +mn = ar.s2.get_str(i);
+                    let +key = f"${ef}.${mn}";
+                    if m.contains(key) {
+                        m
+                    } else {
+                        let +lay = provs.get_str(ef);
+                        let +didx1 = if lay == "" || lay == "$MULTI" { 0 } else { lay_m.get_u64(f"${lay}.${mn}") };
+                        if didx1 > 0 { m.insert(key, didx1) } else { m }
+                    }
+                }
+            }
+        }
+    };
+    (inl, eff)
+}
+
+fn Ir.OptPass.Scan.can_prop_rhs(+vty: String, rop: u64, +rty: String, rd: u64) -> bool {
+    if rop == 1 {
+        rd == 0 && (rty == vty || rty == "IntLit")
+    } else if rop == 3 {
+        vty == "bool"
+    } else if rop == 6 {
+        rty == vty
+    } else {
+        false
+    }
+}
+
+fn Ir.OptPass.Scan.drop_bind(+sub: Map<String, u64>, +tgs: Map<String, u64>, +nm: String) -> (Map<String, u64>, Map<String, u64>) {
+    if nm == "" || sub.len() == 0 {
+        (sub, tgs)
+    } else if tgs.contains(nm) {
+        (Core.Util.empty_u64_map(), Core.Util.empty_u64_map())
+    } else if sub.contains(nm) {
+        (sub.insert(nm, 0), tgs)
+    } else {
+        (sub, tgs)
+    }
+}
+
+fn Ir.OptPass.Scan.drop_csv(+sub: Map<String, u64>, +tgs: Map<String, u64>, +csv: String) -> (Map<String, u64>, Map<String, u64>) {
+    if csv == "" || sub.len() == 0 {
+        (sub, tgs)
+    } else {
+        for pair = (sub, tgs); part in csv.split(",") {
+            let (s, t) = pair;
+            Ir.OptPass.Scan.drop_bind(s, t, part.trim())
+        }
+    }
+}
+
+fn Ir.OptPass.Scan.is_arm_bind(+pk: String) -> bool {
+    pk == "var" || pk == "opt_some" || pk == "res_ok" || pk == "res_err" || pk == "res_ok_some" || pk == "res_err_some"
+}
+
+fn Ir.OptPass.Scan.is_dead_ty(+ty: String) -> bool {
+    ty == "Unit" || Ir.OptPass.Fold.is_scalar_ty(ty)
+}
+
+fn Ir.OptPass.Scan.is_hot(fuel: u64, +ar: IrArena, nid: u64) -> bool {
+    // WHY: Only code that repeats pays for the pass. Skipping the rest keeps self-build memory flat.
+    if fuel == 0 || nid == 0 { false } else {
+        let +op = ar.op.get_u64(nid);
+        let +kids = Ir.Mention.kids(op);
+        if op == 18 || op == 19 || op == 20 || op == 35 || (op == 30 && ar.d.get_u64(nid) == 1) { true }
+        else if kids == 0 || kids == 64 { false }
+        else {
+            (kids.bit_and(1) != 0 && Ir.OptPass.Scan.is_hot(fuel -| 1, ar, ar.a.get_u64(nid)))
+                || (kids.bit_and(16) != 0 && Ir.OptPass.Scan.is_hot_list(fuel -| 1, ar, ar.a.get_u64(nid)))
+                || (kids.bit_and(2) != 0 && Ir.OptPass.Scan.is_hot(fuel -| 1, ar, ar.b.get_u64(nid)))
+                || (kids.bit_and(32) != 0 && Ir.OptPass.Scan.is_hot_list(fuel -| 1, ar, ar.b.get_u64(nid)))
+                || (kids.bit_and(4) != 0 && Ir.OptPass.Scan.is_hot(fuel -| 1, ar, ar.c.get_u64(nid)))
+        }
+    }
+}
+
+fn Ir.OptPass.Scan.is_hot_list(fuel: u64, +ar: IrArena, lhead: u64) -> bool {
+    if fuel == 0 || lhead == 0 { false }
+    else if Ir.OptPass.Scan.is_hot(fuel -| 1, ar, ar.list_val.get_u64(lhead)) { true }
+    else { Ir.OptPass.Scan.is_hot_list(fuel -| 1, ar, ar.list_nxt.get_u64(lhead)) }
+}
+
+fn Ir.OptPass.Scan.is_law_kind(+kd: String) -> bool {
+    kd == "law" || kd == "cached_law" || kd == "ref" || kd == "cite"
+}
+
+fn Ir.OptPass.Scan.is_scalar_cparams(+cp: String) -> bool {
+    let +tr = cp.trim();
+    if tr == "" || tr == "void" {
+        true
+    } else {
+        for ok = true; part in tr.split(",") {
+            let +kind = part.trim().split(" ").get_str(0);
+            if kind == "" || kind == "void" || kind == "uint64_t" || kind == "int64_t" || kind == "uint32_t" || kind == "uint8_t" || kind == "bool" || kind == "double" {
+                ok
+            } else {
+                break false
+            }
+        }
+    }
+}
+
+fn Ir.OptPass.Scan.max2(a: u64, b: u64) -> u64 {
+    if a >= b { a } else { b }
+}
+
+fn Ir.OptPass.Scan.parse_cparams(+cp: String) -> (Vec<String>, Vec<String>) {
+    let +tr = cp.trim();
+    if tr == "" || tr == "void" {
+        (Core.Str.empty_strs(), Core.Str.empty_strs())
+    } else {
+        for acc = (Core.Str.empty_strs(), Core.Str.empty_strs()); part in tr.split(",") {
+            let (ns, ts) = acc;
+            let +toks = part.trim().split(" ");
+            if toks.len() >= 2 {
+                (ns.push(toks.get_str(toks.len().sat_sub(1))), ts.push(Ir.OptPass.Fold.cparam_bty(toks.get_str(0))))
+            } else {
+                acc
+            }
+        }
+    }
+}
+
+fn Ir.OptPass.Scan.scan_providers(+ar: IrArena, +ds: IrDecls) -> Map<String, String> {
+    let +p0 = for m = Core.Str.empty_str_map(); i in 1..ar.op.len() {
+        if ar.op.get_u64(i) != 32 {
+            m
+        } else {
+            let +eff = ar.s1.get_str(i);
+            let +lay = ar.s2.get_str(i);
+            if ar.b.get_u64(i) != 0 {
+                m.insert(eff, "$MULTI")
+            } else if m.contains(eff) == false {
+                m.insert(eff, lay)
+            } else if m.get_str(eff) != lay {
+                m.insert(eff, "$MULTI")
+            } else {
+                m
+            }
+        }
+    };
+    for m = p0; i in 0..ds.names.len() {
+        if ds.kinds.get_str(i) == "fn" && ds.flags.get_u64(i).bit_and(1) != 0 && ds.extra.get_str(i) != "" {
+            for m2 = m; ef in ds.extra.get_str(i).split(",") { m2.insert(ef.trim(), "$MULTI") }
+        } else {
+            m
+        }
+    }
+}
+

@@ -1,14 +1,13 @@
 fn Ir.Opt.annotate_decls(rem: u64, +ar: IrArena, upd: Vec<u64>, +ds: IrDecls, di: u64) -> Vec<u64> {
-    if rem == 0 || di >= ds.roots.len() {
-        upd
-    } else {
-        let +root = ds.roots.get_u64(di);
-        let +u1 = if root > 0 {
-            Ir.Opt.annotate_node(ar.op.len().wrap_add(16), ar, upd, root, "")
+    let +end = if di.sat_add(rem) < ds.roots.len() { di.sat_add(rem) } else { ds.roots.len() };
+    for cur = upd; i in di..end {
+        let +root = ds.roots.get_u64(i);
+        if root > 0 {
+            let +init_f = if Ir.Opt.node_has_tco(ar.op.len().wrap_add(16), ar, root) { "" } else { "!" };
+            Ir.Opt.annotate_node(ar.op.len().wrap_add(16), ar, cur, root, init_f)
         } else {
-            upd
-        };
-        Ir.Opt.annotate_decls(rem.sat_sub(1), ar, u1, ds, di.wrap_add(1))
+            cur
+        }
     }
 }
 
@@ -31,7 +30,7 @@ fn Ir.Opt.annotate_node(fuel: u64, +ar: IrArena, upd: Vec<u64>, nid: u64, +fresh
             let +body_id = ar.b.get_u64(nid);
             let +u1 = Ir.Opt.annotate_node(fuel.sat_sub(1), ar, upd, rhs_id, fresh);
             let +cur_d = ar.d.get_u64(nid);
-            let +has_tco = Ir.Opt.node_has_tco(ar.op.len().wrap_add(16), ar, body_id);
+            let +has_tco = fresh.starts_with("!") == false && Ir.Opt.node_has_tco(ar.op.len().wrap_add(16), ar, body_id);
             let +d1 = if has_tco { cur_d.bit_or(8) } else { cur_d };
             let +vty = ar.s3.get_str(nid);
             let +vnm = ar.s2.get_str(nid);
@@ -46,8 +45,8 @@ fn Ir.Opt.annotate_node(fuel: u64, +ar: IrArena, upd: Vec<u64>, nid: u64, +fresh
             };
             let +u2 = if d3 != cur_d { u1.push(nid).push(d3) } else { u1 };
             let +bf = if rhs_fresh && d1.bit_and(3) != 3 {
-                if fresh == "" { f"|${vnm}|" } else { fresh.concat(vnm).concat("|") }
-            } else if fresh != "" {
+                if fresh == "" { f"|${vnm}|" } else if fresh == "!" { f"!|${vnm}|" } else { fresh.concat(vnm).concat("|") }
+            } else if fresh != "" && fresh != "!" {
                 let +pat = f"|${vnm}|";
                 if fresh.contains(pat) { fresh.replace(pat, "|") } else { fresh }
             } else {
@@ -71,19 +70,19 @@ fn Ir.Opt.annotate_node_p1(fuel: u64, +ar: IrArena, upd: Vec<u64>, nid: u64, +fr
             Ir.Opt.annotate_node(fuel.sat_sub(1), ar, u2, ar.c.get_u64(nid), fresh)
         } else if op == 18 {
             let +u0 = if ar.d.get_u64(nid) > 0 { Ir.Opt.annotate_node(fuel.sat_sub(1), ar, upd, ar.d.get_u64(nid), fresh) } else { upd };
-            let +bf = if fresh == "" { "" } else { fresh.replace(f"|${ar.s1.get_str(nid)}|", "|") };
+            let +bf = if fresh == "" || fresh == "!" { fresh } else { fresh.replace(f"|${ar.s1.get_str(nid)}|", "|") };
             let +u1 = Ir.Opt.annotate_node(fuel.sat_sub(1), ar, u0, ar.a.get_u64(nid), bf);
             Ir.Opt.annotate_node(fuel.sat_sub(1), ar, u1, ar.b.get_u64(nid), bf)
         } else if op == 19 {
             let +u1 = Ir.Opt.annotate_node(fuel.sat_sub(1), ar, upd, ar.a.get_u64(nid), fresh);
             let +u2 = Ir.Opt.annotate_node(fuel.sat_sub(1), ar, u1, ar.b.get_u64(nid), fresh);
             let +u3 = Ir.Opt.annotate_node(fuel.sat_sub(1), ar, u2, ar.c.get_u64(nid), fresh);
-            let +bf = if fresh == "" { "" } else { fresh.replace(f"|${ar.s1.get_str(nid)}|", "|").replace(f"|${ar.s2.get_str(nid)}|", "|") };
+            let +bf = if fresh == "" || fresh == "!" { fresh } else { fresh.replace(f"|${ar.s1.get_str(nid)}|", "|").replace(f"|${ar.s2.get_str(nid)}|", "|") };
             Ir.Opt.annotate_node(fuel.sat_sub(1), ar, u3, ar.d.get_u64(nid), bf)
         } else if op == 20 {
             let +u1 = Ir.Opt.annotate_node(fuel.sat_sub(1), ar, upd, ar.a.get_u64(nid), fresh);
             let +u2 = Ir.Opt.annotate_node(fuel.sat_sub(1), ar, u1, ar.b.get_u64(nid), fresh);
-            let +bf = if fresh == "" { "" } else { fresh.replace(f"|${ar.s1.get_str(nid)}|", "|").replace(f"|${ar.s2.get_str(nid)}|", "|") };
+            let +bf = if fresh == "" || fresh == "!" { fresh } else { fresh.replace(f"|${ar.s1.get_str(nid)}|", "|").replace(f"|${ar.s2.get_str(nid)}|", "|") };
             Ir.Opt.annotate_node(fuel.sat_sub(1), ar, u2, ar.c.get_u64(nid), bf)
         } else if op == 11 || op == 16 || op == 21 || op == 23 || op == 25 || op == 56 {
             let +u1 = Ir.Opt.annotate_node(fuel.sat_sub(1), ar, upd, ar.a.get_u64(nid), fresh);
@@ -102,11 +101,15 @@ fn Ir.Opt.annotate_node_p1(fuel: u64, +ar: IrArena, upd: Vec<u64>, nid: u64, +fr
 }
 
 fn Ir.Opt.apply_d_updates(rem: u64, ar: IrArena, +upd: Vec<u64>, i: u64) -> IrArena {
-    if rem == 0 || i.wrap_add(1) >= upd.len() {
+    let +n = upd.len();
+    if rem == 0 || i.wrap_add(1) >= n {
         ar
     } else {
-        let +nar = Ir.Arena.set_d(ar, upd.get_u64(i), upd.get_u64(i.wrap_add(1)));
-        Ir.Opt.apply_d_updates(rem.sat_sub(1), nar, upd, i.wrap_add(2))
+        let +d_new = for dv = ar.d; k in 0..rem {
+            let +pos = i.wrap_add(k.wrap_mul(2));
+            if pos.wrap_add(1) >= n { break dv } else { dv.set(upd.get_u64(pos), upd.get_u64(pos.wrap_add(1))) }
+        };
+        IrArena { op: ar.op, ty: ar.ty, s1: ar.s1, s2: ar.s2, s3: ar.s3, a: ar.a, b: ar.b, c: ar.c, d: d_new, list_val: ar.list_val, list_nxt: ar.list_nxt }
     }
 }
 
@@ -397,34 +400,35 @@ fn Ir.Opt.run(m: IrMod) -> IrMod {
     if m.err != "" {
         m
     } else {
-        let +upd = Ir.Opt.annotate_decls(m.decls.roots.len().wrap_add(1), m.arena, Vec::new(), m.decls, 0);
-        let +ar0 = Ir.Opt.apply_d_updates(upd.len().wrap_add(1), m.arena, upd, 0);
+        let +ar_in = m.arena;
+        let +ds = m.decls;
+        let +urt = m.used_rt;
+        let +upd = Ir.Opt.annotate_decls(ds.roots.len().wrap_add(1), ar_in, Vec::new(), ds, 0);
+        let +ar0 = Ir.Opt.apply_d_updates(upd.len().wrap_add(1), ar_in, upd, 0);
         let +aliased = Ir.Alias.elide_struct_lets(ar0.op.len().wrap_add(1), ar0, 1);
-        let +ar1 = if m.decls.roots.len() == 0 { aliased } else { Ir.Plan.assign(aliased) };
-        let +rt = Ir.Opt.scan_rt_nodes(ar1.op.len().wrap_add(1), ar1, 1, m.used_rt);
-        IrMod { arena: ar1, decls: m.decls, used_rt: rt, err: if m.decls.roots.len() == 0 { "" } else { Ir.Own.verify(ar1.op.len(), ar1, 1) } }
+        let +ar1 = if ds.roots.len() == 0 { aliased } else { Ir.Plan.assign(aliased) };
+        let +rt = Ir.Opt.scan_rt_nodes(ar1.op.len().wrap_add(1), ar1, 1, urt);
+        IrMod { arena: ar1, decls: ds, used_rt: rt, err: if ds.roots.len() == 0 { "" } else { Ir.Own.verify(ar1.op.len(), ar1, 1) } }
     }
 }
 
 fn Ir.Opt.scan_rt_nodes(rem: u64, +ar: IrArena, idx: u64, +rt: Map<String, u64>) -> Map<String, u64> {
-    if rem == 0 || idx >= ar.op.len() {
-        rt
-    } else {
-        let +op = ar.op.get_u64(idx);
-        let +nrt = if op == 31 {
-            Ir.Opt.mark_eff_rt(rt.insert("effects", 1), ar.s1.get_str(idx))
+    let +end = if idx.sat_add(rem) < ar.op.len() { idx.sat_add(rem) } else { ar.op.len() };
+    for cur = rt; i in idx..end {
+        let +op = ar.op.get_u64(i);
+        if op == 31 {
+            Ir.Opt.mark_eff_rt(cur.insert("effects", 1), ar.s1.get_str(i))
         } else if op == 32 {
-            let +r1 = Ir.Opt.mark_eff_rt(rt.insert("effects", 1), ar.s1.get_str(idx));
-            Ir.Opt.mark_eff_rt(r1, ar.s2.get_str(idx))
+            let +r1 = Ir.Opt.mark_eff_rt(cur.insert("effects", 1), ar.s1.get_str(i));
+            Ir.Opt.mark_eff_rt(r1, ar.s2.get_str(i))
         } else if op == 56 {
-            let +ns = ar.s1.get_str(idx);
-            if ns == "Json" { rt.insert("json", 1) } else if ns == "Arena" { rt.insert("arena", 1) } else { rt }
-        } else if op == 55 && ar.s1.get_str(idx) == "blake3" {
-            rt.insert("crypto", 1)
+            let +ns = ar.s1.get_str(i);
+            if ns == "Json" { cur.insert("json", 1) } else if ns == "Arena" { cur.insert("arena", 1) } else { cur }
+        } else if op == 55 && ar.s1.get_str(i) == "blake3" {
+            cur.insert("crypto", 1)
         } else {
-            rt
-        };
-        Ir.Opt.scan_rt_nodes(rem.sat_sub(1), ar, idx.wrap_add(1), nrt)
+            cur
+        }
     }
 }
 

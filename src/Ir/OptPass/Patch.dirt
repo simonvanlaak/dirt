@@ -1,0 +1,166 @@
+fn Ir.OptPass.Patch.append_str(v: Vec<String>, +ext_v: Vec<String>) -> Vec<String> {
+    if ext_v.len() <= 1 { v } else { for cur = v; i in 1..ext_v.len() { cur.push(ext_v.get_str(i)) } }
+}
+
+fn Ir.OptPass.Patch.apply_lists(v: Vec<u64>, +ops: Vec<u64>) -> Vec<u64> {
+    for cur = v; k in 0..ops.len().wrap_div(2) { cur.set(ops.get_u64(k.wrap_mul(2)), ops.get_u64(k.wrap_mul(2).wrap_add(1))) }
+}
+
+fn Ir.OptPass.Patch.apply_u64(v: Vec<u64>, +ext_v: Vec<u64>) -> Vec<u64> {
+    if ext_v.len() <= 1 { v } else { for cur = v; i in 1..ext_v.len() { cur.push(ext_v.get_u64(i)) } }
+}
+
+fn Ir.OptPass.Patch.commit(ar: IrArena, +ext: IrArena, +l_ops: Vec<u64>) -> IrArena {
+    if ext.op.len() <= 1 && l_ops.len() == 0 {
+        ar
+    } else {
+        let +op0 = ar.op; let +ty0 = ar.ty; let +s1_0 = ar.s1; let +s2_0 = ar.s2; let +s3_0 = ar.s3;
+        let +a0 = ar.a; let +b0 = ar.b; let +c0 = ar.c; let +d0 = ar.d; let +lv0 = ar.list_val; let +ln0 = ar.list_nxt;
+        let +op1 = Ir.OptPass.Patch.apply_u64(op0, ext.op);
+        let +a1 = Ir.OptPass.Patch.apply_u64(a0, ext.a);
+        let +b1 = Ir.OptPass.Patch.apply_u64(b0, ext.b);
+        let +c1 = Ir.OptPass.Patch.apply_u64(c0, ext.c);
+        let +d1 = Ir.OptPass.Patch.apply_u64(d0, ext.d);
+        let +lv1 = Ir.OptPass.Patch.apply_lists(lv0, l_ops);
+        let +ty1 = Ir.OptPass.Patch.append_str(ty0, ext.ty);
+        let +s1_1 = Ir.OptPass.Patch.append_str(s1_0, ext.s1);
+        let +s2_1 = Ir.OptPass.Patch.append_str(s2_0, ext.s2);
+        let +s3_1 = Ir.OptPass.Patch.append_str(s3_0, ext.s3);
+        IrArena { op: op1, ty: ty1, s1: s1_1, s2: s2_1, s3: s3_1, a: a1, b: b1, c: c1, d: d1, list_val: lv1, list_nxt: ln0 }
+    }
+}
+
+fn Ir.OptPass.Patch.empty_st(seq: u64) -> Ir.OptPass.St {
+    Ir.OptPass.St { ext: Ir.Arena.new(), l_ops: Core.Util.empty_u64s(), ov_lv: Core.Util.empty_u64_map(), seq: seq }
+}
+
+fn Ir.OptPass.Patch.has_var_list_p(fuel: u64, +ctx: Ir.OptPass.Ctx, +st: Ir.OptPass.St, lhead: u64, +v: String) -> bool {
+    if fuel == 0 {
+        lhead > 0
+    } else if lhead == 0 {
+        false
+    } else if Ir.OptPass.Patch.has_var_p(fuel.sat_sub(1), ctx, st, Ir.OptPass.Patch.n_lv(ctx, st, lhead), v) {
+        true
+    } else {
+        Ir.OptPass.Patch.has_var_list_p(fuel.sat_sub(1), ctx, st, ctx.ar.list_nxt.get_u64(lhead), v)
+    }
+}
+
+fn Ir.OptPass.Patch.has_var_p(fuel: u64, +ctx: Ir.OptPass.Ctx, +st: Ir.OptPass.St, nid: u64, +v: String) -> bool {
+    if fuel == 0 {
+        nid > 0
+    } else if nid == 0 {
+        false
+    } else {
+        let +op = Ir.OptPass.Patch.n_op(ctx, st, nid);
+        if op == 6 {
+            Ir.OptPass.Patch.n_s2(ctx, st, nid) == v
+        } else if op <= 7 || op == 47 {
+            false
+        } else {
+            let +kids = Ir.Mention.kids(op);
+            if kids == 64 {
+                true
+            } else {
+                let +a = Ir.OptPass.Patch.n_a(ctx, st, nid);
+                let +b = Ir.OptPass.Patch.n_b(ctx, st, nid);
+                let +c = Ir.OptPass.Patch.n_c(ctx, st, nid);
+                let +d = Ir.OptPass.Patch.n_d(ctx, st, nid);
+                (kids.bit_and(1) != 0 && Ir.OptPass.Patch.has_var_p(fuel.sat_sub(1), ctx, st, a, v))
+                    || (kids.bit_and(16) != 0 && Ir.OptPass.Patch.has_var_list_p(fuel.sat_sub(1), ctx, st, a, v))
+                    || (kids.bit_and(2) != 0 && Ir.OptPass.Patch.has_var_p(fuel.sat_sub(1), ctx, st, b, v))
+                    || (kids.bit_and(32) != 0 && Ir.OptPass.Patch.has_var_list_p(fuel.sat_sub(1), ctx, st, b, v))
+                    || ((kids.bit_and(4) != 0 || op == 18) && Ir.OptPass.Patch.has_var_p(fuel.sat_sub(1), ctx, st, c, v))
+                    || (kids.bit_and(8) != 0 && Ir.OptPass.Patch.has_var_p(fuel.sat_sub(1), ctx, st, d, v))
+            }
+        }
+    }
+}
+
+fn Ir.OptPass.Patch.is_pure_p(fuel: u64, +ctx: Ir.OptPass.Ctx, +st: Ir.OptPass.St, nid: u64) -> bool {
+    if fuel == 0 || nid == 0 {
+        false
+    } else {
+        let +op = Ir.OptPass.Patch.n_op(ctx, st, nid);
+        if op == 0 {
+            false
+        } else if op <= 7 || op == 47 {
+            true
+        } else if op == 22 || op == 24 {
+            Ir.OptPass.Patch.is_pure_p(fuel.sat_sub(1), ctx, st, Ir.OptPass.Patch.n_a(ctx, st, nid))
+        } else if op == 21 {
+            Ir.OptPass.Patch.n_d(ctx, st, nid) == 0
+                && Ir.OptPass.Patch.is_pure_p(fuel.sat_sub(1), ctx, st, Ir.OptPass.Patch.n_a(ctx, st, nid))
+                && Ir.OptPass.Patch.is_pure_p(fuel.sat_sub(1), ctx, st, Ir.OptPass.Patch.n_b(ctx, st, nid))
+        } else if op == 23 || op == 25 {
+            let +b = Ir.OptPass.Patch.n_b(ctx, st, nid);
+            Ir.OptPass.Patch.is_pure_p(fuel.sat_sub(1), ctx, st, Ir.OptPass.Patch.n_a(ctx, st, nid))
+                && (b == 0 || Ir.OptPass.Patch.is_pure_p(fuel.sat_sub(1), ctx, st, b))
+        } else if op == 14 {
+            Ir.OptPass.Patch.is_pure_p(fuel.sat_sub(1), ctx, st, Ir.OptPass.Patch.n_a(ctx, st, nid))
+                && Ir.OptPass.Patch.is_pure_p(fuel.sat_sub(1), ctx, st, Ir.OptPass.Patch.n_b(ctx, st, nid))
+                && Ir.OptPass.Patch.is_pure_p(fuel.sat_sub(1), ctx, st, Ir.OptPass.Patch.n_c(ctx, st, nid))
+        } else {
+            false
+        }
+    }
+}
+
+fn Ir.OptPass.Patch.n_a(+ctx: Ir.OptPass.Ctx, +st: Ir.OptPass.St, nid: u64) -> u64 {
+    if nid == 0 { 0 } else if nid >= ctx.base { st.ext.a.get_u64(nid.sat_sub(ctx.base).wrap_add(1)) } else { ctx.ar.a.get_u64(nid) }
+}
+
+fn Ir.OptPass.Patch.n_b(+ctx: Ir.OptPass.Ctx, +st: Ir.OptPass.St, nid: u64) -> u64 {
+    if nid == 0 { 0 } else if nid >= ctx.base { st.ext.b.get_u64(nid.sat_sub(ctx.base).wrap_add(1)) } else { ctx.ar.b.get_u64(nid) }
+}
+
+fn Ir.OptPass.Patch.n_c(+ctx: Ir.OptPass.Ctx, +st: Ir.OptPass.St, nid: u64) -> u64 {
+    if nid == 0 { 0 } else if nid >= ctx.base { st.ext.c.get_u64(nid.sat_sub(ctx.base).wrap_add(1)) } else { ctx.ar.c.get_u64(nid) }
+}
+
+fn Ir.OptPass.Patch.n_d(+ctx: Ir.OptPass.Ctx, +st: Ir.OptPass.St, nid: u64) -> u64 {
+    if nid == 0 { 0 } else if nid >= ctx.base { st.ext.d.get_u64(nid.sat_sub(ctx.base).wrap_add(1)) } else { ctx.ar.d.get_u64(nid) }
+}
+
+fn Ir.OptPass.Patch.n_lv(+ctx: Ir.OptPass.Ctx, +st: Ir.OptPass.St, lhead: u64) -> u64 {
+    if lhead == 0 { 0 }
+    else if st.ov_lv.len() > 0 {
+        let +k = lhead.to_string();
+        if st.ov_lv.contains(k) { st.ov_lv.get_u64(k) } else { ctx.ar.list_val.get_u64(lhead) }
+    } else { ctx.ar.list_val.get_u64(lhead) }
+}
+
+fn Ir.OptPass.Patch.n_op(+ctx: Ir.OptPass.Ctx, +st: Ir.OptPass.St, nid: u64) -> u64 {
+    if nid == 0 { 0 } else if nid >= ctx.base { st.ext.op.get_u64(nid.sat_sub(ctx.base).wrap_add(1)) } else { ctx.ar.op.get_u64(nid) }
+}
+
+fn Ir.OptPass.Patch.n_s1(+ctx: Ir.OptPass.Ctx, +st: Ir.OptPass.St, nid: u64) -> String {
+    if nid == 0 { "" } else if nid >= ctx.base { st.ext.s1.get_str(nid.sat_sub(ctx.base).wrap_add(1)) } else { ctx.ar.s1.get_str(nid) }
+}
+
+fn Ir.OptPass.Patch.n_s2(+ctx: Ir.OptPass.Ctx, +st: Ir.OptPass.St, nid: u64) -> String {
+    if nid == 0 { "" } else if nid >= ctx.base { st.ext.s2.get_str(nid.sat_sub(ctx.base).wrap_add(1)) } else { ctx.ar.s2.get_str(nid) }
+}
+
+fn Ir.OptPass.Patch.n_ty(+ctx: Ir.OptPass.Ctx, +st: Ir.OptPass.St, nid: u64) -> String {
+    if nid == 0 { "" } else if nid >= ctx.base { st.ext.ty.get_str(nid.sat_sub(ctx.base).wrap_add(1)) } else { ctx.ar.ty.get_str(nid) }
+}
+
+fn Ir.OptPass.Patch.place_p(+ctx: Ir.OptPass.Ctx, st: Ir.OptPass.St, nid: u64, na: u64, nb: u64, nc: u64, nd: u64, max_k: u64) -> (Ir.OptPass.St, u64) {
+    // WHY: Changed nodes are re-pushed, never edited in place, so readers cannot see old children.
+    if max_k < nid && na == ctx.ar.a.get_u64(nid) && nb == ctx.ar.b.get_u64(nid) && nc == ctx.ar.c.get_u64(nid) && nd == ctx.ar.d.get_u64(nid) {
+        (st, nid)
+    } else {
+        Ir.OptPass.Patch.push_ext(ctx, st, ctx.ar.op.get_u64(nid), ctx.ar.ty.get_str(nid), ctx.ar.s1.get_str(nid), ctx.ar.s2.get_str(nid), ctx.ar.s3.get_str(nid), na, nb, nc, nd)
+    }
+}
+
+fn Ir.OptPass.Patch.push_ext(+ctx: Ir.OptPass.Ctx, st: Ir.OptPass.St, op: u64, +ty: String, +s1: String, +s2: String, +s3: String, a: u64, b: u64, c: u64, d: u64) -> (Ir.OptPass.St, u64) {
+    let (e1, lid) = Ir.Arena.push(st.ext, op, ty, s1, s2, s3, a, b, c, d);
+    (Ir.OptPass.St { ext: e1, l_ops: st.l_ops, ov_lv: st.ov_lv, seq: st.seq }, ctx.base.wrap_add(lid.sat_sub(1)))
+}
+
+fn Ir.OptPass.Patch.set_lv(st: Ir.OptPass.St, lhead: u64, v1: u64) -> Ir.OptPass.St {
+    Ir.OptPass.St { ext: st.ext, l_ops: st.l_ops.push(lhead).push(v1), ov_lv: st.ov_lv.insert(lhead.to_string(), v1), seq: st.seq }
+}
+
