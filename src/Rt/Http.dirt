@@ -34,26 +34,40 @@
 
 @runtime(ext) fn Rt.Http.ext__RealHttp__accept_tls(sh: u64) -> u64 {
     let +sobj = Rt.Net.rt_http_get(sh);
-    if sobj == 0 { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: HttpAcceptTlsInvalid"), __dirt_str_ptr("Http.accept_tls")) } else {
-        let +ctx = __dirt_ld64(sobj, 8);
+    if sobj == 0 || __dirt_ld64(sobj, 56) != 1 || __dirt_ld64(sobj, 24) == 0 {
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: HttpAcceptTlsInvalid"), __dirt_str_ptr("Http.accept_tls"))
+    } else if __dirt_ld64(sobj, 40) != 0 && Rt.Ctx.rt__eff_ctx_get(867) != __dirt_ld64(sobj, 40) {
+        Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: TlsProviderMismatch"), __dirt_str_ptr("Http.accept_tls"))
+    } else {
+        let +ctx_h = __dirt_ld64(sobj, 24);
         let +cfd = __dirt_sys6(43, __dirt_ld64(sobj, 0), 0, 0, 0, 0, 0);
-        if cfd >= 9223372036854775808 { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: HttpAcceptTlsFailed"), __dirt_str_ptr("Http.accept_tls")) } else {
+        if cfd >= 9223372036854775808 {
+            Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: HttpAcceptTlsFailed"), __dirt_str_ptr("Http.accept_tls"))
+        } else {
             let _t = Rt.Net.rt_set_sock_timeout(cfd, 30000);
-            let +lssl = Rt.Crypto.rt_libssl();
-            let +f_snew = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_new"));
-            let +f_sfd = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_set_fd"));
-            let +f_acc = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_accept"));
-            let +f_rd = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_read"));
-            let +ssl = __dirt_ccall(f_snew, ctx, 0, 0, 0, 0, 0);
-            let _sf = __dirt_ccall(f_sfd, ssl, cfd, 0, 0, 0, 0);
-            let +ar = __dirt_ccall(f_acc, ssl, 0, 0, 0, 0, 0).bit_and(4294967295);
-            if ar != 1 { let _c = __dirt_sys6(3, cfd, 0, 0, 0, 0, 0); Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: TlsHandshakeFailed"), __dirt_str_ptr("Http.accept_tls")) } else {
-                let +req = Rt.Http.rt_http_read_full_req(cfd, ssl, f_rd);
-                let +cobj = __dirt_alloc(56);
-                let _0 = __dirt_st64(cobj, 0, cfd);
-                let _1 = __dirt_st64(cobj, 16, ssl);
-                let _pr = Rt.Http.rt_http_parse_conn_req(cobj, req);
-                Rt.Test.rt__res_ok(Rt.Net.rt_http_reg(cobj))
+            let +fn_w = Rt.Ctx.rt__eff_ctx_get(868);
+            let +fn_cl = Rt.Ctx.rt__eff_ctx_get(870);
+            let +ra = Rt.Tls.call_2(867, ctx_h, cfd.wrap_add(1));
+            if __dirt_ld64(ra, 0) != 1 {
+                let _c = __dirt_sys6(3, cfd, 0, 0, 0, 0, 0);
+                Rt.Test.rt__res_err1(Rt.Tls.res_err_str(ra), __dirt_str_ptr("Http.accept_tls"))
+            } else {
+                let +conn_h = __dirt_ld64(ra, 8);
+                let +req = Rt.Http.rt_http_read_full_req(cfd, conn_h, 1);
+                if req == 0 {
+                    let _cl = Rt.Tls.call_1(870, conn_h);
+                    let _c = __dirt_sys6(3, cfd, 0, 0, 0, 0, 0);
+                    Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: TlsReadFailed"), __dirt_str_ptr("Http.accept_tls"))
+                } else {
+                    let +cobj = __dirt_alloc(80);
+                    let _0 = __dirt_st64(cobj, 0, cfd);
+                    let _1 = __dirt_st64(cobj, 16, conn_h);
+                    let _k = __dirt_st64(cobj, 56, 0);
+                    let _w = __dirt_st64(cobj, 64, fn_w);
+                    let _cl = __dirt_st64(cobj, 72, fn_cl);
+                    let _pr = Rt.Http.rt_http_parse_conn_req(cobj, req);
+                    Rt.Test.rt__res_ok(Rt.Net.rt_http_reg(cobj))
+                }
             }
         }
     }
@@ -74,25 +88,26 @@
 }
 
 @runtime(ext) fn Rt.Http.ext__RealHttp__listen_tls(port: u64, cert_pem: u64, key_pem: u64) -> u64 {
-    let +lssl = Rt.Crypto.rt_libssl();
-    let +f_meth = __dirt_dlsym(lssl, __dirt_str_ptr("TLS_server_method"));
-    let +f_cnew = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_CTX_new"));
-    let +f_cert = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_CTX_use_certificate_file"));
-    let +f_key = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_CTX_use_PrivateKey_file"));
-    if f_meth == 0 { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: NoSSL"), __dirt_str_ptr("Http.listen_tls")) } else {
-        let +ctx = __dirt_ccall(f_cnew, __dirt_ccall(f_meth, 0, 0, 0, 0, 0, 0), 0, 0, 0, 0, 0);
-        if ctx == 0 { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: TlsCtxFailed"), __dirt_str_ptr("Http.listen_tls")) } else {
-            let +r1 = __dirt_ccall(f_cert, ctx, cert_pem, 1, 0, 0, 0).bit_and(4294967295);
-            let +r2 = __dirt_ccall(f_key, ctx, key_pem, 1, 0, 0, 0).bit_and(4294967295);
-            if r1 != 1 || r2 != 1 { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: TlsCertKeyFailed"), __dirt_str_ptr("Http.listen_tls")) } else {
-                let +h = Rt.Net.rt_tcp_listen_raw(port);
-                if h == 0 { Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: HttpListenFailed"), __dirt_str_ptr("Http.listen_tls")) } else {
-                    let +obj = __dirt_alloc(48);
-                    let _0 = __dirt_st64(obj, 0, h.sat_sub(1));
-                    let _1 = __dirt_st64(obj, 8, ctx);
-                    Rt.Test.rt__res_ok(Rt.Net.rt_http_reg(obj))
-                }
-            }
+    let +fn_cc = Rt.Ctx.rt__eff_ctx_get(871);
+    let +fn_acc = Rt.Ctx.rt__eff_ctx_get(867);
+    let +rc = Rt.Tls.call_2(866, cert_pem, key_pem);
+    if __dirt_ld64(rc, 0) != 1 {
+        Rt.Test.rt__res_err1(Rt.Tls.res_err_str(rc), __dirt_str_ptr("Http.listen_tls"))
+    } else {
+        let +ctx_h = __dirt_ld64(rc, 8);
+        let +h = Rt.Net.rt_tcp_listen_raw(port);
+        if h == 0 {
+            let _cl = Rt.Tls.call_1(871, ctx_h);
+            Rt.Test.rt__res_err1(__dirt_str_ptr("ERROR: HttpListenFailed"), __dirt_str_ptr("Http.listen_tls"))
+        } else {
+            // WHY: Listener stores TLS ctx at [24] and kind=1 at [56], separate from connection parsed flag at [8].
+            let +obj = __dirt_alloc(64);
+            let _0 = __dirt_st64(obj, 0, h.sat_sub(1));
+            let _1 = __dirt_st64(obj, 24, ctx_h);
+            let _2 = __dirt_st64(obj, 32, fn_cc);
+            let _3 = __dirt_st64(obj, 40, fn_acc);
+            let _4 = __dirt_st64(obj, 56, 1);
+            Rt.Test.rt__res_ok(Rt.Net.rt_http_reg(obj))
         }
     }
 }
@@ -150,9 +165,10 @@
         let _nb = if hk != 0 { Rt.Fiber.rt_set_nonblock(lfd) } else { 0 };
         let +cfd = Rt.Net.rt_tcp_accept_nb_loop(1000000, lfd);
         if cfd >= 9223372036854775808 { 0 } else {
-            let +cobj = __dirt_alloc(56);
+            let +cobj = __dirt_alloc(80);
             let _0 = __dirt_st64(cobj, 0, cfd);
             let _1 = __dirt_st64(cobj, 16, 0);
+            let _k = __dirt_st64(cobj, 56, 0);
             if hk != 0 {
                 let _p = __dirt_st64(cobj, 8, 0);
                 let _2 = __dirt_st64(cobj, 24, Rt.Coll.rt_empty_str());
@@ -172,7 +188,39 @@
 
 @runtime(ext) fn Rt.Http.rt_http_close_raw(sh: u64) -> u64 {
     let +o = Rt.Net.rt_http_get(sh);
-    if o == 0 { 0 } else { let _c = __dirt_sys6(3, __dirt_ld64(o, 0), 0, 0, 0, 0, 0); 1 }
+    if o == 0 {
+        0
+    } else if __dirt_ld64(o, 56) == 1 {
+        let +ctx_h = __dirt_ld64(o, 24);
+        let +fn_cc = __dirt_ld64(o, 32);
+        let +cur_cc = Rt.Ctx.rt__eff_ctx_get(871);
+        let +ok = if ctx_h == 0 {
+            1
+        } else if fn_cc == __dirt_fn_addr("Rt.Tls.ext__RealTls__close_ctx") || (fn_cc != 0 && fn_cc == cur_cc) {
+            let _z = __dirt_st64(o, 24, 0);
+            let _r = __dirt_ccall(fn_cc, ctx_h, 0, 0, 0, 0, 0);
+            1
+        } else {
+            0
+        };
+        let _c = __dirt_sys6(3, __dirt_ld64(o, 0), 0, 0, 0, 0, 0);
+        ok
+    } else {
+        let +ssl = __dirt_ld64(o, 16);
+        let +fn_cl = __dirt_ld64(o, 72);
+        let +cur_cl = Rt.Ctx.rt__eff_ctx_get(870);
+        let +ok = if ssl == 0 {
+            1
+        } else if fn_cl == __dirt_fn_addr("Rt.Tls.ext__RealTls__close") || (fn_cl != 0 && fn_cl == cur_cl) {
+            let _z = __dirt_st64(o, 16, 0);
+            let _r = __dirt_ccall(fn_cl, ssl, 0, 0, 0, 0, 0);
+            1
+        } else {
+            0
+        };
+        let _c = __dirt_sys6(3, __dirt_ld64(o, 0), 0, 0, 0, 0, 0);
+        ok
+    }
 }
 
 @runtime(ext) fn Rt.Http.rt_http_ensure_parsed(o: u64) -> u64 {
@@ -189,9 +237,9 @@
 @runtime(ext) fn Rt.Http.rt_http_listen_raw(port: u64) -> u64 {
     let +h = Rt.Net.rt_tcp_listen_raw(port);
     if h == 0 { 0 } else {
-        let +obj = __dirt_alloc(48);
+        let +obj = __dirt_alloc(64);
         let _0 = __dirt_st64(obj, 0, h.sat_sub(1));
-        let _1 = __dirt_st64(obj, 8, 0);
+        let _1 = __dirt_st64(obj, 56, 1);
         Rt.Net.rt_http_reg(obj)
     }
 }
@@ -199,9 +247,9 @@
 @runtime(ext) fn Rt.Http.rt_http_listen_reuseport_raw(port: u64) -> u64 {
     let +h = Rt.Net.rt_tcp_listen_opts(port, 1);
     if h == 0 { 0 } else {
-        let +obj = __dirt_alloc(48);
+        let +obj = __dirt_alloc(64);
         let _0 = __dirt_st64(obj, 0, h.sat_sub(1));
-        let _1 = __dirt_st64(obj, 8, 0);
+        let _1 = __dirt_st64(obj, 56, 1);
         Rt.Net.rt_http_reg(obj)
     }
 }
@@ -233,8 +281,19 @@
 
 @runtime(ext) fn Rt.Http.rt_http_read_chunk(cfd: u64, ssl: u64, f_rd: u64, buf: u64, cap: u64) -> u64 {
     if ssl != 0 {
-        let +r = __dirt_ccall(f_rd, ssl, buf, cap, 0, 0, 0).bit_and(4294967295);
-        if r == 0 || r >= 2147483648 { 0 } else { r }
+        let +rr = Rt.Tls.call_2(869, ssl, cap);
+        if __dirt_ld64(rr, 0) != 1 {
+            18446744073709551615
+        } else {
+            let +b = __dirt_ld64(rr, 8);
+            let +ln = __dirt_ld64(b, 0);
+            if ln > cap {
+                18446744073709551615
+            } else {
+                let _cp = if ln > 0 { Rt.Core.rt_memcpy(buf, __dirt_ld64(b, 8), ln) } else { 0 };
+                ln
+            }
+        }
     } else {
         let +r = Rt.Net.rt_tcp_read_nb_loop(65536, cfd, buf, cap);
         if r == 0 || r >= 9223372036854775808 { 0 } else { r }
@@ -251,7 +310,9 @@
         sb
     } else {
         let +n = Rt.Http.rt_http_read_chunk(cfd, ssl, f_rd, buf, 16384);
-        if n == 0 {
+        if n == 18446744073709551615 {
+            0
+        } else if n == 0 {
             sb
         } else {
             let +sb2 = Rt.Coll.rt_strbuf_push_n(sb, buf, n);
@@ -268,7 +329,9 @@
         let +left = target_len.sat_sub(cur_len);
         let +want = if left < 16384 { left } else { 16384 };
         let +n = Rt.Http.rt_http_read_chunk(cfd, ssl, f_rd, buf, want);
-        if n == 0 {
+        if n == 18446744073709551615 {
+            0
+        } else if n == 0 {
             sb
         } else {
             let +sb2 = Rt.Coll.rt_strbuf_push_n(sb, buf, n);
@@ -280,28 +343,32 @@
 @runtime(ext) fn Rt.Http.rt_http_read_full_req(cfd: u64, ssl: u64, f_rd: u64) -> u64 {
     let +buf = Rt.Core.rt_str_alloc(16385);
     let +sb0 = Rt.Http.rt_http_read_hdrs_loop(256, cfd, ssl, f_rd, buf, Rt.Coll.rt__strbuf_new());
-    let +len0 = __dirt_ld64(sb0, 0);
-    let +data0 = __dirt_ld64(sb0, 16);
-    let +sep = if len0 >= 4 { Rt.Net.rt_find_sub(len0.wrap_add(1), data0, __dirt_str_ptr("\r\n\r\n"), 0) } else { len0 };
-    if sep >= len0 {
-        Rt.Coll.rt__strbuf_finish(sb0)
+    if sb0 == 0 {
+        0
     } else {
-        let +hpart = Rt.Core.rt__str_slice(data0, 0, sep);
-        let +lines = Rt.Text.rt__str_lines(hpart);
-        let +cl_s = Rt.HttpExt.rt_find_hdr_val(Rt.Core.rt__array_len(lines).wrap_add(1), lines, 1, __dirt_str_ptr("content-length"));
-        let +te_s = Rt.HttpExt.rt_ascii_lower(Rt.HttpExt.rt_find_hdr_val(Rt.Core.rt__array_len(lines).wrap_add(1), lines, 1, __dirt_str_ptr("transfer-encoding")));
-        let +body_off = sep.wrap_add(4);
-        if Rt.Core.rt__str_len(cl_s) > 0 {
-            let +op = Rt.Text.rt__str_parse_u64(cl_s);
-            let +cl = if __dirt_ld64(op, 0) == 1 { __dirt_ld64(op, 8) } else { 0 };
-            let +cl_cap = if cl > 16777216 { 16777216 } else { cl };
-            let +sb1 = Rt.Http.rt_http_read_exact_loop(4096, cfd, ssl, f_rd, buf, sb0, body_off.wrap_add(cl_cap));
-            Rt.Coll.rt__strbuf_finish(sb1)
-        } else if Rt.Core.rt__str_contains(te_s, __dirt_str_ptr("chunked")) == 1 {
-            let +sb1 = Rt.Http.rt_http_read_chunked_loop(4096, cfd, ssl, f_rd, buf, sb0, body_off);
-            Rt.Coll.rt__strbuf_finish(sb1)
-        } else {
+        let +len0 = __dirt_ld64(sb0, 0);
+        let +data0 = __dirt_ld64(sb0, 16);
+        let +sep = if len0 >= 4 { Rt.Net.rt_find_sub(len0.wrap_add(1), data0, __dirt_str_ptr("\r\n\r\n"), 0) } else { len0 };
+        if sep >= len0 {
             Rt.Coll.rt__strbuf_finish(sb0)
+        } else {
+            let +hpart = Rt.Core.rt__str_slice(data0, 0, sep);
+            let +lines = Rt.Text.rt__str_lines(hpart);
+            let +cl_s = Rt.HttpExt.rt_find_hdr_val(Rt.Core.rt__array_len(lines).wrap_add(1), lines, 1, __dirt_str_ptr("content-length"));
+            let +te_s = Rt.HttpExt.rt_ascii_lower(Rt.HttpExt.rt_find_hdr_val(Rt.Core.rt__array_len(lines).wrap_add(1), lines, 1, __dirt_str_ptr("transfer-encoding")));
+            let +body_off = sep.wrap_add(4);
+            if Rt.Core.rt__str_len(cl_s) > 0 {
+                let +op = Rt.Text.rt__str_parse_u64(cl_s);
+                let +cl = if __dirt_ld64(op, 0) == 1 { __dirt_ld64(op, 8) } else { 0 };
+                let +cl_cap = if cl > 16777216 { 16777216 } else { cl };
+                let +sb1 = Rt.Http.rt_http_read_exact_loop(4096, cfd, ssl, f_rd, buf, sb0, body_off.wrap_add(cl_cap));
+                if sb1 == 0 { 0 } else { Rt.Coll.rt__strbuf_finish(sb1) }
+            } else if Rt.Core.rt__str_contains(te_s, __dirt_str_ptr("chunked")) == 1 {
+                let +sb1 = Rt.Http.rt_http_read_chunked_loop(4096, cfd, ssl, f_rd, buf, sb0, body_off);
+                if sb1 == 0 { 0 } else { Rt.Coll.rt__strbuf_finish(sb1) }
+            } else {
+                Rt.Coll.rt__strbuf_finish(sb0)
+            }
         }
     }
 }
@@ -314,7 +381,9 @@
         sb
     } else {
         let +n = Rt.Http.rt_http_read_chunk(cfd, ssl, f_rd, buf, 4096);
-        if n == 0 {
+        if n == 18446744073709551615 {
+            0
+        } else if n == 0 {
             sb
         } else {
             let +sb2 = Rt.Coll.rt_strbuf_push_n(sb, buf, n);
@@ -334,17 +403,25 @@
         let +resp = Rt.Coll.rt__strbuf_finish(sb3);
         let +fd = __dirt_ld64(o, 0);
         let +ssl = __dirt_ld64(o, 16);
-        let _w = if ssl != 0 {
-            let +lssl = Rt.Crypto.rt_libssl();
-            let +f_wr = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_write"));
-            let +f_fr = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_free"));
-            let _a = __dirt_ccall(f_wr, ssl, resp, Rt.Core.rt__str_len(resp), 0, 0, 0);
-            __dirt_ccall(f_fr, ssl, 0, 0, 0, 0, 0)
+        let +ok = if ssl != 0 {
+            let +fn_w = __dirt_ld64(o, 64);
+            let +fn_cl = __dirt_ld64(o, 72);
+            let +cur_w = Rt.Ctx.rt__eff_ctx_get(868);
+            let +cur_cl = Rt.Ctx.rt__eff_ctx_get(870);
+            let +w_ok = if fn_w == __dirt_fn_addr("Rt.Tls.ext__RealTls__write") || fn_w == cur_w {
+                __dirt_ld64(Rt.Tls.write_all_fn(fn_w, ssl, resp, Rt.Core.rt__str_len(resp)), 0) == 1
+            } else { false };
+            let _z = __dirt_st64(o, 16, 0);
+            let _c = if fn_cl == __dirt_fn_addr("Rt.Tls.ext__RealTls__close") || fn_cl == cur_cl {
+                __dirt_ccall(fn_cl, ssl, 0, 0, 0, 0, 0)
+            } else { 0 };
+            if w_ok { 1 } else { 0 }
         } else {
-            Rt.Sys.rt_write_all_loop(Rt.Core.rt__str_len(resp).wrap_add(1), fd, resp, 0, Rt.Core.rt__str_len(resp))
+            let _w = Rt.Sys.rt_write_all_loop(Rt.Core.rt__str_len(resp).wrap_add(1), fd, resp, 0, Rt.Core.rt__str_len(resp));
+            1
         };
         let _cl = __dirt_sys6(3, fd, 0, 0, 0, 0, 0);
-        1
+        ok
     }
 }
 

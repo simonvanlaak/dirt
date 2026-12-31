@@ -1,0 +1,50 @@
+fn Check.Tls.check_contract(+syms: SymTables) -> String {
+    if syms.layer_eff.contains("RealHttp") == false && syms.layer_eff.contains("RealHttpClient") == false {
+        ""
+    } else if syms.eff_methods.contains("Tls") == false {
+        ""
+    } else if syms.struct_fields.contains("$fields:TlsErr") && syms.struct_fields.get_str("$fields:TlsErr") != "msg:String" {
+        "TypeMismatch: RealHttp/RealHttpClient requires standard 'error TlsErr { msg: String }' | hint: keep TlsErr as a single msg: String field"
+    } else {
+        for err = ""; op in "connect,listen_ctx,accept,write,read,close,close_ctx".split(",") {
+            if err != "" { err } else { Check.Tls.check_op(syms, op) }
+        }
+    }
+}
+
+fn Check.Tls.check_op(+syms: SymTables, +op: String) -> String {
+    let +key = "Tls.".concat(op);
+    if syms.eff_ret.contains(key) == false {
+        ""
+    } else {
+        let (want_p, want_r) = Check.Tls.op_sig(op);
+        let +got_p = syms.struct_fields.get_str("$eff_ptys:".concat(key));
+        let +got_r = syms.eff_ret.get_str(key);
+        if got_p == want_p && got_r == want_r {
+            ""
+        } else {
+            f"TypeMismatch: RealHttp/RealHttpClient requires standard ${key}(${want_p}) -> ${want_r}, got (${got_p}) -> ${got_r} | hint: match the standard Tls effect signature or omit effect Tls to use the std prelude"
+        }
+    }
+}
+
+fn Check.Tls.op_sig(+op: String) -> (String, String) {
+    if op == "connect" { ("u64;String;bool", "Result<u64,TlsErr>") }
+    else if op == "listen_ctx" { ("String;String", "Result<u64,TlsErr>") }
+    else if op == "accept" { ("u64;u64", "Result<u64,TlsErr>") }
+    else if op == "write" { ("u64;Bytes", "Result<u64,TlsErr>") }
+    else if op == "read" { ("u64;u64", "Result<Bytes,TlsErr>") }
+    else if op == "close" { ("u64", "Result<bool,TlsErr>") }
+    else if op == "close_ctx" { ("u64", "Result<bool,TlsErr>") }
+    else { ("", "") }
+}
+
+law Check.Tls.op_sig_spec(op: String) -> {
+    let (p, r) = Check.Tls.op_sig(op);
+    if op == "connect" || op == "listen_ctx" || op == "accept" || op == "write" || op == "read" || op == "close" || op == "close_ctx" {
+        p != "" && r.starts_with("Result<") && r.ends_with(",TlsErr>")
+    } else {
+        p == "" && r == ""
+    }
+}
+

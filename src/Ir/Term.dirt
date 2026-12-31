@@ -1,3 +1,9 @@
+struct Ir.Term.RecInfo {
+    edges: Map<String, String>,
+    guards: Map<String, u64>,
+    p0s: Map<String, String>,
+}
+
 fn Ir.Term.at_zero(+ts: TokStream, body: u64, +param: String, +types: Map<String, String>, +fields: Map<String, String>) -> bool {
     // WHY: At 0 the condition must hold, alone or before ||, and its branch must call nothing on a cycle.
     let +open = if ts.kinds.get_u64(body +| 5) == 23 { Core.Ast.skip_to_top_brace(ts.kinds.len(), ts, body +| 6, ts.kinds.len(), 0) } else { body +| 5 };
@@ -8,7 +14,7 @@ fn Ir.Term.at_zero(+ts: TokStream, body: u64, +param: String, +types: Map<String
 }
 
 fn Ir.Term.check_rec_measures(+ts: TokStream, +cg: Map<String, String>, +fields: Map<String, String>) -> String {
-    let +info = Ir.Term.rec_collect(ts.kinds.len(), ts, 0, fields, RecInfo { edges: Core.Str.empty_str_map(), guards: Core.Util.empty_u64_map(), p0s: Core.Str.empty_str_map() });
+    let +info = Ir.Term.rec_collect(ts.kinds.len(), ts, 0, fields, Ir.Term.RecInfo { edges: Core.Str.empty_str_map(), guards: Core.Util.empty_u64_map(), p0s: Core.Str.empty_str_map() });
     let +eqcg = Ir.Term.rec_build_eq_cg(ts.kinds.len(), ts, 0, cg, info, Core.Str.empty_str_map());
     let +direct = Ir.LowMulti.join_err(Ir.Term.indirect(ts, fields), Ir.Term.rec_check_loop(ts.kinds.len(), ts, 0, cg, eqcg, info));
     Ir.LowMulti.join_err(Check.TypeEnd.diag(ts), direct)
@@ -176,7 +182,7 @@ fn Ir.Term.indirect(+ts: TokStream, +fields: Map<String, String>) -> String {
     }
 }
 
-fn Ir.Term.rec_build_eq_cg(rem: u64, +ts: TokStream, pos: u64, +cg: Map<String, String>, +info: RecInfo, +acc: Map<String, String>) -> Map<String, String> {
+fn Ir.Term.rec_build_eq_cg(rem: u64, +ts: TokStream, pos: u64, +cg: Map<String, String>, +info: Ir.Term.RecInfo, +acc: Map<String, String>) -> Map<String, String> {
     if rem == 0 || ts.kinds.get_u64(pos) == 0 { acc } else if (ts.texts.get_str(pos) == "fn" || ts.texts.get_str(pos) == "host_test") {
         let +f = ts.texts.get_str(pos.wrap_add(1));
         let +csv = cg.get_str(f);
@@ -186,7 +192,7 @@ fn Ir.Term.rec_build_eq_cg(rem: u64, +ts: TokStream, pos: u64, +cg: Map<String, 
     }
 }
 
-fn Ir.Term.rec_check_edges(rem: u64, +csv: String, i: u64, +f: String, +cg: Map<String, String>, +info: RecInfo) -> String {
+fn Ir.Term.rec_check_edges(rem: u64, +csv: String, i: u64, +f: String, +cg: Map<String, String>, +info: Ir.Term.RecInfo) -> String {
     if rem == 0 || i >= csv.len() { "" } else {
         let +e = Core.Str.scan_csv_item(csv.len().wrap_add(1), csv, i);
         let +g = csv.slice(i, e);
@@ -204,7 +210,7 @@ fn Ir.Term.rec_check_edges(rem: u64, +csv: String, i: u64, +f: String, +cg: Map<
     }
 }
 
-fn Ir.Term.rec_check_loop(rem: u64, +ts: TokStream, pos: u64, +cg: Map<String, String>, +eqcg: Map<String, String>, +info: RecInfo) -> String {
+fn Ir.Term.rec_check_loop(rem: u64, +ts: TokStream, pos: u64, +cg: Map<String, String>, +eqcg: Map<String, String>, +info: Ir.Term.RecInfo) -> String {
     if rem == 0 || ts.kinds.get_u64(pos) == 0 { "" } else if (ts.texts.get_str(pos) == "fn" || ts.texts.get_str(pos) == "host_test") {
         let +f = ts.texts.get_str(pos.wrap_add(1));
         let +callees = cg.get_str(f);
@@ -226,7 +232,7 @@ fn Ir.Term.rec_check_loop(rem: u64, +ts: TokStream, pos: u64, +cg: Map<String, S
     }
 }
 
-fn Ir.Term.rec_collect(rem: u64, +ts: TokStream, pos: u64, +fnset: Map<String, String>, +info: RecInfo) -> RecInfo {
+fn Ir.Term.rec_collect(rem: u64, +ts: TokStream, pos: u64, +fnset: Map<String, String>, +info: Ir.Term.RecInfo) -> Ir.Term.RecInfo {
     if rem == 0 || ts.kinds.get_u64(pos) == 0 {
         info
     } else if ts.texts.get_str(pos) == "trait" {
@@ -245,13 +251,13 @@ fn Ir.Term.rec_collect(rem: u64, +ts: TokStream, pos: u64, +fnset: Map<String, S
         let +p0 = pr.first_param;
         let +g = p0 != "" && Ir.Term.at_zero(ts, b, p0, pr.vtypes, fnset);
         let +edges = Ir.Term.rec_scan_body(end.sat_sub(b).wrap_add(1), ts, b, end, fname, p0, fnset, info.edges);
-        Ir.Term.rec_collect(rem.sat_sub(1), ts, end, fnset, RecInfo { edges: edges, guards: info.guards.insert(fname, if g { 1 } else { 0 }), p0s: info.p0s.insert(fname, p0) })
+        Ir.Term.rec_collect(rem.sat_sub(1), ts, end, fnset, Ir.Term.RecInfo { edges: edges, guards: info.guards.insert(fname, if g { 1 } else { 0 }), p0s: info.p0s.insert(fname, p0) })
     } else {
         Ir.Term.rec_collect(rem.sat_sub(1), ts, pos.wrap_add(1), fnset, info)
     }
 }
 
-fn Ir.Term.rec_eq_graph_loop(rem: u64, +csv: String, i: u64, +f: String, +info: RecInfo, +acc: String) -> String {
+fn Ir.Term.rec_eq_graph_loop(rem: u64, +csv: String, i: u64, +f: String, +info: Ir.Term.RecInfo, +acc: String) -> String {
     if rem == 0 || i >= csv.len() { acc } else {
         let +e = Core.Str.scan_csv_item(csv.len().wrap_add(1), csv, i);
         let +g = csv.slice(i, e);

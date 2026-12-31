@@ -1,20 +1,56 @@
+fn Emit.Fault.http_tls_prelude(+src: String, +heads: String, +acc: String, +prov: Map<String, u64>, +e_http: String, +e_hcli: String) -> String {
+    let +a1 = Emit.Core.prelude_entry_m(src, heads, acc, prov, "RealTls", "Tls", Emit.Fault.tls_decl());
+    let +a2 = Emit.Core.prelude_entry_p(if prov.contains("RealHttp") { heads } else { src }, a1, prov, "RealHttp", "Http", e_http, "extern layer RealHttp : Http needs { Tls } { }");
+    Emit.Core.prelude_entry_p(if prov.contains("RealHttpClient") { heads } else { src }, a2, prov, "RealHttpClient", "HttpClient", e_hcli, "extern layer RealHttpClient : HttpClient needs { Tls } { }")
+}
+
 fn Emit.Fault.layer(+layer: String, +effect: String, +err: String, +decl: String) -> String {
-    decl.replace(f"effect ${effect} {", f"layer ${layer} : ${effect} {").replace("@infallible ", "").replace("-> bool;", "-> bool { false }")
+    decl.replace(f"effect ${effect} {", f"layer ${layer} : ${effect} {").replace("@infallible ", "")
+        .replace("-> bool;", "-> bool { false }")
+        .replace("-> String;", "-> String { \"\" }")
+        .replace("-> u64;", "-> u64 { 0 }")
         .replace(err.concat(">;"), f"${err}> { Err(${err} { msg: \"ERROR: InjectedFailure\" }) }")
 }
 
-fn Emit.Fault.prelude(+src: String, +acc: String, +prov: Map<String, u64>, +e_hcli: String, +e_fs: String) -> String {
+fn Emit.Fault.prelude(+src: String, +acc: String, +prov: Map<String, u64>, +e_hcli: String, +e_fs: String, +e_tls: String, +e_crypto: String) -> String {
     let +a1 = Emit.Core.prelude_entry_p(src, acc, prov, "FailHttp", "HttpClient", e_hcli, Emit.Fault.layer("FailHttp", "HttpClient", "HttpErr", e_hcli));
-    Emit.Core.prelude_entry_p(src, a1, prov, "FailFs", "Fs", e_fs, Emit.Fault.layer("FailFs", "Fs", "FsErr", e_fs))
+    let +a2 = Emit.Core.prelude_entry_p(src, a1, prov, "FailFs", "Fs", e_fs, Emit.Fault.layer("FailFs", "Fs", "FsErr", e_fs));
+    let +a3 = Emit.Core.prelude_entry_p(src, a2, prov, "FailTls", "Tls", e_tls, Emit.Fault.layer("FailTls", "Tls", "TlsErr", e_tls));
+    let +a4 = Emit.Core.prelude_entry_p(src, a3, prov, "FailCrypto", "Crypto", e_crypto, Emit.Fault.layer("FailCrypto", "Crypto", "CryptoErr", e_crypto));
+    let +need_tls = prov.contains("RealHttp") || prov.contains("RealHttpClient") || src.contains(": Tls ") || src.contains(": Tls{");
+    let +has_tls = src.starts_with("effect Tls ") || src.contains("\neffect Tls ") || a4.contains("effect Tls ");
+    if need_tls && has_tls == false { f"${a4}\n${e_tls}" } else { a4 }
 }
 
-law Emit.Fault.layer_spec(flip: bool) -> {
-    let +op = if flip { "fn a() -> Result<u64, E>;" } else { "@infallible fn a() -> bool;" };
-    Emit.Fault.layer("L", "X", "E", f"effect X { ${op} }")
-        == (if flip { "layer L : X { fn a() -> Result<u64, E> { Err(E { msg: \"ERROR: InjectedFailure\" }) } }" } else { "layer L : X { fn a() -> bool { false } }" })
+fn Emit.Fault.tls_decl() -> String {
+    "effect Tls { fn connect(fd: u64, host: String, verify: bool) -> Result<u64, TlsErr>; fn listen_ctx(cert_path: String, key_path: String) -> Result<u64, TlsErr>; fn accept(ctx: u64, fd: u64) -> Result<u64, TlsErr>; fn write(conn: u64, data: Bytes) -> Result<u64, TlsErr>; fn read(conn: u64, max_bytes: u64) -> Result<Bytes, TlsErr>; fn close(conn: u64) -> Result<bool, TlsErr>; fn close_ctx(ctx: u64) -> Result<bool, TlsErr>; }"
 }
 
-law Emit.Fault.unused_adds_nothing(acc: String, e_hcli: String, e_fs: String) -> {
-    Emit.Fault.prelude("", acc, Core.Util.empty_u64_map(), e_hcli, e_fs) == acc
+law Emit.Fault.layer_spec(kind: u64) -> {
+    let +op = if kind == 0 { "fn a() -> Result<u64, E>;" } else if kind == 1 { "@infallible fn a() -> bool;" } else if kind == 2 { "@infallible fn a() -> String;" } else { "@infallible fn a() -> u64;" };
+    let +want = if kind == 0 { "layer L : X { fn a() -> Result<u64, E> { Err(E { msg: \"ERROR: InjectedFailure\" }) } }" } else if kind == 1 { "layer L : X { fn a() -> bool { false } }" } else if kind == 2 { "layer L : X { fn a() -> String { \"\" } }" } else { "layer L : X { fn a() -> u64 { 0 } }" };
+    Emit.Fault.layer("L", "X", "E", f"effect X { ${op} }") == want
+}
+
+law Emit.Fault.tls_and_crypto_hermetic(name: String) -> {
+    if name == "FailTls" || name == "FailCrypto" {
+        Core.Layer.hermetic(name)
+    } else if name == "RealTls" {
+        Core.Layer.hermetic(name) == false
+    } else {
+        true
+    }
+}
+
+law Emit.Fault.tls_ops_host_spec(op: String) -> {
+    if op == "connect" || op == "listen_ctx" || op == "accept" || op == "write" || op == "read" || op == "close" || op == "close_ctx" {
+        Emit.Fault.tls_decl().contains(f"fn ${op}(") && Core.HostFn.for_name("RealTls", op) == f"ext__RealTls__${op}"
+    } else {
+        true
+    }
+}
+
+law Emit.Fault.unused_adds_nothing(acc: String, e_hcli: String, e_fs: String, e_tls: String, e_crypto: String) -> {
+    Emit.Fault.prelude("", acc, Core.Util.empty_u64_map(), e_hcli, e_fs, e_tls, e_crypto) == acc
 }
 

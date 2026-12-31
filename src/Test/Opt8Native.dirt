@@ -1,0 +1,65 @@
+fn Test.Opt8Native.repros() -> String {
+    // WHY: Each result bit is one confirmed native miscompile: width, masks, captured names, ownership, record equality.
+    r#"struct Pair { a: u64, b: u64 }
+struct Nil {}
+struct Item { value: String, n: u64 }
+fn mk(n: u64) -> String { "a".concat(n.to_string()) }
+fn narrow(x: u8) -> u64 { x.wrap_rem(256).to_u64() }
+fn add(x: u64, y: u64) -> u64 { x +% y }
+fn keep(x: u64) -> u64 { let q = x *% 3; q +% x }
+fn bit(k: u64, ok: bool) -> u64 { if ok { 0 } else { 1.shl(k) } }
+fn div() -> u64 { for a = 0; i in 0..1 { 42.to_u8().wrap_div(257).to_u64() } }
+fn rem() -> u64 { for a = 0; i in 0..1 { 42.to_u8().wrap_rem(256).to_u64() } }
+fn sat() -> u64 { for a = 0; i in 0..1 { 42.to_u8().sat_sub(256).to_u64() +% 42.to_u8().sat_add(256).to_u64() } }
+fn div32() -> u64 { for a = 0; i in 0..1 { 42.to_u32().wrap_div(4294967297).to_u64() } }
+fn mask() -> u64 { for a = 0; i in 300..301 { 0.to_u8().wrap_add(i).to_u64().shr(8) +% 1.to_u8().wrap_mul(i).to_u64().shr(8) +% 0.to_u8().sat_add(i).to_u64().shr(8) } }
+fn capt() -> u64 { for __i1_x = 40; i in 0..1 { add(i +% 2, __i1_x) } }
+fn capl() -> u64 { for __i1_q = 5; i in 0..1 { keep(i +% 2) +% __i1_q } }
+fn tup() -> u64 { for a = 0; i in 0..1 { let +s = if true { (42, 0) } else { (7, 0) }; s.0 } }
+fn txt() -> u64 { for a = 0; i in 0..1 { let +s = if true { mk(12) } else { "" }; s.len() } }
+fn rec() -> u64 { for a = 0; i in 0..1 { let +s = if false { Pair { a: 1, b: 2 } } else { Pair { a: 3, b: 4 } }; s.b } }
+fn wadd(x: u8) -> u64 { x.wrap_add(0).to_u64().shr(8) }
+fn wcast(x: u8) -> u64 { x.to_u8().to_u64().shr(8) }
+fn wand(+x: u32) -> u64 { x.bit_and(x).to_u64().shr(32) }
+fn wide() -> u64 { for a = 0; i in 0..1 { wadd(256) +% wcast(256) +% wand(4294967296) } }
+fn widep(+x: u8, +y: u32) -> u64 { for a = 0; i in 0..1 { x.to_u8().to_u64().shr(8) +% x.wrap_mul(1).to_u64().shr(8) +% y.bit_or(y).to_u64().shr(32) } }
+fn take(x: String) -> u64 { x.len() }
+fn own1() -> u64 { for a = 0; i in 0..1 { let +s = mk(1); if true { s.len() } else { take(s) } } }
+fn own2() -> u64 { for a = 0; i in 0..1 { let +s = mk(1); if true { take(s) } else { 0 } } }
+fn own3() -> u64 { for a = 0; i in 0..1 { let +s = mk(1); if s.len() == 2 && (true || take(s) == 9) { 2 } else { 0 } } }
+fn main() -> u64 {
+    let +a = bit(0, div() == 0 && rem() == 42 && sat() == 255 && div32() == 0) +| bit(1, mask() == 0) +| bit(2, capt() == 42 && capl() == 13);
+    let +b = bit(3, tup() == 42 && txt() == 3 && rec() == 4) +| bit(4, Pair { a: 1, b: 2 } == Pair { a: 1, b: 2 } && Pair { a: 1, b: 2 } != Pair { a: 1, b: 3 });
+    let +c = bit(5, Item { value: mk(1), n: 2 } == Item { value: mk(1), n: 2 } && Item { value: mk(1), n: 2 } != Item { value: mk(1), n: 3 } && Item { value: mk(1), n: 2 } != Item { value: mk(2), n: 2 });
+    let +d = bit(6, narrow(42) == 42 && wide() == 0 && widep(256, 4294967296) == 0) +| bit(7, Nil {} == Nil {} && !(Nil {} != Nil {}) && own1() == 2 && own2() == 2 && own3() == 2);
+    a +| b +| c +| d
+}"#
+}
+
+fn Test.Opt8Native.run(+dirt: String, +dir: String, +name: String, +src: String) -> String needs { Fs, Process } {
+    let +path = f"${dir}/${name}.dirt";
+    let _w = Core.Fs.write_ok(path, src);
+    let +built = Core.Proc.run_out(dirt, path, path.concat(".bin"), "", "", "");
+    if built.starts_with("0\n") { Core.Text.first_out_line(Core.Proc.run_out("sh", "-c", "\"$0\" >/dev/null 2>&1; echo $?", path.concat(".bin"), "", "")) } else { built }
+}
+
+host_test Test.Opt8Native.selftest_native_answers() {
+    provide { RealFs, RealProcess, RealEnv } {
+        let +dirt = Test.Lemma.compiler();
+        let +dir = Test.Lemma.folder();
+        let +stop = "fn main() -> u64 { for a = 0; i in 0..1 { let _x = (-9223372036854775808).wrap_div(-1); 42 } }\n";
+        let +arg = "fn ignore(x: i64) -> u64 { 42 }\nfn run(+x: i64) -> u64 { for a = 0; i in 0..1 { ignore(x.wrap_rem(-1)) } }\nfn main() -> u64 { run(-9223372036854775808) }\n";
+        let +addr = "@runtime(ext) fn Rt.Fiber.rt__fiber_switch_addr() -> u64 { 0 }\nfn main() -> u64 { let +v = Rt.Fiber.rt__fiber_switch_addr(); for a = 0; i in 0..1 { if v == Rt.Fiber.rt__fiber_switch_addr() { 42 } else { 1 } } }\n";
+        let +intr = "fn __dirt_fiber_entry_addr() -> u64 { 0 }\nfn main() -> u64 { let v = __dirt_fiber_entry_addr(); for a = 0; i in 0..1 { if v == __dirt_fiber_entry_addr() { 42 } else { 1 } } }\n";
+        let +ok = if dir == "" { 1 } else {
+            assert_eq(Test.Opt8Native.run(dirt, dir, "bits", Test.Opt8Native.repros()), "0", "each bit names a wrong native answer")
+                +% assert_eq(Test.Opt8Native.run(dirt, dir, "stop", stop), "136", "an unused signed quotient still stops")
+                +% assert_eq(Test.Opt8Native.run(dirt, dir, "arg", arg), "136", "an unused argument still stops")
+                +% assert_eq(Test.Opt8Native.run(dirt, dir, "addr", addr), "42", "a runtime address is not its placeholder")
+                +% assert_eq(Test.Opt8Native.run(dirt, dir, "intr", intr), "42", "an intrinsic is not its declared body")
+        };
+        let _drop = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        ok
+    }
+}
+

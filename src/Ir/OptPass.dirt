@@ -112,8 +112,9 @@ fn Ir.OptPass.walk_if(fuel: u64, +ctx: Ir.OptPass.Ctx, nid: u64, +sub: Map<Strin
         let +b0 = ctx.ar.b.get_u64(nid);
         let +c0 = ctx.ar.c.get_u64(nid);
         let (st1, cn) = Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, ctx.ar.a.get_u64(nid), sub, tgs, st);
-        if Ir.OptPass.Patch.n_op(ctx, st1, cn) == 3 {
-            let +take_then = Ir.OptPass.Patch.n_a(ctx, st1, cn) == 1;
+        let +take_then = Ir.OptPass.Patch.n_a(ctx, st1, cn) == 1;
+        // WHY: Release plans follow the shape and uses of owned values, so only plain values may lose an if or branch.
+        if Ir.OptPass.Patch.n_op(ctx, st1, cn) == 3 && Ir.OptPass.Scan.is_dead_ty(ctx.ar.ty.get_str(nid)) && Ir.OptPass.Patch.is_pure_p(32, ctx, st1, if take_then { c0 } else { b0 }) {
             Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, if take_then { b0 } else { c0 }, sub, tgs, st1)
         } else {
             let (st2, tn) = Ir.OptPass.walk_node(fuel.sat_sub(1), ctx, b0, sub, tgs, st1);
@@ -302,7 +303,7 @@ fn Ir.OptPass.walk_ops(fuel: u64, +ctx: Ir.OptPass.Ctx, nid: u64, op: u64, +sub:
             }
         } else if op == 24 {
             let +cty = Ir.OptPass.Fold.cast_target(s1);
-            if cty != "" && Ir.OptPass.Patch.n_ty(ctx, st1, l) == cty { (st1, l) }
+            if Ir.OptPass.Fold.whole(cty) && Ir.OptPass.Patch.n_ty(ctx, st1, l) == cty { (st1, l) }
             else if cty != "" && Ir.OptPass.Patch.n_op(ctx, st1, l) == 1 && Ir.OptPass.Patch.n_d(ctx, st1, l) == 0 {
                 let +v = Ir.OptPass.Fold.p_u64(Ir.OptPass.Patch.n_s1(ctx, st1, l)).bit_and(Ir.OptPass.Fold.uint_mask(cty));
                 Ir.OptPass.Patch.push_ext(ctx, st1, 1, cty, v.to_string(), "", "", 0, 0, 0, 0)

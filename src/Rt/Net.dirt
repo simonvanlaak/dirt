@@ -248,39 +248,22 @@
 }
 
 @runtime(ext) fn Rt.Net.rt_http_tls_exchange(fd: u64, host: u64, req_hdr: u64, body_ptr: u64, body_len: u64, verify_tls: u64) -> u64 {
-    let +lssl = Rt.Crypto.rt_libssl();
-    let +f_meth = __dirt_dlsym(lssl, __dirt_str_ptr("TLS_client_method"));
-    let +f_cnew = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_CTX_new"));
-    let +f_snew = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_new"));
-    let +f_sfd = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_set_fd"));
-    let +f_conn = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_connect"));
-    let +f_wr = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_write"));
-    let +f_rd = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_read"));
-    let +f_fr = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_free"));
-    let +f_cfr = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_CTX_free"));
-    let +f_dvp = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_CTX_set_default_verify_paths"));
-    let +f_ver = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_CTX_set_verify"));
-    let +f_ctrl = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_ctrl"));
-    let +f_host = __dirt_dlsym(lssl, __dirt_str_ptr("SSL_set1_host"));
-    if f_meth == 0 { __dirt_str_ptr("ERROR: NoSSL") } else {
-        let +ctx = __dirt_ccall(f_cnew, __dirt_ccall(f_meth, 0, 0, 0, 0, 0, 0), 0, 0, 0, 0, 0);
-        let _vp = if verify_tls == 1 && f_dvp != 0 { __dirt_ccall(f_dvp, ctx, 0, 0, 0, 0, 0) } else { 0 };
-        let _vr = if verify_tls == 1 && f_ver != 0 { __dirt_ccall(f_ver, ctx, 1, 0, 0, 0, 0) } else { 0 };
-        let +ssl = __dirt_ccall(f_snew, ctx, 0, 0, 0, 0, 0);
-        let +is_ip = Rt.Net.rt_parse_ipv4_opt(host) != 0;
-        let _sni = if is_ip == false && f_ctrl != 0 { __dirt_ccall(f_ctrl, ssl, 55, 0, host, 0, 0) } else { 0 };
-        let _vh = if verify_tls == 1 && is_ip == false && f_host != 0 { __dirt_ccall(f_host, ssl, host, 0, 0, 0, 0) } else { 0 };
-        let +fl = __dirt_sys6(72, fd, 3, 0, 0, 0, 0);
-        let _sb = if fl < 18446744073709547520 { __dirt_sys6(72, fd, 4, fl.bit_and(18446744073709549567), 0, 0, 0) } else { 0 };
-        let _sf = __dirt_ccall(f_sfd, ssl, fd, 0, 0, 0, 0);
-        let +cr = __dirt_ccall(f_conn, ssl, 0, 0, 0, 0, 0).bit_and(4294967295);
-        let +out = if cr != 1 { __dirt_str_ptr("ERROR: TLSConnectFailed") } else {
-            let _w1 = __dirt_ccall(f_wr, ssl, req_hdr, Rt.Core.rt__str_len(req_hdr), 0, 0, 0);
-            let _w2 = if body_len > 0 { __dirt_ccall(f_wr, ssl, body_ptr, body_len, 0, 0, 0) } else { 0 };
-            Rt.Net.rt_ssl_read_all(1048576, ssl, f_rd, __dirt_alloc(4096), Rt.Coll.rt__strbuf_new())
+    let +rc = Rt.Tls.call_3(865, fd.wrap_add(1), host, verify_tls);
+    if __dirt_ld64(rc, 0) != 1 {
+        Rt.Tls.res_err_str(rc)
+    } else {
+        let +conn = __dirt_ld64(rc, 8);
+        let +fn_w = Rt.Ctx.rt__eff_ctx_get(868);
+        let +rw1 = Rt.Tls.write_all_fn(fn_w, conn, req_hdr, Rt.Core.rt__str_len(req_hdr));
+        let +out = if __dirt_ld64(rw1, 0) != 1 {
+            Rt.Tls.res_err_str(rw1)
+        } else if body_len > 0 {
+            let +rw2 = Rt.Tls.write_all_fn(fn_w, conn, body_ptr, body_len);
+            if __dirt_ld64(rw2, 0) != 1 { Rt.Tls.res_err_str(rw2) } else { Rt.Tls.read_all(1048576, conn, Rt.Coll.rt__strbuf_new()) }
+        } else {
+            Rt.Tls.read_all(1048576, conn, Rt.Coll.rt__strbuf_new())
         };
-        let _f1 = __dirt_ccall(f_fr, ssl, 0, 0, 0, 0, 0);
-        let _f2 = __dirt_ccall(f_cfr, ctx, 0, 0, 0, 0, 0);
+        let _cl = Rt.Tls.call_1(870, conn);
         out
     }
 }
@@ -407,15 +390,6 @@
     let _6 = __dirt_st8(sa, 6, 0);
     let _7 = __dirt_st8(sa, 7, 1);
     sa
-}
-
-@runtime(ext) fn Rt.Net.rt_ssl_read_all(rem: u64, ssl: u64, f_rd: u64, tmp: u64, sb: u64) -> u64 {
-    if rem == 0 { Rt.Coll.rt__strbuf_finish(sb) } else {
-        let +n = __dirt_ccall(f_rd, ssl, tmp, 4096, 0, 0, 0).bit_and(4294967295);
-        if n == 0 || n >= 2147483648 { Rt.Coll.rt__strbuf_finish(sb) } else {
-            Rt.Net.rt_ssl_read_all(rem.sat_sub(1), ssl, f_rd, tmp, Rt.Coll.rt_strbuf_push_n(sb, tmp, n))
-        }
-    }
 }
 
 @runtime(ext) fn Rt.Net.rt_tcp_accept_nb_loop(rem: u64, lfd: u64) -> u64 {

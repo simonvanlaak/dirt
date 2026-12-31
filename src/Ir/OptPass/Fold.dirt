@@ -83,12 +83,16 @@ fn Ir.OptPass.Fold.cparam_bty(+cty: String) -> String {
     else { "u64" }
 }
 
+fn Ir.OptPass.Fold.fits(+ty: String, v: u64) -> bool { v <= Ir.OptPass.Fold.uint_mask(ty) }
+
 fn Ir.OptPass.Fold.fold_bin_bool_p(+ctx: Ir.OptPass.Ctx, st: Ir.OptPass.St, nid: u64, +sg: (String, String, String), l: u64, r: u64, lo: u64, ro: u64, c: u64, d: u64) -> (Ir.OptPass.St, u64) {
     let +lb = if lo == 3 { Ir.OptPass.Patch.n_a(ctx, st, l) } else { 2 };
+    // WHY: Release plans count every use of an owned value, so only a plain operand may be dropped.
+    let +drop_r = lb <= 1 && Ir.OptPass.Patch.is_pure_p(32, ctx, st, r);
     let +rb = if ro == 3 { Ir.OptPass.Patch.n_a(ctx, st, r) } else { 2 };
-    if c == 22 && lb == 0 { Ir.OptPass.Patch.push_ext(ctx, st, 3, "bool", "", "", "", 0, 0, 0, 0) }
+    if c == 22 && lb == 0 && drop_r { Ir.OptPass.Patch.push_ext(ctx, st, 3, "bool", "", "", "", 0, 0, 0, 0) }
     else if c == 22 && lb == 1 { (st, r) }
-    else if c == 23 && lb == 1 { Ir.OptPass.Patch.push_ext(ctx, st, 3, "bool", "", "", "", 1, 0, 0, 0) }
+    else if c == 23 && lb == 1 && drop_r { Ir.OptPass.Patch.push_ext(ctx, st, 3, "bool", "", "", "", 1, 0, 0, 0) }
     else if c == 23 && lb == 0 { (st, r) }
     else if (c == 18 || c == 19) && lb <= 1 && rb <= 1 {
         let +res = if c == 18 { if lb == rb { 1 } else { 0 } } else { if lb != rb { 1 } else { 0 } };
@@ -118,24 +122,26 @@ fn Ir.OptPass.Fold.fold_bin_p(+ctx: Ir.OptPass.Ctx, st: Ir.OptPass.St, nid: u64,
     }
 }
 
-fn Ir.OptPass.Fold.fold_int_id_p(+ctx: Ir.OptPass.Ctx, st: Ir.OptPass.St, nid: u64, +rty: String, +opn: String, l: u64, r: u64, lo: u64, ro: u64, is_u: bool) -> (Ir.OptPass.St, u64) {
-    let +is_l = lo == 1 && Ir.OptPass.Patch.n_d(ctx, st, l) == 0;
-    let +is_r = ro == 1 && Ir.OptPass.Patch.n_d(ctx, st, r) == 0;
+fn Ir.OptPass.Fold.fold_int_id_p(+ctx: Ir.OptPass.Ctx, st: Ir.OptPass.St, nid: u64, +rty: String, +opn: String, l: u64, r: u64, lo: u64, is_u: bool) -> (Ir.OptPass.St, u64) {
+    let +is_l = Ir.OptPass.Fold.literal(ctx, st, rty, l);
+    let +same_l = Ir.OptPass.Fold.whole(rty) && Ir.OptPass.Patch.n_ty(ctx, st, l) == rty;
+    let +same_r = Ir.OptPass.Fold.whole(rty) && Ir.OptPass.Patch.n_ty(ctx, st, r) == rty;
+    let +is_r = Ir.OptPass.Fold.literal(ctx, st, rty, r);
     let +lv = if is_l { Ir.OptPass.Fold.p_u64(Ir.OptPass.Patch.n_s1(ctx, st, l)) } else { 0 };
     let +rv = if is_r { Ir.OptPass.Fold.p_u64(Ir.OptPass.Patch.n_s1(ctx, st, r)) } else { 0 };
-    if is_r && rv == 0 && Ir.OptPass.Fold.is_r0_id(opn, is_u) { (st, l) }
-    else if is_l && lv == 0 && Ir.OptPass.Fold.is_l0_id(opn, is_u) { (st, r) }
-    else if is_r && rv == 1 && Ir.OptPass.Fold.is_r1_id(opn, is_u) { (st, l) }
-    else if is_l && lv == 1 && Ir.OptPass.Fold.is_l1_id(opn) { (st, r) }
+    if same_l && is_r && rv == 0 && Ir.OptPass.Fold.is_r0_id(opn, is_u) { (st, l) }
+    else if same_r && is_l && lv == 0 && Ir.OptPass.Fold.is_l0_id(opn, is_u) { (st, r) }
+    else if same_l && is_r && rv == 1 && Ir.OptPass.Fold.is_r1_id(opn, is_u) { (st, l) }
+    else if same_r && is_l && lv == 1 && Ir.OptPass.Fold.is_l1_id(opn) { (st, r) }
     else if is_r && rv == 0 && Ir.OptPass.Fold.is_r0_zero(opn, is_u) && Ir.OptPass.Patch.is_pure_p(32, ctx, st, l) {
         Ir.OptPass.Patch.push_ext(ctx, st, 1, rty, "0", "", "", 0, 0, 0, 0)
     } else if is_l && lv == 0 && Ir.OptPass.Fold.is_l0_zero(opn, is_u) && Ir.OptPass.Patch.is_pure_p(32, ctx, st, r) {
         Ir.OptPass.Patch.push_ext(ctx, st, 1, rty, "0", "", "", 0, 0, 0, 0)
     } else if is_r && rv == 1 && is_u && opn == "wrap_rem" && Ir.OptPass.Patch.is_pure_p(32, ctx, st, l) {
         Ir.OptPass.Patch.push_ext(ctx, st, 1, rty, "0", "", "", 0, 0, 0, 0)
-    } else if is_r && lo == 23 && is_u && Ir.OptPass.Fold.is_assoc_op(opn) && Ir.OptPass.Patch.n_s1(ctx, st, l) == opn && Ir.OptPass.Patch.n_ty(ctx, st, l) == rty {
+    } else if is_r && lo == 23 && is_u && Ir.OptPass.Fold.whole(rty) && Ir.OptPass.Fold.is_assoc_op(opn) && Ir.OptPass.Patch.n_s1(ctx, st, l) == opn && Ir.OptPass.Patch.n_ty(ctx, st, l) == rty {
         let +lr = Ir.OptPass.Patch.n_b(ctx, st, l);
-        if Ir.OptPass.Patch.n_op(ctx, st, lr) == 1 && Ir.OptPass.Patch.n_d(ctx, st, lr) == 0 {
+        if Ir.OptPass.Fold.literal(ctx, st, rty, lr) && Ir.OptPass.Patch.n_ty(ctx, st, Ir.OptPass.Patch.n_a(ctx, st, l)) == rty {
             let (ok, cv) = Ir.OptPass.Fold.fold_u_val(opn, rty, Ir.OptPass.Fold.p_u64(Ir.OptPass.Patch.n_s1(ctx, st, lr)), rv);
             if ok {
                 let +ll = Ir.OptPass.Patch.n_a(ctx, st, l);
@@ -158,23 +164,23 @@ fn Ir.OptPass.Fold.fold_int_p(+ctx: Ir.OptPass.Ctx, st: Ir.OptPass.St, nid: u64,
     let +lo = Ir.OptPass.Patch.n_op(ctx, st, l);
     let +ro = if r > 0 { Ir.OptPass.Patch.n_op(ctx, st, r) } else { 0 };
     let +is_u = Ir.OptPass.Fold.is_uint_ty(rty);
-    if r == 0 && opn == "bit_not" && lo == 1 && is_u && Ir.OptPass.Patch.n_d(ctx, st, l) == 0 {
+    if r == 0 && opn == "bit_not" && is_u && Ir.OptPass.Fold.literal(ctx, st, rty, l) {
         let +mask = Ir.OptPass.Fold.uint_mask(rty);
         let +v = Ir.OptPass.Fold.p_u64(Ir.OptPass.Patch.n_s1(ctx, st, l)).bit_and(mask).bit_xor(mask);
         Ir.OptPass.Patch.push_ext(ctx, st, 1, rty, v.to_string(), "", "", 0, 0, 0, 0)
-    } else if r == 0 && opn == "bit_not" && lo == 23 && Ir.OptPass.Patch.n_s1(ctx, st, l) == "bit_not" {
+    } else if r == 0 && opn == "bit_not" && lo == 23 && Ir.OptPass.Fold.whole(rty) && Ir.OptPass.Patch.n_s1(ctx, st, l) == "bit_not" && Ir.OptPass.Patch.n_ty(ctx, st, l) == rty && Ir.OptPass.Patch.n_ty(ctx, st, Ir.OptPass.Patch.n_a(ctx, st, l)) == rty {
         (st, Ir.OptPass.Patch.n_a(ctx, st, l))
-    } else if r > 0 && lo == 1 && ro == 1 && is_u && Ir.OptPass.Patch.n_d(ctx, st, l) == 0 && Ir.OptPass.Patch.n_d(ctx, st, r) == 0 {
+    } else if r > 0 && is_u && Ir.OptPass.Fold.literal(ctx, st, rty, l) && Ir.OptPass.Fold.literal(ctx, st, rty, r) {
         let (ok, val) = Ir.OptPass.Fold.fold_u_val(opn, rty, Ir.OptPass.Fold.p_u64(Ir.OptPass.Patch.n_s1(ctx, st, l)), Ir.OptPass.Fold.p_u64(Ir.OptPass.Patch.n_s1(ctx, st, r)));
         if ok { Ir.OptPass.Patch.push_ext(ctx, st, 1, rty, val.to_string(), "", "", 0, 0, 0, 0) }
         else { Ir.OptPass.Fold.int_node(ctx, st, nid, rty, opn, l, r) }
     } else if r > 0 && lo == 6 && ro == 6 && Ir.OptPass.Patch.n_s2(ctx, st, l) == Ir.OptPass.Patch.n_s2(ctx, st, r) {
         let +sk = Ir.OptPass.Fold.self_op_kind(opn, is_u);
         if sk == 1 { Ir.OptPass.Patch.push_ext(ctx, st, 1, rty, "0", "", "", 0, 0, 0, 0) }
-        else if sk == 2 { (st, l) }
+        else if sk == 2 && Ir.OptPass.Fold.whole(rty) && Ir.OptPass.Patch.n_ty(ctx, st, l) == rty { (st, l) }
         else { Ir.OptPass.Fold.int_node(ctx, st, nid, rty, opn, l, r) }
     } else if r > 0 && (is_u || rty == "i64") {
-        Ir.OptPass.Fold.fold_int_id_p(ctx, st, nid, rty, opn, l, r, lo, ro, is_u)
+        Ir.OptPass.Fold.fold_int_id_p(ctx, st, nid, rty, opn, l, r, lo, is_u)
     } else {
         Ir.OptPass.Fold.int_node(ctx, st, nid, rty, opn, l, r)
     }
@@ -239,6 +245,12 @@ fn Ir.OptPass.Fold.is_uint_ty(+ty: String) -> bool {
     ty == "u8" || ty == "u32" || ty == "u64" || ty == "IntLit"
 }
 
+fn Ir.OptPass.Fold.literal(+ctx: Ir.OptPass.Ctx, +st: Ir.OptPass.St, +ty: String, n: u64) -> bool {
+    // WHY: The program divides and saturates by the whole operand, so a literal wider than the operator must stay.
+    n > 0 && Ir.OptPass.Patch.n_op(ctx, st, n) == 1 && Ir.OptPass.Patch.n_d(ctx, st, n) == 0
+        && Ir.OptPass.Fold.fits(ty, Ir.OptPass.Fold.p_u64(Ir.OptPass.Patch.n_s1(ctx, st, n)))
+}
+
 fn Ir.OptPass.Fold.p_u64(+s: String) -> u64 {
     Core.Str.parse_u64_str(s.len(), s, 0, 0)
 }
@@ -251,6 +263,11 @@ fn Ir.OptPass.Fold.self_op_kind(+opn: String, is_u: bool) -> u64 {
 
 fn Ir.OptPass.Fold.uint_mask(+ty: String) -> u64 {
     if ty == "u8" { 255 } else if ty == "u32" { 4294967295 } else { 18446744073709551615 }
+}
+
+fn Ir.OptPass.Fold.whole(+ty: String) -> bool {
+    // WHY: A narrow value can hold extra bits until an operator masks it, so only a 64-bit operator may vanish.
+    ty == "u64" || ty == "i64"
 }
 
 law Ir.OptPass.Fold.arith_u32_spec(a: u32, b: u32) -> {
@@ -266,6 +283,10 @@ law Ir.OptPass.Fold.arith_u8_spec(a: u8, b: u8) -> {
 }
 
 law Ir.OptPass.Fold.cmp_spec(a: u64, b: u64) -> { Ir.OptPass.Fold.cmp_u64(18, a, b) == (a == b) && Ir.OptPass.Fold.cmp_u64(19, a, b) == (a != b) && Ir.OptPass.Fold.cmp_u64(8, a, b) == (a < b) && Ir.OptPass.Fold.cmp_u64(9, a, b) == (a > b) && Ir.OptPass.Fold.cmp_u64(20, a, b) == (a <= b) && Ir.OptPass.Fold.cmp_u64(21, a, b) == (a >= b) }
+
+law Ir.OptPass.Fold.fits_spec(v: u64) -> {
+    (!Ir.OptPass.Fold.fits("u8", v) || Cli.InterpInt.fit("u8", v) == v) && (!Ir.OptPass.Fold.fits("u32", v) || Cli.InterpInt.fit("u32", v) == v) && Ir.OptPass.Fold.fits("u64", v)
+}
 
 law Ir.OptPass.Fold.helpers_spec(+ty: String, +opn: String, u: bool, rop: u64, rd: u64) -> {
     let +a = (Ir.OptPass.Fold.is_scalar_ty("u64") && Ir.OptPass.Fold.is_scalar_ty("String") == false)
@@ -316,5 +337,9 @@ law Ir.OptPass.Fold.r1_id_spec(+opn: String, x: u64) -> {
 law Ir.OptPass.Fold.self_zero_spec(+opn: String, x: u64) -> {
     let (ok, v) = Ir.OptPass.Fold.arith_u64(opn, x, x);
     if ok && Ir.OptPass.Fold.self_op_kind(opn, true) == 1 { v == 0 } else { true }
+}
+
+law Ir.OptPass.Fold.whole_spec(+ty: String, v: u64) -> {
+    !Ir.OptPass.Fold.whole(ty) || Ir.OptPass.Fold.fits(ty, v)
 }
 

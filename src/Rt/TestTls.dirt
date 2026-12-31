@@ -1,0 +1,365 @@
+host_test Rt.TestTls.selftest_tls_di_and_fault_layers() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +bin = Env.get("DIRT_BRANCH_BIN");
+        let +probe = r#"import os,socket,ssl,subprocess as sp,sys,tempfile,threading
+with tempfile.TemporaryDirectory(prefix="apparent-dev-tls-",dir="/tmp") as tmp:
+ os.chdir(tmp)
+ def cli(*args,src=None,fail=False):
+  p=sp.run([sys.argv[1],*args],input=src,text=True,stdout=sp.PIPE,stderr=sp.STDOUT)
+  assert (p.returncode!=0)==fail,f"cmd={args} rc={p.returncode}\n{p.stdout}"
+  return p.stdout
+ cli('init')
+ cli('branch','create','t')
+
+ # A: RealHttp and RealHttpClient statically require Tls
+ for bad in [
+  'fn main() -> u64 { provide { RealHttp } { match Http.get("http://127.0.0.1:1/") { Ok(_) => 0, Err(_) => 1 } } }',
+  'fn main() -> u64 { provide { RealHttpClient } { match HttpClient.get("http://127.0.0.1:1/") { Ok(_) => 0, Err(_) => 1 } } }',
+ ]:
+  cli('-b','t','tee','--no-check','--msg','missing-tls',src=bad)
+  err=cli('-b','t','build','bad_bin',fail=True)
+  assert 'MissingCapability' in err and 'Tls' in err,err
+
+ # B: FailTls + FailCrypto are hermetic and fail closed (including stream_open over https)
+ src_fail='''test App.hermetic_faults() {
+  provide { FailTls, FailCrypto } {
+   let +t_err = match Tls.connect(1, "example.com", true) { Ok(_) => false, Err(e) => e.msg == "ERROR: InjectedFailure" };
+   let +c_err = match Crypto.rsa_sha256_sign("k", "m") { Ok(_) => false, Err(e) => e.msg == "ERROR: InjectedFailure" };
+   let +c_sha = Crypto.sha256("abc") == "";
+   let +c_rng = Crypto.random_u64() == 0;
+   assert(t_err && c_err && c_sha && c_rng, "FailTls and FailCrypto fail closed hermetically")
+  }
+ }
+ fn main() -> String {
+  provide { FailTls, RealHttp, RealHttpClient } {
+   let +a = match Http.listen_tls(0, "no.crt", "no.key") { Ok(_) => "bad", Err(e) => e.msg };
+   let +b = match HttpClient.stream_open("GET", "https://127.0.0.1:1/", "", "", 500) { Ok(_) => "bad", Err(e) => e.msg };
+   f"${a}|${b}"
+  }
+ }'''
+ cli('-b','t','tee','--msg','fail-tls',src=src_fail)
+ cli('-b','t','test','--only','App.hermetic_faults')
+ cli('-b','t','build','fail_bin')
+ out_fail=sp.check_output(['./fail_bin'],text=True).strip()
+ assert 'InjectedFailure' in out_fail and 'TlsProviderUnsupportedForStream' in out_fail,out_fail
+
+ # C: Parameterized custom Dirt layer : Tls needs { Kv } injected into RealHttp
+ srv=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+ srv.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+ srv.bind(('127.0.0.1',0))
+ port=srv.getsockname()[1]
+ srv.listen(2)
+ def accept_one():
+  c,_=srv.accept()
+  c.close()
+ th=threading.Thread(target=accept_one,daemon=True)
+ th.start()
+ src_custom=f'''layer FakeTls(tag: String) : Tls needs {{ Kv }} {{
+  fn connect(fd: u64, host: String, verify: bool) -> Result<u64, TlsErr> {{
+   if fd > 0 && host == "127.0.0.1" && verify {{ Ok(77) }} else {{ Err(TlsErr {{ msg: "bad_connect" }}) }}
+  }}
+  fn listen_ctx(cert_pem: String, key_pem: String) -> Result<u64, TlsErr> {{ Ok(1) }}
+  fn accept(ctx: u64, fd: u64) -> Result<u64, TlsErr> {{ Ok(77) }}
+  fn write(conn: u64, data: Bytes) -> Result<u64, TlsErr> {{
+   if conn == 77 {{ Ok(data.len()) }} else {{ Err(TlsErr {{ msg: "bad_conn" }}) }}
+  }}
+  fn read(conn: u64, max_bytes: u64) -> Result<Bytes, TlsErr> {{
+   if conn != 77 {{ Err(TlsErr {{ msg: "bad_conn" }}) }}
+   else if Kv.get("eof") == "1" {{ Ok(Bytes::from_str("")) }}
+   else {{
+    let _p = Kv.put("eof", "1");
+    Ok(Bytes::from_str(f"HTTP/1.1 200 OK\\r\\nContent-Length: ${{tag.len()}}\\r\\n\\r\\n${{tag}}"))
+   }}
+  }}
+  fn close(conn: u64) -> Result<bool, TlsErr> {{ Ok(conn == 77) }}
+  fn close_ctx(ctx: u64) -> Result<bool, TlsErr> {{ Ok(ctx == 1) }}
+ }}
+ fn main() -> String {{
+  provide {{ MemKv, FakeTls("injected-tls-backend"), RealHttp }} {{
+   match Http.get_tls("https://127.0.0.1:{port}/hello") {{
+    Ok(body) => body,
+    Err(e) => f"ERR:${{e.msg}}"
+   }}
+  }}
+ }}'''
+ cli('-b','t','tee','--msg','custom-tls',src=src_custom)
+ cli('-b','t','build','custom_bin')
+ out_custom=sp.check_output(['./custom_bin'],text=True).strip()
+ th.join(timeout=2)
+ srv.close()
+ assert out_custom=='injected-tls-backend',out_custom
+
+ # D: Direct Net + RealTls round-trip (client and server)
+ sp.run(['openssl','req','-x509','-newkey','rsa:2048','-keyout','k.pem','-out','c.pem','-days','1','-nodes','-subj','/CN=127.0.0.1'],check=True,stdout=sp.PIPE,stderr=sp.PIPE)
+ ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ ctx.load_cert_chain('c.pem','k.pem')
+ s2=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+ s2.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+ s2.bind(('127.0.0.1',0))
+ p2=s2.getsockname()[1]
+ s2.listen(2)
+ def tls_echo():
+  raw,_=s2.accept()
+  with ctx.wrap_socket(raw,server_side=True) as sc:
+   got=sc.recv(1024)
+   sc.sendall(b'echo:'+got)
+ th2=threading.Thread(target=tls_echo,daemon=True)
+ th2.start()
+ src_direct=f'''fn talk() -> Result<String, TlsErr> needs {{ Net, Tls }} {{
+  match Net.tcp_connect("127.0.0.1", {p2}) {{
+   Err(e) => Err(TlsErr {{ msg: e.msg }}),
+   Ok(fd) => match Tls.connect(fd, "127.0.0.1", false) {{
+    Err(e) => {{ let _c = match Net.tcp_close(fd) {{ Ok(v) => v, Err(_) => false }}; Err(e) }},
+    Ok(c) => {{
+     let _w = Tls.write(c, Bytes::from_str("ping"))?;
+     let +b = Tls.read(c, 1024)?;
+     let _c1 = Tls.close(c)?;
+     let _c2 = match Net.tcp_close(fd) {{ Ok(v) => v, Err(_) => false }};
+     let +lc = Tls.listen_ctx("c.pem", "k.pem")?;
+     let _cc = Tls.close_ctx(lc)?;
+     match Bytes::from_utf8(b) {{ Some(s) => Ok(s), None => Err(TlsErr {{ msg: "utf8" }}) }}
+    }}
+   }}
+  }}
+ }}
+ fn main() -> String {{
+  provide {{ RealNet, RealTls }} {{
+   match talk() {{ Ok(s) => s, Err(e) => f"ERR:${{e.msg}}" }}
+  }}
+ }}'''
+ cli('-b','t','tee','--msg','direct-tls',src=src_direct)
+ cli('-b','t','build','direct_bin')
+ out_direct=sp.check_output(['./direct_bin'],text=True).strip()
+ th2.join(timeout=2)
+ s2.close()
+ assert out_direct=='echo:ping',out_direct
+"#;
+        let +out = Core.Proc.run_out("python3", "-c", probe, bin, "", "");
+        assert(out.starts_with("0\n"), out)
+    }
+}
+
+host_test Rt.TestTls.selftest_tls_hardening() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +bin = Env.get("DIRT_BRANCH_BIN");
+        let +probe = r#"import os,socket,ssl,subprocess as sp,sys,tempfile,threading
+with tempfile.TemporaryDirectory(prefix="apparent-dev-tlsh-",dir="/tmp") as tmp:
+ os.chdir(tmp)
+ def cli(*args,src=None,fail=False):
+  p=sp.run([sys.argv[1],*args],input=src,text=True,stdout=sp.PIPE,stderr=sp.STDOUT)
+  assert (p.returncode!=0)==fail,f"cmd={args} rc={p.returncode}\n{p.stdout}"
+  return p.stdout
+ cli('init')
+ cli('branch','create','t')
+
+ # 1. Wrong user-declared effect Tls signature must be rejected at compile time for RealHttp
+ bad_sig='''effect Tls { fn connect(fd: u64, host: String, verify: bool) -> u64; }
+ layer Bad : Tls { fn connect(fd: u64, host: String, verify: bool) -> u64 { 12345 } }
+ fn main() -> String { provide { Bad, RealHttp } { match Http.get_tls("https://127.0.0.1:1/") { Ok(s) => s, Err(e) => e.msg } } }'''
+ cli('-b','t','tee','--no-check','--msg','bad-sig',src=bad_sig)
+ err=cli('-b','t','build','bad_sig_bin',fail=True)
+ assert 'TypeMismatch' in err and 'Tls.connect' in err,err
+ cli('-b','t','rm','Tls','Bad','--msg','cleanup-bad-tls')
+
+ # 2. Short-write custom layer (3 bytes per write) + two concurrent fibers with distinct Tls providers + provider mix
+ s=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+ s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+ s.bind(('127.0.0.1',0))
+ port=s.getsockname()[1]
+ s.listen(8)
+ def accept_many():
+  for _ in range(3):
+   c,_=s.accept()
+   c.close()
+ th=threading.Thread(target=accept_many,daemon=True)
+ th.start()
+ sp.run(['openssl','req','-x509','-newkey','rsa:2048','-keyout','k.pem','-out','c.pem','-days','1','-nodes','-subj','/CN=other.example'],check=True,stdout=sp.PIPE,stderr=sp.PIPE)
+ src_mix=f'''layer ShortTls(tag: String) : Tls needs {{ Kv }} {{
+  fn connect(fd: u64, host: String, verify: bool) -> Result<u64, TlsErr> {{ Ok(11) }}
+  fn listen_ctx(cert_path: String, key_path: String) -> Result<u64, TlsErr> {{ Ok(1) }}
+  fn accept(ctx: u64, fd: u64) -> Result<u64, TlsErr> {{ Ok(11) }}
+  fn write(conn: u64, data: Bytes) -> Result<u64, TlsErr> {{
+   let +k = f"w:${{tag}}";
+   let +prev = match Kv.get(k).parse_u64() {{ Some(n) => n, None => 0 }};
+   let +step = if data.len() > 3 {{ 3 }} else {{ data.len() }};
+   let _p = Kv.put(k, prev.wrap_add(step).to_string());
+   Ok(step)
+  }}
+  fn read(conn: u64, max_bytes: u64) -> Result<Bytes, TlsErr> {{
+   let +k = f"r:${{tag}}";
+   if Kv.get(k) == "1" {{ Ok(Bytes::from_str("")) }} else {{
+    let _p = Kv.put(k, "1");
+    Ok(Bytes::from_str(f"HTTP/1.1 200 OK\\r\\nContent-Length: ${{tag.len()}}\\r\\n\\r\\n${{tag}}"))
+   }}
+  }}
+  fn close(conn: u64) -> Result<bool, TlsErr> {{ Ok(true) }}
+  fn close_ctx(ctx: u64) -> Result<bool, TlsErr> {{
+   let _p = Kv.put("odd_closed", "YES");
+   Ok(true)
+  }}
+ }}
+ fn main() -> String {{
+  provide {{ MemKv, RealAsync, RealTls, RealHttp }} {{
+   let +sh = match Http.listen_tls(0, "c.pem", "k.pem") {{ Ok(h) => h, Err(e) => 0 }};
+   let +cl_ok = provide {{ ShortTls("odd") }} {{
+    match Http.close(sh) {{ Ok(b) => b, Err(_) => false }}
+   }};
+   let +no_hijack = Kv.get("odd_closed") == "";
+   let +sc = Async.scope_new(5000);
+   let +fa = Async.scope_spawn(sc, || {{
+    provide {{ ShortTls("A-tag"), RealHttp }} {{
+     match Http.get_tls("https://127.0.0.1:{port}/a") {{ Ok(b) => b, Err(e) => e.msg }}
+    }}
+   }});
+   let +fb = Async.scope_spawn(sc, || {{
+    provide {{ ShortTls("B-tag"), RealHttp }} {{
+     match Http.get_tls("https://127.0.0.1:{port}/b") {{ Ok(b) => b, Err(e) => e.msg }}
+    }}
+   }});
+   let +ra = Async.scope_await(sc, fa);
+   let +rb = Async.scope_await(sc, fb);
+   let _cs = Async.scope_close(sc);
+   let +wa = match Kv.get("w:A-tag").parse_u64() {{ Some(n) => n, None => 0 }};
+   f"${{cl_ok}}|${{no_hijack}}|${{ra}}|${{rb}}|${{wa > 20}}"
+  }}
+ }}'''
+ cli('-b','t','tee','--msg','mix-short-fiber',src=src_mix)
+ cli('-b','t','build','mix_bin')
+ out_mix=sp.check_output(['./mix_bin'],text=True).strip()
+ s.close()
+ assert out_mix=='1|1|A-tag|B-tag|1',out_mix
+
+ # 3. Arena mark/reset loop (12 rounds) + close(conn) before second accept + double close
+ ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ ctx.load_cert_chain('c.pem','k.pem')
+ s3=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+ s3.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+ s3.bind(('127.0.0.1',0))
+ p3=s3.getsockname()[1]
+ s3.listen(16)
+ def serve_12():
+  for i in range(12):
+   raw,_=s3.accept()
+   with ctx.wrap_socket(raw,server_side=True) as sc:
+    sc.recv(4096)
+    body=f'r{i}'.encode()
+    sc.sendall(f'HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n'.encode()+body)
+ th3=threading.Thread(target=serve_12,daemon=True)
+ th3.start()
+ src_arena=f'''fn main() -> String {{
+  provide {{ RealArena, RealTls, RealHttp }} {{
+   let +ok = for n = 0; i in 0..12 {{
+    let +m = Arena.mark();
+    let +hit = match Http.get_tls_insecure("https://127.0.0.1:{p3}/") {{ Ok(b) => b == f"r${{i}}", Err(_) => false }};
+    let _r = Arena.reset(m);
+    if hit {{ n.wrap_add(1) }} else {{ n }}
+   }};
+   let +lc = match Tls.listen_ctx("c.pem", "k.pem") {{ Ok(h) => h, Err(_) => 0 }};
+   let +c1 = match Tls.close_ctx(lc) {{ Ok(b) => b, Err(_) => false }};
+   let +c2 = match Tls.close_ctx(lc) {{ Ok(_) => false, Err(_) => true }};
+   f"${{ok}}|${{c1}}|${{c2}}"
+  }}
+ }}'''
+ cli('-b','t','tee','--msg','arena-tls',src=src_arena)
+ cli('-b','t','build','arena_bin')
+ out_arena=sp.check_output(['./arena_bin'],text=True).strip()
+ th3.join(timeout=5)
+ s3.close()
+ assert out_arena=='12|1|1',out_arena
+
+ # 4. Http.close(conn) must not destroy listener ctx (2 sequential accepts on same TLS listener)
+ s4=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+ s4.bind(('127.0.0.1',0))
+ p4=s4.getsockname()[1]
+ s4.close()
+ src_srv=f'''fn main() -> String {{
+  provide {{ RealTls, RealHttp }} {{
+   match Http.listen_tls({p4}, "c.pem", "k.pem") {{
+    Err(e) => e.msg,
+    Ok(sh) => {{
+     let +n = for acc = 0; i in 0..2 {{
+      match Http.accept_tls(sh) {{
+       Err(_) => acc,
+       Ok(ch) => {{
+        let _r = match Http.respond(ch, 200, f"ok${{i}}") {{ Ok(b) => b, Err(_) => false }};
+        let _c = match Http.close(ch) {{ Ok(b) => b, Err(_) => false }};
+        acc.wrap_add(1)
+       }}
+      }}
+     }};
+     let _cl = match Http.close(sh) {{ Ok(b) => b, Err(_) => false }};
+     n.to_string()
+    }}
+   }}
+  }}
+ }}'''
+ cli('-b','t','tee','--msg','closeconn-tls',src=src_srv)
+ cli('-b','t','build','srv_bin')
+ ps=sp.Popen(['./srv_bin'],stdout=sp.PIPE,stderr=sp.PIPE,text=True)
+ cctx=ssl._create_unverified_context()
+ import time
+ for i in range(2):
+  for _ in range(50):
+   try:
+    with socket.create_connection(('127.0.0.1',p4),timeout=1) as raw:
+     with cctx.wrap_socket(raw,server_hostname='other.example') as sc:
+      sc.sendall(b'GET / HTTP/1.1\r\nHost: x\r\n\r\n')
+      data=sc.recv(4096)
+      assert f'ok{i}'.encode() in data,data
+    break
+   except OSError:
+    time.sleep(0.05)
+ out_srv,_=ps.communicate(timeout=5)
+ assert out_srv.strip()=='2',out_srv
+
+ # 5. verify=true rejects empty host, wrong.example, 127.0.0.1, AND localhost against other.example cert
+ s5=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+ s5.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+ s5.bind(('127.0.0.1',0))
+ p5=s5.getsockname()[1]
+ s5.listen(8)
+ def serve_verify():
+  for _ in range(3):
+   try:
+    raw,_=s5.accept()
+    try:
+     with ctx.wrap_socket(raw,server_side=True) as sc:
+      sc.recv(16)
+    except Exception:
+     pass
+    raw.close()
+   except Exception:
+    pass
+ th5=threading.Thread(target=serve_verify,daemon=True)
+ th5.start()
+ src_ver=f'''fn try_host(+h: String) -> bool needs {{ Net, Tls }} {{
+  match Net.tcp_connect("127.0.0.1", {p5}) {{
+   Err(_) => false,
+   Ok(fd) => match Tls.connect(fd, h, true) {{
+    Ok(c) => {{ let _a = match Tls.close(c) {{ Ok(v) => v, Err(_) => false }}; let _b = match Net.tcp_close(fd) {{ Ok(v) => v, Err(_) => false }}; false }},
+    Err(_) => {{ let _b = match Net.tcp_close(fd) {{ Ok(v) => v, Err(_) => false }}; true }}
+   }}
+  }}
+ }}
+ fn main() -> String {{
+  provide {{ RealNet, RealTls }} {{
+   let +a = match Tls.connect(1, "", true) {{ Ok(_) => false, Err(e) => e.msg == "ERROR: TlsInvalidHost" }};
+   let +b = try_host("wrong.example");
+   let +c = try_host("127.0.0.1");
+   let +d = try_host("localhost");
+   f"${{a}}|${{b}}|${{c}}|${{d}}"
+  }}
+ }}'''
+ cli('-b','t','tee','--msg','verify-tls',src=src_ver)
+ cli('-b','t','build','ver_bin')
+ env_v=dict(os.environ)
+ env_v['SSL_CERT_FILE']=os.path.abspath('c.pem')
+ out_ver=sp.check_output(['./ver_bin'],text=True,env=env_v).strip()
+ s5.close()
+ assert out_ver=='1|1|1|1',out_ver
+"#;
+        let +out = Core.Proc.run_out("python3", "-c", probe, bin, "", "");
+        assert(out.starts_with("0\n"), out)
+    }
+}
+

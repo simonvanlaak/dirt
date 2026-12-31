@@ -54,9 +54,7 @@ fn Ir.Amd64Op.binop_slow(fuel: u64, +ar: IrArena, nid: u64, k: u64, d: u64, +lty
         } else if d == 3 {
             let (c4, rslot) = Ir.Bin.alloc_slot(c3);
             let (c5, acc_s) = Ir.Bin.alloc_slot(Ir.Bin.with_buf(c4, Ir.Amd64.st_rax(c4.buf, rslot)));
-            let +fcsv = syms.struct_fields.get_str(lty);
-            let +flds = fcsv.split(",");
-            let +c6 = Ir.Amd64Op.struct_eq_loop(flds.len().wrap_add(1), flds, 0, lslot, rslot, acc_s, syms, c5);
+            let +c6 = Ir.Amd64Op.struct_eq_loop(ar.s3.get_str(nid).len(), ar.s3.get_str(nid), 0, lslot, rslot, acc_s, c5);
             if k == 19 {
                 Ir.Bin.with_buf(c6, Ir.Bin.p3(Ir.Bin.p3(Ir.Bin.p3(c6.buf, 72, 133, 192), 15, 148, 192), 15, 182, 192))
             } else { c6 }
@@ -239,22 +237,19 @@ fn Ir.Amd64Op.is_retainable_cty(is_struct: bool, +cty: String) -> bool {
 
 fn Ir.Amd64Op.struct_eq_loop(
     rem: u64,
-    +flds: Vec<String>,
+    +shape: String,
     idx: u64,
     ls: u64,
     rs: u64,
     acc_s: u64,
-    +syms: SymTables,
     ctx: DirectCtx,
 ) -> DirectCtx {
-    if rem == 0 || idx >= flds.len() || ctx.err != "" {
-        Ir.Bin.with_buf(ctx, Ir.Amd64.ld_rax(ctx.buf, acc_s))
+    if rem == 0 || idx.wrap_add(2) >= shape.len() || ctx.err != "" {
+        // WHY: Two records without fields are equal, and no comparison has set the result slot.
+        Ir.Bin.with_buf(ctx, if idx == 0 { Ir.Bin.p1(Ir.Bin.p4(ctx.buf, 184, 1, 0, 0), 0) } else { Ir.Amd64.ld_rax(ctx.buf, acc_s) })
     } else {
-        let +ent = flds.get_str(idx);
-        let +col = Core.Str.find_sub_loop(ent.len().wrap_add(1), ent, ":", 0);
-        let +fty = if col < ent.len() { ent.slice(col.wrap_add(1), ent.len()) } else { "u64" };
         let +off = idx.wrap_mul(8);
-        let +c1 = if fty == "String" {
+        let +c1 = if shape.byte_at(idx.wrap_add(1)) == 115 {
             let (ca, fa) = Ir.Bin.alloc_slot(ctx);
             let (cb, fb) = Ir.Bin.alloc_slot(ca);
             let +b0 = Ir.Amd64.st_rax(Ir.Amd64Ext.ld_off(Ir.Amd64.ld_rax(cb.buf, ls), off), fa);
@@ -273,7 +268,7 @@ fn Ir.Amd64Op.struct_eq_loop(
         } else {
             Ir.Amd64.st_rax(Ir.Bin.p3(Ir.Amd64.ld_rcx(c1.buf, acc_s), 72, 33, 200), acc_s)
         };
-        Ir.Amd64Op.struct_eq_loop(rem.sat_sub(1), flds, idx.wrap_add(1), ls, rs, acc_s, syms, Ir.Bin.with_buf(c1, b_and))
+        Ir.Amd64Op.struct_eq_loop(rem.sat_sub(1), shape, idx.wrap_add(1), ls, rs, acc_s, Ir.Bin.with_buf(c1, b_and))
     }
 }
 
