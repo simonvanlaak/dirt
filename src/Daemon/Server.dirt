@@ -1,0 +1,729 @@
+/// Control-plane broker state for dirtd: DB observer, FIFO write-lock queue, root cache, and tickets.
+@public struct Daemon.Server.State {
+    db_path: String,
+    db_dev_ino: String,
+    last_data_version: String,
+    root_snapshot: String,
+    root_receipt: String,
+    write_holder_fd: i64,
+    write_waiters: Vec<i64>,
+    write_waiter_ids: Map<String, u64>,
+    active_tickets: Map<String, u64>,
+    last_activity_ms: u64,
+    idle_timeout_ms: u64,
+    stop_requested: bool,
+}
+
+@public fn Daemon.Server.acquire_write_lock(+st: Daemon.Server.State, client_fd: i64) -> (Daemon.Server.State, bool) {
+    if client_fd < 0 {
+        (st, false)
+    } else if st.write_holder_fd < 0 {
+        (Daemon.Server.with_locks(st, client_fd, st.write_waiters), true)
+    } else if st.write_holder_fd == client_fd {
+        (st, true)
+    } else if Daemon.Server.waiters_has(st.write_waiters, client_fd) {
+        (st, false)
+    } else {
+        let +ws = st.write_waiters.push(client_fd);
+        (Daemon.Server.with_locks(st, st.write_holder_fd, ws), false)
+    }
+}
+
+@public fn Daemon.Server.apply_observer(+st: Daemon.Server.State, +cur_di: String, +dv: String) -> Daemon.Server.State {
+    if st.db_dev_ino != "" && cur_di != st.db_dev_ino {
+        Daemon.Server.State {
+            db_path: st.db_path,
+            db_dev_ino: st.db_dev_ino,
+            last_data_version: st.last_data_version,
+            root_snapshot: "",
+            root_receipt: "",
+            write_holder_fd: st.write_holder_fd,
+            write_waiters: st.write_waiters,
+            write_waiter_ids: st.write_waiter_ids,
+            active_tickets: st.active_tickets,
+            last_activity_ms: st.last_activity_ms,
+            idle_timeout_ms: st.idle_timeout_ms,
+            stop_requested: true,
+        }
+    } else if dv == "" || dv.starts_with("ERROR") {
+        Daemon.Server.set_root_cache(st, "", "")
+    } else if dv != st.last_data_version {
+        Daemon.Server.State {
+            db_path: st.db_path,
+            db_dev_ino: st.db_dev_ino,
+            last_data_version: dv,
+            root_snapshot: "",
+            root_receipt: "",
+            write_holder_fd: st.write_holder_fd,
+            write_waiters: st.write_waiters,
+            write_waiter_ids: st.write_waiter_ids,
+            active_tickets: st.active_tickets,
+            last_activity_ms: st.last_activity_ms,
+            idle_timeout_ms: st.idle_timeout_ms,
+            stop_requested: st.stop_requested,
+        }
+    } else {
+        st
+    }
+}
+
+fn Daemon.Server.build_fds_csv(lfd: i64, +clients: Vec<i64>) -> String {
+    let +sb0 = StrBuf::new().push(lfd.to_string());
+    let +sb = for acc = sb0; i in 0..clients.len() {
+        match clients.get(i) {
+            Option::Some(fd) => acc.push(",").push(fd.to_string()),
+            Option::None => acc,
+        }
+    };
+    sb.finish()
+}
+
+fn Daemon.Server.dispatch_ctrl(+st: Daemon.Server.State, +req: Daemon.Protocol.Request) -> (Daemon.Server.State, Daemon.Protocol.Response) {
+    if req.op == "ping" {
+        (st, Daemon.Server.mk_resp(req, true, "OK", st.root_snapshot, "pong"))
+    } else if req.op == "status" {
+        let +body = f"dv=${st.last_data_version}\troot=${st.root_snapshot}\twrite_holder=${st.write_holder_fd.to_string()}\twaiters=${st.write_waiters.len().to_string()}\ttickets=${st.active_tickets.len().to_string()}";
+        (st, Daemon.Server.mk_resp(req, true, "OK", st.root_snapshot, body))
+    } else {
+        let +st_stop = Daemon.Server.State {
+            db_path: st.db_path,
+            db_dev_ino: st.db_dev_ino,
+            last_data_version: st.last_data_version,
+            root_snapshot: st.root_snapshot,
+            root_receipt: st.root_receipt,
+            write_holder_fd: st.write_holder_fd,
+            write_waiters: st.write_waiters,
+            write_waiter_ids: st.write_waiter_ids,
+            active_tickets: st.active_tickets,
+            last_activity_ms: st.last_activity_ms,
+            idle_timeout_ms: st.idle_timeout_ms,
+            stop_requested: true,
+        };
+        (st_stop, Daemon.Server.mk_resp(req, true, "OK", st.root_snapshot, "stopping"))
+    }
+}
+
+fn Daemon.Server.dispatch_lock(+st: Daemon.Server.State, +req: Daemon.Protocol.Request, client_fd: i64) -> (Daemon.Server.State, Daemon.Protocol.Response) {
+    if req.op == "root" {
+        if st.root_snapshot == "" || (req.expect_snapshot != "" && req.expect_snapshot != st.root_snapshot) {
+            (st, Daemon.Server.mk_resp(req, false, "STALE", st.root_snapshot, st.root_receipt))
+        } else {
+            (st, Daemon.Server.mk_resp(req, true, "OK", st.root_snapshot, st.root_receipt))
+        }
+    } else if req.op == "write_lock" {
+        if client_fd < 0 {
+            (st, Daemon.Server.mk_resp(req, false, "BAD_REQ", st.root_snapshot, "invalid client fd"))
+        } else {
+            let (st2, granted) = Daemon.Server.acquire_write_lock(st, client_fd);
+            if granted {
+                (st2, Daemon.Server.mk_resp(req, true, "OK", st2.root_snapshot, f"granted:${client_fd.to_string()}"))
+            } else {
+                let +wids = st2.write_waiter_ids.insert(client_fd.to_string(), req.id);
+                let +st3 = Daemon.Server.State {
+                    db_path: st2.db_path,
+                    db_dev_ino: st2.db_dev_ino,
+                    last_data_version: st2.last_data_version,
+                    root_snapshot: st2.root_snapshot,
+                    root_receipt: st2.root_receipt,
+                    write_holder_fd: st2.write_holder_fd,
+                    write_waiters: st2.write_waiters,
+                    write_waiter_ids: wids,
+                    active_tickets: st2.active_tickets,
+                    last_activity_ms: st2.last_activity_ms,
+                    idle_timeout_ms: st2.idle_timeout_ms,
+                    stop_requested: st2.stop_requested,
+                };
+                (st3, Daemon.Server.mk_resp(req, false, "BUSY", st3.root_snapshot, f"queued:${st3.write_holder_fd.to_string()}"))
+            }
+        }
+    } else if client_fd < 0 || st.write_holder_fd != client_fd {
+        (st, Daemon.Server.mk_resp(req, false, "DENIED", st.root_snapshot, "not lock holder"))
+    } else {
+        let (st2, nxt) = Daemon.Server.release_write_lock(st, client_fd);
+        (st2, Daemon.Server.mk_resp(req, true, "OK", st2.root_snapshot, f"next:${nxt.to_string()}"))
+    }
+}
+
+fn Daemon.Server.dispatch_op(+st: Daemon.Server.State, +req: Daemon.Protocol.Request, client_fd: i64) -> (Daemon.Server.State, Daemon.Protocol.Response) {
+    if req.op == "ping" || req.op == "status" || req.op == "stop" {
+        Daemon.Server.dispatch_ctrl(st, req)
+    } else if req.op == "root" || req.op == "write_lock" || req.op == "write_unlock" {
+        Daemon.Server.dispatch_lock(st, req, client_fd)
+    } else {
+        Daemon.Server.dispatch_work(st, req)
+    }
+}
+
+fn Daemon.Server.dispatch_work(+st: Daemon.Server.State, +req: Daemon.Protocol.Request) -> (Daemon.Server.State, Daemon.Protocol.Response) {
+    if req.op == "admit" {
+        match Daemon.Protocol.decode_ask(req.payload) {
+            Option::None => (st, Daemon.Server.mk_resp(req, false, "BAD_REQ", st.root_snapshot, "invalid ask")),
+            Option::Some(ask) => if ask.est_mb == 0 || ask.cpus == 0 {
+                (st, Daemon.Server.mk_resp(req, false, "BAD_REQ", st.root_snapshot, "zero ask"))
+            } else {
+                let +tid = st.active_tickets.len().sat_add(1);
+                let +ts = st.active_tickets.insert(tid.to_string(), ask.est_mb);
+                let +tk = Daemon.Protocol.Ticket { id: tid, granted_mb: ask.est_mb, cpus: ask.cpus };
+                let +st2 = Daemon.Server.State {
+                    db_path: st.db_path, db_dev_ino: st.db_dev_ino, last_data_version: st.last_data_version,
+                    root_snapshot: st.root_snapshot, root_receipt: st.root_receipt,
+                    write_holder_fd: st.write_holder_fd, write_waiters: st.write_waiters,
+                    write_waiter_ids: st.write_waiter_ids, active_tickets: ts,
+                    last_activity_ms: st.last_activity_ms, idle_timeout_ms: st.idle_timeout_ms,
+                    stop_requested: st.stop_requested,
+                };
+                (st2, Daemon.Server.mk_resp(req, true, "OK", st2.root_snapshot, Daemon.Protocol.encode_ticket(tk)))
+            }
+        }
+    } else if req.op == "release" {
+        match Daemon.Protocol.parse_u64_strict(req.payload) {
+            Option::None => (st, Daemon.Server.mk_resp(req, false, "BAD_REQ", st.root_snapshot, "invalid ticket")),
+            Option::Some(tid) => {
+                let +k = tid.to_string();
+                if st.active_tickets.contains(k) && st.active_tickets.get_u64(k) > 0 {
+                    let +ts = st.active_tickets.insert(k, 0);
+                    let +st2 = Daemon.Server.State {
+                        db_path: st.db_path, db_dev_ino: st.db_dev_ino, last_data_version: st.last_data_version,
+                        root_snapshot: st.root_snapshot, root_receipt: st.root_receipt,
+                        write_holder_fd: st.write_holder_fd, write_waiters: st.write_waiters,
+                        write_waiter_ids: st.write_waiter_ids, active_tickets: ts,
+                        last_activity_ms: st.last_activity_ms, idle_timeout_ms: st.idle_timeout_ms,
+                        stop_requested: st.stop_requested,
+                    };
+                    (st2, Daemon.Server.mk_resp(req, true, "OK", st2.root_snapshot, "released"))
+                } else {
+                    (st, Daemon.Server.mk_resp(req, false, "BAD_REQ", st.root_snapshot, "unknown ticket"))
+                }
+            }
+        }
+    } else if req.op == "compact" {
+        let +st2 = Daemon.Server.set_root_cache(st, "", "");
+        (st2, Daemon.Server.mk_resp(req, true, "OK", "", "compacted"))
+    } else {
+        (st, Daemon.Server.mk_resp(req, false, "BAD_REQ", st.root_snapshot, "unknown op"))
+    }
+}
+
+fn Daemon.Server.drop_client(cfd: i64, +clients: Vec<i64>, +st: Daemon.Server.State, prev_holder: i64) -> (Vec<i64>, Daemon.Server.State) needs { UnixSock, Arena } {
+    let _cl = UnixSock.close(cfd);
+    let +cs1 = Daemon.Server.waiters_remove(clients, cfd);
+    let +st1 = Daemon.Server.drop_client_locks(st, cfd);
+    Daemon.Server.notify_handoff(128, cs1, st1, prev_holder)
+}
+
+@public fn Daemon.Server.drop_client_locks(+st: Daemon.Server.State, client_fd: i64) -> Daemon.Server.State {
+    if client_fd < 0 {
+        st
+    } else if st.write_waiters.len() == 0 {
+        if st.write_holder_fd == client_fd {
+            Daemon.Server.with_locks(st, -1, Vec::new())
+        } else {
+            st
+        }
+    } else {
+        let +ws1 = Daemon.Server.waiters_remove(st.write_waiters, client_fd);
+        let +st1 = Daemon.Server.with_locks(st, st.write_holder_fd, ws1);
+        if st1.write_holder_fd == client_fd {
+            Daemon.Server.release_write_lock(st1, client_fd).0
+        } else {
+            st1
+        }
+    }
+}
+
+fn Daemon.Server.empty_waiters() -> Vec<i64> {
+    Vec::new()
+}
+
+@public fn Daemon.Server.handle_request(+st: Daemon.Server.State, +req: Daemon.Protocol.Request, client_fd: i64, peer_uid: i64, my_uid: i64, now_ms: u64) -> (Daemon.Server.State, Daemon.Protocol.Response) {
+    if peer_uid < 0 || my_uid < 0 || peer_uid != my_uid {
+        (st, Daemon.Server.mk_resp(req, false, "DENIED", st.root_snapshot, "uid mismatch"))
+    } else if Daemon.Protocol.proto_compatible(req.proto, Daemon.Protocol.proto_major()) == false {
+        (st, Daemon.Server.mk_resp(req, false, "PROTO_MISMATCH", st.root_snapshot, "proto mismatch"))
+    } else if req.db_dev_ino != st.db_dev_ino {
+        (st, Daemon.Server.mk_resp(req, false, "STALE", st.root_snapshot, "db_dev_ino mismatch"))
+    } else {
+        Daemon.Server.dispatch_op(Daemon.Server.with_activity(st, now_ms), req, client_fd)
+    }
+}
+
+fn Daemon.Server.init_state(+db_path: String, +db_dev_ino: String, now_ms: u64, idle_ms: u64) -> Daemon.Server.State {
+    Daemon.Server.State {
+        db_path: db_path,
+        db_dev_ino: db_dev_ino,
+        last_data_version: "",
+        root_snapshot: "",
+        root_receipt: "",
+        write_holder_fd: -1,
+        write_waiters: Vec::new(),
+        write_waiter_ids: Map::new(),
+        active_tickets: Map::new(),
+        last_activity_ms: now_ms,
+        idle_timeout_ms: idle_ms,
+        stop_requested: false,
+    }
+}
+
+fn Daemon.Server.mk_resp(+req: Daemon.Protocol.Request, ok: bool, +code: String, +snap: String, +payload: String) -> Daemon.Protocol.Response {
+    let +cid = if req.compiler_id.len() > 256 { req.compiler_id.slice(0, 256) } else { req.compiler_id };
+    Daemon.Protocol.Response {
+        proto: Daemon.Protocol.proto_major(),
+        id: req.id,
+        ok: ok,
+        code: code,
+        compiler_id: cid,
+        served_snapshot: snap,
+        payload: payload,
+    }
+}
+
+fn Daemon.Server.notify_handoff(rem: u64, +clients: Vec<i64>, +st: Daemon.Server.State, prev_holder: i64) -> (Vec<i64>, Daemon.Server.State) needs { UnixSock, Arena } {
+    if rem == 0 || st.write_holder_fd < 0 || st.write_holder_fd == prev_holder {
+        (clients, st)
+    } else {
+        let +next_fd = st.write_holder_fd;
+        let +rid = st.write_waiter_ids.get_u64(next_fd.to_string());
+        let +mk = Arena.mark();
+        let +grant = Daemon.Protocol.Response {
+            proto: Daemon.Protocol.proto_major(),
+            id: rid,
+            ok: true,
+            code: "OK",
+            compiler_id: "",
+            served_snapshot: st.root_snapshot,
+            payload: f"granted:${next_fd.to_string()}",
+        };
+        let +sent = UnixSock.send_frame(next_fd, Daemon.Protocol.encode_resp(grant));
+        let _ar = Arena.reset(mk);
+        if sent >= 0 {
+            (clients, st)
+        } else {
+            let _cl = UnixSock.close(next_fd);
+            let +cs2 = Daemon.Server.waiters_remove(clients, next_fd);
+            let +st2 = Daemon.Server.drop_client_locks(st, next_fd);
+            Daemon.Server.notify_handoff(rem.sat_sub(1), cs2, st2, next_fd)
+        }
+    }
+}
+
+@public fn Daemon.Server.refresh_observer(+st: Daemon.Server.State) -> Daemon.Server.State needs { UnixSock, Sqlite } {
+    let +cur_di = UnixSock.stat_dev_ino(st.db_path);
+    if st.db_dev_ino != "" && cur_di != st.db_dev_ino {
+        Daemon.Server.apply_observer(st, cur_di, "")
+    } else {
+        let +dv = Core.Sql.run_ro(st.db_path, Core.Sql.pragma("data_version", "")).trim();
+        Daemon.Server.apply_observer(st, cur_di, dv)
+    }
+}
+
+@public fn Daemon.Server.release_write_lock(+st: Daemon.Server.State, client_fd: i64) -> (Daemon.Server.State, i64) {
+    if client_fd < 0 || st.write_holder_fd != client_fd {
+        (st, st.write_holder_fd)
+    } else {
+        match st.write_waiters.get(0) {
+            Option::Some(next_fd) => {
+                let +tail = Daemon.Server.waiters_tail(st.write_waiters);
+                (Daemon.Server.with_locks(st, next_fd, tail), next_fd)
+            }
+            Option::None => (Daemon.Server.with_locks(st, -1, Daemon.Server.empty_waiters()), -1)
+        }
+    }
+}
+
+@public fn Daemon.Server.serve(+db_path: String, +sock_path: String, idle_ms: u64, my_uid: i64) -> u64 needs { UnixSock, Fs, Sqlite, Arena } {
+    if Fs.exists(db_path) == false {
+        1
+    } else {
+        let +di = UnixSock.stat_dev_ino(db_path);
+        if di == "" {
+            1
+        } else {
+            let +lfd = UnixSock.listen(sock_path);
+            if lfd < 0 {
+                2
+            } else {
+                let +st0 = Daemon.Server.init_state(db_path, di, 0, idle_ms);
+                let +st1 = Daemon.Server.refresh_observer(st0);
+                let (end_cs, _end_st) = Daemon.Server.serve_loop(100000000, lfd, Vec::new(), 0, st1, my_uid);
+                let _cl_all = for n = 0; i in 0..end_cs.len() {
+                    match end_cs.get(i) {
+                        Option::Some(fd) => { let _c = UnixSock.close(fd); n.sat_add(1) },
+                        Option::None => n,
+                    }
+                };
+                let _cl = UnixSock.close(lfd);
+                let _ul = UnixSock.unlink(sock_path);
+                0
+            }
+        }
+    }
+}
+
+fn Daemon.Server.serve_client_one(cfd: i64, +clients: Vec<i64>, +st: Daemon.Server.State, my_uid: i64, now_ms: u64) -> (Vec<i64>, Daemon.Server.State) needs { UnixSock, Sqlite, Arena } {
+    let +mk = Arena.mark();
+    let +frame = UnixSock.recv_frame(cfd, Daemon.Protocol.max_frame_bytes(), 250);
+    if frame == "TIMEOUT" {
+        let _ar = Arena.reset(mk);
+        (Daemon.Server.waiters_remove(clients, cfd).push(cfd), st)
+    } else if frame.starts_with("OK:") == false {
+        let _ar = Arena.reset(mk);
+        Daemon.Server.drop_client(cfd, clients, st, st.write_holder_fd)
+    } else {
+        let +body = frame.slice(3, frame.len());
+        match Daemon.Protocol.decode_req(body) {
+            Option::None => {
+                let +bad = Daemon.Protocol.Response {
+                    proto: Daemon.Protocol.proto_major(),
+                    id: 0,
+                    ok: false,
+                    code: "BAD_REQ",
+                    compiler_id: "",
+                    served_snapshot: st.root_snapshot,
+                    payload: "malformed request",
+                };
+                let _s = UnixSock.send_frame(cfd, Daemon.Protocol.encode_resp(bad));
+                let _ar = Arena.reset(mk);
+                Daemon.Server.drop_client(cfd, clients, st, st.write_holder_fd)
+            }
+            Option::Some(req) => {
+                let +puid = UnixSock.peer_uid(cfd);
+                let (st2, resp) = Daemon.Server.handle_request(st, req, cfd, puid, my_uid, now_ms);
+                let +deferred = resp.ok == false && resp.code == "BUSY";
+                let +sent = if deferred { 0 } else { UnixSock.send_frame(cfd, Daemon.Protocol.encode_resp(resp)) };
+                if sent < 0 {
+                    Daemon.Server.drop_client(cfd, clients, st2, st.write_holder_fd)
+                } else if st.write_holder_fd == cfd && st2.write_holder_fd != cfd {
+                    let +cs1 = Daemon.Server.waiters_remove(clients, cfd).push(cfd);
+                    Daemon.Server.notify_handoff(128, cs1, st2, st.write_holder_fd)
+                } else if deferred == false
+                    && req.op != "release"
+                    && st2.write_holder_fd == st.write_holder_fd
+                    && st2.write_waiters.len() == st.write_waiters.len()
+                    && st2.active_tickets.len() == st.active_tickets.len()
+                    && st2.stop_requested == st.stop_requested
+                    && st2.root_snapshot == st.root_snapshot {
+                    let +act = st2.last_activity_ms;
+                    let _ar = Arena.reset(mk);
+                    let +cs1 = Daemon.Server.waiters_remove(clients, cfd).push(cfd);
+                    let +st_clean = if act != st.last_activity_ms { Daemon.Server.with_activity(st, act) } else { st };
+                    (cs1, st_clean)
+                } else {
+                    let +cs1 = Daemon.Server.waiters_remove(clients, cfd).push(cfd);
+                    (cs1, st2)
+                }
+            }
+        }
+    }
+}
+
+fn Daemon.Server.serve_loop(rem: u64, lfd: i64, +clients: Vec<i64>, elapsed_ms: u64, +st: Daemon.Server.State, my_uid: i64) -> (Vec<i64>, Daemon.Server.State) needs { UnixSock, Sqlite, Arena } {
+    if rem == 0 || st.stop_requested {
+        (clients, st)
+    } else if st.idle_timeout_ms > 0 && st.write_holder_fd < 0 && elapsed_ms.sat_sub(st.last_activity_ms) >= st.idle_timeout_ms {
+        (clients, st)
+    } else {
+        let +poll_ms = if st.idle_timeout_ms > 0 && st.idle_timeout_ms < 250 { st.idle_timeout_ms } else { 250 };
+        let (cs2, st2, el2) = Daemon.Server.serve_step(lfd, clients, st, my_uid, elapsed_ms, poll_ms);
+        Daemon.Server.serve_loop(rem.sat_sub(1), lfd, cs2, el2, st2, my_uid)
+    }
+}
+
+/// Execute one non-blocking poll/accept/dispatch iteration of the dirtd control-plane server.
+@public fn Daemon.Server.serve_step(lfd: i64, +clients: Vec<i64>, +st: Daemon.Server.State, my_uid: i64, elapsed_ms: u64, poll_ms: u64) -> (Vec<i64>, Daemon.Server.State, u64) needs { UnixSock, Sqlite, Arena } {
+    let +mk_obs = Arena.mark();
+    let +st_obs = Daemon.Server.refresh_observer(st);
+    let +st1 = if st_obs.last_data_version == st.last_data_version
+        && st_obs.root_snapshot == st.root_snapshot
+        && st_obs.stop_requested == st.stop_requested {
+        let _ro = Arena.reset(mk_obs);
+        st
+    } else {
+        st_obs
+    };
+    if st1.stop_requested {
+        (clients, st1, elapsed_ms)
+    } else {
+        let +mk_p = Arena.mark();
+        let +rdy = UnixSock.poll_ready(Daemon.Server.build_fds_csv(lfd, clients), poll_ms);
+        let _rp = Arena.reset(mk_p);
+        if rdy == -110 {
+            (clients, st1, elapsed_ms.sat_add(poll_ms))
+        } else if rdy == -4 || rdy < 0 {
+            (clients, st1, elapsed_ms)
+        } else if rdy == lfd {
+            let +cfd = UnixSock.accept(lfd, 0);
+            if cfd < 0 {
+                (clients, st1, elapsed_ms)
+            } else {
+                let +puid = UnixSock.peer_uid(cfd);
+                if puid >= 0 && my_uid >= 0 && puid == my_uid && clients.len() < 127 {
+                    (clients.push(cfd), st1, elapsed_ms)
+                } else {
+                    let _cl = UnixSock.close(cfd);
+                    (clients, st1, elapsed_ms)
+                }
+            }
+        } else {
+            let (cs2, st2) = Daemon.Server.serve_client_one(rdy, clients, st1, my_uid, elapsed_ms);
+            (cs2, st2, elapsed_ms)
+        }
+    }
+}
+
+@public fn Daemon.Server.set_root_cache(+st: Daemon.Server.State, +snap: String, +receipt: String) -> Daemon.Server.State {
+    Daemon.Server.State {
+        db_path: st.db_path,
+        db_dev_ino: st.db_dev_ino,
+        last_data_version: st.last_data_version,
+        root_snapshot: snap,
+        root_receipt: receipt,
+        write_holder_fd: st.write_holder_fd,
+        write_waiters: st.write_waiters,
+        write_waiter_ids: st.write_waiter_ids,
+        active_tickets: st.active_tickets,
+        last_activity_ms: st.last_activity_ms,
+        idle_timeout_ms: st.idle_timeout_ms,
+        stop_requested: st.stop_requested,
+    }
+}
+
+fn Daemon.Server.waiters_has(+ws: Vec<i64>, fd: i64) -> bool {
+    if ws.len() == 0 {
+        false
+    } else if ws.len() == 1 {
+        match ws.get(0) {
+            Option::Some(v) => v == fd,
+            Option::None => false,
+        }
+    } else if ws.len() == 2 {
+        let +h0 = match ws.get(0) { Option::Some(v) => v == fd, Option::None => false };
+        let +h1 = match ws.get(1) { Option::Some(v) => v == fd, Option::None => false };
+        h0 || h1
+    } else {
+        for found = false; i in 0..ws.len() {
+            match ws.get(i) {
+                Option::Some(v) => found || v == fd,
+                Option::None => found,
+            }
+        }
+    }
+}
+
+fn Daemon.Server.waiters_remove(+ws: Vec<i64>, fd: i64) -> Vec<i64> {
+    if ws.len() == 0 {
+        Daemon.Server.empty_waiters()
+    } else if ws.len() == 1 {
+        match ws.get(0) {
+            Option::Some(v) => if v == fd { Daemon.Server.empty_waiters() } else { ws },
+            Option::None => Daemon.Server.empty_waiters(),
+        }
+    } else if ws.len() == 2 {
+        let +a0 = match ws.get(0) {
+            Option::Some(v) => if v == fd { Daemon.Server.empty_waiters() } else { Daemon.Server.empty_waiters().push(v) },
+            Option::None => Daemon.Server.empty_waiters(),
+        };
+        match ws.get(1) {
+            Option::Some(v) => if v == fd { a0 } else { a0.push(v) },
+            Option::None => a0,
+        }
+    } else {
+        for acc = Daemon.Server.empty_waiters(); i in 0..ws.len() {
+            match ws.get(i) {
+                Option::Some(v) => if v == fd { acc } else { acc.push(v) },
+                Option::None => acc,
+            }
+        }
+    }
+}
+
+fn Daemon.Server.waiters_tail(+ws: Vec<i64>) -> Vec<i64> {
+    if ws.len() <= 1 {
+        Daemon.Server.empty_waiters()
+    } else if ws.len() == 2 {
+        match ws.get(1) {
+            Option::Some(v) => Daemon.Server.empty_waiters().push(v),
+            Option::None => Daemon.Server.empty_waiters(),
+        }
+    } else {
+        for acc = Daemon.Server.empty_waiters(); i in 1..ws.len() {
+            match ws.get(i) {
+                Option::Some(v) => acc.push(v),
+                Option::None => acc,
+            }
+        }
+    }
+}
+
+fn Daemon.Server.with_activity(+st: Daemon.Server.State, now_ms: u64) -> Daemon.Server.State {
+    Daemon.Server.State {
+        db_path: st.db_path,
+        db_dev_ino: st.db_dev_ino,
+        last_data_version: st.last_data_version,
+        root_snapshot: st.root_snapshot,
+        root_receipt: st.root_receipt,
+        write_holder_fd: st.write_holder_fd,
+        write_waiters: st.write_waiters,
+        write_waiter_ids: st.write_waiter_ids,
+        active_tickets: st.active_tickets,
+        last_activity_ms: now_ms,
+        idle_timeout_ms: st.idle_timeout_ms,
+        stop_requested: st.stop_requested,
+    }
+}
+
+fn Daemon.Server.with_locks(+st: Daemon.Server.State, holder: i64, +ws: Vec<i64>) -> Daemon.Server.State {
+    Daemon.Server.State {
+        db_path: st.db_path,
+        db_dev_ino: st.db_dev_ino,
+        last_data_version: st.last_data_version,
+        root_snapshot: st.root_snapshot,
+        root_receipt: st.root_receipt,
+        write_holder_fd: holder,
+        write_waiters: ws,
+        write_waiter_ids: st.write_waiter_ids,
+        active_tickets: st.active_tickets,
+        last_activity_ms: st.last_activity_ms,
+        idle_timeout_ms: st.idle_timeout_ms,
+        stop_requested: st.stop_requested,
+    }
+}
+
+law Daemon.Server.disconnect_frees_holder_lock(db: String, di: String, now_ms: u64, idle_ms: u64, a: i64) -> {
+    a < 0 || Daemon.Server.drop_client_locks(Daemon.Server.acquire_write_lock(Daemon.Server.init_state(db, di, now_ms, idle_ms), a).0, a).write_holder_fd == -1
+}
+
+law Daemon.Server.disconnect_hands_off_to_waiter(db: String, di: String, now_ms: u64, idle_ms: u64, a: i64, b: i64) -> {
+    if a < 0 || b < 0 || a == b {
+        true
+    } else {
+        let +s0 = Daemon.Server.init_state(db, di, now_ms, idle_ms);
+        let +s1 = Daemon.Server.acquire_write_lock(s0, a).0;
+        let +s2 = Daemon.Server.acquire_write_lock(s1, b).0;
+        let +s3 = Daemon.Server.drop_client_locks(s2, a);
+        s3.write_holder_fd == b
+    }
+}
+
+law Daemon.Server.drop_client_removes_everywhere(db: String, di: String, now_ms: u64, idle_ms: u64, h: i64, w1: i64, w2: i64, a: i64) -> {
+    if h < 0 || w1 < 0 || w2 < 0 || a < 0 || h == w1 || h == w2 || w1 == w2 {
+        true
+    } else {
+        let +s0 = Daemon.Server.init_state(db, di, now_ms, idle_ms);
+        let +s1 = Daemon.Server.acquire_write_lock(s0, h).0;
+        let +s2 = Daemon.Server.acquire_write_lock(s1, w1).0;
+        let +s3 = Daemon.Server.acquire_write_lock(s2, w2).0;
+        if a == h {
+            let +sd = Daemon.Server.drop_client_locks(s3, h);
+            sd.write_holder_fd != h && (if Daemon.Server.waiters_has(sd.write_waiters, h) { false } else { true })
+        } else if a == w1 {
+            let +sd = Daemon.Server.drop_client_locks(s3, w1);
+            sd.write_holder_fd != w1 && (if Daemon.Server.waiters_has(sd.write_waiters, w1) { false } else { true })
+        } else if a == w2 {
+            let +sd = Daemon.Server.drop_client_locks(s3, w2);
+            sd.write_holder_fd != w2 && (if Daemon.Server.waiters_has(sd.write_waiters, w2) { false } else { true })
+        } else {
+            let +sd = Daemon.Server.drop_client_locks(s3, a);
+            sd.write_holder_fd != a && (if Daemon.Server.waiters_has(sd.write_waiters, a) { false } else { true })
+        }
+    }
+}
+
+law Daemon.Server.non_holder_release_noop(st: Daemon.Server.State, b: i64) -> {
+    if st.write_holder_fd < 0 || st.write_holder_fd == b {
+        true
+    } else {
+        let +res = Daemon.Server.release_write_lock(st, b);
+        res.1 == st.write_holder_fd
+            && res.0.write_holder_fd == st.write_holder_fd
+            && res.0.stop_requested == st.stop_requested
+    }
+}
+
+law Daemon.Server.observer_invalidation_law(st: Daemon.Server.State, cur_di: String, dv: String) -> {
+    let +res = Daemon.Server.apply_observer(st, cur_di, dv);
+    let +di_changed = st.db_dev_ino != "" && cur_di != st.db_dev_ino;
+    let +dv_invalid = dv == "" || dv.starts_with("ERROR") || dv != st.last_data_version;
+    (di_changed == false || (res.stop_requested && res.root_snapshot == "" && res.root_receipt == ""))
+        && (dv_invalid == false || (res.root_snapshot == "" && res.root_receipt == ""))
+}
+
+law Daemon.Server.proto_mismatch_rejected(st: Daemon.Server.State, req: Daemon.Protocol.Request, client_fd: i64, uid: i64, now_ms: u64) -> {
+    if uid < 0 || Daemon.Protocol.proto_compatible(req.proto, Daemon.Protocol.proto_major()) {
+        true
+    } else {
+        let +res = Daemon.Server.handle_request(st, req, client_fd, uid, uid, now_ms);
+        res.1.ok == false
+            && res.1.code == "PROTO_MISMATCH"
+            && res.0.stop_requested == st.stop_requested
+            && res.0.write_holder_fd == st.write_holder_fd
+            && res.0.last_activity_ms == st.last_activity_ms
+    }
+}
+
+law Daemon.Server.stale_dev_ino_rejected(st: Daemon.Server.State, req: Daemon.Protocol.Request, client_fd: i64, uid: i64, now_ms: u64) -> {
+    if uid < 0 || Daemon.Protocol.proto_compatible(req.proto, Daemon.Protocol.proto_major()) == false || req.db_dev_ino == st.db_dev_ino {
+        true
+    } else {
+        let +res = Daemon.Server.handle_request(st, req, client_fd, uid, uid, now_ms);
+        res.1.ok == false
+            && res.1.code == "STALE"
+            && res.0.stop_requested == st.stop_requested
+            && res.0.write_holder_fd == st.write_holder_fd
+            && res.0.last_activity_ms == st.last_activity_ms
+    }
+}
+
+law Daemon.Server.uid_mismatch_denied(st: Daemon.Server.State, req: Daemon.Protocol.Request, client_fd: i64, peer_uid: i64, my_uid: i64, now_ms: u64) -> {
+    if peer_uid >= 0 && my_uid >= 0 && peer_uid == my_uid {
+        true
+    } else {
+        let +res = Daemon.Server.handle_request(st, req, client_fd, peer_uid, my_uid, now_ms);
+        res.1.ok == false
+            && res.1.code == "DENIED"
+            && res.0.stop_requested == st.stop_requested
+            && res.0.write_holder_fd == st.write_holder_fd
+            && res.0.last_activity_ms == st.last_activity_ms
+    }
+}
+
+law Daemon.Server.write_lock_fifo_promotes_head(st: Daemon.Server.State) -> {
+    if st.write_holder_fd < 0 {
+        true
+    } else {
+        match st.write_waiters.get(0) {
+            Option::Some(head) => {
+                let +res = Daemon.Server.release_write_lock(st, st.write_holder_fd);
+                res.1 == head && res.0.write_holder_fd == head
+            }
+            Option::None => {
+                let +res = Daemon.Server.release_write_lock(st, st.write_holder_fd);
+                res.1 == -1 && res.0.write_holder_fd == -1
+            }
+        }
+    }
+}
+
+law Daemon.Server.write_lock_fifo_release(db: String, di: String, now_ms: u64, idle_ms: u64, a: i64, b: i64, c: i64) -> {
+    if a < 0 || b < 0 || c < 0 || a == b || a == c || b == c {
+        true
+    } else {
+        let +s0 = Daemon.Server.init_state(db, di, now_ms, idle_ms);
+        let +r1 = Daemon.Server.acquire_write_lock(s0, a);
+        let +r2 = Daemon.Server.acquire_write_lock(r1.0, b);
+        let +r3 = Daemon.Server.acquire_write_lock(r2.0, c);
+        let +rel1 = Daemon.Server.release_write_lock(r3.0, a);
+        let +rel2 = Daemon.Server.release_write_lock(rel1.0, b);
+        let +rel3 = Daemon.Server.release_write_lock(rel2.0, c);
+        r1.1 && r2.1 == false && r3.1 == false && rel1.1 == b && rel2.1 == c && rel3.1 == -1
+    }
+}
+
+law Daemon.Server.write_lock_mutual_exclusion(st: Daemon.Server.State, b: i64) -> {
+    if st.write_holder_fd < 0 || b < 0 || st.write_holder_fd == b {
+        true
+    } else {
+        let +res = Daemon.Server.acquire_write_lock(st, b);
+        res.1 == false && res.0.write_holder_fd == st.write_holder_fd
+    }
+}
+

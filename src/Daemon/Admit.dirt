@@ -1,0 +1,421 @@
+/// Pure admission scheduler ledger holding active reservations and learned per-kind RssAnon estimates.
+@public struct Daemon.Admit.Ledger {
+    next_id: u64,
+    active: Vec<Daemon.Admit.Reservation>,
+    learned_mb: Map<String, u64>,
+}
+
+/// Active client admission reservation tracked across every cgroup ancestor directory.
+@public struct Daemon.Admit.Reservation {
+    id: u64,
+    pid: u64,
+    pid_start_ticks: u64,
+    kind: String,
+    granted_mb: u64,
+    cpus: u64,
+    ancestors: Vec<String>,
+}
+
+/// Compute per-ancestor CPU budgets bounded by allowed mask and each ancestor cpu.max (min 1).
+@public fn Daemon.Admit.ancestor_cpu_rooms(client_pid: u64, +ancestors: Vec<String>) -> Vec<u64> needs { Fs } {
+    let +client_status = f"/proc/${client_pid.to_string()}/status";
+    let +status_path = if client_pid > 0 && Fs.exists(client_status) { client_status } else { "/proc/self/status" };
+    let host = Db.QueueHost.cpu_count(status_path);
+    for rooms = Core.Util.empty_u64s(); dir in ancestors {
+        let raw = Db.QueueHost.cgroup_cpus(Core.Str.empty_strs().push(dir), host);
+        rooms.push(if raw == 0 { 1 } else { raw })
+    }
+}
+
+fn Daemon.Admit.ancestor_ok(room_mb: u64, res_mb: u64, ask_mb: u64, room_cpus: u64, res_cpus: u64, ask_cpus: u64) -> bool {
+    Core.Admit.fits(room_mb, res_mb, ask_mb, room_cpus, res_cpus, ask_cpus)
+}
+
+/// Compute single-dir headroom (MiB) per ancestor, failing closed to 0 if /proc/meminfo is unreadable.
+@public fn Daemon.Admit.ancestor_rooms(+ancestors: Vec<String>) -> Vec<u64> needs { Fs } {
+    let +meminfo = Core.Fs.read_or("/proc/meminfo", "");
+    let mem_avail = if meminfo.starts_with("MemAvailable:") || meminfo.contains("\nMemAvailable:") {
+        Db.Stats.parse_proc_kb(meminfo, "MemAvailable:").wrap_div(1024)
+    } else {
+        0
+    };
+    for rooms = Core.Util.empty_u64s(); dir in ancestors {
+        let +one = Core.Str.empty_strs().push(dir);
+        rooms.push(Db.QueueHost.cgroup_room(one, mem_avail))
+    }
+}
+
+/// Expand a cgroup path (full under root or relative) into its ancestor chain starting at root.
+@public fn Daemon.Admit.ancestors_from_path(+root: String, +cg_path: String) -> Vec<String> {
+    let +p = cg_path.trim();
+    let +rel = if p == root {
+        ""
+    } else if p.starts_with(root.concat("/")) {
+        p.slice(root.len(), p.len())
+    } else {
+        p
+    };
+    let +parts = rel.split("/");
+    for (dirs, dir) = (Core.Str.empty_strs().push(root), root); part in parts {
+        if part.is_empty() || part == "." || part == ".." {
+            (dirs, dir)
+        } else {
+            let +next = f"${dir}/${part}";
+            (dirs.push(next), next)
+        }
+    }.0
+}
+
+fn Daemon.Admit.clamp_u64(v: u64, lo: u64, hi: u64) -> u64 {
+    let a = if v < lo { lo } else { v };
+    if a > hi { hi } else { a }
+}
+
+/// Resolve client cgroup ancestors via /proc/<pid>/cgroup, failing closed when membership is unknown.
+@public fn Daemon.Admit.client_ancestors(client_pid: u64, +fallback_cgroup: String) -> Vec<String> needs { Fs } {
+    let +root = "/sys/fs/cgroup";
+    let +proc_path = f"/proc/${client_pid.to_string()}/cgroup";
+    let +raw = if client_pid > 0 { Core.Fs.read_or(proc_path, "") } else { "" };
+    if raw.starts_with("0::/") || raw.contains("\n0::/") {
+        Db.QueueHost.cgroup_dirs(root, proc_path)
+    } else if fallback_cgroup.trim().is_empty() {
+        Core.Str.empty_strs()
+    } else {
+        let +anc = Daemon.Admit.ancestors_from_path(root, fallback_cgroup);
+        let +leaf = anc.get_str(anc.len().sat_sub(1));
+        if Fs.exists(leaf.concat("/memory.current")) || Fs.exists(leaf.concat("/memory.max")) || Fs.exists(leaf.concat("/memory.high")) {
+            anc
+        } else {
+            Core.Str.empty_strs()
+        }
+    }
+}
+
+/// Compute tightest CPU budget from allowed CPU mask and ancestor cpu.max limits (min 1).
+@public fn Daemon.Admit.client_room_cpus(client_pid: u64, +ancestors: Vec<String>) -> u64 needs { Fs } {
+    let +client_status = f"/proc/${client_pid.to_string()}/status";
+    let +status_path = if client_pid > 0 && Fs.exists(client_status) { client_status } else { "/proc/self/status" };
+    let raw = Db.QueueHost.cgroup_cpus(ancestors, Db.QueueHost.cpu_count(status_path));
+    if raw == 0 { 1 } else { raw }
+}
+
+/// Effective memory ask for a job kind: max of learned RssAnon estimate, requested_mb, and floor_mb.
+@public fn Daemon.Admit.effective_ask_mb(+ledger: Daemon.Admit.Ledger, +kind: String, requested_mb: u64, floor_mb: u64) -> u64 {
+    let +k = Daemon.Admit.normalize_kind(kind);
+    let learned = if ledger.learned_mb.contains(k) { ledger.learned_mb.get_u64(k) } else { 0 };
+    Daemon.Admit.resolve_ask_mb(learned, requested_mb, floor_mb)
+}
+
+/// Create an empty admission ledger with monotonic ticket ids starting at 1.
+@public fn Daemon.Admit.empty_ledger() -> Daemon.Admit.Ledger {
+    Daemon.Admit.Ledger {
+        next_id: 1,
+        active: Daemon.Admit.empty_reservations(),
+        learned_mb: Core.Util.empty_u64_map(),
+    }
+}
+
+fn Daemon.Admit.empty_reservations() -> Vec<Daemon.Admit.Reservation> {
+    Vec::new()
+}
+
+fn Daemon.Admit.kb_to_mb_ceil(kb: u64) -> u64 {
+    // WHY: 64*16 == 1024 uses power-of-two factors supported by Dirt's native BV64 prover.
+    if kb == 0 { 0 } else { kb.sat_sub(1).wrap_div(64).wrap_div(16) +| 1 }
+}
+
+fn Daemon.Admit.keep_res_add(keep: bool, acc: u64, amount: u64) -> u64 {
+    if keep { acc +| amount } else { acc }
+}
+
+/// Update per-kind RssAnon estimate (+25% pad, immediate rise, slow decay) clamped to [min_mb, max_mb].
+@public fn Daemon.Admit.learn_est_mb(prev_mb: u64, observed_anon_mb: u64, min_mb: u64, max_mb: u64) -> u64 {
+    let padded = observed_anon_mb +| observed_anon_mb.wrap_div(4);
+    let raw = if padded >= prev_mb {
+        padded
+    } else {
+        prev_mb -| (prev_mb -| padded).wrap_div(4)
+    };
+    Daemon.Admit.clamp_u64(raw, min_mb, max_mb)
+}
+
+fn Daemon.Admit.no_ticket() -> Option<Daemon.Protocol.Ticket> {
+    Option::None
+}
+
+fn Daemon.Admit.normalize_kind(+kind: String) -> String {
+    if kind == "check" || kind == "test" || kind == "build" || kind == "merge" || kind == "prove" {
+        kind
+    } else {
+        "other"
+    }
+}
+
+/// Parse RssAnon from /proc/<pid>/status (ignoring VmRSS/RssFile), returning None when missing.
+@public fn Daemon.Admit.parse_rss_anon_mb(+proc_status: String) -> Option<u64> {
+    if proc_status.starts_with("RssAnon:") || proc_status.contains("\nRssAnon:") {
+        Option::Some(Daemon.Admit.kb_to_mb_ceil(Db.Stats.parse_proc_kb(proc_status, "RssAnon:")))
+    } else {
+        Option::None
+    }
+}
+
+fn Daemon.Admit.parse_stat_start_ticks(+stat_line: String) -> u64 {
+    let +parts = stat_line.split(")");
+    if parts.len() < 2 {
+        0
+    } else {
+        let +fields = parts.get_str(parts.len().sat_sub(1)).trim().split(" ");
+        if fields.len() > 19 { Core.Str.str_to_u64(fields.get_str(19)) } else { 0 }
+    }
+}
+
+/// Check whether a client PID is alive (and not zombie/dead) using /proc/<pid>/status via Fs.
+@public fn Daemon.Admit.pid_alive(pid: u64) -> bool needs { Fs } {
+    if pid == 0 {
+        false
+    } else {
+        let +status_path = f"/proc/${pid.to_string()}/status";
+        let +status = Core.Fs.read_or(status_path, "");
+        if status.is_empty() == false {
+            Daemon.Admit.status_is_alive(status)
+        } else {
+            Fs.exists(f"/proc/${pid.to_string()}/stat") || Fs.exists(status_path)
+        }
+    }
+}
+
+fn Daemon.Admit.read_pid_start_ticks(pid: u64) -> u64 needs { Fs } {
+    if pid == 0 { 0 } else { Daemon.Admit.parse_stat_start_ticks(Core.Fs.read_or(f"/proc/${pid.to_string()}/stat", "")) }
+}
+
+/// Reclaim active reservations with pid > 0 whose client PIDs exited, became zombies, or were reused.
+@public fn Daemon.Admit.reap_dead(+ledger: Daemon.Admit.Ledger) -> Daemon.Admit.Ledger needs { Fs } {
+    let +kept = for acc = Daemon.Admit.empty_reservations(); i in 0..ledger.active.len() {
+        match ledger.active.get(i) {
+            Option::Some(r) => {
+                let alive = r.pid == 0
+                    || (Daemon.Admit.pid_alive(r.pid)
+                        && (r.pid_start_ticks == 0 || Daemon.Admit.read_pid_start_ticks(r.pid) == r.pid_start_ticks));
+                if alive { acc.push(r) } else { acc }
+            },
+            Option::None => acc,
+        }
+    };
+    Daemon.Admit.Ledger {
+        next_id: ledger.next_id,
+        active: kept,
+        learned_mb: ledger.learned_mb,
+    }
+}
+
+/// Record an observed RssAnon MiB sample for kind into the ledger's bounded estimate map.
+@public fn Daemon.Admit.record_rss(+ledger: Daemon.Admit.Ledger, +kind: String, observed_anon_mb: Option<u64>, min_mb: u64, max_mb: u64) -> Daemon.Admit.Ledger {
+    match observed_anon_mb {
+        Option::None => ledger,
+        Option::Some(obs) => if obs == 0 {
+            ledger
+        } else {
+            let +k = Daemon.Admit.normalize_kind(kind);
+            let prev = if ledger.learned_mb.contains(k) { ledger.learned_mb.get_u64(k) } else { 0 };
+            let next = Daemon.Admit.learn_est_mb(prev, obs, min_mb, max_mb);
+            Daemon.Admit.Ledger {
+                next_id: ledger.next_id,
+                active: ledger.active,
+                learned_mb: ledger.learned_mb.insert(k, next),
+            }
+        },
+    }
+}
+
+/// Release a ticket by id, restoring exact reserved headroom across all of its ancestors.
+@public fn Daemon.Admit.release(+ledger: Daemon.Admit.Ledger, ticket_id: u64) -> Daemon.Admit.Ledger {
+    let +kept = for acc = Daemon.Admit.empty_reservations(); i in 0..ledger.active.len() {
+        match ledger.active.get(i) {
+            Option::Some(r) => if r.id == ticket_id { acc } else { acc.push(r) },
+            Option::None => acc,
+        }
+    };
+    Daemon.Admit.Ledger {
+        next_id: ledger.next_id,
+        active: kept,
+        learned_mb: ledger.learned_mb,
+    }
+}
+
+/// Total reserved CPUs across all active reservations whose ancestor chain includes dir.
+@public fn Daemon.Admit.reserved_cpus_for(+ledger: Daemon.Admit.Ledger, +dir: String) -> u64 {
+    for total = 0; i in 0..ledger.active.len() {
+        match ledger.active.get(i) {
+            Option::Some(r) => Daemon.Admit.keep_res_add(Daemon.Admit.vec_contains_str(r.ancestors, dir), total, r.cpus),
+            Option::None => total,
+        }
+    }
+}
+
+fn Daemon.Admit.reserved_growth_for(+ledger: Daemon.Admit.Ledger, +growths: Vec<u64>, +dir: String) -> u64 {
+    for total = 0; i in 0..ledger.active.len() {
+        match ledger.active.get(i) {
+            Option::Some(r) => Daemon.Admit.keep_res_add(Daemon.Admit.vec_contains_str(r.ancestors, dir), total, growths.get_u64(i)),
+            Option::None => total,
+        }
+    }
+}
+
+/// Total reserved MiB across all active reservations whose ancestor chain includes dir.
+@public fn Daemon.Admit.reserved_mb_for(+ledger: Daemon.Admit.Ledger, +dir: String) -> u64 {
+    for total = 0; i in 0..ledger.active.len() {
+        match ledger.active.get(i) {
+            Option::Some(r) => Daemon.Admit.keep_res_add(Daemon.Admit.vec_contains_str(r.ancestors, dir), total, r.granted_mb),
+            Option::None => total,
+        }
+    }
+}
+
+fn Daemon.Admit.resolve_ask_mb(learned_mb: u64, requested_mb: u64, floor_mb: u64) -> u64 {
+    let a = if learned_mb > requested_mb { learned_mb } else { requested_mb };
+    if a > floor_mb { a } else { floor_mb }
+}
+
+@public fn Daemon.Admit.status_is_alive(+proc_status: String) -> bool {
+    if proc_status.is_empty() {
+        false
+    } else {
+        let +lines = proc_status.split("\n");
+        for alive = true; ln in lines {
+            if ln.starts_with("State:") {
+                let +st = ln.slice(6, ln.len()).trim();
+                st.starts_with("Z") == false && st.starts_with("X") == false && st.starts_with("x") == false
+            } else {
+                alive
+            }
+        }
+    }
+}
+
+/// Admit a client against live cgroup ancestor memory (growth-adjusted) and CPU headroom.
+@public fn Daemon.Admit.try_admit(
+    +ledger: Daemon.Admit.Ledger,
+    +ask: Daemon.Protocol.Ask,
+) -> (Daemon.Admit.Ledger, Option<Daemon.Protocol.Ticket>) needs { Fs } {
+    let +ancestors = Daemon.Admit.client_ancestors(ask.client_pid, ask.cgroup_path);
+    let +rooms = Daemon.Admit.ancestor_rooms(ancestors);
+    let +cpu_rooms = Daemon.Admit.ancestor_cpu_rooms(ask.client_pid, ancestors);
+    let +growths = for acc = Core.Util.empty_u64s(); i in 0..ledger.active.len() {
+        match ledger.active.get(i) {
+            Option::Some(r) => {
+                let live = if r.pid == 0 || (r.pid_start_ticks > 0 && Daemon.Admit.read_pid_start_ticks(r.pid) != r.pid_start_ticks) {
+                    0
+                } else {
+                    match Daemon.Admit.parse_rss_anon_mb(Core.Fs.read_or(f"/proc/${r.pid.to_string()}/status", "")) {
+                        Option::Some(mb) => mb,
+                        Option::None => 0,
+                    }
+                };
+                acc.push(r.granted_mb.sat_sub(live))
+            },
+            Option::None => acc.push(0),
+        }
+    };
+    let +res_mbs = for acc = Core.Util.empty_u64s(); dir in ancestors {
+        acc.push(Daemon.Admit.reserved_growth_for(ledger, growths, dir))
+    };
+    let start_ticks = Daemon.Admit.read_pid_start_ticks(ask.client_pid);
+    Daemon.Admit.try_admit_core(ledger, ask, rooms, res_mbs, cpu_rooms, ancestors, start_ticks)
+}
+
+fn Daemon.Admit.try_admit_core(
+    +ledger: Daemon.Admit.Ledger,
+    +ask: Daemon.Protocol.Ask,
+    +ancestor_rooms: Vec<u64>,
+    +ancestor_res_mb: Vec<u64>,
+    +ancestor_cpus: Vec<u64>,
+    +ancestors: Vec<String>,
+    pid_start_ticks: u64,
+) -> (Daemon.Admit.Ledger, Option<Daemon.Protocol.Ticket>) {
+    if ancestors.len() == 0 || ancestor_rooms.len() != ancestors.len() || ancestor_res_mb.len() != ancestors.len() || ancestor_cpus.len() != ancestors.len() {
+        (ledger, Daemon.Admit.no_ticket())
+    } else {
+        let +kind = Daemon.Admit.normalize_kind(ask.kind);
+        let ask_mb = Daemon.Admit.effective_ask_mb(ledger, kind, ask.est_mb, 128);
+        let ok = for fits_all = true; i in 0..ancestors.len() {
+            if fits_all == false {
+                false
+            } else {
+                let +dir = ancestors.get_str(i);
+                let room_mb = ancestor_rooms.get_u64(i);
+                let res_mb = ancestor_res_mb.get_u64(i);
+                let room_cpus = ancestor_cpus.get_u64(i);
+                let res_cpus = Daemon.Admit.reserved_cpus_for(ledger, dir);
+                Daemon.Admit.ancestor_ok(room_mb, res_mb, ask_mb, room_cpus, res_cpus, ask.cpus)
+            }
+        };
+        if ok {
+            let id = if ledger.next_id == 0 { 1 } else { ledger.next_id };
+            let +res = Daemon.Admit.Reservation {
+                id: id,
+                pid: ask.client_pid,
+                pid_start_ticks: pid_start_ticks,
+                kind: kind,
+                granted_mb: ask_mb,
+                cpus: ask.cpus,
+                ancestors: ancestors,
+            };
+            let +next_ledger = Daemon.Admit.Ledger {
+                next_id: id +| 1,
+                active: ledger.active.push(res),
+                learned_mb: ledger.learned_mb,
+            };
+            (next_ledger, Option::Some(Daemon.Protocol.Ticket { id: id, granted_mb: ask_mb, cpus: ask.cpus }))
+        } else {
+            (ledger, Daemon.Admit.no_ticket())
+        }
+    }
+}
+
+/// Pure admission check across all client cgroup ancestors and per-ancestor CPU budgets.
+@public fn Daemon.Admit.try_admit_pure(
+    +ledger: Daemon.Admit.Ledger,
+    +ask: Daemon.Protocol.Ask,
+    +ancestor_rooms: Vec<u64>,
+    +ancestor_cpus: Vec<u64>,
+    +ancestors: Vec<String>,
+) -> (Daemon.Admit.Ledger, Option<Daemon.Protocol.Ticket>) {
+    let +res_mbs = for acc = Core.Util.empty_u64s(); dir in ancestors {
+        acc.push(Daemon.Admit.reserved_mb_for(ledger, dir))
+    };
+    Daemon.Admit.try_admit_core(ledger, ask, ancestor_rooms, res_mbs, ancestor_cpus, ancestors, 0)
+}
+
+fn Daemon.Admit.vec_contains_str(+xs: Vec<String>, +needle: String) -> bool {
+    for found = false; item in xs {
+        found || item == needle
+    }
+}
+
+law Daemon.Admit.ancestor_ok_bounds(room_mb: u64, res_mb: u64, ask_mb: u64, room_cpus: u64, res_cpus: u64, ask_cpus: u64) -> {
+    Daemon.Admit.ancestor_ok(room_mb, res_mb, ask_mb, room_cpus, res_cpus, ask_cpus) == false
+        || (res_mb +| ask_mb <= room_mb && res_cpus +| ask_cpus <= room_cpus)
+}
+
+law Daemon.Admit.effective_ask_at_least_floor(learned_mb: u64, requested_mb: u64, floor_mb: u64) -> {
+    let eff = Daemon.Admit.resolve_ask_mb(learned_mb, requested_mb, floor_mb);
+    eff >= floor_mb && eff >= learned_mb && eff >= requested_mb
+        && (eff == floor_mb || eff == learned_mb || eff == requested_mb)
+}
+
+law Daemon.Admit.kb_to_mb_ceil_spec(kb: u64) -> {
+    let mb = Daemon.Admit.kb_to_mb_ceil(kb);
+    (kb == 0 && mb == 0) || kb >= 1099511627776 || (kb > 0 && mb *% 64 *% 16 >= kb && (mb -| 1) *% 64 *% 16 < kb)
+}
+
+law Daemon.Admit.keep_res_monotone(acc: u64, amt: u64) -> {
+    Daemon.Admit.keep_res_add(false, acc, amt) <= Daemon.Admit.keep_res_add(true, acc, amt)
+}
+
+law Daemon.Admit.learn_est_clamped(prev_mb: u64, obs_mb: u64, lo_mb: u64, hi_mb: u64) -> {
+    let est = Daemon.Admit.learn_est_mb(prev_mb, obs_mb, lo_mb, hi_mb);
+    let padded = obs_mb +| obs_mb.wrap_div(4);
+    lo_mb > hi_mb || (est >= lo_mb && est <= hi_mb && (padded < prev_mb || est == Daemon.Admit.clamp_u64(padded, lo_mb, hi_mb)))
+}
+

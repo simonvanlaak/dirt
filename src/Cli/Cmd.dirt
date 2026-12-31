@@ -564,6 +564,10 @@ fn Cli.Cmd.run_test_cli(+av: Vec<String>, argc: u64) -> u64 needs { Fs, Process,
 }
 
 fn Cli.Cmd.run_unified_check(+av: Vec<String>, +db: String, +br: String) -> (u64, String, String) needs { Fs, Process, Sqlite, Io, Arena } {
+    Cli.Cmd.run_unified_check_with_base(av, db, br, Emit.Overlay.empty_base())
+}
+
+fn Cli.Cmd.run_unified_check_with_base(+av: Vec<String>, +db: String, +br: String, +warm_base: Emit.Overlay.Base) -> (u64, String, String) needs { Fs, Process, Sqlite, Io, Arena } {
     let reuse = Core.Args.has_flag(av, "--no-cache") == false;
     let +st = Core.Args.has_flag(av, "--strict");
     let +as_json = false;
@@ -576,7 +580,7 @@ fn Cli.Cmd.run_unified_check(+av: Vec<String>, +db: String, +br: String) -> (u64
     let +run = if bag_ok { Db.CheckDrift.start(db, br) } else { "" };
     let (began, tools_init) = if run == "" { ("unavailable", "") } else { Db.CheckSpill.capture_check_compact(db, br, run) };
     let mk_chk = Arena.mark();
-    let (crc, diagnostics, cached) = if mgr != 0 { (mgr, "", false) } else if Core.Args.has_flag(av, "--helper") { (Cli.Execute.checked(av, db, br), "", false) } else { Db.Query.check_result_pre(db, br, false, reuse, Core.Args.has_flag(av, "--stats") && !Core.Args.has_flag(av, "--json"), began, tools_init) };
+    let (crc, diagnostics, cached) = if mgr != 0 { (mgr, "", false) } else if Core.Args.has_flag(av, "--helper") { (Cli.Execute.checked(av, db, br), "", false) } else { Db.Overlay.check_result_pre_with_base(db, br, false, reuse, Core.Args.has_flag(av, "--stats") && !Core.Args.has_flag(av, "--json"), began, tools_init, warm_base) };
     let _r_chk = if crc == 0 { Arena.reset(mk_chk) } else { false };
     let +diags = if crc == 0 { "" } else { diagnostics };
     let mk_bud = Arena.mark();
@@ -586,7 +590,7 @@ fn Cli.Cmd.run_unified_check(+av: Vec<String>, +db: String, +br: String) -> (u64
     let +trc = if brc == 0 { Db.Topology.db_check_topology(db, br) } else { brc };
     let _r_top = Arena.reset(mk_top);
     let skip = Core.Args.has_flag(av, "--no-tests");
-    let tests = if trc != 0 || skip { "0" } else { Db.HostTests.available(db,br) };
+    let tests = if trc != 0 || skip { "0" } else { Db.HostTests.available(db, br) };
     let ran = if tests.starts_with("ERROR") { 3 } else if tests != "0" { Db.Query.db_test_mode(db, br, reuse) } else { trc };
     let rc = if ran == 0 { Db.CheckDrift.settle(db, br, run, began, 0, false) } else {
         let _drop = Db.TestInputs.drop(db, run);

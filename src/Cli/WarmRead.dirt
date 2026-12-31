@@ -1,0 +1,246 @@
+struct Cli.WarmRead.LpField {
+    val: String,
+    next: u64,
+    ok: bool,
+}
+
+/// Decoded daemon "root" response payload carrying an immutable segment ref and its segment hash.
+@public struct Cli.WarmRead.RootPayload {
+    ref_seg: Image.Contract.ImageRef,
+    seg_hash: String,
+}
+
+/// Decodes a strict length-prefixed root payload back into an ImageRef and seg_hash, or None if invalid.
+@public fn Cli.WarmRead.decode_root_payload(+s: String) -> Option<Cli.WarmRead.RootPayload> {
+    let +f0 = Cli.WarmRead.lp_dec(s, 0);
+    let +f1 = if f0.ok { Cli.WarmRead.lp_dec(s, f0.next) } else { f0 };
+    let +f2 = if f1.ok { Cli.WarmRead.lp_dec(s, f1.next) } else { f1 };
+    let +f3 = if f2.ok { Cli.WarmRead.lp_dec(s, f2.next) } else { f2 };
+    let +f4 = if f3.ok { Cli.WarmRead.lp_dec(s, f3.next) } else { f3 };
+    let +f5 = if f4.ok { Cli.WarmRead.lp_dec(s, f4.next) } else { f4 };
+    let +f6 = if f5.ok { Cli.WarmRead.lp_dec(s, f5.next) } else { f5 };
+    if f6.ok == false || f6.next != s.len() {
+        Option::None
+    } else {
+        match Cli.WarmRead.parse_u64_strict(f1.val) {
+            Option::None => Option::None,
+            Option::Some(base) => match Cli.WarmRead.parse_u64_strict(f2.val) {
+                Option::None => Option::None,
+                Option::Some(len) => match Cli.WarmRead.parse_u64_strict(f5.val) {
+                    Option::None => Option::None,
+                    Option::Some(abi) => Option::Some(Cli.WarmRead.RootPayload {
+                        ref_seg: Image.Contract.ImageRef {
+                            path: f0.val,
+                            base: base,
+                            len: len,
+                            root: f3.val,
+                            receipt: f4.val,
+                            abi: abi,
+                        },
+                        seg_hash: f6.val,
+                    }),
+                },
+            },
+        }
+    }
+}
+
+/// Encodes a segment reference and hash into a strict length-prefixed root payload string.
+@public fn Cli.WarmRead.encode_root_payload(
+    +ref_seg: Image.Contract.ImageRef,
+    +seg_hash: String,
+) -> String {
+    StrBuf::new()
+        .push(Cli.WarmRead.lp_enc(ref_seg.path))
+        .push(Cli.WarmRead.lp_enc(ref_seg.base.to_string()))
+        .push(Cli.WarmRead.lp_enc(ref_seg.len.to_string()))
+        .push(Cli.WarmRead.lp_enc(ref_seg.root))
+        .push(Cli.WarmRead.lp_enc(ref_seg.receipt))
+        .push(Cli.WarmRead.lp_enc(ref_seg.abi.to_string()))
+        .push(Cli.WarmRead.lp_enc(seg_hash))
+        .finish()
+}
+
+/// Returns true only for exact def names without line slices or wildcard globs.
+@public fn Cli.WarmRead.is_plain_cat_name(+name: String) -> bool {
+    name != "" && name.contains(":") == false && name.contains("*") == false
+}
+
+/// Returns true only for read-only snapshot commands eligible for warm frozen-image reads.
+@public fn Cli.WarmRead.is_warm_read_cmd(+cmd_path: String) -> bool {
+    cmd_path == "cat" || cmd_path == "find" || cmd_path == "grep"
+}
+
+fn Cli.WarmRead.join_blocks(+items: Vec<String>) -> String {
+    let +sb = for acc = StrBuf::new(); i in 0..items.len() {
+        let +a1 = if i > 0 { acc.push("\n\n") } else { acc };
+        a1.push(items.get_str(i))
+    };
+    sb.finish()
+}
+
+fn Cli.WarmRead.join_lines(+items: Vec<String>) -> String {
+    let +sb = for acc = StrBuf::new(); i in 0..items.len() {
+        let +a1 = if i > 0 { acc.push("\n") } else { acc };
+        a1.push(items.get_str(i))
+    };
+    sb.finish()
+}
+
+/// Loads a verified frozen segment into an Emit.Overlay.Base, falling back to empty_base() on any failure.
+@public fn Cli.WarmRead.load_overlay_base(
+    +root_payload: String,
+    +compiler_id: String,
+    +expect_root: String,
+) -> Emit.Overlay.Base needs { Frozen } {
+    match Cli.WarmRead.open_root_view(root_payload, compiler_id, expect_root) {
+        Option::Some(v) => Image.Read.to_overlay_base(v),
+        Option::None => Emit.Overlay.empty_base(),
+    }
+}
+
+fn Cli.WarmRead.lp_dec(+s: String, pos: u64) -> Cli.WarmRead.LpField {
+    if pos >= s.len() {
+        Cli.WarmRead.LpField { val: "", next: s.len().wrap_add(1), ok: false }
+    } else {
+        let +end_scan = if s.len().sat_sub(pos) > 21 { pos.wrap_add(21) } else { s.len() };
+        let +col = for acc = s.len(); i in pos..end_scan {
+            if acc < s.len() { acc } else if s.byte_at(i) == 58 { i } else { acc }
+        };
+        if col >= s.len() || col == pos {
+            Cli.WarmRead.LpField { val: "", next: s.len().wrap_add(1), ok: false }
+        } else {
+            match Cli.WarmRead.parse_u64_strict(s.slice(pos, col)) {
+                Option::None => Cli.WarmRead.LpField { val: "", next: s.len().wrap_add(1), ok: false },
+                Option::Some(n) => {
+                    let +st = col.wrap_add(1);
+                    if n > s.len().sat_sub(st) {
+                        Cli.WarmRead.LpField { val: "", next: s.len().wrap_add(1), ok: false }
+                    } else {
+                        Cli.WarmRead.LpField { val: s.slice(st, st.wrap_add(n)), next: st.wrap_add(n), ok: true }
+                    }
+                },
+            }
+        }
+    }
+}
+
+fn Cli.WarmRead.lp_enc(+s: String) -> String {
+    StrBuf::new().push(s.len().to_string()).push(":").push(s).finish()
+}
+
+/// Decodes a root payload, verifies expected root and receipt via Frozen, and returns a View or None.
+@public fn Cli.WarmRead.open_root_view(
+    +root_payload: String,
+    +compiler_id: String,
+    +expect_root: String,
+) -> Option<Image.Read.View> needs { Frozen } {
+    if expect_root == "" || compiler_id == "" {
+        Option::None
+    } else {
+        match Cli.WarmRead.decode_root_payload(root_payload) {
+            Option::None => Option::None,
+            Option::Some(p) => if Cli.WarmRead.root_matches(expect_root, p.ref_seg.root) == false {
+                Option::None
+            } else {
+                Image.Read.open_view(p.ref_seg, compiler_id, p.seg_hash)
+            },
+        }
+    }
+}
+
+fn Cli.WarmRead.parse_u64_strict(+s: String) -> Option<u64> {
+    if s.len() == 0 || s.len() > 20 {
+        Option::None
+    } else {
+        let +bad = for acc = false; i in 0..s.len() {
+            let +b = s.byte_at(i);
+            acc || b < 48 || b > 57
+        };
+        if bad {
+            Option::None
+        } else {
+            let +v = Core.Str.str_to_u64(s);
+            if v.to_string() == s { Option::Some(v) } else { Option::None }
+        }
+    }
+}
+
+/// Checks whether a decoded segment root matches a non-empty expected snapshot root.
+@public fn Cli.WarmRead.root_matches(+expect_root: String, +got_root: String) -> bool {
+    expect_root != "" && expect_root == got_root
+}
+
+/// Accelerates exact-name cat over a warm View; returns None if any name is missing, tokenless, sliced, or globbed.
+/// Preview helper unwired from CLI dispatch until raw source and all def kinds are stored.
+@public fn Cli.WarmRead.try_cat(+v: Image.Read.View, +names: Vec<String>) -> Option<String> {
+    if names.len() == 0 || v.names.len() == 0 {
+        Option::None
+    } else {
+        let (ok, parts) = for (good, acc) = (true, Core.Str.empty_strs()); i in 0..names.len() {
+            if good == false {
+                (false, acc)
+            } else {
+                let +nm = names.get_str(i);
+                if Cli.WarmRead.is_plain_cat_name(nm) == false {
+                    (false, acc)
+                } else {
+                    match Image.Read.cat_tokens(v, nm) {
+                        Option::Some(txt) => (true, acc.push(txt)),
+                        Option::None => (false, acc),
+                    }
+                }
+            }
+        };
+        if ok {
+            Option::Some(Cli.WarmRead.join_blocks(parts))
+        } else {
+            Option::None
+        }
+    }
+}
+
+/// Accelerates prefix name lookups over a warm View; returns None when the view is empty.
+/// Preview helper unwired from CLI dispatch until raw source and all def kinds are stored.
+@public fn Cli.WarmRead.try_find_names(
+    +v: Image.Read.View,
+    +prefix: String,
+    limit: u64,
+) -> Option<String> {
+    if v.names.len() == 0 {
+        Option::None
+    } else {
+        Option::Some(Cli.WarmRead.join_lines(Image.Read.find_prefix(v, prefix, limit)))
+    }
+}
+
+/// Accelerates literal substring grep over a warm View; returns None on empty needle or empty view.
+/// Preview helper unwired from CLI dispatch until raw source and all def kinds are stored.
+@public fn Cli.WarmRead.try_grep_names(
+    +v: Image.Read.View,
+    +needle: String,
+    limit: u64,
+) -> Option<String> {
+    if needle == "" || v.names.len() == 0 || v.units.len() == 0 {
+        Option::None
+    } else {
+        Option::Some(Cli.WarmRead.join_lines(Image.Read.grep_units(v, needle, limit)))
+    }
+}
+
+law Cli.WarmRead.empty_expect_root_falls_back(expect_root: String, got_root: String) -> {
+    if expect_root == "" || expect_root != got_root {
+        Cli.WarmRead.root_matches(expect_root, got_root) == false
+    } else {
+        Cli.WarmRead.root_matches(expect_root, got_root)
+    }
+}
+
+law Cli.WarmRead.warm_read_cmd_is_one_snapshot(cmd: String) -> {
+    if Cli.WarmRead.is_warm_read_cmd(cmd) {
+        Cli.Execution.one_snapshot(cmd, false, false)
+    } else {
+        true
+    }
+}
+

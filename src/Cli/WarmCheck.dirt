@@ -1,0 +1,196 @@
+/// Returns true iff the DB's cache sidecar records receipt as trusted for (root, cid).
+@public fn Cli.WarmCheck.is_trusted_receipt(
+    +db: String,
+    +root: String,
+    +cid: String,
+    +receipt: String,
+) -> bool needs { Fs, Sqlite } {
+    if db == ""
+        || db == ":memory:"
+        || db.starts_with("postgres://")
+        || db.starts_with("postgresql://")
+        || Cli.WarmCheck.valid_receipt_triple(root, cid, receipt) == false
+    {
+        false
+    } else {
+        let +cp = Cli.WarmCheck.receipt_cache_path(db);
+        if Fs.exists(cp) == false {
+            false
+        } else {
+            let +got = Core.Sql.run_ro(
+                cp,
+                Core.Sql.from("image_receipts")
+                    .select("receipt")
+                    .where_eq("root_hash", root)
+                    .where_eq("compiler_id", cid)
+                    .limit(1),
+            );
+            got.starts_with("ERROR") == false && got.trim() == receipt
+        }
+    }
+}
+
+/// Returns true for case-insensitive "1", "true", "yes", or "on" after trimming whitespace.
+@public fn Cli.WarmCheck.is_truthy(+s: String) -> bool {
+    let +v = Db.Control.ascii_lower(s.trim());
+    v == "1" || v == "true" || v == "yes" || v == "on"
+}
+
+/// Loads a verified warm Emit.Overlay.Base for (db, br) from a root payload, or empty_base() on any miss.
+@public fn Cli.WarmCheck.load_base_for_db(
+    +db: String,
+    +br: String,
+    +payload: String,
+    +tools_init: String,
+    reuse: bool,
+    allow_daemon: bool,
+) -> Emit.Overlay.Base needs { Fs, Process, Sqlite, Frozen } {
+    if Cli.WarmCheck.should_load_warm(reuse, allow_daemon, payload != "", br.starts_with("_m_")) == false {
+        Emit.Overlay.empty_base()
+    } else {
+        match Cli.WarmRead.decode_root_payload(payload) {
+            Option::None => Emit.Overlay.empty_base(),
+            Option::Some(p) => {
+                let +cid = Db.Overlay.compiler_id_from_tools(tools_init);
+                if cid == "" {
+                    Emit.Overlay.empty_base()
+                } else {
+                    let +expect_root = Cli.WarmCheck.match_expect_root(db, br, p.ref_seg.root);
+                    if expect_root == ""
+                        || Cli.WarmCheck.is_trusted_receipt(db, expect_root, cid, p.ref_seg.receipt) == false
+                    {
+                        Emit.Overlay.empty_base()
+                    } else {
+                        Cli.WarmRead.load_overlay_base(payload, cid, expect_root)
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// Returns payload_root when it matches a verified DB snapshot or base root for (db, br), else "".
+@public fn Cli.WarmCheck.match_expect_root(
+    +db: String,
+    +br: String,
+    +payload_root: String,
+) -> String needs { Sqlite } {
+    if payload_root == "" || db == "" || br == "" {
+        ""
+    } else if Db.Overlay.match_base_kind(db, br, payload_root) != 0 {
+        payload_root
+    } else {
+        ""
+    }
+}
+
+/// Returns the local cache DB sidecar path matching Core.Sql.Internal.cache_path.
+@public fn Cli.WarmCheck.receipt_cache_path(+db: String) -> String {
+    if db == ""
+        || db == ":memory:"
+        || db.starts_with("postgres://")
+        || db.starts_with("postgresql://")
+        || db.ends_with(".cache.db")
+    {
+        db
+    } else {
+        db.concat(".cache.db")
+    }
+}
+
+/// Records a trusted (root_hash, compiler_id) -> receipt binding in the DB's cache sidecar.
+@public fn Cli.WarmCheck.record_trusted_receipt(
+    +db: String,
+    +root: String,
+    +cid: String,
+    +receipt: String,
+) -> bool needs { Sqlite } {
+    if db == ""
+        || db == ":memory:"
+        || db.starts_with("postgres://")
+        || db.starts_with("postgresql://")
+        || Cli.WarmCheck.valid_receipt_triple(root, cid, receipt) == false
+    {
+        false
+    } else {
+        let +cp = Cli.WarmCheck.receipt_cache_path(db);
+        let +r1 = Core.Sql.run(
+            cp,
+            Core.Sql.create_table("image_receipts")
+                .col("root_hash", "TEXT", "NOT NULL")
+                .col("compiler_id", "TEXT", "NOT NULL")
+                .col("receipt", "TEXT", "NOT NULL")
+                .primary_key("root_hash, compiler_id"),
+        );
+        if r1.starts_with("ERROR") {
+            false
+        } else {
+            let +r2 = Core.Sql.run(
+                cp,
+                Core.Sql.insert_or_replace("image_receipts")
+                    .set("root_hash", root)
+                    .set("compiler_id", cid)
+                    .set("receipt", receipt),
+            );
+            r2.starts_with("ERROR") == false
+        }
+    }
+}
+
+/// Returns DIRT_WARM_ROOT_PAYLOAD unless daemon/cache is disabled by flags or DIRT_NO_DAEMON.
+@public fn Cli.WarmCheck.resolve_env_payload(+av: Vec<String>) -> String needs { Env } {
+    if Core.Args.has_flag(av, "--no-daemon")
+        || Core.Args.has_flag(av, "--no-cache")
+        || Cli.WarmCheck.is_truthy(Env.get("DIRT_NO_DAEMON"))
+    {
+        ""
+    } else {
+        Env.get("DIRT_WARM_ROOT_PAYLOAD")
+    }
+}
+
+/// Returns true iff warm overlay loading is allowed by reuse, daemon policy, payload, and branch kind.
+@public fn Cli.WarmCheck.should_load_warm(
+    reuse: bool,
+    allow_daemon: bool,
+    payload_nonempty: bool,
+    is_merge_cand: bool,
+) -> bool {
+    reuse && allow_daemon && payload_nonempty && is_merge_cand == false
+}
+
+/// Returns true iff root, compiler_id, and receipt are all 64-character hex digests.
+@public fn Cli.WarmCheck.valid_receipt_triple(
+    +root: String,
+    +cid: String,
+    +receipt: String,
+) -> bool {
+    Db.Overlay.is_hex64(root) && Db.Overlay.is_hex64(cid) && Db.Overlay.is_hex64(receipt)
+}
+
+law Cli.WarmCheck.receipt_triple_requires_hex64(
+    root: String,
+    cid: String,
+    receipt: String,
+) -> {
+    if root.len() != 64 || cid.len() != 64 || receipt.len() != 64 {
+        Cli.WarmCheck.valid_receipt_triple(root, cid, receipt) == false
+    } else {
+        true
+    }
+}
+
+law Cli.WarmCheck.warm_gate_spec(
+    reuse: bool,
+    allow_daemon: bool,
+    payload_nonempty: bool,
+    is_merge_cand: bool,
+) -> {
+    let +got = Cli.WarmCheck.should_load_warm(reuse, allow_daemon, payload_nonempty, is_merge_cand);
+    if reuse == false || allow_daemon == false || payload_nonempty == false || is_merge_cand {
+        got == false
+    } else {
+        got
+    }
+}
+

@@ -1,0 +1,194 @@
+layer Test.ImageStore.MockFrozen : Frozen {
+    fn probe_immortal() -> bool { true }
+    fn map_ro(path: String, base: u64, len: u64) -> bool { path != "" && base >= 68719476736 && len > 0 }
+    fn unmap(base: u64, len: u64) -> bool { false }
+    fn read_u64(addr: u64) -> u64 { 0 }
+    fn open_root(base: u64, len: u64) -> u64 { 0 }
+}
+
+layer Test.ImageStore.NoFrozen : Frozen {
+    fn probe_immortal() -> bool { false }
+    fn map_ro(path: String, base: u64, len: u64) -> bool { false }
+    fn unmap(base: u64, len: u64) -> bool { false }
+    fn read_u64(addr: u64) -> u64 { 0 }
+    fn open_root(base: u64, len: u64) -> u64 { 0 }
+}
+
+fn Test.ImageStore.check_store_compact_and_lease(
+    +reg2: Image.Store.Registry,
+    +seg1: Image.Contract.ImageRef,
+    +seg2: Image.Contract.ImageRef,
+    +units1: Vec<Ir.Unit.RelocUnit>,
+) -> u64 needs { Fs } {
+    let (reg3, lid1) = Image.Store.acquire_lease(reg2, 4242);
+    let (reg4, opt3, gc_leased) = Image.Store.compact_plan(reg3, units1, "root_3", "dirtc-test");
+    let (ok3, seg3) = Test.ImageStore.unwrap_ref(opt3);
+    let +leased_ok = ok3
+        && Image.Store.is_path_leased(reg3, seg1.path)
+        && Image.Store.is_path_leased(reg3, seg2.path)
+        && seg3.base == reg3.next_base
+        && seg3.path.starts_with("/store/seg-3-")
+        && Fs.exists(seg3.path)
+        && gc_leased.len() == 0
+        && reg4.retired.len() == 2
+        && Image.Store.can_gc_segment(reg4, seg1.path) == false
+        && Image.Store.can_gc_segment(reg4, seg2.path) == false
+        && Image.Store.can_gc_segment(reg4, seg3.path) == false;
+    let +reg5 = Image.Store.release_lease(reg4, lid1);
+    let (reg5_swept, swept) = Image.Store.sweep_retired(reg5);
+    let +released_ok = Image.Store.is_path_leased(reg5, seg1.path) == false
+        && Image.Store.is_path_leased(reg5, seg2.path) == false
+        && Image.Store.can_gc_segment(reg5, seg1.path)
+        && Image.Store.can_gc_segment(reg5, seg2.path)
+        && Image.Store.can_gc_segment(reg5, seg3.path) == false
+        && swept.len() == 2
+        && swept.get_str(0) == seg1.path
+        && swept.get_str(1) == seg2.path
+        && reg5_swept.retired.len() == 0;
+    let (reg6, opt4, gc_free) = Image.Store.compact_plan(reg5, units1, "root_4", "dirtc-test");
+    let (ok4, seg4) = Test.ImageStore.unwrap_ref(opt4);
+    let +reset_ok = ok4
+        && seg4.base == Image.Contract.base_addr()
+        && seg4.path.starts_with("/store/seg-4-")
+        && Fs.exists(seg4.path)
+        && gc_free.len() == 3
+        && gc_free.get_str(0) == seg1.path
+        && gc_free.get_str(1) == seg2.path
+        && gc_free.get_str(2) == seg3.path
+        && reg6.retired.len() == 0;
+    assert(leased_ok, "acquire_lease blocks GC, retains retired paths, and forces non-overlapping base")
+        .wrap_add(assert(released_ok, "release_lease makes obsolete retired segments eligible for sweep_retired"))
+        .wrap_add(assert(reset_ok, "compact_plan resets to base_addr and collects all unleased paths (seg1, seg2, seg3)"))
+}
+
+fn Test.ImageStore.check_store_map_and_overflow(+ref_seg: Image.Contract.ImageRef, +seg_hash: String) -> u64 {
+    // WHY: Local NoFrozen stub avoids Daemon.Protocol.NoUnixSock lowering desync without touching Daemon.*.
+    let +no_frz = provide { Test.ImageStore.NoFrozen } {
+        Image.Store.map_verified(ref_seg, "dirtc-test", seg_hash) == false
+    };
+    let +empty_rcpt = Image.Contract.ImageRef {
+        path: ref_seg.path, base: ref_seg.base, len: ref_seg.len, root: ref_seg.root, receipt: "", abi: ref_seg.abi,
+    };
+    let +bad_abi = Image.Contract.ImageRef {
+        path: ref_seg.path, base: ref_seg.base, len: ref_seg.len, root: ref_seg.root, receipt: ref_seg.receipt, abi: 999,
+    };
+    let +bad_base = Image.Contract.ImageRef {
+        path: ref_seg.path, base: 4096, len: ref_seg.len, root: ref_seg.root, receipt: ref_seg.receipt, abi: ref_seg.abi,
+    };
+    let +bad_base_in_zone = Image.Contract.ImageRef {
+        path: ref_seg.path, base: ref_seg.base.wrap_add(8192), len: ref_seg.len, root: ref_seg.root, receipt: ref_seg.receipt, abi: ref_seg.abi,
+    };
+    let +bad_len = Image.Contract.ImageRef {
+        path: ref_seg.path, base: ref_seg.base, len: ref_seg.len.wrap_add(4096), root: ref_seg.root, receipt: ref_seg.receipt, abi: ref_seg.abi,
+    };
+    let +mock_ok = provide { Test.ImageStore.MockFrozen } {
+        Image.Store.map_verified(ref_seg, "dirtc-test", seg_hash)
+            && Image.Store.map_verified(ref_seg, "other-compiler", seg_hash) == false
+            && Image.Store.map_verified(ref_seg, "dirtc-test", "deadbeef") == false
+            && Image.Store.map_verified(empty_rcpt, "dirtc-test", seg_hash) == false
+            && Image.Store.map_verified(bad_abi, "dirtc-test", seg_hash) == false
+            && Image.Store.map_verified(bad_base, "dirtc-test", seg_hash) == false
+            && Image.Store.map_verified(bad_base_in_zone, "dirtc-test", seg_hash) == false
+            && Image.Store.map_verified(bad_len, "dirtc-test", seg_hash) == false
+    };
+    let +reg0 = Image.Store.init("/store");
+    let +zone_sz = Image.Contract.max_addr().sat_sub(Image.Contract.base_addr());
+    let +near_end = Image.Store.Registry {
+        dir: "/store",
+        next_gen: 9,
+        next_base: Image.Contract.max_addr().sat_sub(4096),
+        segments: reg0.segments,
+        leases: reg0.leases,
+        retired: reg0.retired,
+        next_lease_id: 1,
+    };
+    let +at_max = Image.Store.Registry {
+        dir: "/store",
+        next_gen: 10,
+        next_base: Image.Contract.max_addr(),
+        segments: reg0.segments,
+        leases: reg0.leases,
+        retired: reg0.retired,
+        next_lease_id: 1,
+    };
+    let +ov_ok = Test.ImageStore.is_some_plan(Image.Store.plan_append(reg0, 4096))
+        && Test.ImageStore.is_some_plan(Image.Store.plan_append(reg0, 0)) == false
+        && Test.ImageStore.is_some_plan(Image.Store.plan_append(reg0, zone_sz.wrap_add(1))) == false
+        && Test.ImageStore.is_some_plan(Image.Store.plan_append(near_end, 4096))
+        && Test.ImageStore.is_some_plan(Image.Store.plan_append(near_end, 4097)) == false
+        && Test.ImageStore.is_some_plan(Image.Store.plan_append(at_max, 4096)) == false;
+    assert(no_frz, "map_verified returns false under NoFrozen")
+        .wrap_add(assert(mock_ok, "map_verified accepts valid receipt and rejects mismatches/ABI/base/len"))
+        .wrap_add(assert(ov_ok, "plan_append enforces 64 GiB zone bounds and returns None on overflow"))
+}
+
+fn Test.ImageStore.check_store_publish() -> u64 needs { Fs } {
+    let +reg0 = Image.Store.init("/store");
+    let +u1 = Test.Image.make_unit_a();
+    let +units1 = Test.Image.empty_units().push(u1);
+    let (ar, ds) = Test.Image.build_sample_arena();
+    let +u2 = Ir.Unit.extract_unit(ar, ds, 1, "k_z", "if_z", "im_z", Core.Str.empty_strs(), Core.Str.empty_strs());
+    let +units2 = Test.Image.empty_units().push(u2);
+    let (reg1, opt1) = Image.Store.publish_segment(reg0, "root_1", "dirtc-test", units1);
+    let (reg2, opt2) = Image.Store.publish_segment(reg1, "root_2", "dirtc-test", units2);
+    let (ok1, seg1) = Test.ImageStore.unwrap_ref(opt1);
+    let (ok2, seg2) = Test.ImageStore.unwrap_ref(opt2);
+    let +h1 = Test.ImageStore.memfs_seg_hash(seg1.path);
+    let +h2 = Test.ImageStore.memfs_seg_hash(seg2.path);
+    let +reg_restart = Image.Store.init("/store");
+    let (_reg_r1, opt_r1) = Image.Store.publish_segment(reg_restart, "root_1", "dirtc-test", units1);
+    let (ok_r1, seg_r1) = Test.ImageStore.unwrap_ref(opt_r1);
+    let +restart_ok = ok_r1
+        && seg_r1.path == seg1.path
+        && seg_r1.base == seg1.base
+        && seg_r1.len == seg1.len
+        && seg_r1.receipt == seg1.receipt
+        && Test.ImageStore.memfs_seg_hash(seg1.path) == h1;
+    let +pub_ok = ok1 && ok2 && restart_ok
+        && Fs.exists(seg1.path) && Fs.exists(seg2.path)
+        && seg1.path != seg2.path
+        && seg1.path.starts_with("/store/seg-1-") && seg1.path.ends_with(".img")
+        && seg2.path.starts_with("/store/seg-2-") && seg2.path.ends_with(".img")
+        && seg1.base == Image.Contract.base_addr()
+        && seg1.len > 0 && seg1.len.wrap_rem(4096) == 0
+        && seg2.base == seg1.base.wrap_add(seg1.len)
+        && seg2.base.wrap_rem(4096) == 0
+        && seg2.len > 0 && seg2.len.wrap_rem(4096) == 0
+        && Image.Store.verify_receipt(seg1, "dirtc-test", h1)
+        && Image.Store.verify_receipt(seg2, "dirtc-test", h2)
+        && Image.Store.verify_receipt(seg1, "wrong-compiler", h1) == false
+        && Image.Store.verify_receipt(seg1, "dirtc-test", h2) == false;
+    assert(pub_ok, "publish_segment writes immutable page-aligned files, handles restarts idempotently, and validates receipts")
+        .wrap_add(Test.ImageStore.check_store_compact_and_lease(reg2, seg1, seg2, units1))
+        .wrap_add(Test.ImageStore.check_store_map_and_overflow(seg1, h1))
+}
+
+fn Test.ImageStore.is_some_plan(+opt: Option<Tuple<u64, u64>>) -> bool {
+    match opt {
+        Option::Some(_p) => true,
+        Option::None => false,
+    }
+}
+
+fn Test.ImageStore.memfs_seg_hash(+path: String) -> String needs { Fs } {
+    let +raw = Core.Fs.read_or(path, "");
+    if raw.starts_with("__DIRT_HEX__:") {
+        raw.slice(13, raw.len()).blake3()
+    } else {
+        ""
+    }
+}
+
+fn Test.ImageStore.unwrap_ref(+opt: Option<Image.Contract.ImageRef>) -> (bool, Image.Contract.ImageRef) {
+    match opt {
+        Option::Some(r) => (true, r),
+        Option::None => (false, Image.Contract.ImageRef { path: "", base: 0, len: 0, root: "", receipt: "", abi: 0 }),
+    }
+}
+
+test Test.ImageStore.store_lifecycle() {
+    provide { MemFs } {
+        Test.ImageStore.check_store_publish()
+    }
+}
+

@@ -15,6 +15,96 @@ struct Emit.Overlay.Delta {
     tombstones: Map<String, u64>,
 }
 
+struct Emit.Overlay.ExecRes {
+    fallback: bool,
+    im: IrMod,
+    syms: SymTables,
+}
+
+struct Emit.Overlay.Plan {
+    target_order: Vec<String>,
+    reusable: Map<String, u64>,
+    cold_needed: Map<String, u64>,
+}
+
+struct Emit.Overlay.ScanInfo {
+    target_order: Vec<String>,
+    keys: Map<String, String>,
+    gen_dirty: Map<String, u64>,
+    iface_hashes: Map<String, String>,
+    impl_hashes: Map<String, String>,
+}
+
+fn Emit.Overlay.build_base(
+    +root: String,
+    abi: u64,
+    +receipt: String,
+    +ts: TokStream,
+    +im: IrMod,
+    +syms: SymTables,
+    is_opt: bool,
+    multi_err: bool,
+    +memo: Map<String, String>,
+) -> Emit.Overlay.Base {
+    let +seed = Emit.Overlay.Base {
+        root: root,
+        abi: abi,
+        receipt: receipt,
+        ordered_names: Core.Str.empty_strs(),
+        units: Core.Util.empty_u64s().map(|_x| Ir.Unit.empty("")),
+        index: Core.Util.empty_u64_map(),
+    };
+    let +scan = Emit.OverlayPlan.scan_with_abi(ts, syms, abi, is_opt, multi_err, memo, seed);
+    let +decl_idx = for m = Core.Util.empty_u64_map(); i in 0..im.decls.names.len() {
+        let +nm = im.decls.names.get_str(i);
+        let +kd = im.decls.kinds.get_str(i);
+        if kd != "methods" && kd != "cite" && nm != "" && m.contains(nm) == false { m.insert(nm, i.wrap_add(1)) } else { m }
+    };
+    for cur = seed; nm in scan.target_order {
+        let +ek = scan.keys.get_str(nm);
+        let +slot = decl_idx.get_u64(nm);
+        if ek != "" && slot > 0 {
+            let +u = Ir.Unit.extract_unit(
+                im.arena,
+                im.decls,
+                slot.sat_sub(1),
+                ek,
+                scan.iface_hashes.get_str(nm),
+                scan.impl_hashes.get_str(nm),
+                Core.Str.empty_strs(),
+                Core.Str.empty_strs(),
+            );
+            Emit.Overlay.put_base(cur, u)
+        } else {
+            cur
+        }
+    }
+}
+
+fn Emit.Overlay.can_reuse_unit(
+    +base: Emit.Overlay.Base,
+    +delta: Emit.Overlay.Delta,
+    +name: String,
+    +expected_key: String,
+    has_generic_change: bool,
+) -> bool {
+    let +abi_ok = base.abi == Ir.Image.layout_abi();
+    let +rm = delta.base_root == base.root;
+    let +tomb = delta.tombstones.get_u64(name) != 0;
+    let +ups = delta.upsert_idx.get_u64(name) != 0;
+    let +bs = base.index.get_u64(name);
+    let +in_b = bs > 0 && bs <= base.units.len();
+    let +uk = if in_b {
+        match base.units.get(bs.sat_sub(1)) {
+            Option::Some(u) => u.key,
+            Option::None => "",
+        }
+    } else {
+        ""
+    };
+    abi_ok && Emit.Overlay.reuse_allowed(base.receipt, rm, tomb, ups, in_b, uk, expected_key, has_generic_change)
+}
+
 fn Emit.Overlay.empty_base() -> Emit.Overlay.Base {
     Emit.Overlay.Base {
         root: "",
@@ -38,9 +128,9 @@ fn Emit.Overlay.empty_delta(+base_root: String) -> Emit.Overlay.Delta {
 
 fn Emit.Overlay.get_unit(+base: Emit.Overlay.Base, +delta: Emit.Overlay.Delta, +name: String) -> Option<Ir.Unit.RelocUnit> {
     let +rm = delta.base_root == base.root;
-    let +tomb = delta.tombstones.contains(name);
-    let +us = if delta.upsert_idx.contains(name) { delta.upsert_idx.get_u64(name) } else { 0 };
-    let +bs = if base.index.contains(name) { base.index.get_u64(name) } else { 0 };
+    let +tomb = delta.tombstones.get_u64(name) != 0;
+    let +us = delta.upsert_idx.get_u64(name);
+    let +bs = base.index.get_u64(name);
     let +src = Emit.Overlay.resolve_source(rm, tomb, us, delta.upserts.len(), bs, base.units.len());
     if src == 1 {
         delta.upserts.get(us.sat_sub(1))
@@ -53,10 +143,251 @@ fn Emit.Overlay.get_unit(+base: Emit.Overlay.Base, +delta: Emit.Overlay.Delta, +
 
 fn Emit.Overlay.has_unit(+base: Emit.Overlay.Base, +delta: Emit.Overlay.Delta, +name: String) -> bool {
     let +rm = delta.base_root == base.root;
-    let +tomb = delta.tombstones.contains(name);
-    let +us = if delta.upsert_idx.contains(name) { delta.upsert_idx.get_u64(name) } else { 0 };
-    let +bs = if base.index.contains(name) { base.index.get_u64(name) } else { 0 };
+    let +tomb = delta.tombstones.get_u64(name) != 0;
+    let +us = delta.upsert_idx.get_u64(name);
+    let +bs = base.index.get_u64(name);
     Emit.Overlay.resolve_source(rm, tomb, us, delta.upserts.len(), bs, base.units.len()) != 0
+}
+
+fn Emit.Overlay.lower_cold_decl(
+    rem: u64,
+    +ts: TokStream,
+    pos: u64,
+    +syms: SymTables,
+    +base: Emit.Overlay.Base,
+    +delta: Emit.Overlay.Delta,
+    +reusable: Map<String, u64>,
+    multi_err: bool,
+    ar: IrArena,
+    ds: IrDecls,
+) -> IrLowRes {
+    let +kw = ts.texts.get_str(pos);
+    let +nm = ts.texts.get_str(pos.wrap_add(1));
+    let +is_u = ",fn,host_test,const,law,".contains(f",${kw},") && (kw != "fn" || ts.kinds.get_u64(pos.wrap_add(2)) != 8);
+    if is_u && reusable.contains(nm) {
+        let +lost = Ir.Reach.lost(ts, pos, syms.struct_fields.get_str(f"$at:${pos}"));
+        if lost != "" {
+            Ir.Arena.low_err(ar, ds, pos, 0, lost)
+        } else {
+            match Emit.Overlay.get_unit(base, delta, nm) {
+                Option::Some(u) => {
+                    let +first = ar.op.len();
+                    let (ar1, ds1) = Ir.Unit.append_unit(ar, ds, u);
+                    let +ds2 = if kw == "law" { ds1 } else { Ir.Reach.record(ds1, ar1, first, nm, syms.struct_fields) };
+                    Ir.Arena.low_ok(ar1, ds2, 0, Emit.OverlayPlan.skip_decl(rem, ts, pos), "", 0)
+                },
+                Option::None => if multi_err { Ir.LowMulti.checked_decl(rem, ts, pos, syms, ar, ds) } else { Ir.LowMod.mod_loop_p1(rem, ts, pos, syms, ar, ds) },
+            }
+        }
+    } else if kw == "type" {
+        let +btr = Check.TypeRef.parse_type_ref(ts, pos.wrap_add(3));
+        let +p_semi = Syntax.Token.find_tok_kind(ts.kinds.len().wrap_add(1), ts, btr.pos, ts.kinds.len(), 13);
+        Ir.LowMulti.lower_type(ts, pos, btr, p_semi, syms, ar, ds)
+    } else if Ir.LowStream.is_braced_skip(kw) {
+        Ir.Arena.low_ok(ar, ds, 0, Emit.OverlayPlan.skip_decl(rem, ts, pos), "", 0)
+    } else if kw == "impl" {
+        Ir.LowMod.impl_methods(rem, ts, pos.wrap_add(5), ts.texts.get_str(pos.wrap_add(1)), ts.texts.get_str(pos.wrap_add(3)), syms, ar, ds)
+    } else if multi_err {
+        Ir.LowMulti.checked_decl(rem, ts, pos, syms, ar, ds)
+    } else {
+        Ir.LowMod.mod_loop_p1(rem, ts, pos, syms, ar, ds)
+    }
+}
+
+fn Emit.Overlay.lower_cold_loop(
+    rem: u64,
+    +ts: TokStream,
+    pos: u64,
+    +syms: SymTables,
+    +base: Emit.Overlay.Base,
+    +delta: Emit.Overlay.Delta,
+    +reusable: Map<String, u64>,
+    multi_err: bool,
+    ar: IrArena,
+    ds: IrDecls,
+    +acc_err: String,
+    err_cnt: u64,
+    cap: u64,
+) -> IrMod {
+    let +stop_multi = multi_err && (err_cnt >= cap.wrap_add(cap) || (err_cnt >= cap && syms.struct_fields.contains("$edited") == false));
+    if rem == 0 || pos >= ts.kinds.len() || ts.kinds.get_u64(pos) == 0 || stop_multi {
+        IrMod { arena: ar, decls: ds, used_rt: Core.Util.empty_u64_map(), err: acc_err }
+    } else {
+        let +kw = ts.texts.get_str(pos);
+        if kw == "@" {
+            Emit.Overlay.lower_cold_loop(rem.sat_sub(1), ts, Syntax.Token.skip_attr(ts, pos), syms, base, delta, reusable, multi_err, ar, ds, acc_err, err_cnt, cap)
+        } else if kw == "topology" {
+            Emit.Overlay.lower_cold_loop(rem.sat_sub(1), ts, Syntax.Topology.end_position(rem, ts, pos), syms, base, delta, reusable, multi_err, ar, ds, acc_err, err_cnt, cap)
+        } else if multi_err && Ir.LowMulti.room(syms.struct_fields, ts.texts.get_str(pos.wrap_add(1)), err_cnt, cap) == false {
+            Emit.Overlay.lower_cold_loop(rem.sat_sub(1), ts, Core.Ast.skip_to_next_decl(rem, ts, pos.wrap_add(1), 0), syms, base, delta, reusable, multi_err, ar, ds, acc_err, err_cnt, cap)
+        } else {
+            let +sr = Emit.Overlay.lower_cold_decl(rem, ts, pos, syms, base, delta, reusable, multi_err, ar, ds);
+            if sr.err != "" {
+                if multi_err {
+                    let +sp = Core.Ast.skip_to_next_decl(rem, ts, pos.wrap_add(1), 0);
+                    Emit.Overlay.lower_cold_loop(rem.sat_sub(1), ts, sp, syms, base, delta, reusable, multi_err, sr.arena, sr.decls, Ir.LowMulti.join_err(acc_err, sr.err), err_cnt.wrap_add(1), cap)
+                } else {
+                    IrMod { arena: sr.arena, decls: sr.decls, used_rt: Core.Util.empty_u64_map(), err: sr.err }
+                }
+            } else {
+                Emit.Overlay.lower_cold_loop(rem.sat_sub(1), ts, sr.pos, syms, base, delta, reusable, multi_err, sr.arena, sr.decls, acc_err, err_cnt, cap)
+            }
+        }
+    }
+}
+
+fn Emit.Overlay.lower_units_exec(
+    +src: String,
+    +ts: TokStream,
+    run_opt: bool,
+    multi_err: bool,
+    +memo: Map<String, String>,
+    +base: Emit.Overlay.Base,
+    +delta: Emit.Overlay.Delta,
+) -> Emit.Overlay.ExecRes {
+    let +init_syms = Emit.Stream.init_syms(src, multi_err, memo);
+    if ts.err != "" {
+        Emit.Overlay.ExecRes { fallback: false, im: IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: ts.err }, syms: init_syms }
+    } else {
+        let +syms = Ir.Decls.collect_decls_loop(ts.kinds.len().wrap_add(2), ts, 0, init_syms, 0);
+        let +eff_res_err = if syms.err == "" { Check.Types.check_extern_effect_results(syms) } else { "" };
+        let +d_err0 = if syms.err != "" { syms.err } else { syms.struct_fields.get_str("$multi_errs") };
+        let +d_err = Ir.LowMulti.join_err(d_err0, eff_res_err);
+        let +d_cnt = Core.Str.str_to_u64(syms.struct_fields.get_str("$multi_cnt")).wrap_add(if eff_res_err != "" { 1 } else { 0 });
+        if multi_err == false && d_err != "" {
+            Emit.Overlay.ExecRes { fallback: false, im: IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: d_err }, syms: syms }
+        } else {
+            let +wide = Ir.Reach.prune(Ir.Reach.edges(ts, syms));
+            let +marked = Ir.Hermetic.noted(ts, Ir.Reach.marks(wide, syms.struct_fields));
+            let +cg = Ir.Functions.collect_call_graph_loop(ts.kinds.len().wrap_add(2), ts, 0, marked, Core.Str.empty_str_map());
+            let +mrec_err = Ir.Term.check_rec_measures(ts, cg, marked);
+            if multi_err == false && mrec_err != "" {
+                Emit.Overlay.ExecRes { fallback: false, im: IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: mrec_err }, syms: syms }
+            } else {
+                let +gt = Check.GenericDecl.collect_generic_typedefs_loop(ts.kinds.len().wrap_add(2), ts, 0, Emit.Stream.std_seen(), Emit.Stream.std_opt_pre(), "", marked);
+                if multi_err == false && gt.err != "" {
+                    Emit.Overlay.ExecRes { fallback: false, im: IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: gt.err }, syms: syms }
+                } else {
+                    let +syms2 = SymTables {
+                        eff_ret: syms.eff_ret, eff_methods: syms.eff_methods, layer_eff: syms.layer_eff, layer_extern: syms.layer_extern,
+                        fn_ret: syms.fn_ret, fn_needs: syms.fn_needs, fn_export: syms.fn_export, struct_fields: gt.struct_fields,
+                        enum_set: syms.enum_set, c_types: syms.c_types, c_effs: syms.c_effs, c_fwd: syms.c_fwd, wasm_fwd: syms.wasm_fwd,
+                        smt_sorts: syms.smt_sorts, smt_ctors: syms.smt_ctors, main_ret: syms.main_ret, err: "",
+                    };
+                    let +syms3 = if run_opt { Ir.RtBundle.collect_bundles(src, ts, syms2) } else { syms2 };
+                    let +e2 = Ir.LowMulti.join_err(Ir.LowMulti.join_err(d_err, mrec_err), gt.err);
+                    let +c1 = d_cnt.wrap_add(if mrec_err != "" { 1 } else { 0 }).wrap_add(if gt.err != "" { 1 } else { 0 });
+                    Emit.Overlay.lower_units_inner(ts, run_opt, multi_err, memo, base, delta, syms, syms3, wide, e2, c1)
+                }
+            }
+        }
+    }
+}
+
+fn Emit.Overlay.lower_units_inner(
+    +ts: TokStream,
+    run_opt: bool,
+    multi_err: bool,
+    +memo: Map<String, String>,
+    +base: Emit.Overlay.Base,
+    +delta: Emit.Overlay.Delta,
+    +syms: SymTables,
+    +syms3: SymTables,
+    +wide: Ir.Reach.Edges,
+    +e2: String,
+    c1: u64,
+) -> Emit.Overlay.ExecRes {
+    // WHY: Overlay reuses pre-opt ("opt0") units in source order, then runs Ir.Opt.shared once when run_opt=true.
+    let +scan = Emit.Overlay.scan_decls(ts, syms3, false, multi_err, memo, base);
+    let +plan = Emit.Overlay.plan_names(base, delta, scan.target_order, scan.keys, scan.gen_dirty);
+    let +any_reuse = for hit = false; nm in plan.target_order {
+        if plan.reusable.contains(nm) { break true } else { hit }
+    };
+    if any_reuse == false {
+        let +cold = if multi_err { Ir.LowMulti.mod_multi(ts, syms3, e2, c1, 60) } else { Ir.LowMod.mod(ts, syms3) };
+        let +raw = Ir.Hermetic.check(ts, syms3, Ir.Reach.settle(ts, wide, cold, syms));
+        let +out = if raw.err != "" || run_opt == false { raw } else { Ir.Opt.shared(raw, syms3.struct_fields) };
+        Emit.Overlay.ExecRes { fallback: false, im: out, syms: syms3 }
+    } else {
+        let +ty_err = Check.TypeNames.check(ts);
+        let +init_err = if multi_err { Ir.LowMulti.join_err(e2, ty_err) } else { ty_err };
+        let +cold = if multi_err == false && init_err != "" {
+            IrMod { arena: Ir.Arena.new(), decls: Ir.Arena.decls_new(), used_rt: Core.Util.empty_u64_map(), err: init_err }
+        } else {
+            Emit.Overlay.lower_cold_loop(ts.kinds.len().wrap_add(2), ts, 0, syms3, base, delta, plan.reusable, multi_err, Ir.Arena.new(), Ir.Arena.decls_new(), init_err, c1, 60)
+        };
+        if Emit.OverlayPlan.has_thunk_decl(cold.decls) {
+            Emit.Overlay.ExecRes { fallback: true, im: cold, syms: syms3 }
+        } else {
+            let +checked = Ir.LowDrop.check(ts, cold);
+            let +raw = Ir.Hermetic.check(ts, syms3, Ir.Reach.settle(ts, wide, checked, syms));
+            let +out = if raw.err != "" || run_opt == false { raw } else { Ir.Opt.shared(raw, syms3.struct_fields) };
+            Emit.Overlay.ExecRes { fallback: false, im: out, syms: syms3 }
+        }
+    }
+}
+
+fn Emit.Overlay.plan_names(
+    +base: Emit.Overlay.Base,
+    +delta: Emit.Overlay.Delta,
+    +target_order: Vec<String>,
+    +keys: Map<String, String>,
+    +gen_dirty: Map<String, u64>,
+) -> Emit.Overlay.Plan {
+    let (reusable, cold_needed) = for (r, c) = (Core.Util.empty_u64_map(), Core.Util.empty_u64_map()); name in target_order {
+        let +ek = keys.get_str(name);
+        let +gchg = gen_dirty.contains(name);
+        if Emit.Overlay.can_reuse_unit(base, delta, name, ek, gchg) {
+            (r.insert(name, 1), c)
+        } else {
+            (r, c.insert(name, 1))
+        }
+    };
+    Emit.Overlay.Plan {
+        target_order: target_order,
+        reusable: reusable,
+        cold_needed: cold_needed,
+    }
+}
+
+fn Emit.Overlay.put_base(+base: Emit.Overlay.Base, +u: Ir.Unit.RelocUnit) -> Emit.Overlay.Base {
+    let +slot = base.units.len().wrap_add(1);
+    let +names = if base.index.contains(u.name) { base.ordered_names } else { base.ordered_names.push(u.name) };
+    Emit.Overlay.Base {
+        root: base.root,
+        abi: base.abi,
+        receipt: base.receipt,
+        ordered_names: names,
+        units: base.units.push(u),
+        index: base.index.insert(u.name, slot),
+    }
+}
+
+fn Emit.Overlay.put_tombstone(+delta: Emit.Overlay.Delta, +name: String) -> Emit.Overlay.Delta {
+    let +names = for out = Core.Str.empty_strs(); n in delta.ordered_names {
+        if n == name { out } else { out.push(n) }
+    };
+    let +uidx = if delta.upsert_idx.get_u64(name) != 0 { delta.upsert_idx.insert(name, 0) } else { delta.upsert_idx };
+    Emit.Overlay.Delta {
+        base_root: delta.base_root,
+        ordered_names: names,
+        upserts: delta.upserts,
+        upsert_idx: uidx,
+        tombstones: delta.tombstones.insert(name, 1),
+    }
+}
+
+fn Emit.Overlay.put_upsert(+delta: Emit.Overlay.Delta, +u: Ir.Unit.RelocUnit) -> Emit.Overlay.Delta {
+    let +slot = delta.upserts.len().wrap_add(1);
+    let +names = if delta.upsert_idx.get_u64(u.name) != 0 { delta.ordered_names } else { delta.ordered_names.push(u.name) };
+    let +tombs = if delta.tombstones.get_u64(u.name) != 0 { delta.tombstones.insert(u.name, 0) } else { delta.tombstones };
+    Emit.Overlay.Delta {
+        base_root: delta.base_root,
+        ordered_names: names,
+        upserts: delta.upserts.push(u),
+        upsert_idx: delta.upsert_idx.insert(u.name, slot),
+        tombstones: tombs,
+    }
 }
 
 fn Emit.Overlay.resolve_source(roots_match: bool, in_tombstone: bool, upsert_slot: u64, upsert_len: u64, base_slot: u64, base_len: u64) -> u64 {
@@ -70,6 +401,87 @@ fn Emit.Overlay.resolve_source(roots_match: bool, in_tombstone: bool, upsert_slo
     } else {
         0
     }
+}
+
+fn Emit.Overlay.reuse_allowed(
+    +receipt: String,
+    roots_match: bool,
+    in_tombstone: bool,
+    in_upsert: bool,
+    in_base: bool,
+    +unit_key: String,
+    +expected_key: String,
+    has_generic_change: bool,
+) -> bool {
+    // WHY: Base reuse requires a receipt, matching root, untouched base slot, exact key, and no generic drift.
+    receipt != ""
+        && roots_match
+        && in_tombstone == false
+        && in_upsert == false
+        && in_base
+        && expected_key != ""
+        && unit_key == expected_key
+        && has_generic_change == false
+}
+
+fn Emit.Overlay.scan_decls(
+    +ts: TokStream,
+    +syms: SymTables,
+    is_opt: bool,
+    multi_err: bool,
+    +memo: Map<String, String>,
+    +base: Emit.Overlay.Base,
+) -> Emit.Overlay.ScanInfo {
+    Emit.OverlayPlan.scan_with_abi(ts, syms, Ir.Image.layout_abi(), is_opt, multi_err, memo, base)
+}
+
+law Emit.Overlay.empty_receipt_forbids_reuse(
+    rm: bool,
+    tomb: bool,
+    ups: bool,
+    in_b: bool,
+    +uk: String,
+    +ek: String,
+    gchg: bool,
+) -> {
+    Emit.Overlay.reuse_allowed("", rm, tomb, ups, in_b, uk, ek, gchg) == false
+}
+
+law Emit.Overlay.generic_change_forbids_reuse(
+    +rec: String,
+    rm: bool,
+    tomb: bool,
+    ups: bool,
+    in_b: bool,
+    +uk: String,
+    +ek: String,
+) -> {
+    Emit.Overlay.reuse_allowed(rec, rm, tomb, ups, in_b, uk, ek, true) == false
+}
+
+law Emit.Overlay.key_mismatch_forbids_reuse(
+    +rec: String,
+    rm: bool,
+    tomb: bool,
+    ups: bool,
+    in_b: bool,
+    +uk: String,
+    +ek: String,
+    gchg: bool,
+) -> {
+    uk == ek || Emit.Overlay.reuse_allowed(rec, rm, tomb, ups, in_b, uk, ek, gchg) == false
+}
+
+law Emit.Overlay.stale_base_forbids_reuse(
+    +rec: String,
+    tomb: bool,
+    ups: bool,
+    in_b: bool,
+    +uk: String,
+    +ek: String,
+    gchg: bool,
+) -> {
+    Emit.Overlay.reuse_allowed(rec, false, tomb, ups, in_b, uk, ek, gchg) == false
 }
 
 law Emit.Overlay.stale_delta_rejected(tomb: bool, us: u64, ul: u64, bs: u64, bl: u64) -> {

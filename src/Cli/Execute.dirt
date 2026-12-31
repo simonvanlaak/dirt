@@ -247,6 +247,27 @@ fn Cli.Execute.run(+s: Cli.Contract.Spec, +av: Vec<String>, +g: Vec<String>) -> 
     }
 }
 
+fn Cli.Execute.run_daemon(+s: Cli.Contract.Spec, +av: Vec<String>, +g: Vec<String>) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena, UnixSock, Clock } {
+    if s.path.starts_with("daemon ") {
+        let (parsed, err) = Cli.Parse.prepare(s, av, g);
+        if err != "" {
+            Cli.Render.whole(Cli.Execution.offline(parsed), Cli.Result.failure(err.split(" ").get_str(0), err.concat("\n").concat(Cli.Registry.synopsis(s))))
+        } else {
+            let +db_flag = parsed.call.options.get_str("--db");
+            let +db_path = if db_flag != "" {
+                db_flag
+            } else {
+                Cli.Execution.normalize(Core.Str.empty_strs().push("dirt").push("daemon"), "", "daemon", 1, false).get_str(2)
+            };
+            let (rc, msg) = Cli.Daemon.cmd_daemon(parsed.av, db_path);
+            let +code = if rc == 0 { "OK" } else { "DaemonUnavailable" };
+            Cli.Render.whole(Cli.Execution.offline(parsed), Cli.Result.text(rc, code, msg))
+        }
+    } else {
+        Cli.Execute.run(s, av, g)
+    }
+}
+
 @register(CliCommand, "-V")
 fn Cli.Execute.short_version(+call: Cli.Contract.Call) -> Cli.Contract.Result needs { Fs, Process, Sqlite } {
     Cli.Result.text(0, Cli.Result.code(0), Core.Identity.format(call.context.build, call.context.compiler))

@@ -1,0 +1,236 @@
+layer Test.WarmCli.BufFrozen(base: u64, bytes: Vec<u64>) : Frozen {
+    fn probe_immortal() -> bool { true }
+    fn map_ro(path: String, b: u64, len: u64) -> bool { path != "" && b == base && len <= bytes.len() }
+    fn unmap(b: u64, len: u64) -> bool { b == base && len <= bytes.len() }
+    fn read_u64(addr: u64) -> u64 {
+        if addr < base || addr.sat_sub(base).wrap_add(8) > bytes.len() {
+            0
+        } else {
+            Image.Freeze.read_u64_le(bytes, addr.sat_sub(base))
+        }
+    }
+    fn open_root(b: u64, len: u64) -> u64 {
+        if b == base && len >= 64 && len <= bytes.len() { b } else { 0 }
+    }
+}
+
+layer Test.WarmCli.NoFrozen : Frozen {
+    fn probe_immortal() -> bool { false }
+    fn map_ro(path: String, base: u64, len: u64) -> bool { false }
+    fn unmap(base: u64, len: u64) -> bool { false }
+    fn read_u64(addr: u64) -> u64 { 0 }
+    fn open_root(base: u64, len: u64) -> u64 { 0 }
+}
+
+fn Test.WarmCli.check_codec_roundtrip(+ref_seg: Image.Contract.ImageRef, +seg_hash: String) -> u64 {
+    let +enc = Cli.WarmRead.encode_root_payload(ref_seg, seg_hash);
+    let +rt_basic = match Cli.WarmRead.decode_root_payload(enc) {
+        Option::Some(p) => p.ref_seg.path == ref_seg.path
+            && p.ref_seg.base == ref_seg.base
+            && p.ref_seg.len == ref_seg.len
+            && p.ref_seg.root == ref_seg.root
+            && p.ref_seg.receipt == ref_seg.receipt
+            && p.ref_seg.abi == ref_seg.abi
+            && p.seg_hash == seg_hash,
+        Option::None => false,
+    };
+    let +tricky_ref = Image.Contract.ImageRef {
+        path: "/var/cache:1\tseg:2 café.img",
+        base: 18446744073709551615,
+        len: 0,
+        root: "root:a\tb",
+        receipt: "rcpt:1\n2",
+        abi: 18446744073709551615,
+    };
+    let +tricky_enc = Cli.WarmRead.encode_root_payload(tricky_ref, "hash:x\ty");
+    let +rt_tricky = match Cli.WarmRead.decode_root_payload(tricky_enc) {
+        Option::Some(p) => p.ref_seg.path == tricky_ref.path
+            && p.ref_seg.base == 18446744073709551615
+            && p.ref_seg.len == 0
+            && p.ref_seg.root == "root:a\tb"
+            && p.ref_seg.receipt == "rcpt:1\n2"
+            && p.ref_seg.abi == 18446744073709551615
+            && p.seg_hash == "hash:x\ty",
+        Option::None => false,
+    };
+    let +resp = Daemon.Protocol.Response {
+        proto: Daemon.Protocol.proto_major(),
+        id: 7,
+        ok: true,
+        code: "OK",
+        compiler_id: "dirtc-slice-i",
+        served_snapshot: ref_seg.root,
+        payload: enc,
+    };
+    let +rt_resp = match Daemon.Protocol.decode_resp(Daemon.Protocol.encode_resp(resp)) {
+        Option::Some(r) => match Cli.WarmRead.decode_root_payload(r.payload) {
+            Option::Some(p) => p.ref_seg.path == ref_seg.path && p.ref_seg.base == ref_seg.base && p.seg_hash == seg_hash,
+            Option::None => false,
+        },
+        Option::None => false,
+    };
+    let +rej_framing = Test.WarmCli.is_none_payload(Cli.WarmRead.decode_root_payload(""))
+        && Test.WarmCli.is_none_payload(Cli.WarmRead.decode_root_payload(enc.slice(0, enc.len().sat_sub(1))))
+        && Test.WarmCli.is_none_payload(Cli.WarmRead.decode_root_payload(enc.slice(0, 10)))
+        && Test.WarmCli.is_none_payload(Cli.WarmRead.decode_root_payload(enc.concat("1:x")))
+        && Test.WarmCli.is_none_payload(Cli.WarmRead.decode_root_payload("1:p1:01:81:r1:c1:1"))
+        && Test.WarmCli.is_none_payload(Cli.WarmRead.decode_root_payload("abc:foo"))
+        && Test.WarmCli.is_none_payload(Cli.WarmRead.decode_root_payload("-1:a1:01:81:r1:c1:11:h"))
+        && Test.WarmCli.is_none_payload(Cli.WarmRead.decode_root_payload("01:a1:01:81:r1:c1:11:h"))
+        && Test.WarmCli.is_none_payload(Cli.WarmRead.decode_root_payload(":a1:01:81:r1:c1:11:h"))
+        && Test.WarmCli.is_none_payload(Cli.WarmRead.decode_root_payload("18446744073709551616:a"))
+        && Test.WarmCli.is_none_payload(Cli.WarmRead.decode_root_payload("18446744073709551615:a"));
+    let +rej_num = Test.WarmCli.is_none_payload(Cli.WarmRead.decode_root_payload("1:p20:184467440737095516161:81:r1:c1:11:h"))
+        && Test.WarmCli.is_none_payload(Cli.WarmRead.decode_root_payload("1:p1:020:999999999999999999991:r1:c1:11:h"))
+        && Test.WarmCli.is_none_payload(Cli.WarmRead.decode_root_payload("1:p1:01:81:r1:c20:184467440737095516161:h"))
+        && Test.WarmCli.is_none_payload(Cli.WarmRead.decode_root_payload("1:p2:011:81:r1:c1:11:h"))
+        && Test.WarmCli.is_none_payload(Cli.WarmRead.decode_root_payload("1:p2:-11:81:r1:c1:11:h"))
+        && Test.WarmCli.is_none_payload(Cli.WarmRead.decode_root_payload("1:p0:1:81:r1:c1:11:h"));
+    assert(rt_basic, "root payload roundtrip basic")
+        .wrap_add(assert(rt_tricky, "root payload roundtrip with tabs, colons, UTF-8, and u64::MAX"))
+        .wrap_add(assert(rt_resp, "root payload roundtrip inside Daemon.Protocol.Response"))
+        .wrap_add(assert(rej_framing, "decode_root_payload rejects malformed, truncated, trailing, and len-overflow payloads"))
+        .wrap_add(assert(rej_num, "decode_root_payload rejects u64 overflow, leading-zero, negative, and empty numeric fields"))
+}
+
+fn Test.WarmCli.check_load_overlay(
+    +bytes: Vec<u64>,
+    +ref_seg: Image.Contract.ImageRef,
+    +seg_hash: String,
+) -> u64 {
+    let +payload = Cli.WarmRead.encode_root_payload(ref_seg, seg_hash);
+    let +tampered_hash_payload = Cli.WarmRead.encode_root_payload(ref_seg, "deadbeef_tampered");
+    let +bad_rcpt_ref = Image.Contract.ImageRef {
+        path: ref_seg.path,
+        base: ref_seg.base,
+        len: ref_seg.len,
+        root: ref_seg.root,
+        receipt: "tampered_receipt",
+        abi: ref_seg.abi,
+    };
+    let +bad_rcpt_payload = Cli.WarmRead.encode_root_payload(bad_rcpt_ref, seg_hash);
+    let +warm_ok = provide { Test.WarmCli.BufFrozen(ref_seg.base, bytes) } {
+        let +ov = Cli.WarmRead.load_overlay_base(payload, "dirtc-slice-i", ref_seg.root);
+        let +delta = Emit.Overlay.empty_delta(ref_seg.root);
+        let +pop = ov.root == ref_seg.root
+            && ov.abi == ref_seg.abi
+            && ov.receipt == ref_seg.receipt
+            && ov.ordered_names.len() == 4
+            && Emit.Overlay.has_unit(ov, delta, "App.a")
+            && Emit.Overlay.has_unit(ov, delta, "No.Such") == false;
+        let +wrong_root = Cli.WarmRead.load_overlay_base(payload, "dirtc-slice-i", "other_root");
+        let +empty_root = Cli.WarmRead.load_overlay_base(payload, "dirtc-slice-i", "");
+        let +wrong_cid = Cli.WarmRead.load_overlay_base(payload, "wrong-compiler", ref_seg.root);
+        let +empty_cid = Cli.WarmRead.load_overlay_base(payload, "", ref_seg.root);
+        let +bad_hash = Cli.WarmRead.load_overlay_base(tampered_hash_payload, "dirtc-slice-i", ref_seg.root);
+        let +bad_rcpt = Cli.WarmRead.load_overlay_base(bad_rcpt_payload, "dirtc-slice-i", ref_seg.root);
+        let +bad_wire = Cli.WarmRead.load_overlay_base("corrupt", "dirtc-slice-i", ref_seg.root);
+        pop && wrong_root.root == "" && wrong_root.ordered_names.len() == 0
+            && empty_root.root == "" && empty_root.ordered_names.len() == 0
+            && wrong_cid.root == "" && wrong_cid.ordered_names.len() == 0
+            && empty_cid.root == "" && empty_cid.ordered_names.len() == 0
+            && bad_hash.root == "" && bad_hash.ordered_names.len() == 0
+            && bad_rcpt.root == "" && bad_rcpt.ordered_names.len() == 0
+            && bad_wire.root == "" && bad_wire.ordered_names.len() == 0
+    };
+    let +no_frozen_ok = provide { Test.WarmCli.NoFrozen } {
+        let +ov = Cli.WarmRead.load_overlay_base(payload, "dirtc-slice-i", ref_seg.root);
+        ov.root == "" && ov.ordered_names.len() == 0 && ov.units.len() == 0
+    };
+    assert(warm_ok, "load_overlay_base populates on valid BufFrozen and falls back on bad root/cid/hash/receipt/wire")
+        .wrap_add(assert(no_frozen_ok, "load_overlay_base falls back to empty_base under NoFrozen"))
+}
+
+fn Test.WarmCli.check_warm_reads(+v: Image.Read.View) -> u64 {
+    let +cmd_ok = Cli.WarmRead.is_warm_read_cmd("cat")
+        && Cli.WarmRead.is_warm_read_cmd("find")
+        && Cli.WarmRead.is_warm_read_cmd("grep")
+        && Cli.WarmRead.is_warm_read_cmd("tee") == false
+        && Cli.WarmRead.is_warm_read_cmd("merge") == false
+        && Cli.WarmRead.is_warm_read_cmd("rm") == false
+        && Cli.WarmRead.is_warm_read_cmd("mv") == false
+        && Cli.WarmRead.is_warm_read_cmd("patch") == false
+        && Cli.WarmRead.is_warm_read_cmd("check") == false
+        && Cli.WarmRead.is_warm_read_cmd("ls") == false
+        && Cli.WarmRead.is_warm_read_cmd("") == false;
+    let +ev = Test.WarmCli.empty_view();
+    let +cat_ok = match Cli.WarmRead.try_cat(v, Core.Str.empty_strs().push("App.a")) {
+        Option::Some(s) => s.contains("fn App.a()") && s.contains("needle_tok"),
+        Option::None => false,
+    } && match Cli.WarmRead.try_cat(v, Core.Str.empty_strs().push("App.a").push("App.z")) {
+        Option::Some(s) => s.contains("fn App.a()") && s.contains("\n\nfn App.z needle_tok"),
+        Option::None => false,
+    } && Test.WarmCli.is_none_str(Cli.WarmRead.try_cat(v, Core.Str.empty_strs().push("App.a").push("No.Such")))
+        && Test.WarmCli.is_none_str(Cli.WarmRead.try_cat(v, Core.Str.empty_strs().push("App.a:1..5")))
+        && Test.WarmCli.is_none_str(Cli.WarmRead.try_cat(v, Core.Str.empty_strs().push("App.*")))
+        && Test.WarmCli.is_none_str(Cli.WarmRead.try_cat(v, Core.Str.empty_strs().push("App.b")))
+        && Test.WarmCli.is_none_str(Cli.WarmRead.try_cat(v, Core.Str.empty_strs()))
+        && Test.WarmCli.is_none_str(Cli.WarmRead.try_cat(ev, Core.Str.empty_strs().push("App.a")));
+    let +find_ok = match Cli.WarmRead.try_find_names(v, "App.", 10) {
+        Option::Some(s) => s == "App.a\nApp.b\nApp.z",
+        Option::None => false,
+    } && match Cli.WarmRead.try_find_names(v, "App.", 2) {
+        Option::Some(s) => s == "App.a\nApp.b",
+        Option::None => false,
+    } && match Cli.WarmRead.try_find_names(v, "Z.", 5) {
+        Option::Some(s) => s == "",
+        Option::None => false,
+    } && Test.WarmCli.is_none_str(Cli.WarmRead.try_find_names(ev, "App.", 10));
+    let +grep_ok = match Cli.WarmRead.try_grep_names(v, "needle_tok", 10) {
+        Option::Some(s) => s == "App.a\nApp.z",
+        Option::None => false,
+    } && match Cli.WarmRead.try_grep_names(v, "needle_tok", 1) {
+        Option::Some(s) => s == "App.a",
+        Option::None => false,
+    } && match Cli.WarmRead.try_grep_names(v, "Core.m", 5) {
+        Option::Some(s) => s == "Core.m",
+        Option::None => false,
+    } && match Cli.WarmRead.try_grep_names(v, "absent_xyz", 5) {
+        Option::Some(s) => s == "",
+        Option::None => false,
+    } && Test.WarmCli.is_none_str(Cli.WarmRead.try_grep_names(v, "", 10))
+        && Test.WarmCli.is_none_str(Cli.WarmRead.try_grep_names(ev, "needle_tok", 10));
+    assert(cmd_ok, "is_warm_read_cmd allows only cat/find/grep")
+        .wrap_add(assert(cat_ok, "try_cat formats present defs and returns None on missing/sliced/globbed/tokenless/empty"))
+        .wrap_add(assert(find_ok, "try_find_names formats newline-separated matches and returns None on empty view"))
+        .wrap_add(assert(grep_ok, "try_grep_names formats newline-separated matches and returns None on empty needle/view"))
+}
+
+fn Test.WarmCli.empty_view() -> Image.Read.View {
+    Image.Read.View {
+        root: "",
+        receipt: "",
+        abi: 0,
+        names: Core.Str.empty_strs(),
+        units: Test.ImageRead.empty_units(),
+    }
+}
+
+fn Test.WarmCli.is_none_payload(+p: Option<Cli.WarmRead.RootPayload>) -> bool {
+    match p {
+        Option::Some(_v) => false,
+        Option::None => true,
+    }
+}
+
+fn Test.WarmCli.is_none_str(+s: Option<String>) -> bool {
+    match s {
+        Option::Some(_v) => false,
+        Option::None => true,
+    }
+}
+
+test Test.WarmCli.warm_cli_adapter() {
+    let (bytes, ref_seg, seg_hash) = Test.ImageRead.pack_fixture();
+    let +r1 = Test.WarmCli.check_codec_roundtrip(ref_seg, seg_hash);
+    let +r2 = Test.WarmCli.check_load_overlay(bytes, ref_seg, seg_hash);
+    let +payload = Cli.WarmRead.encode_root_payload(ref_seg, seg_hash);
+    let +r3 = provide { Test.WarmCli.BufFrozen(ref_seg.base, bytes) } {
+        match Cli.WarmRead.open_root_view(payload, "dirtc-slice-i", ref_seg.root) {
+            Option::Some(v) => Test.WarmCli.check_warm_reads(v),
+            Option::None => assert(false, "open_root_view should succeed under BufFrozen"),
+        }
+    };
+    r1.wrap_add(r2).wrap_add(r3)
+}
+

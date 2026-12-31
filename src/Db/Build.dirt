@@ -455,6 +455,10 @@ fn Db.Build.rfind_ident_start(rem: u64, +src: String, idx: u64) -> u64 {
 }
 
 fn Db.Build.run_check_body(+db: String, +branch: String, +manifest: String, +tools: String, as_json: bool, reuse: bool, +slot: String, +trusted: Map<String, u64>, profile: bool) -> (u64, String, String) needs { Fs, Process, Sqlite, Io, Arena } {
+    Db.Build.run_check_body_with_base(db, branch, manifest, tools, as_json, reuse, slot, trusted, profile, Emit.Overlay.empty_base())
+}
+
+fn Db.Build.run_check_body_with_base(+db: String, +branch: String, +manifest: String, +tools: String, as_json: bool, reuse: bool, +slot: String, +trusted: Map<String, u64>, profile: bool, +base: Emit.Overlay.Base) -> (u64, String, String) needs { Fs, Process, Sqlite, Io, Arena } {
     let +run = Db.CheckDrift.start(db, branch);
     let +ch = Core.Hash.content_hash(manifest);
     let +spill_path = if db != "" && db.starts_with("postgres") == false && run != "" { f"${db}.check_laws_${run}.tmp" } else { "" };
@@ -469,12 +473,23 @@ fn Db.Build.run_check_body(+db: String, +branch: String, +manifest: String, +too
     } else if manifest.starts_with(f"{\"schema\":\"dirt.inputs.v1\",\"source_blake3\":\"${src.blake3()}\"") == false {
         Db.Build.CheckRunRes { rc: 9, diags: "", cov_enc: 0, prior_n: 0, keys_n: 0, inc_ok: false, spilled: false, spill_batches: 0 }
     } else {
-        let (inc_ok, inc_im, inc_syms) = Db.Build.try_incr_lower(db, branch, reuse);
-        if inc_ok {
-            let (r, d, c) = Db.Build.finish_check_ir(db, branch, run, ch, tools, as_json, true, true, slot, trusted, Ir.Compiled.checked(inc_im, inc_syms, "x86_64"), inc_syms, "", Core.Str.empty_str_map(), 0, true, profile);
-            Db.Build.CheckRunRes { rc: r, diags: d, cov_enc: c, prior_n: 0, keys_n: 0, inc_ok: true, spilled: false, spill_batches: 0 }
+        let +allow_warm = reuse && branch.starts_with("_m_") == false;
+        let +warm_cid = if allow_warm && base.receipt != "" && base.units.len() > 0 { Db.Overlay.compiler_id_from_tools(tools) } else { "" };
+        let +warm_delta = if allow_warm && Db.Overlay.should_use_overlay(base.receipt, base.units.len(), warm_cid) {
+            Db.Overlay.delta_for_branch(db, branch, base)
         } else {
-            Db.CheckSpill.run_full_body(db, branch, run, ch, tools, as_json, reuse, slot, trusted, profile, src, spill_path, defs_spill)
+            Emit.Overlay.empty_delta("")
+        };
+        if allow_warm && warm_cid != "" && base.root != "" && warm_delta.base_root == base.root {
+            Db.Overlay.run_warm_body(db, branch, run, ch, tools, as_json, reuse, slot, trusted, profile, src, spill_path, warm_cid, base, warm_delta)
+        } else {
+            let (inc_ok, inc_im, inc_syms) = Db.Build.try_incr_lower(db, branch, reuse);
+            if inc_ok {
+                let (r, d, c) = Db.Build.finish_check_ir(db, branch, run, ch, tools, as_json, true, true, slot, trusted, Ir.Compiled.checked(inc_im, inc_syms, "x86_64"), inc_syms, "", Core.Str.empty_str_map(), 0, true, profile);
+                Db.Build.CheckRunRes { rc: r, diags: d, cov_enc: c, prior_n: 0, keys_n: 0, inc_ok: true, spilled: false, spill_batches: 0 }
+            } else {
+                Db.CheckSpill.run_full_body(db, branch, run, ch, tools, as_json, reuse, slot, trusted, profile, src, spill_path, defs_spill)
+            }
         }
     };
     let +rc0 = res.rc;

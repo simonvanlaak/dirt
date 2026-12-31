@@ -1,0 +1,300 @@
+fn Test.ImageBuild.check_branch_units(+cid: String) -> u64 needs { Fs, Sqlite, Env, Io } {
+    let +td = Env.get("TMPDIR");
+    let +root = if td == "" { "/tmp" } else { td };
+    let +db = f"${root}/dirt_test_image_build.db";
+    let _rm0 = match Fs.remove_file(db) { Result::Ok(_) => true, Result::Err(_) => false };
+    let _init = Db.Store.db_init(db);
+    let _br = Core.Sql.run(db, Core.Sql.insert_or_ignore("branches").set("name", "imgdev"));
+    let _t0 = Db.Store.db_tee_src_core(db, "imgdev", "Point", "struct Point { x: u64, y: u64 }", "add Point");
+    let _t1 = Db.Store.db_tee_src_core(db, "imgdev", "App.keep", "fn App.keep(p: Point) -> u64 { p.x.wrap_add(p.y) }", "add keep");
+    let _t2 = Db.Store.db_tee_src_core(db, "imgdev", "App.helper", "fn App.helper(x: u64) -> u64 { x.wrap_add(1) }", "add helper");
+    let _t3 = Db.Store.db_tee_src_core(db, "imgdev", "main", "fn main() -> u64 { App.helper(App.keep(Point { x: 1, y: 2 })) }", "add main");
+    let +expect_hash = Db.Identity.source(db, "imgdev");
+    let +src_br = Db.Store.db_load_branch_src(db, "imgdev");
+    let +res_ok = Image.Build.build_branch_units(db, "imgdev", cid);
+    let +res_m0 = Image.Build.build_branch_units_mode(db, "imgdev", cid, false);
+    let +res_missing = Image.Build.build_branch_units(db, "no_such_branch", cid);
+    let +res_empty_cid = Image.Build.build_branch_units(db, "imgdev", "");
+    let _rm1 = match Fs.remove_file(db) { Result::Ok(_) => true, Result::Err(_) => false };
+    let +memo = Core.Str.empty_str_map().insert("$compiler_id", cid);
+    let (sb, tsb) = Emit.Remote.parsed(src_br, false);
+    let +branch_ok = match res_ok {
+        Option::Some(bu) => {
+            let +bm = Image.Build.base_from_units(bu.snapshot_hash, "rcpt_br", bu.units);
+            let +dm = Image.Build.build_delta_from_src(src_br, bm, cid, true);
+            let +cm = Emit.Build.lower_selected(sb, tsb, false, true, memo);
+            let +sm = Emit.Overlay.scan_decls(tsb, cm.syms, false, true, memo, bm);
+            let +pm = Emit.Overlay.plan_names(bm, dm, sm.target_order, sm.keys, sm.gen_dirty);
+            bu.snapshot_hash == expect_hash
+                && bu.snapshot_hash.len() == 64
+                && bu.units.len() == 3
+                && Test.ImageBuild.check_unit_tokens_and_ir(bu.units)
+                && pm.reusable.contains("App.keep")
+                && pm.reusable.contains("App.helper")
+                && pm.reusable.contains("main")
+        },
+        Option::None => false,
+    };
+    let +mode0_ok = match res_m0 {
+        Option::Some(bu) => bu.snapshot_hash == expect_hash && bu.units.len() == 3,
+        Option::None => false,
+    };
+    let +missing_none = match res_missing { Option::None => true, Option::Some(_) => false };
+    let +empty_none = match res_empty_cid { Option::None => true, Option::Some(_) => false };
+    assert(branch_ok && mode0_ok && missing_none && empty_none, "build_branch_units uses multi_err=true parity, supports mode flag, and rejects invalid inputs")
+}
+
+fn Test.ImageBuild.check_multi_err_and_edges(
+    +base: Emit.Overlay.Base,
+    +src_v1: String,
+    +cid: String,
+    +root: String,
+    +rcpt: String,
+) -> u64 {
+    let +memo = Core.Str.empty_str_map().insert("$compiler_id", cid);
+    let +src_body = "struct Point { x: u64, y: u64 }\nfn App.keep(p: Point) -> u64 { p.x.wrap_add(p.y) }\nfn App.helper(x: u64) -> u64 { x.wrap_add(99) }\nfn App.caller(p: Point) -> u64 { App.helper(App.keep(p)) }\nfn App.drop(x: u64) -> u64 { x.wrap_mul(3) }\nfn main() -> u64 { App.caller(Point { x: 2, y: 5 }).wrap_add(App.drop(1)) }\n";
+    let +seg_m = Image.Build.build_segment_from_src(src_v1, cid, root, rcpt, Ir.Image.base_addr(), true);
+    let (multi_ok, multi_match) = match seg_m {
+        Option::Some(seg) => {
+            let +bm = Image.Build.base_from_units(root, rcpt, seg.units);
+            let (sb, tsb) = Emit.Remote.parsed(src_body, false);
+            let +dm = Image.Build.build_delta_from_src(src_body, bm, cid, true);
+            let +cbm = Emit.Build.lower_selected(sb, tsb, false, true, memo);
+            let +wbm = Emit.Build.lower_units(sb, tsb, false, true, memo, bm, dm);
+            let +scm = Emit.Overlay.scan_decls(tsb, cbm.syms, false, true, memo, bm);
+            let +plm = Emit.Overlay.plan_names(bm, dm, scm.target_order, scm.keys, scm.gen_dirty);
+            let +reused_cnt = for c = 0.to_u64(); nm in plm.target_order {
+                if plm.reusable.contains(nm) { c.wrap_add(1) } else { c }
+            };
+            let +ok = dm.base_root == bm.root
+                && reused_cnt > 0
+                && plm.reusable.contains("App.keep")
+                && plm.reusable.contains("App.caller")
+                && plm.reusable.contains("App.drop")
+                && plm.reusable.contains("main")
+                && plm.cold_needed.contains("App.helper");
+            (ok, cbm.im.err == "" && wbm.im.err == "" && Test.Image.ir_mods_match(wbm.im, cbm.im))
+        },
+        Option::None => (false, false),
+    };
+    let +src_dup = "fn App.a() -> u64 { 1 }\nlaw App.a(x: u64) -> { x == x }\nfn main() -> u64 { App.a() }\n";
+    let +dup_none0 = match Image.Build.build_units_from_src(src_dup, cid, root, false, false) { Option::None => true, Option::Some(_) => false };
+    let +dup_none1 = match Image.Build.build_units_from_src(src_dup, cid, root, false, true) { Option::None => true, Option::Some(_) => false };
+    let +src_kind = "struct Point { x: u64, y: u64 }\nfn App.keep(p: Point) -> u64 { p.x.wrap_add(p.y) }\nfn App.helper(x: u64) -> u64 { x.wrap_add(1) }\nfn App.caller(p: Point) -> u64 { App.helper(App.keep(p)) }\ntype App.drop = u64 where self >= 1;\nfn main() -> u64 { App.caller(Point { x: 2, y: 5 }) }\n";
+    let (sk, tsk) = Emit.Remote.parsed(src_kind, false);
+    let +dk = Image.Build.build_delta_from_src(src_kind, base, cid, false);
+    let +ck = Emit.Build.lower_selected(sk, tsk, false, false, memo);
+    let +wk = Emit.Build.lower_units(sk, tsk, false, false, memo, base, dk);
+    let +kind_ok = dk.base_root == base.root
+        && dk.tombstones.get_u64("App.drop") != 0
+        && Emit.Overlay.has_unit(base, dk, "App.drop") == false
+        && dk.upsert_idx.get_u64("App.drop") == 0
+        && ck.im.err == ""
+        && wk.im.err == ""
+        && Test.Image.ir_mods_match(wk.im, ck.im);
+    let +src_bad_lex = "fn Bad.broken() -> String { \"unterminated\n";
+    let +dp = Image.Build.build_delta_from_src(src_bad_lex, base, cid, false);
+    let +parse_err_ok = dp.base_root == "" && dp.ordered_names.len() == 0 && dp.upserts.len() == 0;
+    let +unsorted = Core.Util.empty_u64s().map(|_x| Ir.Unit.empty(""))
+        .push(Ir.Unit.empty("Z.9")).push(Ir.Unit.empty("A.1")).push(Ir.Unit.empty("M.5"))
+        .push(Ir.Unit.empty("B.2")).push(Ir.Unit.empty("K.4")).push(Ir.Unit.empty("C.3"))
+        .push(Ir.Unit.empty("W.8")).push(Ir.Unit.empty("G.6")).push(Ir.Unit.empty("T.7"));
+    let +sorted = Image.Build.sort_units(unsorted);
+    let +sort_ok = sorted.len() == 9 && Image.Build.strictly_sorted_unique(sorted);
+    assert(multi_ok && multi_match, "multi_err=true builds reusable base and delta matching cold lowering")
+        .wrap_add(assert(dup_none0 && dup_none1, "duplicate unit name fn+law returns Option::None"))
+        .wrap_add(assert(kind_ok, "kind change fn->type tombstones old fn unit cleanly"))
+        .wrap_add(assert(parse_err_ok, "parse error in build_delta_from_src fails closed with empty base_root"))
+        .wrap_add(assert(sort_ok, "merge sort in Image.Build.sort_units produces strictly sorted unique units"))
+}
+
+fn Test.ImageBuild.check_overlay_variants(+base: Emit.Overlay.Base, +cid: String) -> u64 {
+    let +memo = Core.Str.empty_str_map().insert("$compiler_id", cid);
+    let +src_body = "struct Point { x: u64, y: u64 }\nfn App.keep(p: Point) -> u64 { p.x.wrap_add(p.y) }\nfn App.helper(x: u64) -> u64 { x.wrap_add(99) }\nfn App.caller(p: Point) -> u64 { App.helper(App.keep(p)) }\nfn App.drop(x: u64) -> u64 { x.wrap_mul(3) }\nfn main() -> u64 { App.caller(Point { x: 2, y: 5 }).wrap_add(App.drop(1)) }\n";
+    let +src_del = "struct Point { x: u64, y: u64 }\nfn App.keep(p: Point) -> u64 { p.x.wrap_add(p.y) }\nfn App.helper(x: u64) -> u64 { x.wrap_add(1) }\nfn App.caller(p: Point) -> u64 { App.helper(App.keep(p)) }\nfn App.extra(x: u64) -> u64 { x.wrap_mul(7) }\nfn main() -> u64 { App.caller(Point { x: 2, y: 5 }).wrap_add(App.extra(2)) }\n";
+    let +src_sig = "struct Point { x: u64, y: u64 }\nfn App.keep(p: Point) -> u64 { p.x.wrap_add(p.y) }\nfn App.helper(x: u64, y: u64) -> u64 { x.wrap_add(y) }\nfn App.caller(p: Point) -> u64 { App.helper(App.keep(p)) }\nfn App.drop(x: u64) -> u64 { x.wrap_mul(3) }\nfn main() -> u64 { App.caller(Point { x: 2, y: 5 }).wrap_add(App.drop(1)) }\n";
+    let (sb, tsb) = Emit.Remote.parsed(src_body, false);
+    let +db = Image.Build.build_delta_from_src(src_body, base, cid, false);
+    let +cb0 = Emit.Build.lower_selected(sb, tsb, false, false, memo);
+    let +wb0 = Emit.Build.lower_units(sb, tsb, false, false, memo, base, db);
+    let +cb1 = Emit.Build.lower_selected(sb, tsb, true, false, memo);
+    let +wb1 = Emit.Build.lower_units(sb, tsb, true, false, memo, base, db);
+    let +scb = Emit.Overlay.scan_decls(tsb, cb0.syms, false, false, memo, base);
+    let +plb = Emit.Overlay.plan_names(base, db, scb.target_order, scb.keys, scb.gen_dirty);
+    let +body_delta_ok = db.base_root == base.root
+        && db.upsert_idx.get_u64("App.helper") != 0
+        && db.upsert_idx.get_u64("App.keep") == 0
+        && db.upsert_idx.get_u64("App.caller") == 0
+        && db.upsert_idx.get_u64("main") == 0
+        && plb.cold_needed.contains("App.helper")
+        && plb.reusable.contains("App.keep")
+        && plb.reusable.contains("App.caller")
+        && plb.reusable.contains("App.drop")
+        && plb.reusable.contains("main");
+    let (sd, tsd) = Emit.Remote.parsed(src_del, false);
+    let +dd = Image.Build.build_delta_from_src(src_del, base, cid, false);
+    let +cd0 = Emit.Build.lower_selected(sd, tsd, false, false, memo);
+    let +wd0 = Emit.Build.lower_units(sd, tsd, false, false, memo, base, dd);
+    let +cd1 = Emit.Build.lower_selected(sd, tsd, true, false, memo);
+    let +wd1 = Emit.Build.lower_units(sd, tsd, true, false, memo, base, dd);
+    let +del_delta_ok = dd.base_root == base.root
+        && dd.tombstones.get_u64("App.drop") != 0
+        && Emit.Overlay.has_unit(base, dd, "App.drop") == false
+        && dd.upsert_idx.get_u64("App.extra") != 0
+        && dd.upsert_idx.get_u64("main") != 0
+        && dd.upsert_idx.get_u64("App.keep") == 0
+        && dd.upsert_idx.get_u64("App.helper") == 0
+        && dd.upsert_idx.get_u64("App.caller") == 0;
+    let (ss, tss) = Emit.Remote.parsed(src_sig, false);
+    let +ds = Image.Build.build_delta_from_src(src_sig, base, cid, false);
+    let +cs = Emit.Build.lower_selected(ss, tss, false, false, memo);
+    let +ws = Emit.Build.lower_units(ss, tss, false, false, memo, base, ds);
+    let +sig_delta_ok = ds.base_root == base.root
+        && ds.upsert_idx.get_u64("App.helper") != 0
+        && ds.upsert_idx.get_u64("App.caller") != 0
+        && ds.upsert_idx.get_u64("App.keep") == 0;
+    assert(body_delta_ok, "body-only edit delta upserts only edited fn and reuses callers and siblings")
+        .wrap_add(assert(cb0.im.err == "" && wb0.im.err == "" && Test.Image.ir_mods_match(wb0.im, cb0.im), "body-only overlay opt0 matches cold lower_selected"))
+        .wrap_add(assert(cb1.im.err == "" && wb1.im.err == "" && Test.Image.ir_mods_match(wb1.im, cb1.im), "body-only overlay opt1 matches cold lower_selected"))
+        .wrap_add(assert(del_delta_ok, "deleted+added delta tombstones deleted fn and upserts added/modified fns"))
+        .wrap_add(assert(cd0.im.err == "" && wd0.im.err == "" && Test.Image.ir_mods_match(wd0.im, cd0.im), "deleted+added overlay opt0 matches cold lower_selected"))
+        .wrap_add(assert(cd1.im.err == "" && wd1.im.err == "" && Test.Image.ir_mods_match(wd1.im, cd1.im), "deleted+added overlay opt1 matches cold lower_selected"))
+        .wrap_add(assert(sig_delta_ok && cs.im.err != "" && ws.im.err == cs.im.err, "signature change invalidates caller and produces identical diagnostic"))
+}
+
+fn Test.ImageBuild.check_postorder_ir(+u: Ir.Unit.RelocUnit) -> bool {
+    let +n = u.ir_ops.len();
+    let +ll = u.ir_lv.len();
+    if n == 0 || u.root != n || u.ir_ln.len() != ll {
+        false
+    } else {
+        let +nodes_ok = for ok = true; i in 0..n {
+            let +op = u.ir_ops.get_u64(i);
+            let +s2 = u.ir_s2.get_str(i);
+            let +lid = i.wrap_add(1);
+            let +a_ok = Test.ImageBuild.slot_ok(Ir.Unit.slot_kind(op, s2, 0), u.ir_a.get_u64(i), lid, ll);
+            let +b_ok = Test.ImageBuild.slot_ok(Ir.Unit.slot_kind(op, s2, 1), u.ir_b.get_u64(i), lid, ll);
+            let +c_ok = Test.ImageBuild.slot_ok(Ir.Unit.slot_kind(op, s2, 2), u.ir_c.get_u64(i), lid, ll);
+            let +d_ok = Test.ImageBuild.slot_ok(Ir.Unit.slot_kind(op, s2, 3), u.ir_d.get_u64(i), lid, ll);
+            ok && a_ok && b_ok && c_ok && d_ok
+        };
+        let +lists_ok = for ok = true; j in 0..ll {
+            ok && u.ir_lv.get_u64(j) <= n && u.ir_ln.get_u64(j) <= ll
+        };
+        nodes_ok && lists_ok
+    }
+}
+
+fn Test.ImageBuild.check_segment_determinism(
+    +src: String,
+    +cid: String,
+    +root: String,
+    +rcpt: String,
+) -> (u64, Vec<Ir.Unit.RelocUnit>) {
+    let +base = Ir.Image.base_addr();
+    let +empty_cid = match Image.Build.build_segment_from_src(src, "", root, rcpt, base, false) {
+        Option::None => true,
+        Option::Some(_) => false,
+    };
+    let +bad_src = match Image.Build.build_segment_from_src("fn Bad.x() -> u64 { \"nope\" }\n", cid, root, rcpt, base, false) {
+        Option::None => true,
+        Option::Some(_) => false,
+    };
+    let +bad_base = match Image.Build.build_segment_from_src(src, cid, root, rcpt, 0, false) {
+        Option::None => true,
+        Option::Some(_) => false,
+    };
+    let +r1 = Image.Build.build_segment_from_src(src, cid, root, rcpt, base, false);
+    let +r2 = Image.Build.build_segment_from_src(src, cid, root, rcpt, base, false);
+    let (ok1, u1, b1) = match r1 {
+        Option::Some(seg) => (true, seg.units, seg.bytes),
+        Option::None => (false, Core.Util.empty_u64s().map(|_x| Ir.Unit.empty("")), Core.Util.empty_u64s()),
+    };
+    let (ok2, b2) = match r2 {
+        Option::Some(seg) => (true, seg.bytes),
+        Option::None => (false, Core.Util.empty_u64s()),
+    };
+    let +same_bytes = b1.len() > 0 && b1.len() == b2.len() && (for eq = true; i in 0..b1.len() { eq && b1.get_u64(i) == b2.get_u64(i) });
+    let +h1 = Image.Freeze.segment_hash(b1);
+    let +h2 = Image.Freeze.segment_hash(b2);
+    let +hdr_ok = b1.len().wrap_rem(4096) == 0
+        && Image.Freeze.read_u64_le(b1, 0) == Image.Freeze.magic()
+        && Image.Freeze.read_u64_le(b1, 8) == Ir.Image.layout_abi()
+        && Image.Freeze.read_u64_le(b1, 16) == base
+        && Image.Freeze.read_u64_le(b1, 24) == b1.len()
+        && Image.Freeze.read_u64_le(b1, 32) == u1.len();
+    let +names = for ns = Core.Str.empty_strs(); i in 0..u1.len() {
+        match u1.get(i) {
+            Option::Some(u) => ns.push(u.name),
+            Option::None => ns,
+        }
+    };
+    let +names_ok = u1.len() == 5
+        && names.get_str(0) == "App.caller"
+        && names.get_str(1) == "App.drop"
+        && names.get_str(2) == "App.helper"
+        && names.get_str(3) == "App.keep"
+        && names.get_str(4) == "main";
+    let +ts_chk = Syntax.Lex.lex_source(src);
+    let +sl_empty = Image.Build.slice_tokens(ts_chk, 5, 5);
+    let +sl_rev = Image.Build.slice_tokens(ts_chk, 9, 3);
+    let +sl_clamp = Image.Build.slice_tokens(ts_chk, 0, 99999);
+    let +slice_ok = sl_empty.tok_kinds.len() == 0
+        && sl_rev.tok_kinds.len() == 0
+        && sl_clamp.tok_kinds.len() == ts_chk.kinds.len();
+    let +fails = assert(empty_cid && bad_src && bad_base, "build_segment_from_src rejects empty compiler_id, bad source, and bad base")
+        .wrap_add(assert(ok1 && ok2 && same_bytes && h1 == h2 && h1.len() == 64 && hdr_ok, "build_segment_from_src produces deterministic valid page-aligned segment"))
+        .wrap_add(assert(names_ok && Test.ImageBuild.check_unit_tokens_and_ir(u1), "every unit has exact token spans, valid post-order IR, and strictly sorted unique names"))
+        .wrap_add(assert(slice_ok, "slice_tokens handles empty, reversed, and clamped ranges"));
+    (fails, u1)
+}
+
+fn Test.ImageBuild.check_unit_tokens_and_ir(+units: Vec<Ir.Unit.RelocUnit>) -> bool {
+    let (ok, _prev) = for (good, prev) = (true, ""); i in 0..units.len() {
+        match units.get(i) {
+            Option::Some(u) => {
+                let +tn = u.tok_kinds.len();
+                let +sorted_ok = u.name != "" && (i == 0 || Core.Str.str_lt(prev, u.name));
+                let +meta_ok = u.key != "" && u.iface_hash != "" && u.impl_hash != "";
+                let +tok_ok = tn > 0
+                    && u.tok_texts.len() == tn
+                    && u.tok_lines.len() == tn
+                    && u.tok_cols.len() == tn
+                    && u.tok_offsets.len() == tn
+                    && u.tok_texts.get_str(0) == "fn"
+                    && u.tok_texts.get_str(1) == u.name
+                    && u.tok_texts.get_str(tn.sat_sub(1)) == "}";
+                let +ir_ok = Test.ImageBuild.check_postorder_ir(u);
+                (good && sorted_ok && meta_ok && tok_ok && ir_ok, u.name)
+            },
+            Option::None => (false, prev),
+        }
+    };
+    ok
+}
+
+fn Test.ImageBuild.slot_ok(sk: u64, val: u64, lid: u64, list_len: u64) -> bool {
+    if sk == 1 {
+        val == 0 || val < lid
+    } else if sk == 2 {
+        val <= list_len
+    } else {
+        true
+    }
+}
+
+host_test Test.ImageBuild.src_to_frozen_and_overlay() {
+    let +cid = "image-build-test-v1";
+    let +root = "root_img_v1";
+    let +rcpt = "rcpt_img_v1";
+    let +src_v1 = "struct Point { x: u64, y: u64 }\nfn App.keep(p: Point) -> u64 { p.x.wrap_add(p.y) }\nfn App.helper(x: u64) -> u64 { x.wrap_add(1) }\nfn App.caller(p: Point) -> u64 { App.helper(App.keep(p)) }\nfn App.drop(x: u64) -> u64 { x.wrap_mul(3) }\nfn main() -> u64 { App.caller(Point { x: 2, y: 5 }).wrap_add(App.drop(1)) }\n";
+    let (f0, units) = Test.ImageBuild.check_segment_determinism(src_v1, cid, root, rcpt);
+    let +base = Image.Build.base_from_units(root, rcpt, units);
+    let +f1 = Test.ImageBuild.check_overlay_variants(base, cid);
+    let +f2 = Test.ImageBuild.check_multi_err_and_edges(base, src_v1, cid, root, rcpt);
+    let +f3 = provide { RealSqlite, RealFs, RealEnv, RealIo } {
+        Test.ImageBuild.check_branch_units(cid)
+    };
+    f0.wrap_add(f1).wrap_add(f2).wrap_add(f3)
+}
+

@@ -1,0 +1,431 @@
+layer Test.ImageRead.BufFrozen(base: u64, bytes: Vec<u64>) : Frozen {
+    fn probe_immortal() -> bool { true }
+    fn map_ro(path: String, b: u64, len: u64) -> bool { path != "" && b == base && len <= bytes.len() }
+    fn unmap(b: u64, len: u64) -> bool { b == base && len <= bytes.len() }
+    fn read_u64(addr: u64) -> u64 {
+        if addr < base || addr.sat_sub(base).wrap_add(8) > bytes.len() {
+            0
+        } else {
+            Image.Freeze.read_u64_le(bytes, addr.sat_sub(base))
+        }
+    }
+    fn open_root(b: u64, len: u64) -> u64 {
+        if b == base && len >= 64 && len <= bytes.len() { b } else { 0 }
+    }
+}
+
+layer Test.ImageRead.NoFrozen : Frozen {
+    fn probe_immortal() -> bool { false }
+    fn map_ro(path: String, base: u64, len: u64) -> bool { false }
+    fn unmap(base: u64, len: u64) -> bool { false }
+    fn read_u64(addr: u64) -> u64 { 0 }
+    fn open_root(base: u64, len: u64) -> u64 { 0 }
+}
+
+layer Test.ImageRead.OpenFailFrozen : Frozen {
+    fn probe_immortal() -> bool { true }
+    fn map_ro(path: String, base: u64, len: u64) -> bool { path != "" && base >= 68719476736 && len > 0 }
+    fn unmap(base: u64, len: u64) -> bool { true }
+    fn read_u64(addr: u64) -> u64 { 0 }
+    fn open_root(base: u64, len: u64) -> u64 { 0 }
+}
+
+layer Test.ImageRead.TrackingFrozen(base: u64, bytes: Vec<u64>, fail_open: bool) : Frozen needs { Fs } {
+    fn probe_immortal() -> bool { true }
+    fn map_ro(path: String, b: u64, len: u64) -> bool {
+        if path == "" || b != base || len > bytes.len() || Fs.exists("mapped") {
+            false
+        } else {
+            let _m = match Fs.write_file("mapped", "1") { Result::Ok(_v) => true, Result::Err(_e) => false };
+            let _c = Test.ImageRead.fs_bump("maps");
+            true
+        }
+    }
+    fn unmap(b: u64, len: u64) -> bool {
+        if Fs.exists("mapped") == false || b != base || len > bytes.len() {
+            false
+        } else {
+            let _m = match Fs.remove_file("mapped") { Result::Ok(_v) => true, Result::Err(_e) => false };
+            let _c = Test.ImageRead.fs_bump("unmaps");
+            true
+        }
+    }
+    fn read_u64(addr: u64) -> u64 {
+        if Fs.exists("mapped") == false || addr < base || addr.sat_sub(base).wrap_add(8) > bytes.len() {
+            0
+        } else {
+            Image.Freeze.read_u64_le(bytes, addr.sat_sub(base))
+        }
+    }
+    fn open_root(b: u64, len: u64) -> u64 {
+        if fail_open || Fs.exists("mapped") == false || b != base || len < 64 || len > bytes.len() {
+            0
+        } else {
+            b
+        }
+    }
+}
+
+fn Test.ImageRead.check_queries(+v: Image.Read.View) -> u64 {
+    let +bs_ok = match Image.Read.bsearch_name(v.names, "App.a") { Option::Some(i) => i == 0, Option::None => false }
+        && match Image.Read.bsearch_name(v.names, "App.b") { Option::Some(i) => i == 1, Option::None => false }
+        && match Image.Read.bsearch_name(v.names, "App.z") { Option::Some(i) => i == 2, Option::None => false }
+        && match Image.Read.bsearch_name(v.names, "Core.m") { Option::Some(i) => i == 3, Option::None => false }
+        && match Image.Read.bsearch_name(v.names, "App.c") { Option::Some(_i) => false, Option::None => true }
+        && match Image.Read.bsearch_name(Core.Str.empty_strs(), "App.a") { Option::Some(_i) => false, Option::None => true };
+    let +lu_ok = match Image.Read.lookup_unit(v, "App.a") {
+        Option::Some(u) => Test.ImageRead.check_unit_a_fields(u),
+        Option::None => false,
+    } && match Image.Read.lookup_unit(v, "No.Such") {
+        Option::Some(_u) => false,
+        Option::None => true,
+    };
+    let +p_all = Image.Read.find_prefix(v, "App.", 10);
+    let +p_lim = Image.Read.find_prefix(v, "App.", 2);
+    let +p_zero = Image.Read.find_prefix(v, "App.", 0);
+    let +p_none = Image.Read.find_prefix(v, "Z.", 5);
+    let +fp_ok = p_all.len() == 3 && p_all.get_str(0) == "App.a" && p_all.get_str(1) == "App.b" && p_all.get_str(2) == "App.z"
+        && p_lim.len() == 2 && p_lim.get_str(0) == "App.a" && p_lim.get_str(1) == "App.b"
+        && p_zero.len() == 0 && p_none.len() == 0;
+    let +g_tok = Image.Read.grep_units(v, "needle_tok", 10);
+    let +g_lim = Image.Read.grep_units(v, "needle_tok", 1);
+    let +g_name = Image.Read.grep_units(v, "Core.m", 5);
+    let +gr_ok = g_tok.len() == 2 && g_tok.get_str(0) == "App.a" && g_tok.get_str(1) == "App.z"
+        && g_lim.len() == 1 && g_lim.get_str(0) == "App.a"
+        && g_name.len() == 1 && g_name.get_str(0) == "Core.m";
+    let +cat_ok = match Image.Read.cat_tokens(v, "App.a") {
+        Option::Some(s) => s.contains("fn App.a()") && s.contains("needle_tok"),
+        Option::None => false,
+    } && match Image.Read.cat_tokens(v, "App.z") {
+        Option::Some(s) => s == "fn App.z needle_tok",
+        Option::None => false,
+    } && match Image.Read.cat_tokens(v, "App.b") {
+        Option::Some(_s) => false,
+        Option::None => true,
+    } && match Image.Read.cat_tokens(v, "Missing") {
+        Option::Some(_s) => false,
+        Option::None => true,
+    };
+    let +ov = Image.Read.to_overlay_base(v);
+    let +delta = Emit.Overlay.empty_delta(v.root);
+    let +ov_ok = ov.root == v.root && ov.abi == v.abi && ov.receipt == v.receipt
+        && Emit.Overlay.has_unit(ov, delta, "App.a")
+        && Emit.Overlay.has_unit(ov, delta, "Missing") == false
+        && match Emit.Overlay.get_unit(ov, delta, "App.a") {
+            Option::Some(u) => Test.ImageRead.check_unit_a_fields(u),
+            Option::None => false,
+        };
+    assert(bs_ok, "bsearch_name hits all positions and rejects misses")
+        .wrap_add(assert(lu_ok, "lookup_unit roundtrips all RelocUnit fields including NUL and UTF-8"))
+        .wrap_add(assert(fp_ok, "find_prefix returns sorted matches bounded by limit"))
+        .wrap_add(assert(gr_ok, "grep_units matches names and tokens in sorted order up to limit"))
+        .wrap_add(assert(cat_ok, "cat_tokens reconstructs formatted and plain token streams and returns None on 0 tokens"))
+        .wrap_add(assert(ov_ok, "to_overlay_base builds valid 1-based Emit.Overlay.Base"))
+}
+
+fn Test.ImageRead.check_rejects_corrupt_index(+bytes: Vec<u64>, base: u64) -> bool {
+    let +root_ptr = Image.Freeze.read_u64_le(bytes, 48);
+    let +bad_ff = bytes.set(root_ptr.sat_sub(base), 255);
+    let +ff_rej = Test.ImageRead.is_none_view(Image.Read.decode_from_bytes(bad_ff, base, Image.Freeze.magic()));
+    let +dup_units = Test.ImageRead.empty_units()
+        .push(Test.ImageRead.make_simple_unit("App.dup", "a", "u64"))
+        .push(Test.ImageRead.make_simple_unit("App.dup", "b", "u64"));
+    let +dup_bytes = match Image.Freeze.pack_segment(base, "r", "rcpt", dup_units) {
+        Option::Some(b) => b,
+        Option::None => Core.Util.empty_u64s(),
+    };
+    let +dup_rej = dup_bytes.len() >= 64
+        && Test.ImageRead.is_none_view(Image.Read.decode_from_bytes(dup_bytes, base, Image.Freeze.magic()));
+    let +idx_off = Image.Freeze.read_u64_le(bytes, 40).sat_sub(base);
+    let +names_voff = Image.Freeze.read_u64_le(bytes, idx_off).sat_sub(base);
+    let +ptrs_voff = Image.Freeze.read_u64_le(bytes, idx_off.wrap_add(8)).sat_sub(base);
+    let +names_doff = Image.Freeze.read_u64_le(bytes, names_voff.wrap_add(16)).sat_sub(base);
+    let +ptrs_doff = Image.Freeze.read_u64_le(bytes, ptrs_voff.wrap_add(16)).sat_sub(base);
+    let +mismatch_bytes = Test.ImageRead.swap_u64_slots(bytes, ptrs_doff, ptrs_doff.wrap_add(8));
+    let +unsorted_bytes = Test.ImageRead.swap_u64_slots(mismatch_bytes, names_doff, names_doff.wrap_add(8));
+    let +mismatch_rej = Test.ImageRead.is_none_view(Image.Read.decode_from_bytes(mismatch_bytes, base, Image.Freeze.magic()));
+    let +unsorted_rej = Test.ImageRead.is_none_view(Image.Read.decode_from_bytes(unsorted_bytes, base, Image.Freeze.magic()));
+    ff_rej && dup_rej && mismatch_rej && unsorted_rej
+}
+
+fn Test.ImageRead.check_tracking_unmap(
+    +bytes: Vec<u64>,
+    +ref_seg: Image.Contract.ImageRef,
+    +seg_hash: String,
+) -> u64 needs { Fs } {
+    let +short_ref = Image.Contract.ImageRef {
+        path: ref_seg.path, base: ref_seg.base, len: 32, root: ref_seg.root, receipt: ref_seg.receipt, abi: ref_seg.abi,
+    };
+    let +short_rej = provide { Test.ImageRead.TrackingFrozen(ref_seg.base, bytes, false) } {
+        Test.ImageRead.is_none_view(Image.Read.open_view(short_ref, "dirtc-slice-i", seg_hash))
+            && Test.ImageRead.fs_get("maps") == "" && Test.ImageRead.fs_get("unmaps") == ""
+    };
+    let +fail_open_unmaps = provide { Test.ImageRead.TrackingFrozen(ref_seg.base, bytes, true) } {
+        let +o1 = Image.Read.open_view(ref_seg, "dirtc-slice-i", seg_hash);
+        let +o2 = Image.Read.open_view(ref_seg, "dirtc-slice-i", seg_hash);
+        Test.ImageRead.is_none_view(o1)
+            && Test.ImageRead.is_none_view(o2)
+            && Fs.exists("mapped") == false
+            && Test.ImageRead.fs_get("maps") == "xx"
+            && Test.ImageRead.fs_get("unmaps") == "xx"
+    };
+    let +root_ptr = Image.Freeze.read_u64_le(bytes, 48);
+    let +flip_off = root_ptr.sat_sub(ref_seg.base);
+    let +tampered_payload = bytes.set(flip_off, bytes.get_u64(flip_off).wrap_add(1).bit_and(255));
+    let +last_off = bytes.len().sat_sub(1);
+    let +tampered_tail = bytes.set(last_off, bytes.get_u64(last_off).wrap_add(1).bit_and(255));
+    let +tampered_buf = provide { Test.ImageRead.BufFrozen(ref_seg.base, tampered_payload) } {
+        Test.ImageRead.is_none_view(Image.Read.open_view(ref_seg, "dirtc-slice-i", seg_hash))
+    };
+    let +tampered_track = provide { Test.ImageRead.TrackingFrozen(ref_seg.base, tampered_payload, false) } {
+        let +t1 = Image.Read.open_view(ref_seg, "dirtc-slice-i", seg_hash);
+        let +t2 = Image.Read.open_view(ref_seg, "dirtc-slice-i", seg_hash);
+        Test.ImageRead.is_none_view(t1)
+            && Test.ImageRead.is_none_view(t2)
+            && Fs.exists("mapped") == false
+            && Test.ImageRead.fs_get("maps") == "xxxx"
+            && Test.ImageRead.fs_get("unmaps") == "xxxx"
+    };
+    let +tampered_tail_track = provide { Test.ImageRead.TrackingFrozen(ref_seg.base, tampered_tail, false) } {
+        let +t3 = Image.Read.open_view(ref_seg, "dirtc-slice-i", seg_hash);
+        Test.ImageRead.is_none_view(t3)
+            && Fs.exists("mapped") == false
+            && Test.ImageRead.fs_get("maps") == "xxxxx"
+            && Test.ImageRead.fs_get("unmaps") == "xxxxx"
+    };
+    assert(short_rej, "open_view rejects ref_seg.len < 64 before mapping")
+        .wrap_add(assert(fail_open_unmaps, "open_view unmaps on open_root failure allowing remap"))
+        .wrap_add(assert(tampered_buf && tampered_track && tampered_tail_track, "open_view rejects tampered mapped payload or tail bytes and unmaps"))
+}
+
+fn Test.ImageRead.check_unit_a_fields(+u: Ir.Unit.RelocUnit) -> bool {
+    let +s0 = u.ir_s1.get_str(0);
+    let +s1 = u.ir_s1.get_str(1);
+    let +nul_ok = s0.len() == 5
+        && s0.byte_at(0) == 97
+        && s0.byte_at(1) == 98
+        && s0.byte_at(2) == 0
+        && s0.byte_at(3) == 99
+        && s0.byte_at(4) == 100;
+    let +utf_ok = s1 == "café";
+    u.key == "k_a"
+        && u.name == "App.a"
+        && u.kind == "fn"
+        && u.iface_hash == "if_a"
+        && u.impl_hash == "im_a"
+        && u.dep_hashes.len() == 2 && u.dep_hashes.get_str(0) == "dep_1" && u.dep_hashes.get_str(1) == "dep_2"
+        && u.spec_hashes.len() == 1 && u.spec_hashes.get_str(0) == "spec_1"
+        && u.tok_kinds.len() == 7 && u.tok_texts.len() == 7 && u.tok_texts.get_str(5) == "needle_tok"
+        && u.ir_ops.len() == 2 && u.ir_ops.get_u64(0) == 4 && u.ir_ops.get_u64(1) == 1
+        && u.ir_tys.len() == 2 && u.ir_tys.get_str(0) == "String" && u.ir_tys.get_str(1) == "u64"
+        && nul_ok && utf_ok
+        && u.ir_s2.get_str(0) == "line1\nline2\t\r"
+        && u.ir_s3.get_str(0) == "s3_a"
+        && u.ir_a.get_u64(1) == 22 && u.ir_b.get_u64(1) == 44 && u.ir_c.get_u64(1) == 66 && u.ir_d.get_u64(1) == 88
+        && u.ir_lv.get_u64(0) == 9 && u.ir_ln.get_u64(0) == 10
+        && u.root == 1 && u.flags == 5 && u.ret_ty == "String"
+        && u.c_params == "uint64_t x" && u.smt_params == "(x Int)"
+        && u.smt_decls == "(declare-const x Int)" && u.extra == "ex_1" && u.extra2 == "ex_2"
+}
+
+fn Test.ImageRead.empty_units() -> Vec<Ir.Unit.RelocUnit> {
+    Core.Util.empty_u64s().map(|_x| Ir.Unit.empty(""))
+}
+
+fn Test.ImageRead.fs_bump(+k: String) -> bool needs { Fs } {
+    let +cur = Test.ImageRead.fs_get(k);
+    match Fs.write_file(k, cur.concat("x")) {
+        Result::Ok(_b) => true,
+        Result::Err(_e) => false,
+    }
+}
+
+fn Test.ImageRead.fs_get(+k: String) -> String needs { Fs } {
+    match Fs.read_file(k) {
+        Result::Ok(s) => s,
+        Result::Err(_e) => "",
+    }
+}
+
+fn Test.ImageRead.is_none_view(+opt: Option<Image.Read.View>) -> bool {
+    match opt {
+        Option::Some(_v) => false,
+        Option::None => true,
+    }
+}
+
+fn Test.ImageRead.make_simple_unit(+name: String, +tok: String, +ret_ty: String) -> Ir.Unit.RelocUnit {
+    let +u0 = Ir.Unit.empty(name);
+    Ir.Unit.RelocUnit {
+        key: "k_".concat(name),
+        name: name,
+        kind: "fn",
+        iface_hash: "if_".concat(name),
+        impl_hash: "im_".concat(name),
+        dep_hashes: u0.dep_hashes,
+        spec_hashes: u0.spec_hashes,
+        tok_kinds: Core.Util.empty_u64s(),
+        tok_texts: if tok == "" { Core.Str.empty_strs() } else { Core.Str.empty_strs().push("fn").push(name).push(tok) },
+        tok_lines: u0.tok_lines,
+        tok_cols: u0.tok_cols,
+        tok_offsets: u0.tok_offsets,
+        ir_ops: Core.Util.empty_u64s().push(1),
+        ir_tys: Core.Str.empty_strs().push(ret_ty),
+        ir_s1: Core.Str.empty_strs().push(tok),
+        ir_s2: Core.Str.empty_strs().push(""),
+        ir_s3: Core.Str.empty_strs().push(""),
+        ir_a: Core.Util.empty_u64s().push(0),
+        ir_b: Core.Util.empty_u64s().push(0),
+        ir_c: Core.Util.empty_u64s().push(0),
+        ir_d: Core.Util.empty_u64s().push(0),
+        ir_lv: u0.ir_lv,
+        ir_ln: u0.ir_ln,
+        root: 1,
+        flags: 1,
+        ret_ty: ret_ty,
+        c_params: "",
+        smt_params: "",
+        smt_decls: "",
+        extra: "",
+        extra2: "",
+    }
+}
+
+fn Test.ImageRead.make_unit_a() -> Ir.Unit.RelocUnit {
+    Ir.Unit.RelocUnit {
+        key: "k_a",
+        name: "App.a",
+        kind: "fn",
+        iface_hash: "if_a",
+        impl_hash: "im_a",
+        dep_hashes: Core.Str.empty_strs().push("dep_1").push("dep_2"),
+        spec_hashes: Core.Str.empty_strs().push("spec_1"),
+        tok_kinds: Core.Util.empty_u64s().push(1).push(1).push(4).push(5).push(6).push(2).push(7),
+        tok_texts: Core.Str.empty_strs().push("fn").push("App.a").push("(").push(")").push("{").push("needle_tok").push("}"),
+        tok_lines: Core.Util.empty_u64s().push(1).push(1).push(1).push(1).push(1).push(1).push(1),
+        tok_cols: Core.Util.empty_u64s().push(1).push(4).push(9).push(10).push(12).push(14).push(25),
+        tok_offsets: Core.Util.empty_u64s().push(0).push(3).push(8).push(9).push(11).push(13).push(24),
+        ir_ops: Core.Util.empty_u64s().push(4).push(1),
+        ir_tys: Core.Str.empty_strs().push("String").push("u64"),
+        ir_s1: Core.Str.empty_strs().push("ab\0cd").push("café"),
+        ir_s2: Core.Str.empty_strs().push("line1\nline2\t\r").push(""),
+        ir_s3: Core.Str.empty_strs().push("s3_a").push(""),
+        ir_a: Core.Util.empty_u64s().push(11).push(22),
+        ir_b: Core.Util.empty_u64s().push(33).push(44),
+        ir_c: Core.Util.empty_u64s().push(55).push(66),
+        ir_d: Core.Util.empty_u64s().push(77).push(88),
+        ir_lv: Core.Util.empty_u64s().push(9),
+        ir_ln: Core.Util.empty_u64s().push(10),
+        root: 1,
+        flags: 5,
+        ret_ty: "String",
+        c_params: "uint64_t x",
+        smt_params: "(x Int)",
+        smt_decls: "(declare-const x Int)",
+        extra: "ex_1",
+        extra2: "ex_2",
+    }
+}
+
+fn Test.ImageRead.pack_fixture() -> (Vec<u64>, Image.Contract.ImageRef, String) {
+    let +base = Image.Contract.base_addr();
+    let +units = Test.ImageRead.empty_units()
+        .push(Test.ImageRead.make_simple_unit("App.z", "needle_tok", "u64"))
+        .push(Test.ImageRead.make_simple_unit("Core.m", "core_body", "bool"))
+        .push(Test.ImageRead.make_unit_a())
+        .push(Test.ImageRead.make_simple_unit("App.b", "", "Unit"));
+    let +bytes = match Image.Freeze.pack_segment(base, "root_snap_1", "pre_rcpt", units) {
+        Option::Some(b) => b,
+        Option::None => Core.Util.empty_u64s(),
+    };
+    let +seg_hash = Image.Freeze.segment_hash(bytes);
+    let +rcpt = Image.Store.compute_receipt("dirtc-slice-i", "root_snap_1", seg_hash, Image.Contract.layout_abi(), base, bytes.len());
+    let +ref_seg = Image.Contract.ImageRef {
+        path: "/store/seg-1.img",
+        base: base,
+        len: bytes.len(),
+        root: "root_snap_1",
+        receipt: rcpt,
+        abi: Image.Contract.layout_abi(),
+    };
+    (bytes, ref_seg, seg_hash)
+}
+
+fn Test.ImageRead.swap_u64_slots(+buf: Vec<u64>, off_a: u64, off_b: u64) -> Vec<u64> {
+    let +va = Image.Freeze.read_u64_le(buf, off_a);
+    let +vb = Image.Freeze.read_u64_le(buf, off_b);
+    Image.Freeze.patch_u64_le(Image.Freeze.patch_u64_le(buf, off_a, vb), off_b, va)
+}
+
+test Test.ImageRead.decode_and_lookup() needs { Fs } {
+    let (bytes, ref_seg, seg_hash) = Test.ImageRead.pack_fixture();
+    let +dec_res = match Image.Read.decode_view(bytes, ref_seg, "dirtc-slice-i") {
+        Option::Some(v) => assert(v.root == "root_snap_1" && v.receipt == ref_seg.receipt && v.abi == Image.Contract.layout_abi() && v.names.len() == 4, "decode_view metadata")
+            .wrap_add(Test.ImageRead.check_queries(v)),
+        Option::None => assert(false, "decode_view should succeed on valid segment"),
+    };
+    let +open_res = provide { Test.ImageRead.BufFrozen(ref_seg.base, bytes) } {
+        match Image.Read.open_view(ref_seg, "dirtc-slice-i", seg_hash) {
+            Option::Some(v) => assert(v.root == "root_snap_1" && v.names.len() == 4, "open_view mapped read succeeds")
+                .wrap_add(Test.ImageRead.check_queries(v)),
+            Option::None => assert(false, "open_view should succeed under BufFrozen"),
+        }
+    };
+    let +remap_res = provide { MemFs } {
+        provide { Test.ImageRead.TrackingFrozen(ref_seg.base, bytes, false) } {
+            let +r1 = Image.Read.open_view(ref_seg, "dirtc-slice-i", seg_hash);
+            let +unmapped_1 = Fs.exists("mapped") == false && Test.ImageRead.fs_get("maps") == "x" && Test.ImageRead.fs_get("unmaps") == "x";
+            let +r2 = Image.Read.open_view(ref_seg, "dirtc-slice-i", seg_hash);
+            let +unmapped_2 = Fs.exists("mapped") == false && Test.ImageRead.fs_get("maps") == "xx" && Test.ImageRead.fs_get("unmaps") == "xx";
+            assert(
+                Test.ImageRead.is_none_view(r1) == false
+                    && Test.ImageRead.is_none_view(r2) == false
+                    && unmapped_1 && unmapped_2,
+                "open_view unmaps on success so second open_view at same base succeeds"
+            )
+        }
+    };
+    dec_res.wrap_add(open_res).wrap_add(remap_res)
+}
+
+test Test.ImageRead.rejects_bad_receipt_and_fallback() needs { Fs } {
+    let (bytes, ref_seg, seg_hash) = Test.ImageRead.pack_fixture();
+    let +bad_rcpt = Image.Contract.ImageRef {
+        path: ref_seg.path, base: ref_seg.base, len: ref_seg.len, root: ref_seg.root, receipt: "tampered_receipt", abi: ref_seg.abi,
+    };
+    let +bad_abi = Image.Contract.ImageRef {
+        path: ref_seg.path, base: ref_seg.base, len: ref_seg.len, root: ref_seg.root, receipt: ref_seg.receipt, abi: 99,
+    };
+    let +bad_root = Image.Contract.ImageRef {
+        path: ref_seg.path, base: ref_seg.base, len: ref_seg.len, root: "other_root", receipt: ref_seg.receipt, abi: ref_seg.abi,
+    };
+    let +tampered = bytes.set(0, 0);
+    let +dec_rej = Test.ImageRead.is_none_view(Image.Read.decode_view(bytes, bad_rcpt, "dirtc-slice-i"))
+        && Test.ImageRead.is_none_view(Image.Read.decode_view(bytes, ref_seg, "wrong-compiler"))
+        && Test.ImageRead.is_none_view(Image.Read.decode_view(bytes, bad_abi, "dirtc-slice-i"))
+        && Test.ImageRead.is_none_view(Image.Read.decode_view(bytes, bad_root, "dirtc-slice-i"))
+        && Test.ImageRead.is_none_view(Image.Read.decode_view(tampered, ref_seg, "dirtc-slice-i"))
+        && Test.ImageRead.is_none_view(Image.Read.decode_from_bytes(bytes, ref_seg.base, 12345))
+        && Test.ImageRead.is_none_view(Image.Read.decode_from_bytes(Core.Util.empty_u64s(), ref_seg.base, Image.Freeze.magic()));
+    let +no_frozen = provide { Test.ImageRead.NoFrozen } {
+        Test.ImageRead.is_none_view(Image.Read.open_view(ref_seg, "dirtc-slice-i", seg_hash))
+    };
+    let +open_fail = provide { Test.ImageRead.OpenFailFrozen } {
+        Test.ImageRead.is_none_view(Image.Read.open_view(ref_seg, "dirtc-slice-i", seg_hash))
+    };
+    let +buf_bad_cid = provide { Test.ImageRead.BufFrozen(ref_seg.base, bytes) } {
+        Test.ImageRead.is_none_view(Image.Read.open_view(ref_seg, "wrong-compiler", seg_hash))
+            && Test.ImageRead.is_none_view(Image.Read.open_view(bad_abi, "dirtc-slice-i", seg_hash))
+    };
+    let +corrupt_idx = Test.ImageRead.check_rejects_corrupt_index(bytes, ref_seg.base);
+    let +track_res = provide { MemFs } {
+        Test.ImageRead.check_tracking_unmap(bytes, ref_seg, seg_hash)
+    };
+    assert(dec_rej, "decode_view rejects bad receipt, wrong compiler, bad ABI, bad root, tampered bytes, bad magic")
+        .wrap_add(assert(no_frozen, "open_view returns None cleanly under NoFrozen"))
+        .wrap_add(assert(open_fail, "open_view returns None cleanly when open_root returns 0"))
+        .wrap_add(assert(buf_bad_cid, "open_view rejects wrong compiler_id and bad ABI under BufFrozen"))
+        .wrap_add(assert(corrupt_idx, "decode_from_bytes rejects 0xFF byte, duplicate names, unsorted names, and name/unit mismatch"))
+        .wrap_add(track_res)
+}
+

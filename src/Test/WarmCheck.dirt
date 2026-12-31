@@ -1,0 +1,258 @@
+layer Test.WarmCheck.MockEnv(no_daemon: String, payload: String) : Env {
+    fn get(k: String) -> String {
+        if k == "DIRT_NO_DAEMON" {
+            no_daemon
+        } else if k == "DIRT_WARM_ROOT_PAYLOAD" {
+            payload
+        } else {
+            ""
+        }
+    }
+}
+
+fn Test.WarmCheck.check_fail_closed(
+    +db: String,
+    +seg_path: String,
+    +payload: String,
+    +tools_init: String,
+    +bytes: Vec<u64>,
+) -> u64 needs { Fs, Process, Sqlite, Frozen } {
+    let +no_reuse = Cli.WarmCheck.load_base_for_db(db, "feat", payload, tools_init, false, true);
+    let +no_daemon = Cli.WarmCheck.load_base_for_db(db, "feat", payload, tools_init, true, false);
+    let +merge_cand = Cli.WarmCheck.load_base_for_db(db, "_m_cand", payload, tools_init, true, true);
+    let +bad_tools = "a\tb\tc\td\t0000000000000000000000000000000000000000000000000000000000000000";
+    let +wrong_tools = Cli.WarmCheck.load_base_for_db(db, "feat", payload, bad_tools, true, true);
+    let +w_ok = Test.WarmCheck.write_tampered(seg_path, bytes, 64);
+    let +tampered = Cli.WarmCheck.load_base_for_db(db, "feat", payload, tools_init, true, true);
+    assert_eq(no_reuse.units.len(), 0, "reuse=false returns empty base")
+        .wrap_add(assert_eq(no_daemon.units.len(), 0, "allow_daemon=false returns empty base"))
+        .wrap_add(assert_eq(merge_cand.units.len(), 0, "_m_cand returns empty base"))
+        .wrap_add(assert_eq(wrong_tools.units.len(), 0, "wrong tools_init returns empty base"))
+        .wrap_add(assert(w_ok, "tampered segment written to disk"))
+        .wrap_add(assert_eq(tampered.units.len(), 0, "tampered segment file returns empty base"))
+}
+
+fn Test.WarmCheck.check_forged_rejection(
+    +db: String,
+    +forged_dir: String,
+    +main_root: String,
+    +cid: String,
+    +trusted_receipt: String,
+    +tools_init: String,
+    +av_nt: Vec<String>,
+) -> u64 needs { Fs, Process, Sqlite, Io, Arena, Frozen } {
+    match Image.Build.build_branch_units(db, "feat", cid) {
+        Option::None => assert(false, "build_branch_units(feat) returned None"),
+        Option::Some(bu_feat) => {
+            let +freg0 = Image.Store.init(forged_dir);
+            let (_freg1, fopt) = Image.Store.publish_segment(freg0, main_root, cid, bu_feat.units);
+            match fopt {
+                Option::None => assert(false, "forged publish_segment returned None"),
+                Option::Some(fref) => {
+                    let +fpre = Image.Store.compute_receipt(
+                        cid, main_root, "", Image.Contract.layout_abi(), fref.base, 0,
+                    );
+                    match Image.Freeze.pack_segment(fref.base, main_root, fpre, bu_feat.units) {
+                        Option::None => assert(false, "forged pack_segment returned None"),
+                        Option::Some(fbytes) => {
+                            let +fhash = Image.Freeze.segment_hash(fbytes);
+                            let +fpay = Cli.WarmRead.encode_root_payload(fref, fhash);
+                            let +self_consistent = Image.Store.compute_receipt(
+                                cid, main_root, fhash, fref.abi, fref.base, fref.len,
+                            ) == fref.receipt;
+                            let +fbase_bl = Cli.WarmCheck.load_base_for_db(
+                                db, "feat_bad_law", fpay, tools_init, true, true,
+                            );
+                            let +fbase_ft = Cli.WarmCheck.load_base_for_db(
+                                db, "feat", fpay, tools_init, true, true,
+                            );
+                            let (rc_bl, _dg_bl, _ca_bl) = Db.Query.check_result_with_base(
+                                db, "feat_bad_law", false, true, false, fbase_bl,
+                            );
+                            let (rc_ubl, _dg_ubl, _m_ubl) = Cli.Cmd.run_unified_check_with_base(
+                                av_nt, db, "feat_bad_law", fbase_bl,
+                            );
+                            assert(self_consistent && fref.root == main_root && fref.receipt != trusted_receipt, "forged segment has distinct self-consistent receipt for main_root")
+                                .wrap_add(assert(Cli.WarmCheck.is_trusted_receipt(db, main_root, cid, fref.receipt) == false, "forged receipt is not trusted"))
+                                .wrap_add(assert_eq(fbase_bl.units.len(), 0, "forged payload rejected for feat_bad_law"))
+                                .wrap_add(assert_eq(fbase_ft.units.len(), 0, "forged payload rejected for feat"))
+                                .wrap_add(assert_eq(rc_bl, 6, "false law on feat_bad_law fails with LawFalsified (rc=6)"))
+                                .wrap_add(assert_eq(rc_ubl, 6, "run_unified_check_with_base rejects false law with LawFalsified (rc=6)"))
+                        },
+                    }
+                },
+            }
+        },
+    }
+}
+
+fn Test.WarmCheck.check_warm_reuse(
+    +db: String,
+    +br: String,
+    +cid: String,
+    +warm_base: Emit.Overlay.Base,
+) -> u64 needs { Sqlite } {
+    let +delta = Db.Overlay.delta_for_branch(db, br, warm_base);
+    let +src = Db.Store.db_load_branch_src(db, br);
+    let (s, ts) = Emit.Remote.parsed(src, false);
+    let +memo = Core.Str.empty_str_map().insert("$compiler_id", cid);
+    let +cold = Emit.Build.lower_selected(s, ts, false, true, memo);
+    let +scan = Emit.Overlay.scan_decls(ts, cold.syms, false, true, memo, warm_base);
+    let +plan = Emit.Overlay.plan_names(warm_base, delta, scan.target_order, scan.keys, scan.gen_dirty);
+    let +reusable_n = for n = 0; nm in plan.target_order {
+        if plan.reusable.contains(nm) { n.wrap_add(1) } else { n }
+    };
+    assert(delta.base_root == warm_base.root, "delta.base_root matches warm_base.root")
+        .wrap_add(assert(reusable_n > 0, "warm overlay plan reuses unchanged units"))
+        .wrap_add(assert(plan.reusable.contains("App.keep"), "App.keep is reused from warm base"))
+        .wrap_add(assert(plan.reusable.contains("App.edit") == false, "edited App.edit is lowered cold"))
+}
+
+fn Test.WarmCheck.seed_db(+db: String) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+    let _init = Db.Store.db_init(db);
+    let _b0 = Db.Vcs.db_branch_create(db, "seed");
+    let _t1 = Db.Store.db_tee_src_core(db, "seed", "App.keep", "fn App.keep(x: u64) -> u64 { x.wrap_add(10) }", "k");
+    let _t2 = Db.Store.db_tee_src_core(db, "seed", "App.edit", "fn App.edit(x: u64) -> u64 { x.wrap_add(1) }", "e");
+    let _t3 = Db.Store.db_tee_src_core(db, "seed", "App.both", "fn App.both(x: u64) -> u64 { App.keep(x).wrap_add(App.edit(x)) }", "b");
+    let _t4 = Db.Store.db_tee_src_core(db, "seed", "App.keep_id", "law App.keep_id(x: u64) -> { App.keep(x) == x.wrap_add(10) }", "lk");
+    let _t5 = Db.Store.db_tee_src_core(db, "seed", "App.edit_id", "law App.edit_id(x: u64) -> { App.edit(x) == x.wrap_add(1) }", "le");
+    let +ub = Db.Compact.has_defs_blobs(db);
+    let +ue = Db.Compact.has_cov_edges(db);
+    let _m0 = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("seed", "seed", "_m0_wc", ub, ue));
+    let _bf = Db.Vcs.db_branch_create(db, "feat");
+    let _f1 = Db.Store.db_tee_src_core(db, "feat", "App.edit", "fn App.edit(x: u64) -> u64 { x.wrap_add(99) }", "fe");
+    let _f2 = Db.Store.db_tee_src_core(db, "feat", "App.edit_id", "law App.edit_id(x: u64) -> { App.edit(x) == x.wrap_add(99) }", "fle");
+    let _be = Db.Vcs.db_branch_create(db, "feat_err");
+    let _e1 = Db.Store.db_tee_src_core(db, "feat_err", "App.edit", "fn App.edit(x: u64) -> u64 { \"bad\" }", "terr");
+    let _bl = Db.Vcs.db_branch_create(db, "feat_bad_law");
+    let _l1 = Db.Store.db_tee_src_core(db, "feat_bad_law", "App.keep_id", "law App.keep_id(x: u64) -> { App.keep(x) == x.wrap_add(11) }", "fl");
+    let _bm = Db.Vcs.db_branch_create(db, "_m_cand");
+    let _m1 = Db.Store.db_tee_src_core(db, "_m_cand", "App.edit", "fn App.edit(x: u64) -> u64 { x.wrap_add(42) }", "me");
+    let _m2 = Db.Store.db_tee_src_core(db, "_m_cand", "App.edit_id", "law App.edit_id(x: u64) -> { App.edit(x) == x.wrap_add(42) }", "mle");
+    0
+}
+
+fn Test.WarmCheck.write_tampered(+dst: String, +bytes: Vec<u64>, flip_idx: u64) -> bool needs { Fs } {
+    let +tbytes = for acc = Core.Util.empty_u64s(); i in 0..bytes.len() {
+        let +b = bytes.get_u64(i);
+        let +nb = if i == flip_idx { b.wrap_add(1).wrap_rem(256) } else { b };
+        acc.push(nb)
+    };
+    let +hex = Ir.Bin.to_hex_sb(tbytes.len(), tbytes, 0, StrBuf::new()).finish();
+    Core.Fs.write_ok(dst, "__DIRT_HEX__:".concat(hex))
+}
+
+host_test Test.WarmCheck.e2e_db_mmap_check() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena, RealFrozen } {
+        let +dir = f"/tmp/dirtd_warm_check_${Db.CheckSpill.self_pid()}";
+        let _rm0 = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", "--", dir, "", "");
+        let +db_cold = dir.concat("/cold.db");
+        let +db_warm = dir.concat("/warm.db");
+        let +seg_dir = dir.concat("/segs");
+        let +forged_dir = dir.concat("/forged_segs");
+        let _s1 = Test.WarmCheck.seed_db(db_cold);
+        let _s2 = Test.WarmCheck.seed_db(db_warm);
+        let (_m0, tools_init) = Db.Identity.capture_check(db_warm, "main");
+        let +cid = Db.Overlay.compiler_id_from_tools(tools_init);
+        let +av_nt = Core.Str.empty_strs().push("check").push("--no-tests");
+        let +rc = match Image.Build.build_branch_units(db_warm, "main", cid) {
+            Option::None => assert(false, "build_branch_units returned None"),
+            Option::Some(bu) => {
+                let +main_root = bu.snapshot_hash;
+                let +reg0 = Image.Store.init(seg_dir);
+                let (_reg1, opt_ref) = Image.Store.publish_segment(reg0, main_root, cid, bu.units);
+                match opt_ref {
+                    Option::None => assert(false, "publish_segment returned None"),
+                    Option::Some(ref1) => {
+                        let +pre_rcpt = Image.Store.compute_receipt(
+                            cid, main_root, "", Image.Contract.layout_abi(), ref1.base, 0,
+                        );
+                        match Image.Freeze.pack_segment(ref1.base, main_root, pre_rcpt, bu.units) {
+                            Option::None => assert(false, "pack_segment returned None"),
+                            Option::Some(bytes) => {
+                                let +seg_hash = Image.Freeze.segment_hash(bytes);
+                                let +payload = Cli.WarmRead.encode_root_payload(ref1, seg_hash);
+                                let +untrusted = Cli.WarmCheck.load_base_for_db(
+                                    db_warm, "feat", payload, tools_init, true, true,
+                                );
+                                let +absent_db = dir.concat("/no_sidecar.db");
+                                let +absent_ok = Cli.WarmCheck.is_trusted_receipt(absent_db, main_root, cid, ref1.receipt) == false;
+                                let +no_sidecar = absent_ok && Fs.exists(Cli.WarmCheck.receipt_cache_path(absent_db)) == false;
+                                let +rec_ok = Cli.WarmCheck.record_trusted_receipt(
+                                    db_warm, main_root, cid, ref1.receipt,
+                                );
+                                let +warm_base = Cli.WarmCheck.load_base_for_db(
+                                    db_warm, "feat", payload, tools_init, true, true,
+                                );
+                                let +rc_reuse = Test.WarmCheck.check_warm_reuse(db_warm, "feat", cid, warm_base);
+                                let (rc_cu, dg_cu, meta_cu) = Cli.Cmd.run_unified_check(av_nt, db_cold, "feat");
+                                let (rc_wu, dg_wu, meta_wu) = Cli.Cmd.run_unified_check_with_base(av_nt, db_warm, "feat", warm_base);
+                                let (rc_cm, dg_cm, ca_cm) = Db.Query.check_result_pre(db_cold, "main", false, true, false, "", "");
+                                let (rc_wm, dg_wm, ca_wm) = Db.Query.check_result_with_base(db_warm, "main", false, true, false, warm_base);
+                                let (rc_ce, dg_ce, ca_ce) = Db.Query.check_result_pre(db_cold, "feat_err", false, true, false, "", "");
+                                let (rc_we, dg_we, ca_we) = Db.Query.check_result_with_base(db_warm, "feat_err", false, true, false, warm_base);
+                                let +rc_forge = Test.WarmCheck.check_forged_rejection(
+                                    db_warm, forged_dir, main_root, cid, ref1.receipt, tools_init, av_nt,
+                                );
+                                let +rc_fc = Test.WarmCheck.check_fail_closed(
+                                    db_warm, ref1.path, payload, tools_init, bytes,
+                                );
+                                assert_eq(untrusted.units.len(), 0, "unrecorded receipt rejected before record_trusted_receipt")
+                                    .wrap_add(assert(no_sidecar, "is_trusted_receipt read does not create empty cache DB"))
+                                    .wrap_add(assert(rec_ok && Cli.WarmCheck.is_trusted_receipt(db_warm, main_root, cid, ref1.receipt), "record_trusted_receipt persists trusted binding"))
+                                    .wrap_add(assert(warm_base.units.len() > 0 && warm_base.units.len() == bu.units.len(), "warm_base loaded units via RealFrozen mmap"))
+                                    .wrap_add(assert(warm_base.root == main_root, "warm_base.root matches main_root"))
+                                    .wrap_add(rc_reuse)
+                                    .wrap_add(assert(rc_cu == 0 && rc_wu == 0 && dg_cu == "" && dg_wu == "" && meta_cu == meta_wu && meta_wu.contains("\"cached\":false"), "run_unified_check_with_base matches cold on feat"))
+                                    .wrap_add(assert(rc_cm == 0 && rc_wm == 0 && dg_cm == dg_wm && ca_cm == false && ca_wm == false, "main warm vs cold parity"))
+                                    .wrap_add(assert(rc_ce != 0 && rc_we == rc_ce && dg_ce != "" && dg_we == dg_ce && ca_ce == false && ca_we == false, "feat_err warm vs cold parity"))
+                                    .wrap_add(rc_forge)
+                                    .wrap_add(rc_fc)
+                            },
+                        }
+                    },
+                }
+            },
+        };
+        let _rm1 = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        rc
+    }
+}
+
+test Test.WarmCheck.env_and_gate_rules() {
+    let +av_plain = Core.Str.empty_strs().push("check");
+    let +av_nd = Core.Str.empty_strs().push("check").push("--no-daemon");
+    let +av_nc = Core.Str.empty_strs().push("check").push("--no-cache");
+    let +p_ok = provide { Test.WarmCheck.MockEnv("", "pay_ok") } { Cli.WarmCheck.resolve_env_payload(av_plain) };
+    let +p_nd = provide { Test.WarmCheck.MockEnv("", "pay_ok") } { Cli.WarmCheck.resolve_env_payload(av_nd) };
+    let +p_nc = provide { Test.WarmCheck.MockEnv("", "pay_ok") } { Cli.WarmCheck.resolve_env_payload(av_nc) };
+    let +p_e1 = provide { Test.WarmCheck.MockEnv("1", "pay_ok") } { Cli.WarmCheck.resolve_env_payload(av_plain) };
+    let +p_et = provide { Test.WarmCheck.MockEnv("true", "pay_ok") } { Cli.WarmCheck.resolve_env_payload(av_plain) };
+    let +p_ey = provide { Test.WarmCheck.MockEnv("  YES ", "pay_ok") } { Cli.WarmCheck.resolve_env_payload(av_plain) };
+    let +p_eo = provide { Test.WarmCheck.MockEnv("On", "pay_ok") } { Cli.WarmCheck.resolve_env_payload(av_plain) };
+    let +p_e0 = provide { Test.WarmCheck.MockEnv("0", "pay_ok") } { Cli.WarmCheck.resolve_env_payload(av_plain) };
+    let +h64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let +bad_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdez";
+    assert(Cli.WarmCheck.should_load_warm(true, true, true, false), "all four gates allow warm load")
+        .wrap_add(assert(Cli.WarmCheck.should_load_warm(false, true, true, false) == false, "reuse=false blocks warm load"))
+        .wrap_add(assert(Cli.WarmCheck.should_load_warm(true, false, true, false) == false, "allow_daemon=false blocks warm load"))
+        .wrap_add(assert(Cli.WarmCheck.should_load_warm(true, true, false, false) == false, "empty payload blocks warm load"))
+        .wrap_add(assert(Cli.WarmCheck.should_load_warm(true, true, true, true) == false, "merge candidate blocks warm load"))
+        .wrap_add(assert(Cli.WarmCheck.is_truthy("1") && Cli.WarmCheck.is_truthy("TRUE") && Cli.WarmCheck.is_truthy(" yes ") && Cli.WarmCheck.is_truthy("oN"), "is_truthy accepts truthy values"))
+        .wrap_add(assert(Cli.WarmCheck.is_truthy("") == false && Cli.WarmCheck.is_truthy("0") == false && Cli.WarmCheck.is_truthy("false") == false && Cli.WarmCheck.is_truthy("no") == false, "is_truthy rejects falsy values"))
+        .wrap_add(assert(p_ok == "pay_ok", "normal resolve_env_payload passes through"))
+        .wrap_add(assert(p_nd == "", "--no-daemon suppresses payload"))
+        .wrap_add(assert(p_nc == "", "--no-cache suppresses payload"))
+        .wrap_add(assert(p_e1 == "", "DIRT_NO_DAEMON=1 suppresses payload"))
+        .wrap_add(assert(p_et == "", "DIRT_NO_DAEMON=true suppresses payload"))
+        .wrap_add(assert(p_ey == "", "DIRT_NO_DAEMON=YES suppresses payload"))
+        .wrap_add(assert(p_eo == "", "DIRT_NO_DAEMON=On suppresses payload"))
+        .wrap_add(assert(p_e0 == "pay_ok", "DIRT_NO_DAEMON=0 keeps payload"))
+        .wrap_add(assert(Cli.WarmCheck.receipt_cache_path("/tmp/a.db") == "/tmp/a.db.cache.db", "receipt_cache_path appends .cache.db"))
+        .wrap_add(assert(Cli.WarmCheck.receipt_cache_path("/tmp/a.db.cache.db") == "/tmp/a.db.cache.db", "receipt_cache_path is idempotent"))
+        .wrap_add(assert(Cli.WarmCheck.receipt_cache_path("") == "" && Cli.WarmCheck.receipt_cache_path(":memory:") == ":memory:", "receipt_cache_path preserves empty and :memory:"))
+        .wrap_add(assert(Cli.WarmCheck.valid_receipt_triple(h64, h64, h64), "valid_receipt_triple accepts 64-hex"))
+        .wrap_add(assert(Cli.WarmCheck.valid_receipt_triple("", h64, h64) == false && Cli.WarmCheck.valid_receipt_triple(h64, "short", h64) == false && Cli.WarmCheck.valid_receipt_triple(h64, h64, bad_hex) == false, "valid_receipt_triple rejects empty/short/non-hex"))
+}
+

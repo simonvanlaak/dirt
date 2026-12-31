@@ -1,4 +1,32 @@
+fn Cli.Resources.dispatch_body(+s: Cli.Contract.Spec, +av: Vec<String>, +g: Vec<String>, +raw: Vec<String>, +q: Cli.Contract.Request, supervise: bool) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
+    Cli.Resources.dispatch_body_with_warm(s, av, g, raw, q, supervise, "")
+}
+
+fn Cli.Resources.dispatch_body_with_warm(+s: Cli.Contract.Spec, +av: Vec<String>, +g: Vec<String>, +raw: Vec<String>, +q: Cli.Contract.Request, supervise: bool, +warm_payload: String) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
+    let +limits = Core.Args.has_flag(g, "--jobs");
+    let +heavy = Core.Args.has_flag("check check-only test build merge tee".split(" "), s.path);
+    if limits && heavy == false {
+        Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure("ResourceFlags", "ResourceFlags (use --jobs with check, check-only, test, build, merge or tee)"))
+    } else if limits && supervise == false {
+        Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure("ResourceFlags", "ResourceFlags (resource overrides require the CLI executable)"))
+    } else if supervise && heavy && (limits || (s.path != "tee" && Env.get("DIRT_RESOURCE_CHILD") == "")) {
+        let +exe = Db.Runner.self_exe_path();
+        if exe != "" && Db.Runner.is_test_bin(exe) == false {
+            Cli.Resources.execute_with_warm(raw, g, q, exe, warm_payload)
+        } else if limits {
+            Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure("SupervisorUnavailable", "SupervisorUnavailable (cannot apply resource limits)"))
+        } else { Cli.Execute.run(s, av, g) }
+    } else {
+        let (rc, out) = Cli.Execute.run(s, av, g);
+        (Cli.Resources.handed(rc, Cli.Resources.report(q) && out != "" && Env.get("DIRT_RESOURCE_CHILD") != ""), out)
+    }
+}
+
 fn Cli.Resources.execute(+raw: Vec<String>, +g: Vec<String>, +q: Cli.Contract.Request, +exe: String) -> (u64, String) needs { Env, Fs, Process, Sqlite } {
+    Cli.Resources.execute_with_warm(raw, g, q, exe, "")
+}
+
+fn Cli.Resources.execute_with_warm(+raw: Vec<String>, +g: Vec<String>, +q: Cli.Contract.Request, +exe: String, +warm_payload: String) -> (u64, String) needs { Env, Fs, Process, Sqlite } {
     let +jobs = Core.Args.flag_value(g, "--jobs");
     let +limit = Env.get("DIRT_MAX_MEM_MB");
     let +mb = if limit != "" { limit } else { "4096" };
@@ -10,8 +38,19 @@ fn Cli.Resources.execute(+raw: Vec<String>, +g: Vec<String>, +q: Cli.Contract.Re
     } else {
         let +args = Cli.Parse.scan(raw.len(), raw, 1, "--jobs:positive", true, Core.Str.empty_strs(), Core.Str.empty_strs(), "");
         let +merge = q.spec.path == "merge";
+        // WHY: Always scrub DIRT_WARM_ROOT_PAYLOAD before conditionally setting it so outer env cannot leak.
+        let +env0 = Core.Str.empty_strs()
+            .push("/usr/bin/env")
+            .push("-u")
+            .push("DIRT_WARM_ROOT_PAYLOAD")
+            .push(if merge { "DIRT_RESOURCE_CHILD=1+" } else { "DIRT_RESOURCE_CHILD=1" });
+        let +env1 = if merge == false && warm_payload != "" && warm_payload.len() <= 4096 {
+            env0.push(f"DIRT_WARM_ROOT_PAYLOAD=${warm_payload}")
+        } else {
+            env0
+        };
         // WHY: Leading space keeps Ask.want empty (0) for parse_ask.
-        let +env = Core.Str.empty_strs().push("/usr/bin/env").push(if merge { "DIRT_RESOURCE_CHILD=1+" } else { "DIRT_RESOURCE_CHILD=1" }).push(f"DIRT_MERGE_ASK= ${limit} ${pool}");
+        let +env = env1.push(f"DIRT_MERGE_ASK= ${limit} ${pool}");
         let +j = if merge || jobs == "" && pool != "" { env } else { env.push(f"DIRT_TEST_JOBS=${workers}") };
         let +av = Cli.Args.drop_prefix_loop(args.args.len(), args.args, 0, j.push(exe));
         match Process.exec(av, Core.Str.empty_strs(), false, "", 0, "", "") {
@@ -39,6 +78,26 @@ fn Cli.Resources.handed(rc: u64, told: bool) -> u64 {
 
 fn Cli.Resources.report(+q: Cli.Contract.Request) -> bool { q.json && q.spec.path == "check" }
 
+fn Cli.Resources.resolve_daemon_ctx(+s: Cli.Contract.Spec, +av: Vec<String>, +g: Vec<String>, +raw: Vec<String>) -> (String, String, String) needs { Fs, Process, Sqlite, Env } {
+    let +want_admit = Cli.DaemonHook.is_heavy_admit_cmd(s.path);
+    let +want_lock = Cli.DaemonHook.wants_write_lock(s.path, Core.Args.has_flag(av, "--land"));
+    if s.path.starts_with("daemon ")
+        || (want_admit == false && want_lock == false)
+        || s.layout == 0
+        || Cli.Daemon.has_no_daemon_flag(g)
+        || Cli.Daemon.has_no_daemon_flag(av)
+        || Cli.Daemon.has_no_daemon_flag(raw) {
+        ("", "", "")
+    } else {
+        let (parsed, err) = Cli.Parse.prepare(s, av, g);
+        if err != "" {
+            ("", "", "")
+        } else {
+            (parsed.db, parsed.branch, Db.Runner.self_exe_path())
+        }
+    }
+}
+
 fn Cli.Resources.route(+raw: Vec<String>, supervise: bool) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
     let input = Cli.Parse.global(raw);
     let av = Cli.Parse.canonical(input.args);
@@ -59,22 +118,40 @@ fn Cli.Resources.route(+raw: Vec<String>, supervise: bool) -> (u64, String) need
         let code = if Core.Args.has_flag(Core.Commands.index().split(" "), verb) { "UnknownSubcommand" } else { "UnknownCommand" };
         Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure(code, Cli.Suggest.unknown_command(code, verb, av.get_str(2), near)))
     } else {
-        let +limits = Core.Args.has_flag(g, "--jobs");
+        Cli.Resources.dispatch_body(s, av, g, raw, q, supervise)
+    }
+}
+
+/// Routes a CLI invocation with daemon admission, write-lock, and `dirt daemon` support.
+@public fn Cli.Resources.route_with_daemon(+raw: Vec<String>, supervise: bool) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena, UnixSock, Clock } {
+    let input = Cli.Parse.global(raw);
+    let av = Cli.Parse.canonical(input.args);
+    let s = Cli.Registry.resolve(av);
+    let g = if (s.path != "grep" || Core.Args.has_flag(av, "--") == false) && Core.Args.has_flag(raw, "--json") && Core.Args.has_flag(input.globals, "--json") == false { input.globals.push("--json") } else { input.globals };
+    let q = Cli.Parse.request(s, Cli.Parse.call(s, "", "", Core.Str.empty_strs(), Core.Str.empty_strs()), av, g, "", Core.Args.flag_value(g, "--branch"));
+    let pre = Cli.Parse.preflight(s, av);
+    let near = if s.path == "" && av.len() > 1 { Cli.Suggest.command(av.get_str(1), av.get_str(2), Core.Commands.index().split(" "), Core.Commands.rows()) } else { "" };
+    let err = if input.error != "" { input.error } else if pre != "" { Cli.Suggest.flag_error(pre, f"${s.options} ${Core.Commands.options()}".split(" ")) } else { Cli.Parse.page_error(s, g, av) };
+    if err != "" {
+        Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure(err.split(" ").get_str(0), err))
+    } else if av.len() < 2 || Core.Args.has_flag(g, "--help") {
+        let filter = if s.path != "" { s.path } else { Cli.Registry.join(Cli.Args.drop_prefix_loop(av.len(), av, 1, Core.Str.empty_strs()), " ") };
+        let help = Cli.Result.help(filter, false);
+        Cli.Render.whole(Cli.Execution.offline(q), if help.code == "UnknownCommand" { Cli.Result.failure(help.code, Cli.Suggest.unknown_command(help.code, av.get_str(1), av.get_str(2), near)) } else { help })
+    } else if s.path == "" {
+        let verb = av.get_str(1);
+        let code = if Core.Args.has_flag(Core.Commands.index().split(" "), verb) { "UnknownSubcommand" } else { "UnknownCommand" };
+        Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure(code, Cli.Suggest.unknown_command(code, verb, av.get_str(2), near)))
+    } else {
+        let +limits = Core.Args.has_flag(g, "--jobs") || Core.Args.has_flag(g, "--memory-mb");
         let +heavy = Core.Args.has_flag("check check-only test build merge tee".split(" "), s.path);
         if limits && heavy == false {
-            Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure("ResourceFlags", "ResourceFlags (use --jobs with check, check-only, test, build, merge or tee)"))
+            Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure("ResourceFlags", "ResourceFlags (use --jobs or --memory-mb with check, check-only, test, build, merge or tee)"))
         } else if limits && supervise == false {
             Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure("ResourceFlags", "ResourceFlags (resource overrides require the CLI executable)"))
-        } else if supervise && heavy && (limits || (s.path != "tee" && Env.get("DIRT_RESOURCE_CHILD") == "")) {
-            let +exe = Db.Runner.self_exe_path();
-            if exe != "" && Db.Runner.is_test_bin(exe) == false {
-                Cli.Resources.execute(raw, g, q, exe)
-            } else if limits {
-                Cli.Render.whole(Cli.Execution.offline(q), Cli.Result.failure("SupervisorUnavailable", "SupervisorUnavailable (cannot apply resource limits)"))
-            } else { Cli.Execute.run(s, av, g) }
         } else {
-            let (rc, out) = Cli.Execute.run(s, av, g);
-            (Cli.Resources.handed(rc, Cli.Resources.report(q) && out != "" && Env.get("DIRT_RESOURCE_CHILD") != ""), out)
+            let (db_path, branch, exe_path) = Cli.Resources.resolve_daemon_ctx(s, av, g, raw);
+            Cli.DaemonHook.run_with_daemon(s, av, g, raw, supervise, db_path, branch, exe_path)
         }
     }
 }

@@ -1,0 +1,269 @@
+fn Db.Overlay.build_delta(
+    +base: Emit.Overlay.Base,
+    +cur_names: Vec<String>,
+    +cur_hashes: Map<String, String>,
+    +base_hashes: Map<String, String>,
+) -> Emit.Overlay.Delta {
+    let +d0 = Emit.Overlay.empty_delta(base.root);
+    let +d1 = for d = d0; nm in base.ordered_names {
+        let +cls = Db.Overlay.classify_def_change(true, cur_hashes.contains(nm), false);
+        if cls == 2 { Emit.Overlay.put_tombstone(d, nm) } else { d }
+    };
+    for d = d1; nm in cur_names {
+        let +in_base = base_hashes.contains(nm);
+        let +same_hash = in_base && base_hashes.get_str(nm) == cur_hashes.get_str(nm);
+        let +cls = Db.Overlay.classify_def_change(in_base, true, same_hash);
+        if cls == 1 { Emit.Overlay.put_upsert(d, Ir.Unit.empty(nm)) } else { d }
+    }
+}
+
+fn Db.Overlay.check_result_pre_with_base(
+    +db: String,
+    +branch: String,
+    as_json: bool,
+    reuse: bool,
+    profile: bool,
+    +manifest0: String,
+    +tools0: String,
+    +base: Emit.Overlay.Base,
+) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io, Arena } {
+    if db == "--mut" {
+        (Db.Mut.check_mut_file(branch), "", false)
+    } else if db.starts_with("--full:") {
+        (Db.Mut.check_full_uncached(db.slice(7, db.len()), branch, true), "", false)
+    } else {
+        let (manifest, tools) = if manifest0 != "" && manifest0 != "unavailable" {
+            (manifest0, tools0)
+        } else {
+            Db.CheckSpill.capture_check_compact(db, branch, f"chk_${branch}")
+        };
+        if manifest == "" {
+            let _e = Io.println(if as_json { f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":1,\"errors\":[{\"def\":\"\",\"line\":0,\"col\":0,\"code\":\"DbReadFailed\",\"message\":\"failed to read branch defs\",\"hint\":\"\"}]}" } else { "error: DbReadFailed" });
+            (3, "", false)
+        } else {
+            let +ch = Core.Hash.content_hash(manifest);
+            let +slot = if db.starts_with("postgres") == false { Db.Receipt.slot(db, branch, tools) } else { "" };
+            let +trusted = if reuse { Db.Receipt.load(db, slot) } else { Core.Util.empty_u64_map() };
+            let +proved = Db.CheckSpill.proved_key_compact(db, branch, manifest, ch.slice(0, 16));
+            let +checked = reuse && trusted.contains(Core.Hash.content_hash("checked:".concat(ch)));
+            let +certs = if checked { Db.Receipt.certificates(db, branch) } else { "" };
+            let +complete = certs != "" && trusted.contains(Db.Receipt.batch(ch, certs));
+            let +empty = reuse && trusted.contains(Core.Hash.content_hash("empty:".concat(ch))) && Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", branch).where_eq("kind", "law")) == "0";
+            if reuse && (complete || empty) && Db.Identity.passed(db, manifest) && Db.Ops.branch_check_is_cached(db, proved) && Db.Identity.check_inputs(db, branch) == manifest {
+                if as_json {
+                    let _p = Io.println(f"{\"ok\":true,\"cached\":true,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}");
+                    (0, "", true)
+                } else {
+                    let _cache = if profile { Db.Stats.proof_sample("-", "receipt", 0, 4) } else { true };
+                    let _report = if complete {
+                        let +n = certs.split("\n").len();
+                        let _hit = Io.println(f"local receipts: ${n}/${n} reused");
+                        Smt.print_law_summary(n, n, "", Core.Str.empty_strs(), 0)
+                    } else { 0 };
+                    let _p = Io.println("check: ok");
+                    (0, "", true)
+                }
+            } else if reuse && Db.ProvedLaws.reuse(db, branch, proved, as_json, profile) {
+                (0, "", true)
+            } else {
+                let (rc, diagnostics, covered) = Db.Build.run_check_body_with_base(db, branch, manifest, tools, as_json, reuse, slot, trusted, profile, base);
+                let _seal = if rc == 0 { Db.ProvedLaws.seal(db, branch, proved, covered) } else { false };
+                (rc, diagnostics, false)
+            }
+        }
+    }
+}
+
+fn Db.Overlay.classify_def_change(in_base: bool, in_branch: bool, same_hash: bool) -> u64 {
+    if in_branch {
+        if in_base && same_hash { 0 } else { 1 }
+    } else if in_base {
+        2
+    } else {
+        0
+    }
+}
+
+fn Db.Overlay.compiler_id_from_tools(+tools: String) -> String needs { Process } {
+    let +parts = tools.split("\t");
+    let +cid = if parts.len() > 4 { parts.get_str(4) } else { "" };
+    if Db.Overlay.is_hex64(cid) {
+        cid
+    } else {
+        let +fb = Core.Hash.compiler_id();
+        if Db.Overlay.is_hex64(fb) { fb } else { "" }
+    }
+}
+
+fn Db.Overlay.delta_for_branch(+db: String, +branch: String, +base: Emit.Overlay.Base) -> Emit.Overlay.Delta needs { Sqlite } {
+    if base.receipt.is_empty() || base.units.len() == 0 || base.root.is_empty() || db.is_empty() || branch.is_empty() {
+        Emit.Overlay.empty_delta("")
+    } else {
+        let +kind = Db.Overlay.match_base_kind(db, branch, base.root);
+        let +cur_raw = if kind == 0 {
+            "ERROR"
+        } else {
+            Core.Sql.run_ro(
+                db,
+                Core.Sql.from("defs")
+                    .select("name || char(9) || hash")
+                    .where_eq("branch", branch)
+                    .order_by(Core.Query.decl_kind_order(), "")
+                    .order_by("ord", "")
+                    .order_by("name", ""),
+            )
+        };
+        if cur_raw.starts_with("ERROR") {
+            Emit.Overlay.empty_delta("")
+        } else {
+            let (cur_names, cur_hashes) = Db.Overlay.parse_hash_rows(cur_raw);
+            let (ok_base, base_hashes) = Db.Overlay.load_baseline_hashes(db, branch, kind, cur_hashes);
+            if ok_base && Db.Overlay.match_base_kind(db, branch, base.root) == kind {
+                Db.Overlay.build_delta(base, cur_names, cur_hashes, base_hashes)
+            } else {
+                Emit.Overlay.empty_delta("")
+            }
+        }
+    }
+}
+
+fn Db.Overlay.is_hex64(+s: String) -> bool {
+    if s.len() != 64 {
+        false
+    } else {
+        for ok = true; i in 0..64 {
+            let b = s.byte_at(i);
+            ok && ((b >= 48 && b <= 57) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70))
+        }
+    }
+}
+
+fn Db.Overlay.load_baseline_hashes(+db: String, +branch: String, kind: u64, +cur_hashes: Map<String, String>) -> (bool, Map<String, String>) needs { Sqlite } {
+    if kind == 4 || (branch == "main" && (kind == 1 || kind == 2 || kind == 3)) {
+        (true, cur_hashes)
+    } else if kind == 1 {
+        let +raw = Core.Sql.run_ro(db, Core.Sql.from("base_defs").select("name || char(9) || hash").where_eq("branch", branch).order_by("name", ""));
+        if raw.starts_with("ERROR") {
+            (false, Core.Str.empty_str_map())
+        } else {
+            let (_ns, hm) = Db.Overlay.parse_hash_rows(raw);
+            (true, hm)
+        }
+    } else if kind == 2 || kind == 3 {
+        let +raw = Core.Sql.run_ro(db, Core.Sql.from("defs").select("name || char(9) || hash").where_eq("branch", "main").order_by("name", ""));
+        if raw.starts_with("ERROR") {
+            (false, Core.Str.empty_str_map())
+        } else {
+            let (_ns, hm) = Db.Overlay.parse_hash_rows(raw);
+            (true, hm)
+        }
+    } else {
+        (false, Core.Str.empty_str_map())
+    }
+}
+
+fn Db.Overlay.lower_with_base(
+    +src: String,
+    +ts: TokStream,
+    run_opt: bool,
+    multi_err: bool,
+    +memo: Map<String, String>,
+    +compiler_id: String,
+    +base: Emit.Overlay.Base,
+    +delta: Emit.Overlay.Delta,
+) -> Emit.Build.LowerResult {
+    if Db.Overlay.should_use_overlay(base.receipt, base.units.len(), compiler_id) {
+        let +memo2 = memo.insert("$compiler_id", compiler_id);
+        Emit.Build.lower_units(src, ts, run_opt, multi_err, memo2, base, delta)
+    } else {
+        Emit.Build.lower_selected(src, ts, run_opt, multi_err, memo)
+    }
+}
+
+fn Db.Overlay.match_base_kind(+db: String, +branch: String, +root: String) -> u64 needs { Sqlite } {
+    if root == "" {
+        0
+    } else {
+        let +br_base = Db.Identity.base(db, branch);
+        if br_base != "" && root == br_base {
+            1
+        } else {
+            let +main_base = if branch == "main" { br_base } else { Db.Identity.base(db, "main") };
+            if main_base != "" && root == main_base {
+                2
+            } else {
+                let +main_src = Db.Identity.source(db, "main");
+                if main_src != "" && root == main_src {
+                    3
+                } else if branch != "main" {
+                    let +br_src = Db.Identity.source(db, branch);
+                    if br_src != "" && root == br_src { 4 } else { 0 }
+                } else {
+                    0
+                }
+            }
+        }
+    }
+}
+
+fn Db.Overlay.parse_hash_rows(+raw: String) -> (Vec<String>, Map<String, String>) {
+    if raw == "" || raw == "OK" || raw.starts_with("ERROR") {
+        (Core.Str.empty_strs(), Core.Str.empty_str_map())
+    } else {
+        for (names, hashes) = (Core.Str.empty_strs(), Core.Str.empty_str_map()); line in raw.split("\n") {
+            if line == "" {
+                (names, hashes)
+            } else {
+                let +parts = line.split("\t");
+                let +nm = parts.get_str(0);
+                let +h = parts.get_str(1);
+                if nm == "" { (names, hashes) } else { (names.push(nm), hashes.insert(nm, h)) }
+            }
+        }
+    }
+}
+
+fn Db.Overlay.run_warm_body(
+    +db: String,
+    +branch: String,
+    +run: String,
+    +ch: String,
+    +tools: String,
+    as_json: bool,
+    reuse: bool,
+    +slot: String,
+    +trusted: Map<String, u64>,
+    profile: bool,
+    +src: String,
+    +spill_path: String,
+    +compiler_id: String,
+    +base: Emit.Overlay.Base,
+    +delta: Emit.Overlay.Delta,
+) -> Db.Build.CheckRunRes needs { Fs, Process, Sqlite, Io, Arena } {
+    let (input, ts) = Emit.Remote.scoped_input(src);
+    let _lower = if profile { Db.Stats.proof_sample("-", "lower", ts.kinds.len(), 0) } else { true };
+    let +edited = Db.Diag.edited(db, branch, Core.Str.empty_str_map());
+    let +scoped = reuse && branch != "main" && Db.Policy.is_self_hosting(db);
+    let +raw_out = Db.Overlay.lower_with_base(input, Syntax.Names.checked(ts), false, true, edited, compiler_id, base, delta);
+    let +im_post = Smt.Hole.check(ts, Ir.LawSeen.check(ts, raw_out.im));
+    let +im_chk = Ir.Compiled.checked(Ir.LowExplain.check(ts, im_post), raw_out.syms, "x86_64");
+    Db.CheckSpill.finish_check_ir_spill(db, branch, run, ch, tools, as_json, scoped, reuse, slot, trusted, im_chk, raw_out.syms, "", Core.Str.empty_str_map(), 0, false, profile, spill_path)
+}
+
+fn Db.Overlay.should_use_overlay(+receipt: String, unit_count: u64, +compiler_id: String) -> bool {
+    receipt != "" && unit_count > 0 && compiler_id != ""
+}
+
+law Db.Overlay.delta_classify_spec(in_base: bool, in_branch: bool, same_hash: bool) -> {
+    let cls = Db.Overlay.classify_def_change(in_base, in_branch, same_hash);
+    cls <= 2
+        && (cls == 2) == (in_base && in_branch == false)
+        && (cls == 1) == (in_branch && (in_base == false || same_hash == false))
+        && (cls == 0) == ((in_base && in_branch && same_hash) || (in_base == false && in_branch == false))
+}
+
+law Db.Overlay.valid_base_enables_overlay(+receipt: String, unit_count: u64, +compiler_id: String) -> {
+    Db.Overlay.should_use_overlay(receipt, unit_count, compiler_id)
+        == (receipt != "" && unit_count > 0 && compiler_id != "")
+}
+

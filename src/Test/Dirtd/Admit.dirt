@@ -1,0 +1,90 @@
+test Test.Dirtd.Admit.admit_memfs() {
+    provide { MemFs } {
+        let +stat1 = "1001 (dirt check) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 55555 0 0";
+        let +stat2 = "1002 (dirt) R 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 66666 0 0";
+        let +stat1_reused = "1001 (other) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 99999 0 0";
+        let +sl = "/sys/fs/cgroup/r";
+        let +a1 = "/sys/fs/cgroup/r/a";
+        let +a2 = "/sys/fs/cgroup/r/b";
+        let setup = Core.Fs.mkdir_ok("/proc/self") && Core.Fs.mkdir_ok("/proc/1001") && Core.Fs.mkdir_ok("/proc/1002")
+            && Core.Fs.mkdir_ok(a1) && Core.Fs.mkdir_ok(a2)
+            && Core.Fs.write_ok("/proc/self/status", "Name:\tdirtd\nState:\tS (sleeping)\nCpus_allowed_list:\t0-7\n")
+            && Core.Fs.write_ok("/proc/1001/cgroup", "0::/r/a\n")
+            && Core.Fs.write_ok("/proc/1001/status", "Name:\tdirt\nState:\tS (sleeping)\nCpus_allowed_list:\t0-7\nRssAnon:\t0 kB\n")
+            && Core.Fs.write_ok("/proc/1001/stat", stat1)
+            && Core.Fs.write_ok("/proc/1002/cgroup", "0::/r/b\n")
+            && Core.Fs.write_ok("/proc/1002/status", "Name:\tdirt\nState:\tR (running)\nCpus_allowed_list:\t0-7\n")
+            && Core.Fs.write_ok("/proc/1002/stat", stat2)
+            && Core.Fs.write_ok(f"${sl}/memory.max", "1073741824\n")
+            && Core.Fs.write_ok(f"${sl}/memory.current", "268435456\n")
+            && Core.Fs.write_ok(f"${sl}/memory.stat", "file 0\nshmem 0\n")
+            && Core.Fs.write_ok(f"${a1}/memory.max", "2147483648\n")
+            && Core.Fs.write_ok(f"${a1}/memory.current", "0\n")
+            && Core.Fs.write_ok(f"${a1}/cpu.max", "50000 100000\n")
+            && Core.Fs.write_ok(f"${a2}/memory.max", "2147483648\n")
+            && Core.Fs.write_ok(f"${a2}/memory.current", "0\n");
+        let +ask1 = Daemon.Protocol.Ask { kind: "check", est_mb: 512, cpus: 1, cgroup_path: "", client_pid: 1001 };
+        let +ask2 = Daemon.Protocol.Ask { kind: "check", est_mb: 384, cpus: 1, cgroup_path: "", client_pid: 1002 };
+        let +no_mi = Daemon.Admit.try_admit(Daemon.Admit.empty_ledger(), ask1);
+        let w_mi = Core.Fs.write_ok("/proc/meminfo", "MemTotal: 32768000 kB\nMemAvailable: 16384000 kB\n");
+        let +unk_pid0 = Daemon.Admit.try_admit(Daemon.Admit.empty_ledger(), Daemon.Protocol.Ask { kind: "check", est_mb: 128, cpus: 1, cgroup_path: "", client_pid: 0 });
+        let +unk_badcg = Daemon.Admit.try_admit(Daemon.Admit.empty_ledger(), Daemon.Protocol.Ask { kind: "check", est_mb: 128, cpus: 1, cgroup_path: "/r/nope", client_pid: 9999 });
+        let sub1_ok = Daemon.Admit.client_room_cpus(1001, Daemon.Admit.client_ancestors(1001, "")) == 1;
+        let +r1 = Daemon.Admit.try_admit(Daemon.Admit.empty_ledger(), ask1);
+        let +r2_deny = Daemon.Admit.try_admit(r1.0, ask2);
+        let w_grow = Core.Fs.write_ok("/proc/1001/status", "Name:\tdirt\nState:\tS (sleeping)\nCpus_allowed_list:\t0-7\nRssAnon:\t409600 kB\n")
+            && Core.Fs.write_ok(f"${sl}/memory.current", "419430400\n");
+        let +r2_grow = Daemon.Admit.try_admit(r1.0, ask2);
+        let +pid0_ask = Daemon.Protocol.Ask { kind: "check", est_mb: 128, cpus: 1, cgroup_path: a2, client_pid: 0 };
+        let +r_pid0 = Daemon.Admit.try_admit(r2_grow.0, pid0_ask);
+        let w_reuse = Core.Fs.write_ok("/proc/1001/stat", stat1_reused)
+            && Core.Fs.write_ok("/proc/1002/status", "Name:\tdirt\nState:\tZ (zombie)\n");
+        let +reaped = Daemon.Admit.reap_dead(r_pid0.0);
+        assert(setup && w_mi && w_grow && w_reuse, "MemFs setup")
+            .wrap_add(assert(match no_mi.1 { Option::None => true, Option::Some(_) => false }, "fail-closed missing meminfo"))
+            .wrap_add(assert(match unk_pid0.1 { Option::None => true, Option::Some(_) => false } && match unk_badcg.1 { Option::None => true, Option::Some(_) => false }, "fail-closed unknown cgroup"))
+            .wrap_add(assert(sub1_ok && match r1.1 { Option::Some(_) => true, Option::None => false } && match r2_deny.1 { Option::None => true, Option::Some(_) => false }, "sub-1 cpu floor and shared mem deny"))
+            .wrap_add(assert(match r2_grow.1 { Option::Some(_) => true, Option::None => false }, "growth accounting avoids double-counting live RssAnon"))
+            .wrap_add(assert(match r_pid0.1 { Option::Some(_) => true, Option::None => false } && reaped.active.len() == 1, "reap_dead reaps zombie and reused pid, keeps pid==0"))
+    }
+}
+
+test Test.Dirtd.Admit.admit_pure() {
+    let +l0 = Daemon.Admit.empty_ledger();
+    let +parent = "/sys/fs/cgroup/r";
+    let +anc_a = Daemon.Admit.ancestors_from_path("/sys/fs/cgroup", "/sys/fs/cgroup/r/a");
+    let +anc_b = Daemon.Admit.ancestors_from_path("/sys/fs/cgroup", "/r/b");
+    let +rooms = Core.Util.empty_u64s().push(8192).push(1000).push(2048);
+    let +cpus_iso = Core.Util.empty_u64s().push(8).push(8).push(2);
+    let +ask_a = Daemon.Protocol.Ask { kind: "check", est_mb: 600, cpus: 2, cgroup_path: "/r/a", client_pid: 1001 };
+    let +ask_b = Daemon.Protocol.Ask { kind: "check", est_mb: 600, cpus: 2, cgroup_path: "/r/b", client_pid: 1002 };
+    let +r1 = Daemon.Admit.try_admit_pure(l0, ask_a, rooms, cpus_iso, anc_a);
+    let +l1 = r1.0;
+    let t1_id = match r1.1 { Option::Some(t) => t.id, Option::None => 0 };
+    let +r2 = Daemon.Admit.try_admit_pure(l1, ask_b, rooms, cpus_iso, anc_b);
+    let +l_rel = Daemon.Admit.release(r2.0, t1_id);
+    let +r3 = Daemon.Admit.try_admit_pure(l_rel, ask_b, rooms, cpus_iso, anc_b);
+    let +rooms_big = Core.Util.empty_u64s().push(8192).push(4096).push(2048);
+    let +sib1 = Daemon.Admit.try_admit_pure(l0, ask_a, rooms_big, cpus_iso, anc_a);
+    let +sib2 = Daemon.Admit.try_admit_pure(sib1.0, ask_b, rooms_big, cpus_iso, anc_b);
+    let +sib3 = Daemon.Admit.try_admit_pure(sib2.0, ask_a, rooms_big, cpus_iso, anc_a);
+    let +low_ask = Daemon.Protocol.Ask { kind: "check", est_mb: 16, cpus: 1, cgroup_path: "/r/a", client_pid: 1003 };
+    let +flr = Daemon.Admit.try_admit_pure(l0, low_ask, rooms_big, cpus_iso, anc_a);
+    let rss_ok = match Daemon.Admit.parse_rss_anon_mb("VmRSS:\t 524288 kB\nRssAnon:\t 12345 kB\n") { Option::Some(v) => v == 13, Option::None => false }
+        && match Daemon.Admit.parse_rss_anon_mb("RssAnon:\t 1024 kB\n") { Option::Some(v) => v == 1, Option::None => false }
+        && match Daemon.Admit.parse_rss_anon_mb("VmRSS:\t 409600 kB\nRssFile:\t 409600 kB\n") { Option::None => true, Option::Some(_) => false };
+    let e0 = Daemon.Admit.learn_est_mb(0, 200, 64, 4096);
+    let e_spike = Daemon.Admit.learn_est_mb(e0, 3200, 64, 4096);
+    let e_decay = Daemon.Admit.learn_est_mb(e_spike, 200, 64, 4096);
+    let +l_lrn = Daemon.Admit.record_rss(l0, "check", Option::Some(800), 64, 4096);
+    let +l_ign = Daemon.Admit.record_rss(Daemon.Admit.record_rss(l_lrn, "check", Option::None, 64, 4096), "check", Option::Some(0), 64, 4096);
+    let +l_unk = Daemon.Admit.record_rss(Daemon.Admit.record_rss(l_ign, "evil-1", Option::Some(300), 64, 4096), "evil-2", Option::Some(400), 64, 4096);
+    assert(anc_a.len() == 3 && anc_a.get_str(1) == parent && anc_b.get_str(1) == parent, "ancestor chain")
+        .wrap_add(assert(t1_id == 1 && Daemon.Admit.reserved_mb_for(l1, parent) == 600 && Daemon.Admit.reserved_cpus_for(l1, parent) == 2 && Daemon.Admit.reserved_cpus_for(l1, anc_b.get_str(2)) == 0, "per-ancestor mem+cpu"))
+        .wrap_add(assert(match r2.1 { Option::None => true, Option::Some(_) => false } && Daemon.Admit.reserved_mb_for(l_rel, parent) == 0 && match r3.1 { Option::Some(t) => t.id == 2, Option::None => false }, "shared parent deny and release"))
+        .wrap_add(assert(match sib2.1 { Option::Some(_) => true, Option::None => false } && match sib3.1 { Option::None => true, Option::Some(_) => false }, "sibling cpu isolation"))
+        .wrap_add(assert(match flr.1 { Option::Some(t) => t.granted_mb == 128, Option::None => false }, "floor enforced"))
+        .wrap_add(assert(rss_ok && e0 == 250 && e_spike == 4000 && e_decay < e_spike && e_decay >= 64, "rss option and learn jump/decay"))
+        .wrap_add(assert(Daemon.Admit.effective_ask_mb(l_ign, "check", 512, 128) == 1000 && Daemon.Admit.effective_ask_mb(l_unk, "check", 16, 128) == 1000 && Daemon.Admit.effective_ask_mb(l_unk, "other", 16, 128) == 500 && l_unk.learned_mb.len() == 2, "record_rss ignores None/0 and bounds kind"))
+}
+

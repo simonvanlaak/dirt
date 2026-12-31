@@ -1,0 +1,491 @@
+fn Test.DirtdE2E.check_cases_abc(
+    +compiler_id: String,
+    +root_v1: String,
+    +base: Emit.Overlay.Base,
+) -> u64 {
+    let +delta = Emit.Overlay.empty_delta(root_v1);
+    let +s_v1 = Test.DirtdE2E.src_v1();
+    let +p_a = Test.DirtdE2E.plan_for_src(s_v1, compiler_id, base, delta);
+    let +rc_a = assert(Test.DirtdE2E.count_reusable(p_a) >= 4, "case A: reusable >= 4")
+        .wrap_add(assert(p_a.reusable.contains("leaf") && p_a.reusable.contains("mid") && p_a.reusable.contains("indep") && p_a.reusable.contains("sum_to"), "case A: core fns reused"))
+        .wrap_add(Test.DirtdE2E.check_exec_reuse("case A unchanged", s_v1, compiler_id, base, delta))
+        .wrap_add(Test.DirtdE2E.check_parity("case A unchanged", s_v1, compiler_id, base, delta));
+
+    let +s_b = Test.DirtdE2E.src_body_edit();
+    let +p_b = Test.DirtdE2E.plan_for_src(s_b, compiler_id, base, delta);
+    let +rc_b = assert(p_b.reusable.contains("leaf") == false && p_b.cold_needed.contains("leaf"), "case B: edited leaf is cold")
+        .wrap_add(assert(p_b.reusable.contains("mid") && p_b.reusable.contains("entry") && p_b.reusable.contains("indep") && p_b.reusable.contains("sum_to"), "case B: untouched fns reused"))
+        .wrap_add(Test.DirtdE2E.check_parity("case B body edit", s_b, compiler_id, base, delta));
+
+    let +s_c1 = Test.DirtdE2E.src_sig_edit();
+    let +p_c1 = Test.DirtdE2E.plan_for_src(s_c1, compiler_id, base, delta);
+    let +rc_c1 = assert(p_c1.reusable.contains("leaf") == false && p_c1.reusable.contains("mid") == false, "case C1: sig change invalidates leaf and mid")
+        .wrap_add(Test.DirtdE2E.check_parity("case C1 sig edit", s_c1, compiler_id, base, delta));
+
+    let +s_c2 = Test.DirtdE2E.src_struct_edit();
+    let +p_c2 = Test.DirtdE2E.plan_for_src(s_c2, compiler_id, base, delta);
+    let +rc_c2 = assert_eq(Test.DirtdE2E.count_reusable(p_c2), 0, "case C2: struct change invalidates all units")
+        .wrap_add(Test.DirtdE2E.check_parity("case C2 struct edit", s_c2, compiler_id, base, delta));
+
+    let +s_c3 = Test.DirtdE2E.src_generic_edit();
+    let +p_c3 = Test.DirtdE2E.plan_for_src(s_c3, compiler_id, base, delta);
+    let +rc_c3 = assert(p_c3.reusable.contains("use_pick") == false, "case C3: generic edit keeps use_pick cold")
+        .wrap_add(Test.DirtdE2E.check_parity("case C3 generic edit", s_c3, compiler_id, base, delta));
+
+    let +s_c4 = Test.DirtdE2E.src_decl_delete();
+    let +p_c4 = Test.DirtdE2E.plan_for_src(s_c4, compiler_id, base, delta);
+    let +rc_c4 = assert(p_c4.reusable.contains("indep") == false, "case C4: deleted indep not reused")
+        .wrap_add(Test.DirtdE2E.check_parity("case C4 decl delete", s_c4, compiler_id, base, delta));
+
+    let +s_c5 = Test.DirtdE2E.src_decl_reorder();
+    let +p_c5 = Test.DirtdE2E.plan_for_src(s_c5, compiler_id, base, delta);
+    let +rc_c5 = assert(p_c5.reusable.contains("leaf") == false && p_c5.reusable.contains("mid") == false && p_c5.reusable.contains("sum_to") == false, "case C5: reordered decls not stale-reused")
+        .wrap_add(Test.DirtdE2E.check_parity("case C5 decl reorder", s_c5, compiler_id, base, delta));
+
+    let +s_err = Test.DirtdE2E.src_err_edit();
+    let (se, tse) = Emit.Remote.parsed(s_err, false);
+    let +memo = Core.Str.empty_str_map().insert("$compiler_id", compiler_id);
+    let +cold_e = Emit.Build.lower_selected(se, tse, false, true, memo);
+    let +warm_e = Emit.Build.lower_units(se, tse, false, true, memo, base, delta);
+    let +rc_err = assert(cold_e.im.err != "", "error edit produces non-empty diagnostic")
+        .wrap_add(assert(warm_e.im.err == cold_e.im.err, "error edit warm err == cold err"));
+
+    rc_a.wrap_add(rc_b).wrap_add(rc_c1).wrap_add(rc_c2).wrap_add(rc_c3).wrap_add(rc_c4).wrap_add(rc_c5).wrap_add(rc_err)
+}
+
+fn Test.DirtdE2E.check_exec_reuse(
+    +label: String,
+    +src: String,
+    +compiler_id: String,
+    +base: Emit.Overlay.Base,
+    +delta: Emit.Overlay.Delta,
+) -> u64 {
+    let (s, ts) = Emit.Remote.parsed(src, false);
+    let +memo = Core.Str.empty_str_map().insert("$compiler_id", compiler_id);
+    let +cold0 = Emit.Build.lower_selected(s, ts, false, true, memo);
+    let +exec0 = Emit.Overlay.lower_units_exec(s, ts, false, true, memo, base, delta);
+    let +cold1 = Emit.Build.lower_selected(s, ts, true, true, memo);
+    let +exec1 = Emit.Overlay.lower_units_exec(s, ts, true, true, memo, base, delta);
+    assert(exec0.fallback == false, f"${label} opt0: no fallback")
+        .wrap_add(assert(exec0.im.arena.list_val.len() < cold0.im.arena.list_val.len(), f"${label} opt0: genuine reuse shrinks list_val"))
+        .wrap_add(Test.DirtdE2E.check_mod_parity(f"${label} exec opt0", exec0.im, cold0.im))
+        .wrap_add(assert(exec1.fallback == false, f"${label} opt1: no fallback"))
+        .wrap_add(assert(exec1.im.arena.list_val.len() < cold1.im.arena.list_val.len(), f"${label} opt1: genuine reuse shrinks list_val"))
+        .wrap_add(Test.DirtdE2E.check_mod_parity(f"${label} exec opt1", exec1.im, cold1.im))
+}
+
+fn Test.DirtdE2E.check_mod_parity(+label: String, +w: IrMod, +c: IrMod) -> u64 {
+    let +es = Core.Str.empty_strs();
+    let +per_unit = if w.decls.names.len() == c.decls.names.len() {
+        for ok = true; i in 0..w.decls.names.len() {
+            let +wu = Ir.Unit.extract_unit(w.arena, w.decls, i, "", "", "", es, es);
+            let +cu = Ir.Unit.extract_unit(c.arena, c.decls, i, "", "", "", es, es);
+            if Test.DirtdE2E.unit_ir_eq(wu, cu) == false { break false } else { ok }
+        }
+    } else {
+        false
+    };
+    assert(w.err == c.err, f"${label}: err eq")
+        .wrap_add(assert_eq(w.decls.names.len(), c.decls.names.len(), f"${label}: decl count"))
+        .wrap_add(assert(Test.DirtdE2E.str_vec_eq(w.decls.kinds, c.decls.kinds), f"${label}: decl kinds"))
+        .wrap_add(assert(Test.DirtdE2E.str_vec_eq(w.decls.names, c.decls.names), f"${label}: decl names"))
+        .wrap_add(assert(Test.DirtdE2E.u64_vec_eq(w.decls.flags, c.decls.flags), f"${label}: decl flags"))
+        .wrap_add(assert_eq(w.arena.op.len(), c.arena.op.len(), f"${label}: arena op len"))
+        .wrap_add(assert(w.arena.list_val.len() <= c.arena.list_val.len(), f"${label}: warm list len <= cold"))
+        .wrap_add(assert(Test.DirtdE2E.u64_vec_eq(w.decls.roots, c.decls.roots), f"${label}: decl roots"))
+        .wrap_add(assert(per_unit, f"${label}: per-decl extracted IR unit eq"))
+        .wrap_add(assert(Test.DirtdE2E.ir_mod_eq(w, c), f"${label}: full ir_mod_eq"))
+}
+
+fn Test.DirtdE2E.check_parity(
+    +label: String,
+    +src: String,
+    +compiler_id: String,
+    +base: Emit.Overlay.Base,
+    +delta: Emit.Overlay.Delta,
+) -> u64 {
+    let (s, ts) = Emit.Remote.parsed(src, false);
+    let +memo = Core.Str.empty_str_map().insert("$compiler_id", compiler_id);
+    let +cold0 = Emit.Build.lower_selected(s, ts, false, true, memo);
+    let +warm0 = Emit.Build.lower_units(s, ts, false, true, memo, base, delta);
+    let +cold1 = Emit.Build.lower_selected(s, ts, true, true, memo);
+    let +warm1 = Emit.Build.lower_units(s, ts, true, true, memo, base, delta);
+    assert(ts.err == "", f"${label}: parse ok")
+        .wrap_add(assert(cold0.im.err == "", f"${label}: cold opt0 err empty"))
+        .wrap_add(assert(cold1.im.err == "", f"${label}: cold opt1 err empty"))
+        .wrap_add(Test.DirtdE2E.check_mod_parity(f"${label} opt0", warm0.im, cold0.im))
+        .wrap_add(Test.DirtdE2E.check_mod_parity(f"${label} opt1", warm1.im, cold1.im))
+}
+
+fn Test.DirtdE2E.check_tamper_and_mismatch(
+    +tmp_dir: String,
+    +ref1: Image.Contract.ImageRef,
+    +seg_hash1: String,
+    +payload: String,
+    +compiler_id: String,
+    +root_v1: String,
+    +bytes: Vec<u64>,
+    want_units: u64,
+) -> u64 needs { Fs, Frozen } {
+    let +bad_cid = Cli.WarmRead.load_overlay_base(payload, "wrong-compiler-id", root_v1);
+    let +bad_root = Cli.WarmRead.load_overlay_base(payload, compiler_id, "wrong-root-hash");
+    let +bad_pay_dec = match Cli.WarmRead.decode_root_payload("not-a-valid-payload") {
+        Option::None => true,
+        Option::Some(_p) => false,
+    };
+    let +bad_pay = Cli.WarmRead.load_overlay_base("not-a-valid-payload", compiler_id, root_v1);
+
+    let +tamper_path = f"${tmp_dir}/seg-1-tampered.img";
+    let +w_ok = Test.DirtdE2E.write_tampered_copy(tamper_path, bytes, 64);
+    let +tamper_ref = Image.Contract.ImageRef {
+        path: tamper_path,
+        base: ref1.base,
+        len: ref1.len,
+        root: ref1.root,
+        receipt: ref1.receipt,
+        abi: ref1.abi,
+    };
+    let +tamper_payload = Cli.WarmRead.encode_root_payload(tamper_ref, seg_hash1);
+    let +tamper_base = Cli.WarmRead.load_overlay_base(tamper_payload, compiler_id, root_v1);
+
+    let +after_base = Cli.WarmRead.load_overlay_base(payload, compiler_id, root_v1);
+    let _rm = Core.Fs.rm_quiet(tamper_path);
+
+    assert_eq(bad_cid.units.len(), 0, "mismatched compiler_id returns empty base")
+        .wrap_add(assert_eq(bad_root.units.len(), 0, "mismatched root_hash returns empty base"))
+        .wrap_add(assert(bad_pay_dec, "malformed payload fails decode"))
+        .wrap_add(assert_eq(bad_pay.units.len(), 0, "malformed payload returns empty base"))
+        .wrap_add(assert(w_ok, "wrote 1-byte tampered segment copy"))
+        .wrap_add(assert_eq(tamper_base.units.len(), 0, "tampered segment fails closed with empty base"))
+        .wrap_add(assert_eq(after_base.units.len(), want_units, "valid load_overlay_base succeeds after tamper unmap"))
+        .wrap_add(assert(after_base.root == root_v1, "valid root preserved after tamper unmap"))
+}
+
+fn Test.DirtdE2E.cleanup_dir(+dir: String) -> bool needs { Fs, Process } {
+    if dir.starts_with("/tmp/dirtd_e2e_") == false || dir.contains("..") {
+        false
+    } else {
+        let +av = Core.Str.empty_strs().push("/bin/rm").push("-rf").push("--").push(dir);
+        let +rm_ok = match Process.exec(av, Core.Str.empty_strs(), false, "", 5000, "", "") {
+            Result::Ok(c) => c == 0,
+            Result::Err(_e) => false,
+        };
+        rm_ok && Fs.exists(dir) == false
+    }
+}
+
+fn Test.DirtdE2E.count_reusable(+plan: Emit.Overlay.Plan) -> u64 {
+    for n = 0; nm in plan.target_order {
+        if plan.reusable.contains(nm) { n.wrap_add(1) } else { n }
+    }
+}
+
+fn Test.DirtdE2E.ir_mod_eq(+w: IrMod, +c: IrMod) -> bool {
+    // WHY: Cold lowering leaves dead rev_list cells; per-decl extract_unit checks exact reachable IR and list graphs.
+    let +hdr_ok = w.err == c.err
+        && w.decls.names.len() == c.decls.names.len()
+        && w.arena.op.len() == c.arena.op.len()
+        && w.arena.list_val.len() <= c.arena.list_val.len()
+        && Test.DirtdE2E.str_vec_eq(w.decls.kinds, c.decls.kinds)
+        && Test.DirtdE2E.str_vec_eq(w.decls.names, c.decls.names)
+        && Test.DirtdE2E.str_vec_eq(w.decls.ret_tys, c.decls.ret_tys)
+        && Test.DirtdE2E.str_vec_eq(w.decls.c_params, c.decls.c_params)
+        && Test.DirtdE2E.str_vec_eq(w.decls.smt_params, c.decls.smt_params)
+        && Test.DirtdE2E.str_vec_eq(w.decls.smt_decls, c.decls.smt_decls)
+        && Test.DirtdE2E.str_vec_eq(w.decls.extra, c.decls.extra)
+        && Test.DirtdE2E.str_vec_eq(w.decls.extra2, c.decls.extra2)
+        && Test.DirtdE2E.u64_vec_eq(w.decls.roots, c.decls.roots)
+        && Test.DirtdE2E.u64_vec_eq(w.decls.flags, c.decls.flags)
+        && Test.DirtdE2E.u64_vec_eq(w.arena.op, c.arena.op)
+        && Test.DirtdE2E.str_vec_eq(w.arena.ty, c.arena.ty)
+        && Test.DirtdE2E.str_vec_eq(w.arena.s1, c.arena.s1)
+        && Test.DirtdE2E.str_vec_eq(w.arena.s2, c.arena.s2)
+        && Test.DirtdE2E.str_vec_eq(w.arena.s3, c.arena.s3);
+    if hdr_ok == false {
+        false
+    } else {
+        let +es = Core.Str.empty_strs();
+        for ok = true; i in 0..w.decls.names.len() {
+            let +wu = Ir.Unit.extract_unit(w.arena, w.decls, i, "", "", "", es, es);
+            let +cu = Ir.Unit.extract_unit(c.arena, c.decls, i, "", "", "", es, es);
+            if Test.DirtdE2E.unit_ir_eq(wu, cu) == false { break false } else { ok }
+        }
+    }
+}
+
+fn Test.DirtdE2E.pick_tmp_dir(+ts: String) -> String needs { Fs } {
+    let +base = f"/tmp/dirtd_e2e_${ts}";
+    if Fs.exists(base) == false {
+        base
+    } else {
+        for chosen = f"${base}_0"; i in 0..64 {
+            let +cand = f"${base}_${i}";
+            if Fs.exists(cand) == false { break cand } else { chosen }
+        }
+    }
+}
+
+fn Test.DirtdE2E.plan_for_src(
+    +src: String,
+    +compiler_id: String,
+    +base: Emit.Overlay.Base,
+    +delta: Emit.Overlay.Delta,
+) -> Emit.Overlay.Plan {
+    let (s, ts) = Emit.Remote.parsed(src, false);
+    let +memo = Core.Str.empty_str_map().insert("$compiler_id", compiler_id);
+    let +cold = Emit.Build.lower_selected(s, ts, false, true, memo);
+    let +scan = Emit.Overlay.scan_decls(ts, cold.syms, false, true, memo, base);
+    Emit.Overlay.plan_names(base, delta, scan.target_order, scan.keys, scan.gen_dirty)
+}
+
+fn Test.DirtdE2E.src_body_edit() -> String {
+    StrBuf::new()
+        .push("struct Pair { lo: u64, hi: u64 }\n")
+        .push("enum Op { Add, Sub, Mul }\n")
+        .push("const SCALE: u64 = 10;\n")
+        .push("fn pick<T>(flag: bool, a: T, b: T) -> T { if flag { a } else { b } }\n")
+        .push("fn leaf(x: u64) -> u64 { x.wrap_add(9) }\n")
+        .push("fn mid(p: Pair, op: Op) -> u64 { match op { Op::Add => leaf(p.lo).wrap_add(p.hi), Op::Sub => leaf(p.lo).sat_sub(p.hi), Op::Mul => leaf(p.lo).wrap_mul(p.hi) } }\n")
+        .push("fn entry(a: u64, b: u64) -> u64 { mid(Pair { lo: a, hi: b }, Op::Add).wrap_add(SCALE) }\n")
+        .push("fn indep(n: u64) -> u64 { n.wrap_mul(3).wrap_add(7) }\n")
+        .push("fn sum_to(n: u64) -> u64 { if n == 0 { 0 } else { n.wrap_add(sum_to(n.sat_sub(1))) } }\n")
+        .push("fn use_pick(a: u64, b: u64) -> u64 { pick<u64>(a > b, a, b) }\n")
+        .push("law leaf_law(x: u64) -> { x.sat_add(1) >= x }\n")
+        .push("fn main() -> u64 { entry(2, 3).wrap_add(indep(4)).wrap_add(sum_to(5)).wrap_add(use_pick(9, 2)) }\n")
+        .finish()
+}
+
+fn Test.DirtdE2E.src_decl_delete() -> String {
+    StrBuf::new()
+        .push("struct Pair { lo: u64, hi: u64 }\n")
+        .push("enum Op { Add, Sub, Mul }\n")
+        .push("const SCALE: u64 = 10;\n")
+        .push("fn pick<T>(flag: bool, a: T, b: T) -> T { if flag { a } else { b } }\n")
+        .push("fn leaf(x: u64) -> u64 { x.wrap_add(1) }\n")
+        .push("fn mid(p: Pair, op: Op) -> u64 { match op { Op::Add => leaf(p.lo).wrap_add(p.hi), Op::Sub => leaf(p.lo).sat_sub(p.hi), Op::Mul => leaf(p.lo).wrap_mul(p.hi) } }\n")
+        .push("fn entry(a: u64, b: u64) -> u64 { mid(Pair { lo: a, hi: b }, Op::Add).wrap_add(SCALE) }\n")
+        .push("fn sum_to(n: u64) -> u64 { if n == 0 { 0 } else { n.wrap_add(sum_to(n.sat_sub(1))) } }\n")
+        .push("fn use_pick(a: u64, b: u64) -> u64 { pick<u64>(a > b, a, b) }\n")
+        .push("law leaf_law(x: u64) -> { x.sat_add(1) >= x }\n")
+        .push("fn main() -> u64 { entry(2, 3).wrap_add(sum_to(5)).wrap_add(use_pick(9, 2)) }\n")
+        .finish()
+}
+
+fn Test.DirtdE2E.src_decl_reorder() -> String {
+    StrBuf::new()
+        .push("struct Pair { lo: u64, hi: u64 }\n")
+        .push("enum Op { Add, Sub, Mul }\n")
+        .push("const SCALE: u64 = 10;\n")
+        .push("fn pick<T>(flag: bool, a: T, b: T) -> T { if flag { a } else { b } }\n")
+        .push("fn sum_to(n: u64) -> u64 { if n == 0 { 0 } else { n.wrap_add(sum_to(n.sat_sub(1))) } }\n")
+        .push("fn indep(n: u64) -> u64 { n.wrap_mul(3).wrap_add(7) }\n")
+        .push("fn entry(a: u64, b: u64) -> u64 { mid(Pair { lo: a, hi: b }, Op::Add).wrap_add(SCALE) }\n")
+        .push("fn mid(p: Pair, op: Op) -> u64 { match op { Op::Add => leaf(p.lo).wrap_add(p.hi), Op::Sub => leaf(p.lo).sat_sub(p.hi), Op::Mul => leaf(p.lo).wrap_mul(p.hi) } }\n")
+        .push("fn leaf(x: u64) -> u64 { x.wrap_add(1) }\n")
+        .push("fn use_pick(a: u64, b: u64) -> u64 { pick<u64>(a > b, a, b) }\n")
+        .push("law leaf_law(x: u64) -> { x.sat_add(1) >= x }\n")
+        .push("fn main() -> u64 { entry(2, 3).wrap_add(indep(4)).wrap_add(sum_to(5)).wrap_add(use_pick(9, 2)) }\n")
+        .finish()
+}
+
+fn Test.DirtdE2E.src_err_edit() -> String {
+    StrBuf::new()
+        .push("struct Pair { lo: u64, hi: u64 }\n")
+        .push("enum Op { Add, Sub, Mul }\n")
+        .push("const SCALE: u64 = 10;\n")
+        .push("fn pick<T>(flag: bool, a: T, b: T) -> T { if flag { a } else { b } }\n")
+        .push("fn leaf(x: u64) -> u64 { unknown_fn(x) }\n")
+        .push("fn mid(p: Pair, op: Op) -> u64 { match op { Op::Add => leaf(p.lo).wrap_add(p.hi), Op::Sub => leaf(p.lo).sat_sub(p.hi), Op::Mul => leaf(p.lo).wrap_mul(p.hi) } }\n")
+        .push("fn entry(a: u64, b: u64) -> u64 { mid(Pair { lo: a, hi: b }, Op::Add).wrap_add(SCALE) }\n")
+        .push("fn indep(n: u64) -> u64 { n.wrap_mul(3).wrap_add(7) }\n")
+        .push("fn sum_to(n: u64) -> u64 { if n == 0 { 0 } else { n.wrap_add(sum_to(n.sat_sub(1))) } }\n")
+        .push("fn use_pick(a: u64, b: u64) -> u64 { pick<u64>(a > b, a, b) }\n")
+        .push("law leaf_law(x: u64) -> { x.sat_add(1) >= x }\n")
+        .push("fn main() -> u64 { entry(2, 3).wrap_add(indep(4)).wrap_add(sum_to(5)).wrap_add(use_pick(9, 2)) }\n")
+        .finish()
+}
+
+fn Test.DirtdE2E.src_generic_edit() -> String {
+    StrBuf::new()
+        .push("struct Pair { lo: u64, hi: u64 }\n")
+        .push("enum Op { Add, Sub, Mul }\n")
+        .push("const SCALE: u64 = 10;\n")
+        .push("fn pick<T>(flag: bool, a: T, b: T) -> T { if flag { b } else { a } }\n")
+        .push("fn leaf(x: u64) -> u64 { x.wrap_add(1) }\n")
+        .push("fn mid(p: Pair, op: Op) -> u64 { match op { Op::Add => leaf(p.lo).wrap_add(p.hi), Op::Sub => leaf(p.lo).sat_sub(p.hi), Op::Mul => leaf(p.lo).wrap_mul(p.hi) } }\n")
+        .push("fn entry(a: u64, b: u64) -> u64 { mid(Pair { lo: a, hi: b }, Op::Add).wrap_add(SCALE) }\n")
+        .push("fn indep(n: u64) -> u64 { n.wrap_mul(3).wrap_add(7) }\n")
+        .push("fn sum_to(n: u64) -> u64 { if n == 0 { 0 } else { n.wrap_add(sum_to(n.sat_sub(1))) } }\n")
+        .push("fn use_pick(a: u64, b: u64) -> u64 { pick<u64>(a > b, a, b) }\n")
+        .push("law leaf_law(x: u64) -> { x.sat_add(1) >= x }\n")
+        .push("fn main() -> u64 { entry(2, 3).wrap_add(indep(4)).wrap_add(sum_to(5)).wrap_add(use_pick(9, 2)) }\n")
+        .finish()
+}
+
+fn Test.DirtdE2E.src_sig_edit() -> String {
+    StrBuf::new()
+        .push("struct Pair { lo: u64, hi: u64 }\n")
+        .push("enum Op { Add, Sub, Mul }\n")
+        .push("const SCALE: u64 = 10;\n")
+        .push("fn pick<T>(flag: bool, a: T, b: T) -> T { if flag { a } else { b } }\n")
+        .push("fn leaf(x: u64, k: u64) -> u64 { x.wrap_add(k) }\n")
+        .push("fn mid(p: Pair, op: Op) -> u64 { match op { Op::Add => leaf(p.lo, 2).wrap_add(p.hi), Op::Sub => leaf(p.lo, 2).sat_sub(p.hi), Op::Mul => leaf(p.lo, 2).wrap_mul(p.hi) } }\n")
+        .push("fn entry(a: u64, b: u64) -> u64 { mid(Pair { lo: a, hi: b }, Op::Add).wrap_add(SCALE) }\n")
+        .push("fn indep(n: u64) -> u64 { n.wrap_mul(3).wrap_add(7) }\n")
+        .push("fn sum_to(n: u64) -> u64 { if n == 0 { 0 } else { n.wrap_add(sum_to(n.sat_sub(1))) } }\n")
+        .push("fn use_pick(a: u64, b: u64) -> u64 { pick<u64>(a > b, a, b) }\n")
+        .push("law leaf_law(x: u64) -> { x.sat_add(1) >= x }\n")
+        .push("fn main() -> u64 { entry(2, 3).wrap_add(indep(4)).wrap_add(sum_to(5)).wrap_add(use_pick(9, 2)) }\n")
+        .finish()
+}
+
+fn Test.DirtdE2E.src_struct_edit() -> String {
+    StrBuf::new()
+        .push("struct Pair { lo: u64, hi: u64, tag: u64 }\n")
+        .push("enum Op { Add, Sub, Mul }\n")
+        .push("const SCALE: u64 = 10;\n")
+        .push("fn pick<T>(flag: bool, a: T, b: T) -> T { if flag { a } else { b } }\n")
+        .push("fn leaf(x: u64) -> u64 { x.wrap_add(1) }\n")
+        .push("fn mid(p: Pair, op: Op) -> u64 { match op { Op::Add => leaf(p.lo).wrap_add(p.hi).wrap_add(p.tag), Op::Sub => leaf(p.lo).sat_sub(p.hi), Op::Mul => leaf(p.lo).wrap_mul(p.hi) } }\n")
+        .push("fn entry(a: u64, b: u64) -> u64 { mid(Pair { lo: a, hi: b, tag: 5 }, Op::Add).wrap_add(SCALE) }\n")
+        .push("fn indep(n: u64) -> u64 { n.wrap_mul(3).wrap_add(7) }\n")
+        .push("fn sum_to(n: u64) -> u64 { if n == 0 { 0 } else { n.wrap_add(sum_to(n.sat_sub(1))) } }\n")
+        .push("fn use_pick(a: u64, b: u64) -> u64 { pick<u64>(a > b, a, b) }\n")
+        .push("law leaf_law(x: u64) -> { x.sat_add(1) >= x }\n")
+        .push("fn main() -> u64 { entry(2, 3).wrap_add(indep(4)).wrap_add(sum_to(5)).wrap_add(use_pick(9, 2)) }\n")
+        .finish()
+}
+
+fn Test.DirtdE2E.src_v1() -> String {
+    StrBuf::new()
+        .push("struct Pair { lo: u64, hi: u64 }\n")
+        .push("enum Op { Add, Sub, Mul }\n")
+        .push("const SCALE: u64 = 10;\n")
+        .push("fn pick<T>(flag: bool, a: T, b: T) -> T { if flag { a } else { b } }\n")
+        .push("fn leaf(x: u64) -> u64 { x.wrap_add(1) }\n")
+        .push("fn mid(p: Pair, op: Op) -> u64 { match op { Op::Add => leaf(p.lo).wrap_add(p.hi), Op::Sub => leaf(p.lo).sat_sub(p.hi), Op::Mul => leaf(p.lo).wrap_mul(p.hi) } }\n")
+        .push("fn entry(a: u64, b: u64) -> u64 { mid(Pair { lo: a, hi: b }, Op::Add).wrap_add(SCALE) }\n")
+        .push("fn indep(n: u64) -> u64 { n.wrap_mul(3).wrap_add(7) }\n")
+        .push("fn sum_to(n: u64) -> u64 { if n == 0 { 0 } else { n.wrap_add(sum_to(n.sat_sub(1))) } }\n")
+        .push("fn use_pick(a: u64, b: u64) -> u64 { pick<u64>(a > b, a, b) }\n")
+        .push("law leaf_law(x: u64) -> { x.sat_add(1) >= x }\n")
+        .push("fn main() -> u64 { entry(2, 3).wrap_add(indep(4)).wrap_add(sum_to(5)).wrap_add(use_pick(9, 2)) }\n")
+        .finish()
+}
+
+fn Test.DirtdE2E.str_vec_eq(+a: Vec<String>, +b: Vec<String>) -> bool {
+    if a.len() != b.len() {
+        false
+    } else {
+        for ok = true; i in 0..a.len() {
+            if a.get_str(i) != b.get_str(i) { break false } else { ok }
+        }
+    }
+}
+
+fn Test.DirtdE2E.u64_vec_eq(+a: Vec<u64>, +b: Vec<u64>) -> bool {
+    if a.len() != b.len() {
+        false
+    } else {
+        for ok = true; i in 0..a.len() {
+            if a.get_u64(i) != b.get_u64(i) { break false } else { ok }
+        }
+    }
+}
+
+fn Test.DirtdE2E.unit_ir_eq(+u: Ir.Unit.RelocUnit, +v: Ir.Unit.RelocUnit) -> bool {
+    u.name == v.name
+        && u.kind == v.kind
+        && u.root == v.root
+        && u.flags == v.flags
+        && u.ret_ty == v.ret_ty
+        && u.c_params == v.c_params
+        && u.smt_params == v.smt_params
+        && u.smt_decls == v.smt_decls
+        && u.extra == v.extra
+        && u.extra2 == v.extra2
+        && Test.DirtdE2E.u64_vec_eq(u.ir_ops, v.ir_ops)
+        && Test.DirtdE2E.str_vec_eq(u.ir_tys, v.ir_tys)
+        && Test.DirtdE2E.str_vec_eq(u.ir_s1, v.ir_s1)
+        && Test.DirtdE2E.str_vec_eq(u.ir_s2, v.ir_s2)
+        && Test.DirtdE2E.str_vec_eq(u.ir_s3, v.ir_s3)
+        && Test.DirtdE2E.u64_vec_eq(u.ir_a, v.ir_a)
+        && Test.DirtdE2E.u64_vec_eq(u.ir_b, v.ir_b)
+        && Test.DirtdE2E.u64_vec_eq(u.ir_c, v.ir_c)
+        && Test.DirtdE2E.u64_vec_eq(u.ir_d, v.ir_d)
+        && Test.DirtdE2E.u64_vec_eq(u.ir_lv, v.ir_lv)
+        && Test.DirtdE2E.u64_vec_eq(u.ir_ln, v.ir_ln)
+}
+
+fn Test.DirtdE2E.write_tampered_copy(+dst: String, +bytes: Vec<u64>, flip_idx: u64) -> bool needs { Fs } {
+    let +tbytes = for acc = Core.Util.empty_u64s(); i in 0..bytes.len() {
+        let +b = bytes.get_u64(i);
+        let +nb = if i == flip_idx { b.wrap_add(1).wrap_rem(256) } else { b };
+        acc.push(nb)
+    };
+    let +hex = Ir.Bin.to_hex_sb(tbytes.len(), tbytes, 0, StrBuf::new()).finish();
+    Core.Fs.write_ok(dst, "__DIRT_HEX__:".concat(hex))
+}
+
+host_test Test.DirtdE2E.frozen_mmap_overlay_parity() {
+    provide { RealFs, RealFrozen, RealProcess, RealClock } {
+        let +src_v1 = Test.DirtdE2E.src_v1();
+        let +compiler_id = "dirtd-e2e-compiler-v1";
+        let +root_v1 = Core.Hash.content_hash(src_v1);
+        let +tmp_dir = Test.DirtdE2E.pick_tmp_dir(Clock.now().to_string());
+
+        let +rc = match Image.Build.build_units_from_src(src_v1, compiler_id, root_v1, false, true) {
+            Option::None => assert(false, "build_units_from_src returned None"),
+            Option::Some(units) => {
+                let +reg0 = Image.Store.init(tmp_dir);
+                let (reg1, opt_ref1) = Image.Store.publish_segment(reg0, root_v1, compiler_id, units);
+                match opt_ref1 {
+                    Option::None => assert(false, "publish_segment returned None"),
+                    Option::Some(ref1) => {
+                        let +pre_receipt = Image.Store.compute_receipt(
+                            compiler_id, root_v1, "", Image.Contract.layout_abi(), ref1.base, 0,
+                        );
+                        match Image.Freeze.pack_segment(ref1.base, root_v1, pre_receipt, units) {
+                            Option::None => assert(false, "pack_segment for hash verification returned None"),
+                            Option::Some(bytes) => {
+                                let +seg_hash1 = Image.Freeze.segment_hash(bytes);
+                                let +payload = Cli.WarmRead.encode_root_payload(ref1, seg_hash1);
+                                let +dec_ok = match Cli.WarmRead.decode_root_payload(payload) {
+                                    Option::None => false,
+                                    Option::Some(p) => p.ref_seg.path == ref1.path
+                                        && p.ref_seg.base == ref1.base
+                                        && p.ref_seg.len == ref1.len
+                                        && p.ref_seg.root == root_v1
+                                        && p.ref_seg.receipt == ref1.receipt
+                                        && p.ref_seg.abi == ref1.abi
+                                        && p.seg_hash == seg_hash1,
+                                };
+                                let +base1 = Cli.WarmRead.load_overlay_base(payload, compiler_id, root_v1);
+                                let +base2 = Cli.WarmRead.load_overlay_base(payload, compiler_id, root_v1);
+                                let +rc_pub = assert(units.len() >= 4, "units.len() >= 4")
+                                    .wrap_add(assert_eq(reg1.segments.len(), 1, "registry recorded 1 segment"))
+                                    .wrap_add(assert(Fs.exists(ref1.path), "published segment exists on disk"))
+                                    .wrap_add(assert_eq(ref1.base, Image.Contract.base_addr(), "ref1.base == base_addr"))
+                                    .wrap_add(assert(ref1.len >= 64, "ref1.len >= 64"))
+                                    .wrap_add(assert(Image.Store.verify_receipt(ref1, compiler_id, seg_hash1), "receipt verifies"))
+                                    .wrap_add(assert(dec_ok, "RootPayload encode/decode round-trip"));
+                                let +rc_map = assert_eq(base1.units.len(), units.len(), "first load_overlay_base units match")
+                                    .wrap_add(assert(base1.root == root_v1, "first load_overlay_base root matches"))
+                                    .wrap_add(assert_eq(base2.units.len(), units.len(), "second sequential load_overlay_base units match"))
+                                    .wrap_add(assert(base2.root == root_v1, "second sequential load_overlay_base root matches"));
+                                let +rc_par = Test.DirtdE2E.check_cases_abc(compiler_id, root_v1, base1);
+                                let +rc_tam = Test.DirtdE2E.check_tamper_and_mismatch(
+                                    tmp_dir, ref1, seg_hash1, payload, compiler_id, root_v1, bytes, units.len(),
+                                );
+                                rc_pub.wrap_add(rc_map).wrap_add(rc_par).wrap_add(rc_tam)
+                            },
+                        }
+                    },
+                }
+            },
+        };
+        let +clean_ok = Test.DirtdE2E.cleanup_dir(tmp_dir);
+        rc.wrap_add(assert(clean_ok && Fs.exists(tmp_dir) == false, "temp dir cleaned up"))
+    }
+}
+

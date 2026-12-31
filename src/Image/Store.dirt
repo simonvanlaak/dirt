@@ -1,0 +1,513 @@
+/// Result of compacting into a fresh segment, including its segment hash and unleased GC paths.
+@public struct Image.Store.CompactResult {
+    reg: Image.Store.Registry,
+    seg: Option<Image.Contract.ImageRef>,
+    seg_hash: String,
+    gc_paths: Vec<String>,
+}
+
+/// Pins a set of published segment paths for a daemon client's lifetime.
+@public struct Image.Store.Lease {
+    lease_id: u64,
+    client_pid: u64,
+    gen: u64,
+    seg_paths: Vec<String>,
+}
+
+/// Result of publishing an immutable segment, including its computed BLAKE3 segment hash.
+@public struct Image.Store.PublishResult {
+    reg: Image.Store.Registry,
+    seg: Option<Image.Contract.ImageRef>,
+    seg_hash: String,
+}
+
+/// Tracks immutable frozen segments, 64 GiB zone cursor, active leases, and retired paths.
+@public struct Image.Store.Registry {
+    dir: String,
+    next_gen: u64,
+    next_base: u64,
+    segments: Vec<Image.Contract.ImageRef>,
+    leases: Vec<Image.Store.Lease>,
+    retired: Vec<String>,
+    next_lease_id: u64,
+}
+
+/// Acquires a lease pinning all currently published segments for a client's lifetime.
+@public fn Image.Store.acquire_lease(
+    +reg: Image.Store.Registry,
+    client_pid: u64,
+) -> (Image.Store.Registry, u64) {
+    let +seg_paths = for ps = Core.Str.empty_strs(); i in 0..reg.segments.len() {
+        match reg.segments.get(i) {
+            Option::Some(s) => ps.push(s.path),
+            Option::None => ps,
+        }
+    };
+    let +lid = reg.next_lease_id;
+    let +lease = Image.Store.Lease {
+        lease_id: lid,
+        client_pid: client_pid,
+        gen: reg.next_gen.sat_sub(1),
+        seg_paths: seg_paths,
+    };
+    let +next_reg = Image.Store.Registry {
+        dir: reg.dir,
+        next_gen: reg.next_gen,
+        next_base: reg.next_base,
+        segments: reg.segments,
+        leases: reg.leases.push(lease),
+        retired: reg.retired,
+        next_lease_id: lid.wrap_add(1),
+    };
+    (next_reg, lid)
+}
+
+/// Returns true iff a path is neither active in reg.segments nor pinned by any live lease.
+@public fn Image.Store.can_gc_segment(
+    +reg: Image.Store.Registry,
+    +path: String,
+) -> bool {
+    Image.Store.gc_allowed(
+        Image.Store.is_path_leased(reg, path),
+        Image.Store.is_path_active(reg, path),
+    )
+}
+
+fn Image.Store.commit_segment(
+    +reg: Image.Store.Registry,
+    gen: u64,
+    base: u64,
+    +root_hash: String,
+    +compiler_id: String,
+    +bytes: Vec<u64>,
+) -> (Image.Store.Registry, Option<Image.Contract.ImageRef>) needs { Fs } {
+    let +res = Image.Store.commit_segment_hashed(reg, gen, base, root_hash, compiler_id, bytes);
+    (res.reg, res.seg)
+}
+
+fn Image.Store.commit_segment_hashed(
+    +reg: Image.Store.Registry,
+    gen: u64,
+    base: u64,
+    +root_hash: String,
+    +compiler_id: String,
+    +bytes: Vec<u64>,
+) -> Image.Store.PublishResult needs { Fs } {
+    let +aligned_len = Image.Store.page_align(bytes.len());
+    if Ir.Image.valid_range(base, aligned_len) == false {
+        Image.Store.PublishResult { reg: reg, seg: Image.Store.none_ref(), seg_hash: "" }
+    } else {
+        let +abi = Image.Contract.layout_abi();
+        let +seg_hash = Image.Freeze.segment_hash(bytes);
+        let +receipt = Image.Store.compute_receipt(compiler_id, root_hash, seg_hash, abi, base, aligned_len);
+        let +final_path = Image.Store.segment_path(reg.dir, gen, seg_hash);
+        if Image.Store.write_atomic_hex(reg.dir, final_path, gen, receipt, bytes) == false {
+            Image.Store.PublishResult { reg: reg, seg: Image.Store.none_ref(), seg_hash: "" }
+        } else {
+            let +ref_seg = Image.Contract.ImageRef {
+                path: final_path,
+                base: base,
+                len: aligned_len,
+                root: root_hash,
+                receipt: receipt,
+                abi: abi,
+            };
+            let +next_reg = Image.Store.Registry {
+                dir: reg.dir,
+                next_gen: gen.wrap_add(1),
+                next_base: base.sat_add(aligned_len),
+                segments: reg.segments.push(ref_seg),
+                leases: reg.leases,
+                retired: reg.retired,
+                next_lease_id: reg.next_lease_id,
+            };
+            Image.Store.PublishResult {
+                reg: next_reg,
+                seg: Option::Some(ref_seg),
+                seg_hash: seg_hash,
+            }
+        }
+    }
+}
+
+fn Image.Store.compact_base(has_leases: bool, next_base: u64) -> u64 {
+    if has_leases { next_base } else { Image.Contract.base_addr() }
+}
+
+/// Publishes a compacted segment, retains leased retired paths, and returns unleased GC paths.
+@public fn Image.Store.compact_plan(
+    +reg: Image.Store.Registry,
+    +live_units: Vec<Ir.Unit.RelocUnit>,
+    +root_hash: String,
+    +compiler_id: String,
+) -> (Image.Store.Registry, Option<Image.Contract.ImageRef>, Vec<String>) needs { Fs } {
+    let +res = Image.Store.compact_plan_hashed(reg, live_units, compiler_id, root_hash);
+    (res.reg, res.seg, res.gc_paths)
+}
+
+/// Packs units once into a compacted segment, retains leased retired paths, and returns seg_hash and GC paths.
+@public fn Image.Store.compact_plan_hashed(
+    +reg: Image.Store.Registry,
+    +units: Vec<Ir.Unit.RelocUnit>,
+    +compiler_id: String,
+    +root_hash: String,
+) -> Image.Store.CompactResult needs { Fs } {
+    // WHY: Resetting the 64 GiB zone cursor is safe only when zero leases reference older virtual addresses.
+    let +start_base = Image.Store.compact_base(reg.leases.is_empty() == false, reg.next_base);
+    let +work_reg = Image.Store.Registry {
+        dir: reg.dir,
+        next_gen: reg.next_gen,
+        next_base: start_base,
+        segments: Image.Store.empty_refs(),
+        leases: reg.leases,
+        retired: reg.retired,
+        next_lease_id: reg.next_lease_id,
+    };
+    let +pub_res = Image.Store.publish_segment_hashed(work_reg, units, compiler_id, root_hash);
+    match pub_res.seg {
+        Option::None => Image.Store.CompactResult {
+            reg: reg,
+            seg: Image.Store.none_ref(),
+            seg_hash: "",
+            gc_paths: Core.Str.empty_strs(),
+        },
+        Option::Some(new_ref) => {
+            let +all_retired = for ps = reg.retired; i in 0..reg.segments.len() {
+                match reg.segments.get(i) {
+                    Option::Some(s) => ps.push(s.path),
+                    Option::None => ps,
+                }
+            };
+            let +staged_reg = Image.Store.Registry {
+                dir: pub_res.reg.dir,
+                next_gen: pub_res.reg.next_gen,
+                next_base: pub_res.reg.next_base,
+                segments: pub_res.reg.segments,
+                leases: pub_res.reg.leases,
+                retired: all_retired,
+                next_lease_id: pub_res.reg.next_lease_id,
+            };
+            let (final_reg, gc_paths) = Image.Store.sweep_retired(staged_reg);
+            Image.Store.CompactResult {
+                reg: final_reg,
+                seg: Option::Some(new_ref),
+                seg_hash: pub_res.seg_hash,
+                gc_paths: gc_paths,
+            }
+        },
+    }
+}
+
+/// Computes a deterministic BLAKE3 receipt binding compiler, root, seg_hash, ABI, base, and len.
+@public fn Image.Store.compute_receipt(
+    +compiler_id: String,
+    +root_hash: String,
+    +seg_hash: String,
+    abi: u64,
+    base: u64,
+    len: u64,
+) -> String {
+    StrBuf::new()
+        .push("dirt.image.receipt.v1|")
+        .push(compiler_id.len().to_string()).push(":").push(compiler_id).push("|")
+        .push(root_hash.len().to_string()).push(":").push(root_hash).push("|")
+        .push(seg_hash.len().to_string()).push(":").push(seg_hash).push("|")
+        .push(abi.to_string()).push("|")
+        .push(base.to_string()).push("|")
+        .push(len.to_string())
+        .finish()
+        .blake3()
+}
+
+fn Image.Store.empty_leases() -> Vec<Image.Store.Lease> {
+    Vec::new()
+}
+
+fn Image.Store.empty_refs() -> Vec<Image.Contract.ImageRef> {
+    Vec::new()
+}
+
+fn Image.Store.gc_allowed(is_leased: bool, is_active: bool) -> bool {
+    is_leased == false && is_active == false
+}
+
+/// Initializes an empty segment store registry at the 64 GiB zone base address.
+@public fn Image.Store.init(+dir: String) -> Image.Store.Registry {
+    Image.Store.Registry {
+        dir: dir,
+        next_gen: 1,
+        next_base: Image.Contract.base_addr(),
+        segments: Image.Store.empty_refs(),
+        leases: Image.Store.empty_leases(),
+        retired: Core.Str.empty_strs(),
+        next_lease_id: 1,
+    }
+}
+
+fn Image.Store.is_path_active(
+    +reg: Image.Store.Registry,
+    +path: String,
+) -> bool {
+    for found = false; i in 0..reg.segments.len() {
+        if found {
+            true
+        } else {
+            match reg.segments.get(i) {
+                Option::Some(s) => s.path == path,
+                Option::None => false,
+            }
+        }
+    }
+}
+
+/// Returns true iff any live client lease pins the given segment path.
+@public fn Image.Store.is_path_leased(
+    +reg: Image.Store.Registry,
+    +path: String,
+) -> bool {
+    for found = false; i in 0..reg.leases.len() {
+        if found {
+            true
+        } else {
+            match reg.leases.get(i) {
+                Option::Some(l) => Image.Store.vec_has_str(l.seg_paths, path),
+                Option::None => false,
+            }
+        }
+    }
+}
+
+/// Probes immortal RC, verifies post-hash ImageRef.receipt (vs pre-hash SegmentHdr.receipt) and range, then maps RO.
+/// Receipt binds (compiler_id, root_hash, seg_hash, abi, base, len); callers compute seg_hash from mapped bytes.
+@public fn Image.Store.map_verified(
+    +ref_seg: Image.Contract.ImageRef,
+    +compiler_id: String,
+    +seg_hash: String,
+) -> bool needs { Frozen } {
+    if Frozen.probe_immortal() == false {
+        false
+    } else if ref_seg.path == "" || Image.Store.verify_receipt(ref_seg, compiler_id, seg_hash) == false {
+        false
+    } else if Image.Contract.valid_range(ref_seg.base, ref_seg.len) == false {
+        false
+    } else {
+        Frozen.map_ro(ref_seg.path, ref_seg.base, ref_seg.len)
+    }
+}
+
+fn Image.Store.none_ref() -> Option<Image.Contract.ImageRef> {
+    Option::None
+}
+
+fn Image.Store.page_align(len: u64) -> u64 {
+    // WHY: 4096 = 64 * 64; BV64 prover supports div/mul/mod by 64, proving exact 4096-byte page alignment universally.
+    if len == 0 {
+        0
+    } else if len >= 18446744073709547520 {
+        18446744073709551615
+    } else {
+        len.wrap_add(4095).wrap_div(64).wrap_div(64).wrap_mul(64).wrap_mul(64)
+    }
+}
+
+/// Plans next generation and page-aligned base address, or None on 64 GiB zone overflow.
+@public fn Image.Store.plan_append(
+    +reg: Image.Store.Registry,
+    seg_len: u64,
+) -> Option<Tuple<u64, u64>> {
+    let +aligned = Image.Store.page_align(seg_len);
+    let +base = reg.next_base;
+    if Ir.Image.valid_range(base, aligned) {
+        Option::Some((reg.next_gen, base))
+    } else {
+        Option::None
+    }
+}
+
+/// Packs units into an immutable segment atomically; SegmentHdr.receipt is pre-hash (seg_hash="", len=0).
+/// ImageRef.receipt is the post-hash receipt binding (compiler_id, root_hash, seg_hash, abi, base, len).
+@public fn Image.Store.publish_segment(
+    +reg: Image.Store.Registry,
+    +root_hash: String,
+    +compiler_id: String,
+    +units: Vec<Ir.Unit.RelocUnit>,
+) -> (Image.Store.Registry, Option<Image.Contract.ImageRef>) needs { Fs } {
+    let +res = Image.Store.publish_segment_hashed(reg, units, compiler_id, root_hash);
+    (res.reg, res.seg)
+}
+
+/// Packs units once into an immutable segment atomically and returns the updated registry, ref, and seg_hash.
+@public fn Image.Store.publish_segment_hashed(
+    +reg: Image.Store.Registry,
+    +units: Vec<Ir.Unit.RelocUnit>,
+    +compiler_id: String,
+    +root_hash: String,
+) -> Image.Store.PublishResult needs { Fs } {
+    match Image.Store.plan_append(reg, 4096) {
+        Option::None => Image.Store.PublishResult { reg: reg, seg: Image.Store.none_ref(), seg_hash: "" },
+        Option::Some(pair) => {
+            let (gen, base) = pair;
+            let +pre_receipt = Image.Store.compute_receipt(
+                compiler_id, root_hash, "", Image.Contract.layout_abi(), base, 0,
+            );
+            match Image.Freeze.pack_segment(base, root_hash, pre_receipt, units) {
+                Option::None => Image.Store.PublishResult { reg: reg, seg: Image.Store.none_ref(), seg_hash: "" },
+                Option::Some(bytes) => Image.Store.commit_segment_hashed(reg, gen, base, root_hash, compiler_id, bytes),
+            }
+        },
+    }
+}
+
+fn Image.Store.receipt_ok(
+    +receipt: String,
+    +expected: String,
+    +seg_hash: String,
+    abi: u64,
+    want_abi: u64,
+) -> bool {
+    receipt != "" && seg_hash != "" && abi == want_abi && receipt == expected
+}
+
+/// Releases an active client lease by ID so obsolete segments may be garbage-collected.
+@public fn Image.Store.release_lease(
+    +reg: Image.Store.Registry,
+    lease_id: u64,
+) -> Image.Store.Registry {
+    let +kept = for ls = Image.Store.empty_leases(); i in 0..reg.leases.len() {
+        match reg.leases.get(i) {
+            Option::Some(l) => if l.lease_id == lease_id { ls } else { ls.push(l) },
+            Option::None => ls,
+        }
+    };
+    Image.Store.Registry {
+        dir: reg.dir,
+        next_gen: reg.next_gen,
+        next_base: reg.next_base,
+        segments: reg.segments,
+        leases: kept,
+        retired: reg.retired,
+        next_lease_id: reg.next_lease_id,
+    }
+}
+
+fn Image.Store.segment_path(+dir: String, gen: u64, +seg_hash: String) -> String {
+    let +h16 = if seg_hash.len() >= 16 { seg_hash.slice(0, 16) } else { seg_hash };
+    let +sep = if dir.ends_with("/") { "" } else { "/" };
+    StrBuf::new()
+        .push(dir).push(sep)
+        .push("seg-").push(gen.to_string()).push("-").push(h16).push(".img")
+        .finish()
+}
+
+/// Sweeps retired segment paths, returning an updated registry and unleased paths safe to unlink.
+@public fn Image.Store.sweep_retired(
+    +reg: Image.Store.Registry,
+) -> (Image.Store.Registry, Vec<String>) {
+    let +kept = for out = Core.Str.empty_strs(); i in 0..reg.retired.len() {
+        let +p = reg.retired.get_str(i);
+        if Image.Store.is_path_active(reg, p) || Image.Store.can_gc_segment(reg, p) || Image.Store.vec_has_str(out, p) {
+            out
+        } else {
+            out.push(p)
+        }
+    };
+    let +gc_paths = for out = Core.Str.empty_strs(); i in 0..reg.retired.len() {
+        let +p = reg.retired.get_str(i);
+        if Image.Store.can_gc_segment(reg, p) && Image.Store.vec_has_str(out, p) == false {
+            out.push(p)
+        } else {
+            out
+        }
+    };
+    let +next_reg = Image.Store.Registry {
+        dir: reg.dir,
+        next_gen: reg.next_gen,
+        next_base: reg.next_base,
+        segments: reg.segments,
+        leases: reg.leases,
+        retired: kept,
+        next_lease_id: reg.next_lease_id,
+    };
+    (next_reg, gc_paths)
+}
+
+fn Image.Store.vec_has_str(+xs: Vec<String>, +needle: String) -> bool {
+    for found = false; i in 0..xs.len() {
+        found || xs.get_str(i) == needle
+    }
+}
+
+/// Verifies an ImageRef receipt against compiler, root, caller-computed seg_hash, ABI, base, and len.
+@public fn Image.Store.verify_receipt(
+    +ref_seg: Image.Contract.ImageRef,
+    +compiler_id: String,
+    +seg_hash: String,
+) -> bool {
+    let +want_abi = Image.Contract.layout_abi();
+    let +expected = Image.Store.compute_receipt(
+        compiler_id, ref_seg.root, seg_hash, want_abi, ref_seg.base, ref_seg.len,
+    );
+    Image.Store.receipt_ok(ref_seg.receipt, expected, seg_hash, ref_seg.abi, want_abi)
+}
+
+fn Image.Store.write_atomic_hex(
+    +dir: String,
+    +final_path: String,
+    gen: u64,
+    +salt: String,
+    +bytes: Vec<u64>,
+) -> bool needs { Fs } {
+    // WHY: Never overwrite an immutable segment; an existing non-empty deterministic file is an idempotent restart hit.
+    if Fs.exists(final_path) {
+        Core.Fs.size_or(final_path, 0) > 0
+    } else if Core.Fs.mkdir_ok(dir) == false {
+        false
+    } else {
+        let +hex = Ir.Bin.to_hex_sb(bytes.len(), bytes, 0, StrBuf::new()).finish();
+        let +tag = if salt.len() >= 8 { salt.slice(0, 8) } else { salt };
+        let +tmp_path = StrBuf::new()
+            .push(final_path).push(".tmp.").push(gen.to_string()).push(".").push(tag)
+            .finish();
+        if Core.Fs.write_ok(tmp_path, "__DIRT_HEX__:".concat(hex)) == false {
+            let _rm = Core.Fs.rm_quiet(tmp_path);
+            false
+        } else if Fs.exists(final_path) {
+            let _rm = Core.Fs.rm_quiet(tmp_path);
+            Core.Fs.size_or(final_path, 0) > 0
+        } else if Core.Fs.rename_ok(tmp_path, final_path) == false {
+            let _rm = Core.Fs.rm_quiet(tmp_path);
+            Fs.exists(final_path) && Core.Fs.size_or(final_path, 0) > 0
+        } else {
+            true
+        }
+    }
+}
+
+law Image.Store.compact_base_preserves_leased(has_leases: bool, next_base: u64) -> {
+    (has_leases == false || Image.Store.compact_base(has_leases, next_base) == next_base)
+        && (has_leases || Image.Store.compact_base(has_leases, next_base) == Image.Contract.base_addr())
+}
+
+law Image.Store.gc_allowed_exact(is_leased: bool, is_active: bool) -> {
+    Image.Store.gc_allowed(is_leased, is_active) == (is_leased == false && is_active == false)
+}
+
+law Image.Store.page_align_bounds(len: u64) -> {
+    len >= 18446744073709547520
+        || (Image.Store.page_align(len) >= len
+            && Image.Store.page_align(len) < len +| 4096
+            && Image.Store.page_align(len).wrap_rem(64) == 0
+            && Image.Store.page_align(len).wrap_div(64).wrap_rem(64) == 0)
+}
+
+law Image.Store.receipt_ok_exact(
+    receipt: String,
+    expected: String,
+    seg_hash: String,
+    abi: u64,
+    want_abi: u64,
+) -> {
+    Image.Store.receipt_ok(receipt, expected, seg_hash, abi, want_abi)
+        == (receipt != "" && seg_hash != "" && abi == want_abi && receipt == expected)
+}
+

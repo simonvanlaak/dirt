@@ -1,0 +1,312 @@
+/// Tracks the daemon's published main-branch frozen image, payload, and active client leases.
+@public struct Daemon.ImagePub.State {
+    store: Image.Store.Registry,
+    current_root: String,
+    current_payload: String,
+    current_seg_hash: String,
+    current_seg_path: String,
+    client_leases: Map<String, u64>,
+    client_lease_paths: Map<String, String>,
+    client_lease_pids: Map<String, u64>,
+}
+
+fn Daemon.ImagePub.active_lease_id(+leases: Map<String, u64>, +key: String) -> u64 {
+    match leases.get_opt_u64(key) {
+        Option::Some(lid) => lid,
+        Option::None => 0,
+    }
+}
+
+fn Daemon.ImagePub.active_lease_path(+paths: Map<String, String>, +key: String) -> String {
+    match paths.get_opt_str(key) {
+        Option::Some(p) => p,
+        Option::None => "",
+    }
+}
+
+fn Daemon.ImagePub.can_reuse_lease(
+    existing_id: u64,
+    existing_pid: u64,
+    req_pid: u64,
+    +existing_path: String,
+    +cur_path: String,
+) -> bool {
+    existing_id > 0 && existing_pid == req_pid && existing_path != "" && existing_path == cur_path
+}
+
+fn Daemon.ImagePub.can_serve_root(+root: String, +payload: String) -> bool {
+    root != "" && payload != ""
+}
+
+fn Daemon.ImagePub.client_key(client_fd: i64) -> String {
+    client_fd.to_string()
+}
+
+/// Rebuilds main into a compacted segment, unlinks unleased retired segments, and returns GC paths.
+@public fn Daemon.ImagePub.compact_main(
+    +st: Daemon.ImagePub.State,
+    +db_path: String,
+    +compiler_id: String,
+) -> (Daemon.ImagePub.State, Vec<String>) needs { Fs, Sqlite } {
+    match Image.Build.build_branch_units(db_path, "main", compiler_id) {
+        Option::None => (Daemon.ImagePub.invalidate(st), Core.Str.empty_strs()),
+        Option::Some(bu) => {
+            let +res = Image.Store.compact_plan_hashed(
+                st.store, bu.units, compiler_id, bu.snapshot_hash,
+            );
+            match res.seg {
+                Option::None => (Daemon.ImagePub.invalidate(st), Core.Str.empty_strs()),
+                Option::Some(ref_seg) => {
+                    let _rm = Daemon.ImagePub.unlink_paths(res.gc_paths);
+                    if bu.snapshot_hash == "" || res.seg_hash == "" || ref_seg.path == "" {
+                        let +cleared = Daemon.ImagePub.State {
+                            store: res.reg,
+                            current_root: "",
+                            current_payload: "",
+                            current_seg_hash: "",
+                            current_seg_path: "",
+                            client_leases: st.client_leases,
+                            client_lease_paths: st.client_lease_paths,
+                            client_lease_pids: st.client_lease_pids,
+                        };
+                        (cleared, res.gc_paths)
+                    } else {
+                        let +next_st = Daemon.ImagePub.State {
+                            store: res.reg,
+                            current_root: bu.snapshot_hash,
+                            current_payload: Daemon.ImagePub.encode_root_payload(ref_seg, res.seg_hash),
+                            current_seg_hash: res.seg_hash,
+                            current_seg_path: ref_seg.path,
+                            client_leases: st.client_leases,
+                            client_lease_paths: st.client_lease_paths,
+                            client_lease_pids: st.client_lease_pids,
+                        };
+                        (next_st, res.gc_paths)
+                    }
+                },
+            }
+        },
+    }
+}
+
+fn Daemon.ImagePub.empty_str_map() -> Map<String, String> {
+    Map::new()
+}
+
+fn Daemon.ImagePub.encode_root_payload(
+    +ref_seg: Image.Contract.ImageRef,
+    +seg_hash: String,
+) -> String {
+    StrBuf::new()
+        .push(Daemon.ImagePub.lp_field(ref_seg.path))
+        .push(Daemon.ImagePub.lp_field(ref_seg.base.to_string()))
+        .push(Daemon.ImagePub.lp_field(ref_seg.len.to_string()))
+        .push(Daemon.ImagePub.lp_field(ref_seg.root))
+        .push(Daemon.ImagePub.lp_field(ref_seg.receipt))
+        .push(Daemon.ImagePub.lp_field(ref_seg.abi.to_string()))
+        .push(Daemon.ImagePub.lp_field(seg_hash))
+        .finish()
+}
+
+/// Initializes an unpublished daemon image publisher rooted at img_dir.
+@public fn Daemon.ImagePub.init(+img_dir: String) -> Daemon.ImagePub.State {
+    Daemon.ImagePub.State {
+        store: Image.Store.init(img_dir),
+        current_root: "",
+        current_payload: "",
+        current_seg_hash: "",
+        current_seg_path: "",
+        client_leases: Core.Util.empty_u64_map(),
+        client_lease_paths: Daemon.ImagePub.empty_str_map(),
+        client_lease_pids: Core.Util.empty_u64_map(),
+    }
+}
+
+/// Marks the published root stale while preserving the segment store and live client leases.
+@public fn Daemon.ImagePub.invalidate(+st: Daemon.ImagePub.State) -> Daemon.ImagePub.State {
+    Daemon.ImagePub.State {
+        store: st.store,
+        current_root: "",
+        current_payload: "",
+        current_seg_hash: "",
+        current_seg_path: "",
+        client_leases: st.client_leases,
+        client_lease_paths: st.client_lease_paths,
+        client_lease_pids: st.client_lease_pids,
+    }
+}
+
+fn Daemon.ImagePub.lp_field(+s: String) -> String {
+    f"${s.len()}:${s}"
+}
+
+/// Pins the published segment set for a connected client and returns the RootPayload, or "" if stale.
+@public fn Daemon.ImagePub.pin_client(
+    +st: Daemon.ImagePub.State,
+    client_fd: i64,
+    client_pid: u64,
+) -> (Daemon.ImagePub.State, String) {
+    let +payload = Daemon.ImagePub.serve_root_payload(st.current_root, st.current_payload);
+    if payload == "" || st.current_seg_path == "" {
+        (st, "")
+    } else {
+        let +key = Daemon.ImagePub.client_key(client_fd);
+        let +existing_id = Daemon.ImagePub.active_lease_id(st.client_leases, key);
+        let +existing_pid = Daemon.ImagePub.active_lease_id(st.client_lease_pids, key);
+        let +existing_path = Daemon.ImagePub.active_lease_path(st.client_lease_paths, key);
+        if Daemon.ImagePub.can_reuse_lease(existing_id, existing_pid, client_pid, existing_path, st.current_seg_path) {
+            (st, payload)
+        } else {
+            let +rel_store = if existing_id > 0 {
+                Image.Store.release_lease(st.store, existing_id)
+            } else {
+                st.store
+            };
+            let (next_store, lid) = Image.Store.acquire_lease(rel_store, client_pid);
+            let +next_st = Daemon.ImagePub.State {
+                store: next_store,
+                current_root: st.current_root,
+                current_payload: st.current_payload,
+                current_seg_hash: st.current_seg_hash,
+                current_seg_path: st.current_seg_path,
+                client_leases: st.client_leases.insert(key, lid),
+                client_lease_paths: st.client_lease_paths.insert(key, st.current_seg_path),
+                client_lease_pids: st.client_lease_pids.insert(key, client_pid),
+            };
+            (next_st, payload)
+        }
+    }
+}
+
+/// Publishes main as an immutable segment, retiring superseded segments and failing closed on error.
+@public fn Daemon.ImagePub.publish_main(
+    +st: Daemon.ImagePub.State,
+    +db_path: String,
+    +compiler_id: String,
+) -> Daemon.ImagePub.State needs { Fs, Sqlite } {
+    match Image.Build.build_branch_units(db_path, "main", compiler_id) {
+        Option::None => Daemon.ImagePub.invalidate(st),
+        Option::Some(bu) => {
+            if Daemon.ImagePub.should_reuse_published(st.current_root, st.current_payload, bu.snapshot_hash) {
+                st
+            } else {
+                let +res = Image.Store.compact_plan_hashed(
+                    st.store, bu.units, compiler_id, bu.snapshot_hash,
+                );
+                match res.seg {
+                    Option::None => Daemon.ImagePub.invalidate(st),
+                    Option::Some(ref_seg) => {
+                        let _rm = Daemon.ImagePub.unlink_paths(res.gc_paths);
+                        if bu.snapshot_hash == "" || res.seg_hash == "" || ref_seg.path == "" {
+                            Daemon.ImagePub.State {
+                                store: res.reg,
+                                current_root: "",
+                                current_payload: "",
+                                current_seg_hash: "",
+                                current_seg_path: "",
+                                client_leases: st.client_leases,
+                                client_lease_paths: st.client_lease_paths,
+                                client_lease_pids: st.client_lease_pids,
+                            }
+                        } else {
+                            Daemon.ImagePub.State {
+                                store: res.reg,
+                                current_root: bu.snapshot_hash,
+                                current_payload: Daemon.ImagePub.encode_root_payload(ref_seg, res.seg_hash),
+                                current_seg_hash: res.seg_hash,
+                                current_seg_path: ref_seg.path,
+                                client_leases: st.client_leases,
+                                client_lease_paths: st.client_lease_paths,
+                                client_lease_pids: st.client_lease_pids,
+                            }
+                        }
+                    },
+                }
+            }
+        },
+    }
+}
+
+fn Daemon.ImagePub.serve_root_payload(+root: String, +payload: String) -> String {
+    if Daemon.ImagePub.can_serve_root(root, payload) { payload } else { "" }
+}
+
+fn Daemon.ImagePub.should_reuse_published(
+    +current_root: String,
+    +current_payload: String,
+    +next_root: String,
+) -> bool {
+    Daemon.ImagePub.can_serve_root(current_root, current_payload) && next_root != "" && current_root == next_root
+}
+
+/// Best-effort unlinks each obsolete segment path returned by compaction or lease sweep.
+@public fn Daemon.ImagePub.unlink_paths(+paths: Vec<String>) -> u64 needs { Fs } {
+    for removed = 0; i in 0..paths.len() {
+        if Core.Fs.rm_quiet(paths.get_str(i)) {
+            removed.wrap_add(1)
+        } else {
+            removed
+        }
+    }
+}
+
+/// Releases any lease held by client_fd, sweeps unleased retired segments, and returns GC paths.
+@public fn Daemon.ImagePub.unpin_client(
+    +st: Daemon.ImagePub.State,
+    client_fd: i64,
+) -> (Daemon.ImagePub.State, Vec<String>) {
+    let +key = Daemon.ImagePub.client_key(client_fd);
+    let +lid = Daemon.ImagePub.active_lease_id(st.client_leases, key);
+    let +rel_store = if lid != 0 {
+        Image.Store.release_lease(st.store, lid)
+    } else {
+        st.store
+    };
+    let +next_leases = if lid != 0 { st.client_leases.insert(key, 0) } else { st.client_leases };
+    let +next_paths = if lid != 0 { st.client_lease_paths.insert(key, "") } else { st.client_lease_paths };
+    let +next_pids = if lid != 0 { st.client_lease_pids.insert(key, 0) } else { st.client_lease_pids };
+    let (swept_store, gc_paths) = Image.Store.sweep_retired(rel_store);
+    let +next_st = Daemon.ImagePub.State {
+        store: swept_store,
+        current_root: st.current_root,
+        current_payload: st.current_payload,
+        current_seg_hash: st.current_seg_hash,
+        current_seg_path: st.current_seg_path,
+        client_leases: next_leases,
+        client_lease_paths: next_paths,
+        client_lease_pids: next_pids,
+    };
+    (next_st, gc_paths)
+}
+
+law Daemon.ImagePub.invalidated_root_empty(st: Daemon.ImagePub.State) -> {
+    let next = Daemon.ImagePub.invalidate(st);
+    next.current_root == ""
+        && next.current_payload == ""
+        && next.current_seg_hash == ""
+        && next.current_seg_path == ""
+        && next.store.segments.len() == st.store.segments.len()
+        && next.store.leases.len() == st.store.leases.len()
+        && next.client_leases.len() == st.client_leases.len()
+}
+
+law Daemon.ImagePub.reuse_lease_requires_match(
+    id: u64,
+    ep: u64,
+    rp: u64,
+    epath: String,
+    cpath: String,
+) -> {
+    ((id == 0 || ep != rp || epath == "" || epath != cpath) == false
+        || Daemon.ImagePub.can_reuse_lease(id, ep, rp, epath, cpath) == false)
+        && ((id > 0 && ep == rp && epath != "" && epath == cpath) == false
+            || Daemon.ImagePub.can_reuse_lease(id, ep, rp, epath, cpath))
+}
+
+law Daemon.ImagePub.serve_root_requires_published(root: String, payload: String) -> {
+    ((root == "" || payload == "") == false
+        || Daemon.ImagePub.serve_root_payload(root, payload) == "")
+        && ((root != "" && payload != "") == false
+            || Daemon.ImagePub.serve_root_payload(root, payload) == payload)
+}
+

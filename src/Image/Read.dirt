@@ -1,0 +1,665 @@
+struct Image.Read.VecHdr {
+    len: u64,
+    data_ptr: u64,
+}
+
+/// Decoded read-only view of a verified frozen segment image.
+@public struct Image.Read.View {
+    root: String,
+    receipt: String,
+    abi: u64,
+    names: Vec<String>,
+    units: Vec<Ir.Unit.RelocUnit>,
+}
+
+fn Image.Read.bsearch_loop(rem: u64, +names: Vec<String>, +target: String, lo: u64, hi: u64) -> Option<u64> {
+    if rem == 0 || lo >= hi {
+        Option::None
+    } else {
+        let +mid = Image.Read.bsearch_mid(lo, hi);
+        let +cur = names.get_str(mid);
+        if cur == target {
+            Option::Some(mid)
+        } else if Core.Str.str_lt(cur, target) {
+            Image.Read.bsearch_loop(rem.sat_sub(1), names, target, mid.wrap_add(1), hi)
+        } else {
+            Image.Read.bsearch_loop(rem.sat_sub(1), names, target, lo, mid)
+        }
+    }
+}
+
+fn Image.Read.bsearch_mid(lo: u64, hi: u64) -> u64 {
+    lo.wrap_add(hi.sat_sub(lo).wrap_div(2))
+}
+
+/// Binary-searches sorted names for target, returning its 0-based index or None.
+@public fn Image.Read.bsearch_name(+names: Vec<String>, +target: String) -> Option<u64> {
+    Image.Read.bsearch_loop(65, names, target, 0, names.len())
+}
+
+fn Image.Read.byte_str(b: u64) -> String {
+    if b >= 32 && b <= 126 {
+        let +ascii = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
+        let +idx = b.sat_sub(32);
+        ascii.slice(idx, idx.wrap_add(1))
+    } else if b == 0 {
+        "\0"
+    } else if b == 9 {
+        "\t"
+    } else if b == 10 {
+        "\n"
+    } else if b == 13 {
+        "\r"
+    } else if b < 128 {
+        Image.Read.json_u_byte(b, 0)
+    } else if b < 192 {
+        Image.Read.json_u_byte(b, 1)
+    } else if b >= 194 && b <= 223 {
+        Image.Read.json_u_byte(b.sat_sub(192).wrap_mul(64), 0)
+    } else if b >= 224 && b <= 239 {
+        let +cp = if b == 224 { 2048 } else { b.sat_sub(224).wrap_mul(4096) };
+        Image.Read.json_u_byte(cp, 0)
+    } else if b >= 240 && b <= 244 {
+        let +hi = if b == 240 { "d800" } else if b == 241 { "d8c0" } else if b == 242 { "d9c0" } else if b == 243 { "dac0" } else { "dbc0" };
+        let +doc = f"{\"b\":\"\\u${hi}\\udc00\"}";
+        match Json::get_str(doc, "b") {
+            Option::Some(s) => s.slice(0, 1),
+            Option::None => "",
+        }
+    } else {
+        ""
+    }
+}
+
+fn Image.Read.can_open_view(receipt_valid: bool, abi_ok: bool, root_ptr: u64) -> bool {
+    receipt_valid && abi_ok && root_ptr != 0
+}
+
+fn Image.Read.cap_count(found: u64, limit: u64) -> u64 {
+    if found > limit { limit } else { found }
+}
+
+/// Reconstructs the formatted token stream text for a unit by name, or None if absent or tokenless.
+@public fn Image.Read.cat_tokens(+v: Image.Read.View, +name: String) -> Option<String> {
+    match Image.Read.lookup_unit(v, name) {
+        Option::Some(u) => if u.tok_texts.len() == 0 {
+            Option::None
+        } else {
+            Option::Some(Image.Read.format_unit_tokens(u))
+        },
+        Option::None => Option::None,
+    }
+}
+
+/// Pure decoder for a frozen segment byte buffer at fixed address base with expected header magic.
+@public fn Image.Read.decode_from_bytes(+bytes: Vec<u64>, base: u64, expected_magic: u64) -> Option<Image.Read.View> {
+    if bytes.len() < 64 || Image.Contract.valid_range(base, bytes.len()) == false {
+        Option::None
+    } else {
+        let +magic = Image.Freeze.read_u64_le(bytes, 0);
+        let +abi = Image.Freeze.read_u64_le(bytes, 8);
+        let +hdr_base = Image.Freeze.read_u64_le(bytes, 16);
+        let +hdr_len = Image.Freeze.read_u64_le(bytes, 24);
+        let +unit_count = Image.Freeze.read_u64_le(bytes, 32);
+        let +idx_ptr = Image.Freeze.read_u64_le(bytes, 40);
+        let +root_ptr = Image.Freeze.read_u64_le(bytes, 48);
+        let +rcpt_ptr = Image.Freeze.read_u64_le(bytes, 56);
+        if magic != expected_magic
+            || abi != Image.Contract.layout_abi()
+            || hdr_base != base
+            || hdr_len < 64
+            || hdr_len > bytes.len()
+            || Image.Contract.valid_range(base, hdr_len) == false
+            || idx_ptr < base.wrap_add(16)
+            || Image.Read.span_ok(base, hdr_len, idx_ptr.sat_sub(16), 32) == false
+        {
+            Option::None
+        } else {
+            let +idx_off = idx_ptr.sat_sub(base);
+            if Image.Freeze.read_u64_le(bytes, idx_off.sat_sub(16)) != Image.Contract.immortal_rc() {
+                Option::None
+            } else {
+                let +root = Image.Read.read_str(bytes, base, hdr_len, root_ptr)?;
+                let +receipt = Image.Read.read_str(bytes, base, hdr_len, rcpt_ptr)?;
+                let +names_vptr = Image.Freeze.read_u64_le(bytes, idx_off);
+                let +ptrs_vptr = Image.Freeze.read_u64_le(bytes, idx_off.wrap_add(8));
+                let +names = Image.Read.read_str_vec(bytes, base, hdr_len, names_vptr)?;
+                let +unit_ptrs = Image.Read.read_u64_vec(bytes, base, hdr_len, ptrs_vptr)?;
+                if names.len() != unit_count || unit_ptrs.len() != unit_count {
+                    Option::None
+                } else {
+                    let +units = Image.Read.read_all_units(bytes, base, hdr_len, unit_ptrs)?;
+                    if units.len() != unit_count || names.len() != units.len() {
+                        Option::None
+                    } else {
+                        let +index_ok = for good = true; i in 0..names.len() {
+                            if good == false {
+                                false
+                            } else {
+                                let +nm = names.get_str(i);
+                                let +order_ok = if i == 0 {
+                                    true
+                                } else {
+                                    Core.Str.str_lt(names.get_str(i.sat_sub(1)), nm)
+                                };
+                                let +match_ok = match units.get(i) {
+                                    Option::Some(u) => u.name == nm,
+                                    Option::None => false,
+                                };
+                                order_ok && match_ok
+                            }
+                        };
+                        if index_ok == false {
+                            Option::None
+                        } else {
+                            Option::Some(Image.Read.View {
+                                root: root,
+                                receipt: receipt,
+                                abi: abi,
+                                names: names,
+                                units: units,
+                            })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Verifies receipt and ABI against ImageRef and compiler identity, then decodes the segment bytes.
+@public fn Image.Read.decode_view(
+    +bytes: Vec<u64>,
+    +ref_seg: Image.Contract.ImageRef,
+    +compiler_id: String,
+) -> Option<Image.Read.View> {
+    let +seg_hash = Image.Freeze.segment_hash(bytes);
+    let +rcpt_ok = Image.Store.verify_receipt(ref_seg, compiler_id, seg_hash);
+    let +abi_ok = ref_seg.abi == Image.Contract.layout_abi();
+    if Image.Read.can_open_view(rcpt_ok, abi_ok, 1) == false || bytes.len() < 64 {
+        Option::None
+    } else {
+        let +hdr_len = Image.Freeze.read_u64_le(bytes, 24);
+        if hdr_len > bytes.len() || hdr_len > ref_seg.len {
+            Option::None
+        } else {
+            let +v = Image.Read.decode_from_bytes(bytes, ref_seg.base, Image.Freeze.magic())?;
+            if v.root != ref_seg.root {
+                Option::None
+            } else {
+                Option::Some(Image.Read.View {
+                    root: v.root,
+                    receipt: ref_seg.receipt,
+                    abi: v.abi,
+                    names: v.names,
+                    units: v.units,
+                })
+            }
+        }
+    }
+}
+
+fn Image.Read.empty_units() -> Vec<Ir.Unit.RelocUnit> {
+    Core.Util.empty_u64s().map(|_x| Ir.Unit.empty(""))
+}
+
+/// Returns sorted unit names matching prefix, bounded by limit, in deterministic order.
+@public fn Image.Read.find_prefix(+v: Image.Read.View, +prefix: String, limit: u64) -> Vec<String> {
+    let +cap = Image.Read.cap_count(v.names.len(), limit);
+    if cap == 0 {
+        Core.Str.empty_strs()
+    } else {
+        let +start = Image.Read.lower_bound_loop(65, v.names, prefix, 0, v.names.len());
+        Image.Read.find_prefix_loop(cap.wrap_add(1), v.names, prefix, start, cap, Core.Str.empty_strs())
+    }
+}
+
+fn Image.Read.find_prefix_loop(
+    rem: u64,
+    +names: Vec<String>,
+    +prefix: String,
+    idx: u64,
+    limit: u64,
+    acc: Vec<String>,
+) -> Vec<String> {
+    if rem == 0 || idx >= names.len() || acc.len() >= limit {
+        acc
+    } else {
+        let +nm = names.get_str(idx);
+        if nm.starts_with(prefix) == false {
+            acc
+        } else {
+            Image.Read.find_prefix_loop(rem.sat_sub(1), names, prefix, idx.wrap_add(1), limit, acc.push(nm))
+        }
+    }
+}
+
+fn Image.Read.format_unit_tokens(+u: Ir.Unit.RelocUnit) -> String {
+    if u.tok_texts.len() == 0 {
+        ""
+    } else if u.tok_kinds.len() == u.tok_texts.len() && u.tok_kinds.get_u64(0) != 0 {
+        let +ts = TokStream {
+            kinds: u.tok_kinds,
+            texts: u.tok_texts,
+            lines: u.tok_lines,
+            cols: u.tok_cols,
+            offsets: u.tok_offsets,
+            err: "",
+        };
+        Core.Str.fmt_tokens_loop(u.tok_kinds.len().wrap_add(1), ts, 0, 0, true, 0, "")
+    } else {
+        let +sb = for acc = StrBuf::new(); i in 0..u.tok_texts.len() {
+            let +a1 = if i > 0 { acc.push(" ") } else { acc };
+            a1.push(u.tok_texts.get_str(i))
+        };
+        sb.finish()
+    }
+}
+
+/// Scans unit names and token texts for needle, returning up to limit matching names in sorted order.
+@public fn Image.Read.grep_units(+v: Image.Read.View, +needle: String, limit: u64) -> Vec<String> {
+    let +cap = Image.Read.cap_count(v.units.len(), limit);
+    if cap == 0 {
+        Core.Str.empty_strs()
+    } else {
+        for out = Core.Str.empty_strs(); i in 0..v.units.len() {
+            if out.len() >= cap {
+                out
+            } else {
+                match v.units.get(i) {
+                    Option::Some(u) => if Image.Read.unit_matches_needle(u, needle) { out.push(u.name) } else { out },
+                    Option::None => out,
+                }
+            }
+        }
+    }
+}
+
+fn Image.Read.hex4(v: u64) -> String {
+    let +h = "0123456789abcdef";
+    let +d0 = v.shr(12).bit_and(15);
+    let +d1 = v.shr(8).bit_and(15);
+    let +d2 = v.shr(4).bit_and(15);
+    let +d3 = v.bit_and(15);
+    StrBuf::new()
+        .push(h.slice(d0, d0.wrap_add(1)))
+        .push(h.slice(d1, d1.wrap_add(1)))
+        .push(h.slice(d2, d2.wrap_add(1)))
+        .push(h.slice(d3, d3.wrap_add(1)))
+        .finish()
+}
+
+fn Image.Read.json_u_byte(cp: u64, take_idx: u64) -> String {
+    let +doc = f"{\"b\":\"\\u${Image.Read.hex4(cp)}\"}";
+    match Json::get_str(doc, "b") {
+        Option::Some(s) => s.slice(take_idx, take_idx.wrap_add(1)),
+        Option::None => "",
+    }
+}
+
+/// Looks up a unit by exact name in O(log N) over the sorted segment index.
+@public fn Image.Read.lookup_unit(+v: Image.Read.View, +name: String) -> Option<Ir.Unit.RelocUnit> {
+    match Image.Read.bsearch_name(v.names, name) {
+        Option::Some(idx) => v.units.get(idx),
+        Option::None => Option::None,
+    }
+}
+
+fn Image.Read.lower_bound_loop(rem: u64, +names: Vec<String>, +prefix: String, lo: u64, hi: u64) -> u64 {
+    if rem == 0 || lo >= hi {
+        lo
+    } else {
+        let +mid = Image.Read.bsearch_mid(lo, hi);
+        if Core.Str.str_lt(names.get_str(mid), prefix) {
+            Image.Read.lower_bound_loop(rem.sat_sub(1), names, prefix, mid.wrap_add(1), hi)
+        } else {
+            Image.Read.lower_bound_loop(rem.sat_sub(1), names, prefix, lo, mid)
+        }
+    }
+}
+
+/// Maps and verifies a frozen segment via Frozen, returning None on any failure for SQLite fallback.
+@public fn Image.Read.open_view(
+    +ref_seg: Image.Contract.ImageRef,
+    +compiler_id: String,
+    +seg_hash: String,
+) -> Option<Image.Read.View> needs { Frozen } {
+    if ref_seg.len < 64 || ref_seg.len.wrap_rem(8) != 0 {
+        Option::None
+    } else if Image.Store.map_verified(ref_seg, compiler_id, seg_hash) == false {
+        Option::None
+    } else {
+        let +res = Image.Read.open_view_mapped(ref_seg, compiler_id, seg_hash);
+        let _u = Frozen.unmap(ref_seg.base, ref_seg.len);
+        res
+    }
+}
+
+fn Image.Read.open_view_mapped(
+    +ref_seg: Image.Contract.ImageRef,
+    +compiler_id: String,
+    +seg_hash: String,
+) -> Option<Image.Read.View> needs { Frozen } {
+    let +rcpt_ok = Image.Store.verify_receipt(ref_seg, compiler_id, seg_hash);
+    let +abi_ok = ref_seg.abi == Image.Contract.layout_abi();
+    let +root_ptr = Frozen.open_root(ref_seg.base, ref_seg.len);
+    if Image.Read.can_open_view(rcpt_ok, abi_ok, root_ptr) == false {
+        Option::None
+    } else {
+        let +magic = Frozen.read_u64(ref_seg.base);
+        let +abi = Frozen.read_u64(ref_seg.base.wrap_add(8));
+        let +hdr_base = Frozen.read_u64(ref_seg.base.wrap_add(16));
+        let +hdr_len = Frozen.read_u64(ref_seg.base.wrap_add(24));
+        if magic != Image.Freeze.magic()
+            || abi != Image.Contract.layout_abi()
+            || hdr_base != ref_seg.base
+            || hdr_len < 64
+            || hdr_len > ref_seg.len
+            || hdr_len.wrap_rem(8) != 0
+            || Image.Contract.valid_range(ref_seg.base, hdr_len) == false
+        {
+            Option::None
+        } else {
+            let +bytes = Image.Read.read_mapped_bytes(ref_seg.base, ref_seg.len);
+            let +computed = Image.Freeze.segment_hash(bytes);
+            if bytes.len() != ref_seg.len
+                || computed != seg_hash
+                || Image.Store.verify_receipt(ref_seg, compiler_id, computed) == false
+            {
+                Option::None
+            } else {
+                let +v = Image.Read.decode_from_bytes(bytes, ref_seg.base, Image.Freeze.magic())?;
+                if v.root != ref_seg.root {
+                    Option::None
+                } else {
+                    Option::Some(Image.Read.View {
+                        root: v.root,
+                        receipt: ref_seg.receipt,
+                        abi: v.abi,
+                        names: v.names,
+                        units: v.units,
+                    })
+                }
+            }
+        }
+    }
+}
+
+fn Image.Read.read_all_units(+buf: Vec<u64>, base: u64, total_len: u64, +ptrs: Vec<u64>) -> Option<Vec<Ir.Unit.RelocUnit>> {
+    let (ok, out) = for (good, acc) = (true, Image.Read.empty_units()); i in 0..ptrs.len() {
+        if good == false {
+            (false, acc)
+        } else {
+            match Image.Read.read_unit(buf, base, total_len, ptrs.get_u64(i)) {
+                Option::Some(u) => (true, acc.push(u)),
+                Option::None => (false, acc),
+            }
+        }
+    };
+    if ok { Option::Some(out) } else { Option::None }
+}
+
+fn Image.Read.read_mapped_bytes(base: u64, total_len: u64) -> Vec<u64> needs { Frozen } {
+    let +words = total_len.wrap_div(8);
+    for buf = Core.Util.empty_u64s(); w in 0..words {
+        Ir.Bin.u64_le(buf, Frozen.read_u64(base.wrap_add(w.wrap_mul(8))))
+    }
+}
+
+fn Image.Read.read_str(+buf: Vec<u64>, base: u64, total_len: u64, ptr: u64) -> Option<String> {
+    if Image.Contract.valid_str_payload_addr(ptr) == false
+        || ptr < base.wrap_add(16)
+        || Image.Read.span_ok(base, total_len, ptr.sat_sub(16), 16) == false
+    {
+        Option::None
+    } else {
+        let +off = ptr.sat_sub(base);
+        let +rc = Image.Freeze.read_u64_le(buf, off.sat_sub(16));
+        let +tag = Image.Freeze.read_u64_le(buf, off.sat_sub(8));
+        if rc != Image.Contract.immortal_rc() || Image.Contract.is_str_tag(tag) == false {
+            Option::None
+        } else {
+            let +slen = Image.Contract.decode_str_len(tag);
+            if slen >= total_len
+                || Image.Read.span_ok(base, total_len, ptr, slen.wrap_add(1)) == false
+                || buf.get_u64(off.wrap_add(slen)) != 0
+            {
+                Option::None
+            } else {
+                let (ok, sb) = for (good, cur) = (true, StrBuf::new()); i in 0..slen {
+                    if good == false {
+                        (false, cur)
+                    } else {
+                        let +ch = Image.Read.byte_str(buf.get_u64(off.wrap_add(i)));
+                        if ch.len() != 1 {
+                            (false, cur)
+                        } else {
+                            (true, cur.push(ch))
+                        }
+                    }
+                };
+                if ok == false {
+                    Option::None
+                } else {
+                    let +out = sb.finish();
+                    if out.len() != slen {
+                        Option::None
+                    } else {
+                        Option::Some(out)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn Image.Read.read_str_vec(+buf: Vec<u64>, base: u64, total_len: u64, vptr: u64) -> Option<Vec<String>> {
+    let +hdr = Image.Read.read_vec_hdr(buf, base, total_len, vptr)?;
+    let +doff = hdr.data_ptr.sat_sub(base);
+    let (ok, out) = for (good, acc) = (true, Core.Str.empty_strs()); i in 0..hdr.len {
+        if good == false {
+            (false, acc)
+        } else {
+            let +sptr = Image.Freeze.read_u64_le(buf, doff.wrap_add(i.wrap_mul(8)));
+            match Image.Read.read_str(buf, base, total_len, sptr) {
+                Option::Some(s) => (true, acc.push(s)),
+                Option::None => (false, acc),
+            }
+        }
+    };
+    if ok { Option::Some(out) } else { Option::None }
+}
+
+fn Image.Read.read_u64_vec(+buf: Vec<u64>, base: u64, total_len: u64, vptr: u64) -> Option<Vec<u64>> {
+    let +hdr = Image.Read.read_vec_hdr(buf, base, total_len, vptr)?;
+    let +doff = hdr.data_ptr.sat_sub(base);
+    let +out = for acc = Core.Util.empty_u64s(); i in 0..hdr.len {
+        acc.push(Image.Freeze.read_u64_le(buf, doff.wrap_add(i.wrap_mul(8))))
+    };
+    Option::Some(out)
+}
+
+fn Image.Read.read_unit(+buf: Vec<u64>, base: u64, total_len: u64, uptr: u64) -> Option<Ir.Unit.RelocUnit> {
+    if uptr < base.wrap_add(16) || Image.Read.span_ok(base, total_len, uptr.sat_sub(16), 264) == false {
+        Option::None
+    } else {
+        let +uoff = uptr.sat_sub(base);
+        if Image.Freeze.read_u64_le(buf, uoff.sat_sub(16)) != Image.Contract.immortal_rc() {
+            Option::None
+        } else {
+            let +key = Image.Read.read_unit_s(buf, base, total_len, uoff, 0)?;
+            let +name = Image.Read.read_unit_s(buf, base, total_len, uoff, 1)?;
+            let +kind = Image.Read.read_unit_s(buf, base, total_len, uoff, 2)?;
+            let +iface_hash = Image.Read.read_unit_s(buf, base, total_len, uoff, 3)?;
+            let +impl_hash = Image.Read.read_unit_s(buf, base, total_len, uoff, 4)?;
+            let +dep_hashes = Image.Read.read_unit_sv(buf, base, total_len, uoff, 5)?;
+            let +spec_hashes = Image.Read.read_unit_sv(buf, base, total_len, uoff, 6)?;
+            let +tok_kinds = Image.Read.read_unit_uv(buf, base, total_len, uoff, 7)?;
+            let +tok_texts = Image.Read.read_unit_sv(buf, base, total_len, uoff, 8)?;
+            let +tok_lines = Image.Read.read_unit_uv(buf, base, total_len, uoff, 9)?;
+            let +tok_cols = Image.Read.read_unit_uv(buf, base, total_len, uoff, 10)?;
+            let +tok_offsets = Image.Read.read_unit_uv(buf, base, total_len, uoff, 11)?;
+            let +ir_ops = Image.Read.read_unit_uv(buf, base, total_len, uoff, 12)?;
+            let +ir_tys = Image.Read.read_unit_sv(buf, base, total_len, uoff, 13)?;
+            let +ir_s1 = Image.Read.read_unit_sv(buf, base, total_len, uoff, 14)?;
+            let +ir_s2 = Image.Read.read_unit_sv(buf, base, total_len, uoff, 15)?;
+            let +ir_s3 = Image.Read.read_unit_sv(buf, base, total_len, uoff, 16)?;
+            let +ir_a = Image.Read.read_unit_uv(buf, base, total_len, uoff, 17)?;
+            let +ir_b = Image.Read.read_unit_uv(buf, base, total_len, uoff, 18)?;
+            let +ir_c = Image.Read.read_unit_uv(buf, base, total_len, uoff, 19)?;
+            let +ir_d = Image.Read.read_unit_uv(buf, base, total_len, uoff, 20)?;
+            let +ir_lv = Image.Read.read_unit_uv(buf, base, total_len, uoff, 21)?;
+            let +ir_ln = Image.Read.read_unit_uv(buf, base, total_len, uoff, 22)?;
+            let +root = Image.Freeze.read_u64_le(buf, uoff.wrap_add(184));
+            let +flags = Image.Freeze.read_u64_le(buf, uoff.wrap_add(192));
+            let +ret_ty = Image.Read.read_unit_s(buf, base, total_len, uoff, 25)?;
+            let +c_params = Image.Read.read_unit_s(buf, base, total_len, uoff, 26)?;
+            let +smt_params = Image.Read.read_unit_s(buf, base, total_len, uoff, 27)?;
+            let +smt_decls = Image.Read.read_unit_s(buf, base, total_len, uoff, 28)?;
+            let +extra = Image.Read.read_unit_s(buf, base, total_len, uoff, 29)?;
+            let +extra2 = Image.Read.read_unit_s(buf, base, total_len, uoff, 30)?;
+            Option::Some(Ir.Unit.RelocUnit {
+                key: key,
+                name: name,
+                kind: kind,
+                iface_hash: iface_hash,
+                impl_hash: impl_hash,
+                dep_hashes: dep_hashes,
+                spec_hashes: spec_hashes,
+                tok_kinds: tok_kinds,
+                tok_texts: tok_texts,
+                tok_lines: tok_lines,
+                tok_cols: tok_cols,
+                tok_offsets: tok_offsets,
+                ir_ops: ir_ops,
+                ir_tys: ir_tys,
+                ir_s1: ir_s1,
+                ir_s2: ir_s2,
+                ir_s3: ir_s3,
+                ir_a: ir_a,
+                ir_b: ir_b,
+                ir_c: ir_c,
+                ir_d: ir_d,
+                ir_lv: ir_lv,
+                ir_ln: ir_ln,
+                root: root,
+                flags: flags,
+                ret_ty: ret_ty,
+                c_params: c_params,
+                smt_params: smt_params,
+                smt_decls: smt_decls,
+                extra: extra,
+                extra2: extra2,
+            })
+        }
+    }
+}
+
+fn Image.Read.read_unit_s(+buf: Vec<u64>, base: u64, total_len: u64, uoff: u64, idx: u64) -> Option<String> {
+    let +ptr = Image.Freeze.read_u64_le(buf, uoff.wrap_add(idx.wrap_mul(8)));
+    Image.Read.read_str(buf, base, total_len, ptr)
+}
+
+fn Image.Read.read_unit_sv(+buf: Vec<u64>, base: u64, total_len: u64, uoff: u64, idx: u64) -> Option<Vec<String>> {
+    let +ptr = Image.Freeze.read_u64_le(buf, uoff.wrap_add(idx.wrap_mul(8)));
+    Image.Read.read_str_vec(buf, base, total_len, ptr)
+}
+
+fn Image.Read.read_unit_uv(+buf: Vec<u64>, base: u64, total_len: u64, uoff: u64, idx: u64) -> Option<Vec<u64>> {
+    let +ptr = Image.Freeze.read_u64_le(buf, uoff.wrap_add(idx.wrap_mul(8)));
+    Image.Read.read_u64_vec(buf, base, total_len, ptr)
+}
+
+fn Image.Read.read_vec_hdr(+buf: Vec<u64>, base: u64, total_len: u64, vptr: u64) -> Option<Image.Read.VecHdr> {
+    if vptr < base.wrap_add(16) || Image.Read.span_ok(base, total_len, vptr.sat_sub(16), 40) == false {
+        Option::None
+    } else {
+        let +voff = vptr.sat_sub(base);
+        let +vrc = Image.Freeze.read_u64_le(buf, voff.sat_sub(16));
+        let +vlen = Image.Freeze.read_u64_le(buf, voff);
+        let +vcap = Image.Freeze.read_u64_le(buf, voff.wrap_add(8));
+        let +dptr = Image.Freeze.read_u64_le(buf, voff.wrap_add(16));
+        if vrc != Image.Contract.immortal_rc()
+            || vlen != vcap
+            || vlen > total_len.wrap_div(8)
+            || dptr < base.wrap_add(16)
+            || Image.Read.span_ok(base, total_len, dptr.sat_sub(16), 16) == false
+            || Image.Read.span_ok(base, total_len, dptr, vlen.wrap_mul(8)) == false
+        {
+            Option::None
+        } else {
+            let +drc = Image.Freeze.read_u64_le(buf, dptr.sat_sub(base).sat_sub(16));
+            if drc != Image.Contract.immortal_rc() {
+                Option::None
+            } else {
+                Option::Some(Image.Read.VecHdr { len: vlen, data_ptr: dptr })
+            }
+        }
+    }
+}
+
+fn Image.Read.span_ok(base: u64, total_len: u64, ptr: u64, need: u64) -> bool {
+    ptr >= base && need <= total_len && ptr.sat_sub(base) <= total_len.sat_sub(need)
+}
+
+/// Converts a verified Image.Read.View into an Emit.Overlay.Base with a 1-based lookup index.
+@public fn Image.Read.to_overlay_base(+v: Image.Read.View) -> Emit.Overlay.Base {
+    let +n = if v.names.len() < v.units.len() { v.names.len() } else { v.units.len() };
+    let +idx = for m = Core.Util.empty_u64_map(); i in 0..n {
+        m.insert(v.names.get_str(i), i.wrap_add(1))
+    };
+    Emit.Overlay.Base {
+        root: v.root,
+        abi: v.abi,
+        receipt: v.receipt,
+        ordered_names: v.names,
+        units: v.units,
+        index: idx,
+    }
+}
+
+fn Image.Read.unit_matches_needle(+u: Ir.Unit.RelocUnit, +needle: String) -> bool {
+    if u.name.contains(needle) {
+        true
+    } else {
+        let +tok_hit = for hit = false; i in 0..u.tok_texts.len() {
+            if hit { true } else { u.tok_texts.get_str(i).contains(needle) }
+        };
+        if tok_hit {
+            true
+        } else if u.tok_texts.len() > 1 {
+            Image.Read.format_unit_tokens(u).contains(needle)
+        } else {
+            false
+        }
+    }
+}
+
+law Image.Read.bsearch_mid_in_bounds(lo: u64, hi: u64) -> {
+    if lo < hi {
+        let +mid = Image.Read.bsearch_mid(lo, hi);
+        lo <= mid && mid < hi
+    } else {
+        true
+    }
+}
+
+law Image.Read.find_limit_respected(a: u64, b: u64, limit: u64) -> {
+    let +ca = Image.Read.cap_count(a, limit);
+    let +cb = Image.Read.cap_count(b, limit);
+    ca <= limit && cb <= limit && (if a <= b { ca <= cb } else { cb <= ca })
+}
+
+law Image.Read.span_ok_bounds(base: u64, total_len: u64, ptr: u64, need: u64) -> {
+    Image.Read.span_ok(base, total_len, ptr, need) == false
+        || (ptr >= base && (ptr -| base) +| need <= total_len)
+}
+
+law Image.Read.unverified_view_none(receipt_valid: bool, abi_ok: bool, root_ptr: u64) -> {
+    if receipt_valid == false || abi_ok == false || root_ptr == 0 {
+        Image.Read.can_open_view(receipt_valid, abi_ok, root_ptr) == false
+    } else {
+        Image.Read.can_open_view(receipt_valid, abi_ok, root_ptr)
+    }
+}
+

@@ -1,0 +1,288 @@
+/// Resolved daemon session parameters (uid, dev:ino, socket) after policy and auto-start checks.
+@public struct Cli.Daemon.Session {
+    ok: bool,
+    uid: i64,
+    dev_ino: String,
+    sock: String,
+}
+
+fn Cli.Daemon.canonical_db_path(+db_path: String) -> String needs { Process } {
+    if db_path == "" {
+        ""
+    } else {
+        let +r = Core.Proc.run_out("realpath", "-e", "--", db_path, "", "");
+        if r.starts_with("0\n") {
+            Core.Text.first_out_line(r)
+        } else {
+            ""
+        }
+    }
+}
+
+fn Cli.Daemon.cmd_compact(+sock: String, my_uid: i64, +cid: String, +dev_ino: String) -> (u64, String) needs { UnixSock } {
+    if sock == "" || my_uid < 0 {
+        (1, "daemon: unavailable (cannot resolve database socket)")
+    } else if Daemon.Client.compact(sock, my_uid, cid, dev_ino) {
+        (0, "daemon: compacted")
+    } else {
+        (1, f"daemon: compact failed (${sock})")
+    }
+}
+
+/// Dispatches `dirt daemon status|stop|compact|serve` subcommands.
+@public fn Cli.Daemon.cmd_daemon(
+    +av: Vec<String>,
+    +db_path: String,
+) -> (u64, String) needs { UnixSock, Fs, Process, Env, Clock, Sqlite, Arena } {
+    Cli.Daemon.cmd_daemon_with_id(av, db_path, Daemon.Client.compiler_id())
+}
+
+/// Dispatches `dirt daemon status|stop|compact|serve` using an explicit compiler_id.
+@public fn Cli.Daemon.cmd_daemon_with_id(
+    +av: Vec<String>,
+    +db_path: String,
+    +compiler_id: String,
+) -> (u64, String) needs { UnixSock, Fs, Process, Env, Clock, Sqlite, Arena } {
+    let +sub = Cli.Daemon.subcommand(av);
+    let +db_flag = Cli.Daemon.flag_val(av, "--db");
+    let +eff_db = if db_flag != "" { db_flag } else { db_path };
+    let +sock_flag = Cli.Daemon.flag_val(av, "--socket");
+    let +idle_flag = Cli.Daemon.flag_val(av, "--idle-ms");
+    let idle_ms = if idle_flag != "" { Core.Str.str_to_u64(idle_flag) } else { 0 };
+    let +uid = Cli.Daemon.current_uid();
+    let my_uid = Cli.Daemon.parse_uid_i64(uid);
+    let +canon_db = Cli.Daemon.canonical_db_path(eff_db);
+    let (dev_ino, def_sock, _lock) = Cli.Daemon.resolve_target_with(uid, canon_db);
+    let +sock = if sock_flag != "" { sock_flag } else { def_sock };
+    if sub == "serve" {
+        Cli.Daemon.serve_entry(canon_db, sock, idle_ms)
+    } else {
+        Cli.Daemon.cmd_rpc_sub(sub, sock, my_uid, compiler_id, dev_ino)
+    }
+}
+
+fn Cli.Daemon.cmd_rpc_sub(+sub: String, +sock: String, my_uid: i64, +compiler_id: String, +dev_ino: String) -> (u64, String) needs { UnixSock } {
+    if sub == "status" {
+        Cli.Daemon.cmd_status(sock, my_uid, compiler_id, dev_ino)
+    } else if sub == "stop" {
+        Cli.Daemon.cmd_stop(sock, my_uid, compiler_id, dev_ino)
+    } else if sub == "compact" {
+        Cli.Daemon.cmd_compact(sock, my_uid, compiler_id, dev_ino)
+    } else {
+        (1, "usage: dirt daemon status|stop|compact|serve [--db <path>] [--socket <path>]")
+    }
+}
+
+fn Cli.Daemon.cmd_status(+sock: String, my_uid: i64, +cid: String, +dev_ino: String) -> (u64, String) needs { UnixSock } {
+    if sock == "" || my_uid < 0 {
+        (1, "daemon: unavailable (cannot resolve database socket)")
+    } else {
+        match Daemon.Client.status(sock, my_uid, cid, dev_ino) {
+            Option::Some(info) => (0, info),
+            Option::None => (1, f"daemon: stopped (${sock})"),
+        }
+    }
+}
+
+fn Cli.Daemon.cmd_stop(+sock: String, my_uid: i64, +cid: String, +dev_ino: String) -> (u64, String) needs { UnixSock } {
+    if sock == "" || my_uid < 0 {
+        (1, "daemon: unavailable (cannot resolve database socket)")
+    } else if Daemon.Client.stop(sock, my_uid, cid, dev_ino) {
+        (0, "daemon: stopped")
+    } else {
+        (1, f"daemon: not running (${sock})")
+    }
+}
+
+fn Cli.Daemon.current_uid() -> String needs { Env, Process } {
+    let +u = Env.get("UID").trim();
+    match Daemon.Protocol.parse_u64_strict(u) {
+        Option::Some(_v) => u,
+        Option::None => {
+            let +r = Core.Proc.run_out("id", "-u", "", "", "", "");
+            if r.starts_with("0\n") {
+                let +v = Core.Text.first_out_line(r);
+                match Daemon.Protocol.parse_u64_strict(v) {
+                    Option::Some(_n) => v,
+                    Option::None => "",
+                }
+            } else {
+                ""
+            }
+        },
+    }
+}
+
+fn Cli.Daemon.current_uid_i64() -> i64 needs { Env, Process } {
+    Cli.Daemon.parse_uid_i64(Cli.Daemon.current_uid())
+}
+
+/// Checks policy, resolves socket identity, and ensures the daemon is started when enabled.
+@public fn Cli.Daemon.ensure_running(+av: Vec<String>, +db_path: String, +exe_path: String) -> (String, String, bool) needs { UnixSock, Process, Env, Clock } {
+    let +sess = Cli.Daemon.ensure_session(av, db_path, exe_path);
+    if sess.ok { (sess.dev_ino, sess.sock, true) } else { ("", "", false) }
+}
+
+/// Evaluates policy, resolves uid/canonical_db/dev:ino once, and ensures the daemon is running.
+@public fn Cli.Daemon.ensure_session(+av: Vec<String>, +db_path: String, +exe_path: String) -> Cli.Daemon.Session needs { UnixSock, Process, Env, Clock } {
+    let +empty = Cli.Daemon.Session { ok: false, uid: -1, dev_ino: "", sock: "" };
+    if db_path == "" || Cli.Daemon.is_enabled_with(av, "0", "/ok/dirt.db", exe_path) == false {
+        empty
+    } else {
+        let +uid = Cli.Daemon.current_uid();
+        let my_uid = Cli.Daemon.parse_uid_i64(uid);
+        if my_uid < 0 {
+            empty
+        } else {
+            let +canon_db = Cli.Daemon.canonical_db_path(db_path);
+            if Cli.Daemon.is_enabled_with(av, uid, canon_db, exe_path) == false {
+                empty
+            } else {
+                let (dev_ino, sock, lock) = Cli.Daemon.resolve_target_with(uid, canon_db);
+                if dev_ino != "" && sock != "" && lock != "" {
+                    let +ok = Daemon.Client.ensure_started(canon_db, exe_path, sock, lock, my_uid);
+                    Cli.Daemon.Session { ok: ok, uid: my_uid, dev_ino: dev_ino, sock: sock }
+                } else {
+                    empty
+                }
+            }
+        }
+    }
+}
+
+fn Cli.Daemon.flag_val(+av: Vec<String>, +flag: String) -> String {
+    let +v = Core.Args.flag_value(av, flag);
+    if v != "" {
+        v
+    } else {
+        let +prefix = flag.concat("=");
+        for acc = ""; i in 0..av.len() {
+            let +a = av.get_str(i);
+            if acc == "" && a.starts_with(prefix) { a.slice(prefix.len(), a.len()) } else { acc }
+        }
+    }
+}
+
+fn Cli.Daemon.has_merge_child_env() -> bool needs { Env } {
+    Env.get("DIRT_MERGE_LOCKED") != ""
+        || Env.get("DIRT_QUEUE_WORKER") != ""
+        || Env.get("DIRT_MERGE_JOB") != ""
+        || Env.get("DIRT_VERIFY_LOCKED") != ""
+        || Env.get("DIRT_TEST_LOCKED") != ""
+        || Env.get("DIRT_MERGE_CHILD") != ""
+}
+
+/// Returns true if --no-daemon is present in argv.
+@public fn Cli.Daemon.has_no_daemon_flag(+av: Vec<String>) -> bool {
+    Core.Args.has_flag(av, "--no-daemon")
+}
+
+/// Evaluates whether daemon mode is enabled for the current CLI invocation.
+@public fn Cli.Daemon.is_enabled(+av: Vec<String>, +db_path: String, +exe_path: String) -> bool needs { Env, Process } {
+    if db_path == "" || Cli.Daemon.is_enabled_with(av, "0", "/ok/dirt.db", exe_path) == false {
+        false
+    } else {
+        let +uid = Cli.Daemon.current_uid();
+        if uid == "" {
+            false
+        } else {
+            let +canon_db = Cli.Daemon.canonical_db_path(db_path);
+            Cli.Daemon.is_enabled_with(av, uid, canon_db, exe_path)
+        }
+    }
+}
+
+fn Cli.Daemon.is_enabled_with(+av: Vec<String>, +uid: String, +canon_db: String, +exe_path: String) -> bool needs { Env } {
+    if uid == "" {
+        false
+    } else {
+        let +nd_env = if Env.get("DIRT_DAEMON_SERVER") != "" { "1" } else { Env.get("DIRT_NO_DAEMON") };
+        let +mc_env = if Cli.Daemon.has_merge_child_env() { "1" } else { "" };
+        let +ht_env = if Env.get("DIRT_HOST_TEST") != "" { Env.get("DIRT_HOST_TEST") } else { Env.get("DIRT_HOST_TESTS") };
+        Daemon.Client.should_use_daemon(
+            Cli.Daemon.has_no_daemon_flag(av),
+            nd_env,
+            Env.get("CI"),
+            Env.get("DIRT_RESOURCE_CHILD"),
+            mc_env,
+            ht_env,
+            canon_db,
+            exe_path,
+        )
+    }
+}
+
+fn Cli.Daemon.is_value_flag(+arg: String) -> bool {
+    arg == "--db"
+        || arg == "-b"
+        || arg == "--branch"
+        || arg == "--socket"
+        || arg == "--idle-ms"
+        || arg == "--jobs"
+        || arg == "--memory-mb"
+        || arg == "--limit"
+        || arg == "-n"
+        || arg == "--max-tokens"
+        || arg == "--cursor"
+}
+
+fn Cli.Daemon.parse_uid_i64(+u: String) -> i64 {
+    match Daemon.Protocol.parse_u64_strict(u) {
+        Option::Some(v) => if v <= 9223372036854775807 { v.to_i64() } else { -1 },
+        Option::None => -1,
+    }
+}
+
+/// Resolves (dev_ino, socket_path, lock_path) for canonicalized db_path.
+@public fn Cli.Daemon.resolve_target(+db_path: String) -> (String, String, String) needs { UnixSock, Env, Process } {
+    let +uid = Cli.Daemon.current_uid();
+    let +canon_db = Cli.Daemon.canonical_db_path(db_path);
+    Cli.Daemon.resolve_target_with(uid, canon_db)
+}
+
+fn Cli.Daemon.resolve_target_with(+uid: String, +canon_db: String) -> (String, String, String) needs { UnixSock, Env } {
+    if uid == "" || canon_db == "" || Daemon.Client.is_temp_db(canon_db) {
+        ("", "", "")
+    } else {
+        let +xdg = Env.get("XDG_RUNTIME_DIR");
+        Daemon.Client.resolve_paths(canon_db, xdg, uid)
+    }
+}
+
+/// Runs the dirtd broker and image-publisher loop for db_path on sock_path until stopped or idle.
+@public fn Cli.Daemon.serve_entry(
+    +db_path: String,
+    +sock_path: String,
+    idle_ms: u64,
+) -> (u64, String) needs { UnixSock, Fs, Process, Sqlite, Clock, Arena } {
+    let +rc = Daemon.Serve.run(db_path, sock_path, idle_ms, Daemon.Client.compiler_id());
+    if rc == 0 {
+        (0, "")
+    } else {
+        (rc, f"error: DaemonServeFailed (db=${db_path} socket=${sock_path} idle_ms=${idle_ms.to_string()})")
+    }
+}
+
+fn Cli.Daemon.subcommand(+av: Vec<String>) -> String {
+    Cli.Daemon.subcommand_loop(av.len().wrap_add(1), av, 0, false)
+}
+
+fn Cli.Daemon.subcommand_loop(rem: u64, +av: Vec<String>, idx: u64, seen_daemon: bool) -> String {
+    if rem == 0 || idx >= av.len() {
+        ""
+    } else {
+        let +arg = av.get_str(idx);
+        if Cli.Daemon.is_value_flag(arg) {
+            Cli.Daemon.subcommand_loop(rem.sat_sub(1), av, idx.wrap_add(2), seen_daemon)
+        } else if arg.starts_with("-") {
+            Cli.Daemon.subcommand_loop(rem.sat_sub(1), av, idx.wrap_add(1), seen_daemon)
+        } else if idx == 0 && arg != "daemon" && arg != "status" && arg != "stop" && arg != "compact" && arg != "serve" {
+            Cli.Daemon.subcommand_loop(rem.sat_sub(1), av, idx.wrap_add(1), seen_daemon)
+        } else if seen_daemon == false && arg == "daemon" {
+            Cli.Daemon.subcommand_loop(rem.sat_sub(1), av, idx.wrap_add(1), true)
+        } else {
+            arg
+        }
+    }
+}
+

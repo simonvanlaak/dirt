@@ -1,0 +1,635 @@
+layer Test.CliDaemon.MockDaemonSock(uid: i64, resp_frame: String) : UnixSock {
+    fn poll_ready(fds_csv: String, timeout_ms: u64) -> i64 { -1 }
+    fn listen(path: String) -> i64 { 5 }
+    fn accept(fd: i64, timeout_ms: u64) -> i64 { 6 }
+    fn connect(path: String) -> i64 { 7 }
+    fn send_frame(fd: i64, payload: String) -> i64 { 1 }
+    fn recv_frame(fd: i64, max_bytes: u64, timeout_ms: u64) -> String { resp_frame }
+    fn close(fd: i64) -> bool { true }
+    fn flock_try(path: String) -> i64 { 8 }
+    fn flock_unlock(fd: i64) -> bool { true }
+    fn stat_dev_ino(path: String) -> String { "2049:99" }
+    fn peer_pid(fd: i64) -> i64 { 1234 }
+    fn peer_uid(fd: i64) -> i64 { uid }
+    fn unlink(path: String) -> bool { true }
+}
+
+layer Test.CliDaemon.MockSqlite(main_src: String, base_rows: String) : Sqlite {
+    fn exec(db_path: String, sql: String, p1: String, p2: String, p3: String) -> Result<String, DbErr> {
+        if sql.contains("base_defs") {
+            Result::Ok(base_rows)
+        } else {
+            Result::Ok(main_src)
+        }
+    }
+}
+
+layer Test.CliDaemon.RootTestSock(log_path: String, resp_cid: String, resp_snap: String, resp_pay: String) : UnixSock needs { Fs } {
+    fn poll_ready(fds_csv: String, timeout_ms: u64) -> i64 { -1 }
+    fn listen(path: String) -> i64 { 5 }
+    fn accept(fd: i64, timeout_ms: u64) -> i64 { 6 }
+    fn connect(path: String) -> i64 { 7 }
+    fn send_frame(fd: i64, payload: String) -> i64 {
+        let _w = Test.CliDaemon.append_log(log_path, f"send:${fd.to_string()}");
+        1
+    }
+    fn recv_frame(fd: i64, max_bytes: u64, timeout_ms: u64) -> String {
+        let +resp = Daemon.Protocol.Response { proto: 1, id: 2, ok: true, code: "OK", compiler_id: resp_cid, served_snapshot: resp_snap, payload: resp_pay };
+        f"OK:${Daemon.Protocol.encode_resp(resp)}"
+    }
+    fn close(fd: i64) -> bool {
+        let _w = Test.CliDaemon.append_log(log_path, f"close:${fd.to_string()}");
+        true
+    }
+    fn flock_try(path: String) -> i64 { 8 }
+    fn flock_unlock(fd: i64) -> bool { true }
+    fn stat_dev_ino(path: String) -> String { "2049:99" }
+    fn peer_pid(fd: i64) -> i64 { 1234 }
+    fn peer_uid(fd: i64) -> i64 { 1000 }
+    fn unlink(path: String) -> bool { true }
+}
+
+layer Test.CliDaemon.StateProc(log_path: String, id_out: String, rp_out: String, fake_sha: String) : Process needs { Fs } {
+    fn compile_c(c_path: String, out_path: String) -> Result<i64, ProcErr> { Result::Ok(0) }
+    fn compile_c_fast(c_path: String, out_path: String) -> Result<i64, ProcErr> { Result::Ok(0) }
+    fn compile_wasm(c_path: String, out_path: String) -> Result<i64, ProcErr> { Result::Ok(0) }
+    fn run_z3(smt_path: String) -> Result<String, ProcErr> { Result::Ok("") }
+    fn run_bin_out(bin: String, a1: String, a2: String, a3: String, a4: String, a5: String) -> Result<String, ProcErr> {
+        let _w = Test.CliDaemon.append_log(log_path, f"bin:${bin}");
+        if bin == "id" {
+            Result::Ok(id_out)
+        } else if bin == "realpath" {
+            Result::Ok(rp_out)
+        } else if bin == "/usr/bin/sha256sum" {
+            Result::Ok(f"0\n${fake_sha}  /bin/dirt\n")
+        } else if bin == "/bin/sh" {
+            Result::Ok("0\n/proc/1234/exe\n")
+        } else if bin == "readlink" {
+            Result::Ok("0\n/usr/local/bin/dirt\n")
+        } else {
+            Result::Ok("1\n")
+        }
+    }
+    fn run_bin_env(bin: String, env_k: String, env_v: String, a1: String, a2: String) -> Result<String, ProcErr> { Result::Ok("") }
+    fn run_bin_stdin(bin: String, a1: String, a2: String, stdin_data: String) -> Result<String, ProcErr> { Result::Ok("") }
+    fn git_mirror(path: String, msg: String, remote: String, branch: String) -> Result<i64, ProcErr> { Result::Ok(0) }
+    fn run_to_files(bin: String, a1: String, a2: String, a3: String, stdout_path: String, stderr_path: String) -> Result<i64, ProcErr> { Result::Ok(0) }
+    fn exec(argv: Vec<String>, env_lines: Vec<String>, clear_env: bool, cwd: String, timeout_ms: u64, stdout_path: String, stderr_path: String) -> Result<i64, ProcErr> {
+        let +env_joined = for acc = ""; i in 0..env_lines.len() {
+            if acc == "" { env_lines.get_str(i) } else { acc.concat(",").concat(env_lines.get_str(i)) }
+        };
+        let +argv_joined = for acc = ""; i in 0..argv.len() {
+            if acc == "" { argv.get_str(i) } else { acc.concat(" ").concat(argv.get_str(i)) }
+        };
+        let _w = Test.CliDaemon.append_log(log_path, f"exec:${env_joined}|argv:${argv_joined}");
+        Result::Ok(0)
+    }
+}
+
+layer Test.CliDaemon.StateSock(log_path: String, uid: i64, cid: String, conn_rc: i64, root_snap: String, root_payload: String) : UnixSock needs { Fs } {
+    fn poll_ready(fds_csv: String, timeout_ms: u64) -> i64 { -1 }
+    fn listen(path: String) -> i64 { 5 }
+    fn accept(fd: i64, timeout_ms: u64) -> i64 { 6 }
+    fn connect(path: String) -> i64 {
+        if conn_rc < 0 {
+            let _w = Test.CliDaemon.append_log(log_path, f"connect_err:${conn_rc.to_string()}:${path}");
+            conn_rc
+        } else {
+            let +cur = Core.Fs.read_or(log_path, "");
+            let fd = Test.CliDaemon.count_prefix(cur, "connect:").wrap_add(101).to_i64();
+            let _w = Test.CliDaemon.append_log(log_path, f"connect:${fd.to_string()}:${path}");
+            fd
+        }
+    }
+    fn send_frame(fd: i64, payload: String) -> i64 {
+        match Daemon.Protocol.decode_req(payload) {
+            Option::Some(r) => {
+                if (r.op == "root" && r.id != 2) || (r.op == "release" && r.id != 3) {
+                    let _w = Test.CliDaemon.append_log(log_path, f"send_bad_id:${fd.to_string()}:${r.op}:${r.id.to_string()}");
+                    -1
+                } else {
+                    let +detail = if r.op == "root" { f"${r.branch}:${r.expect_snapshot}" } else { r.payload };
+                    let _w1 = Test.CliDaemon.append_log(log_path, f"send:${fd.to_string()}:${r.op}:${r.id.to_string()}:${detail}");
+                    let _w2 = Core.Fs.write_ok(log_path.concat(".last"), f"${fd.to_string()}|${r.op}|${r.id.to_string()}|${r.expect_snapshot}");
+                    1
+                }
+            },
+            Option::None => {
+                let _w = Test.CliDaemon.append_log(log_path, f"send_bad:${fd.to_string()}");
+                -1
+            },
+        }
+    }
+    fn recv_frame(fd: i64, max_bytes: u64, timeout_ms: u64) -> String {
+        let +parts = Core.Fs.read_or(log_path.concat(".last"), "").split("|");
+        if parts.len() < 4 || parts.get_str(0) != fd.to_string() {
+            let _w = Test.CliDaemon.append_log(log_path, f"recv_wrong_fd:${fd.to_string()}");
+            "ERR:9"
+        } else {
+            let +op = parts.get_str(1);
+            let +id_s = parts.get_str(2);
+            let +esnap = parts.get_str(3);
+            let +stale = op == "root" && (root_snap == "" || esnap != root_snap);
+            let +pay = if op == "admit" {
+                Daemon.Protocol.encode_ticket(Daemon.Protocol.Ticket { id: 9, granted_mb: 512, cpus: 1 })
+            } else if op == "status" {
+                "pid=1234 state=ready"
+            } else if op == "root" && stale == false {
+                root_payload
+            } else {
+                ""
+            };
+            let +served = if op == "root" && stale == false { root_snap } else { "" };
+            let +code = if stale { "STALE" } else { "OK" };
+            let +resp = Daemon.Protocol.Response { proto: 1, id: Core.Str.str_to_u64(id_s), ok: stale == false, code: code, compiler_id: cid, served_snapshot: served, payload: pay };
+            let _w = Test.CliDaemon.append_log(log_path, f"recv:${fd.to_string()}:${op}:${id_s}:${code}");
+            f"OK:${Daemon.Protocol.encode_resp(resp)}"
+        }
+    }
+    fn close(fd: i64) -> bool {
+        let _w = Test.CliDaemon.append_log(log_path, f"close:${fd.to_string()}");
+        true
+    }
+    fn flock_try(path: String) -> i64 {
+        let _w = Test.CliDaemon.append_log(log_path, f"flock_try:${path}");
+        8
+    }
+    fn flock_unlock(fd: i64) -> bool {
+        let _w = Test.CliDaemon.append_log(log_path, f"flock_unlock:${fd.to_string()}");
+        true
+    }
+    fn stat_dev_ino(path: String) -> String {
+        let _w = Test.CliDaemon.append_log(log_path, f"stat:${path}");
+        "2049:99"
+    }
+    fn peer_pid(fd: i64) -> i64 { 1234 }
+    fn peer_uid(fd: i64) -> i64 { uid }
+    fn unlink(path: String) -> bool {
+        let _w = Test.CliDaemon.append_log(log_path, f"unlink:${path}");
+        true
+    }
+}
+
+fn Test.CliDaemon.append_log(+path: String, +line: String) -> bool needs { Fs } {
+    let +cur = Core.Fs.read_or(path, "");
+    Core.Fs.write_ok(path, cur.concat(line).concat("\n"))
+}
+
+fn Test.CliDaemon.check_admit_and_land(+dir: String) -> bool needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
+    let +empty_g = Core.Str.empty_strs();
+    let +fake_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let +tee_av = "dirt tee".split(" ");
+    let +tee_spec = Cli.Registry.resolve(tee_av);
+    let +log_sess = dir.concat("/sess.log");
+    let +proc_sess = dir.concat("/proc_sess.log");
+    let +sess = provide { Test.CliDaemon.StateSock(log_sess, 1000, fake_sha, 1, "", ""), Test.Dirtd.Client.MockEnv("", "", "", "/run/user/1000"), Test.CliDaemon.StateProc(proc_sess, "0\n1000\n", "0\n/home/u/repo/dirt.db\n", fake_sha), FixedClock(0) } {
+        Cli.Daemon.ensure_session(tee_av, "/home/u/repo/dirt.db", "/usr/local/bin/dirt")
+    };
+    let +slog = Core.Fs.read_or(log_sess, "");
+    let +sproc = Core.Fs.read_or(proc_sess, "");
+    let +sess_ok = sess.ok
+        && sess.uid == 1000
+        && sess.dev_ino == "2049:99"
+        && Test.CliDaemon.count_prefix(sproc, "bin:id") == 1
+        && Test.CliDaemon.count_prefix(sproc, "bin:realpath") == 1
+        && Test.CliDaemon.count_prefix(slog, "stat:") == 1;
+    let +log_tee = dir.concat("/tee.log");
+    let +proc_tee = dir.concat("/proc_tee.log");
+    let _r_tee = provide { Test.CliDaemon.StateSock(log_tee, 1000, fake_sha, 1, "", ""), Test.Dirtd.Client.MockEnv("", "", "", "/run/user/1000"), Test.CliDaemon.StateProc(proc_tee, "0\n1000\n", "0\n/home/u/repo/dirt.db\n", fake_sha), FixedClock(0) } {
+        Cli.DaemonHook.run_with_daemon(tee_spec, tee_av, empty_g, tee_av, false, "/home/u/repo/dirt.db", "main", "/usr/local/bin/dirt")
+    };
+    let +tlog = Core.Fs.read_or(log_tee, "");
+    let +tproc = Core.Fs.read_or(proc_tee, "");
+    let +tparts = tlog.split("send:102:release:3:9");
+    let +tee_ok = tparts.len() == 2
+        && tparts.get_str(0).contains("send:102:admit:1:")
+        && tparts.get_str(0).contains("send:103:write_lock:1:")
+        && tparts.get_str(0).contains("send:103:write_unlock:2:")
+        && tparts.get_str(0).contains("close:103")
+        && tparts.get_str(0).contains("close:102") == false
+        && tparts.get_str(1).contains("close:102")
+        && Test.CliDaemon.count_prefix(tproc, "bin:id") == 1
+        && Test.CliDaemon.count_prefix(tlog, "stat:") == 1;
+    let +land_av = "dirt tee --land".split(" ");
+    let +log_land = dir.concat("/land.log");
+    let +proc_land = dir.concat("/proc_land.log");
+    let _r_land = provide { Test.CliDaemon.StateSock(log_land, 1000, fake_sha, 1, "", ""), Test.Dirtd.Client.MockEnv("", "", "", "/run/user/1000"), Test.CliDaemon.StateProc(proc_land, "0\n1000\n", "0\n/home/u/repo/dirt.db\n", fake_sha), FixedClock(0) } {
+        Cli.DaemonHook.run_with_daemon(tee_spec, land_av, empty_g, land_av, false, "/home/u/repo/dirt.db", "main", "/usr/local/bin/dirt")
+    };
+    let +llog = Core.Fs.read_or(log_land, "");
+    let +lparts = llog.split("send:102:release:3:9");
+    let +land_ok = lparts.len() == 2
+        && lparts.get_str(0).contains("send:102:admit:1:")
+        && lparts.get_str(0).contains("close:102") == false
+        && lparts.get_str(1).contains("close:102")
+        && llog.contains("write_lock") == false
+        && llog.contains("write_unlock") == false;
+    sess_ok && tee_ok && land_ok
+}
+
+fn Test.CliDaemon.check_daemon_registry() -> bool {
+    let +bad_av = "dirt daemon status --bad-flag".split(" ");
+    let +bad_s = Cli.Registry.resolve(bad_av);
+    let +bad_err = Cli.Parse.preflight(bad_s, bad_av);
+    Test.CliDaemon.resolve_daemon_ok("dirt daemon status", "daemon status")
+        && Test.CliDaemon.resolve_daemon_ok("dirt daemon stop", "daemon stop")
+        && Test.CliDaemon.resolve_daemon_ok("dirt daemon compact", "daemon compact")
+        && Test.CliDaemon.resolve_daemon_ok("dirt daemon serve", "daemon serve")
+        && Test.CliDaemon.resolve_daemon_ok("dirt daemon --db /tmp/x.db status", "daemon status")
+        && Test.CliDaemon.resolve_daemon_ok("dirt daemon --db=/tmp/x.db --socket /tmp/s.sock stop", "daemon stop")
+        && Test.CliDaemon.resolve_daemon_ok("dirt daemon --socket /tmp/s.sock compact", "daemon compact")
+        && Test.CliDaemon.resolve_daemon_ok("dirt daemon serve --db /tmp/x.db --socket /tmp/s.sock --idle-ms 60000", "daemon serve")
+        && Test.CliDaemon.resolve_daemon_ok("dirt daemon --db status stop", "daemon stop")
+        && bad_err.starts_with("UnknownFlag")
+        && Cli.Main.cli_sub_class("daemon", "status") == 0
+        && Cli.Main.cli_sub_class("daemon", "stop") == 0
+        && Cli.Main.cli_sub_class("daemon", "compact") == 0
+        && Cli.Main.cli_sub_class("daemon", "serve") == 0
+        && Cli.Main.cli_sub_class("daemon", "other") == 99
+}
+
+fn Test.CliDaemon.check_dispatch_and_fallback() -> bool needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
+    let (rc_dir_d, out_dir_d) = Cli.Resources.route("dirt daemon status".split(" "), false);
+    let (rc_dir_v, out_dir_v) = Cli.Resources.route("dirt --no-daemon --version".split(" "), false);
+    let +ver_av = "dirt --version".split(" ");
+    let +ver_spec = Cli.Registry.resolve(ver_av);
+    let +no_d_g = Core.Str.empty_strs().push("--no-daemon");
+    let +empty_g = Core.Str.empty_strs();
+    let +ds_av = "dirt daemon status".split(" ");
+    let +ds_spec = Cli.Registry.resolve(ds_av);
+    let +no_sock_ok = provide { Daemon.Protocol.NoUnixSock, FixedClock(0) } {
+        let (rc1, out1) = Cli.DaemonHook.run_with_daemon(ver_spec, ver_av, no_d_g, "dirt --no-daemon --version".split(" "), false, "/home/u/dirt.db", "main", "/usr/local/bin/dirt");
+        let (rc2, out2) = Cli.DaemonHook.run_with_daemon(ver_spec, ver_av, empty_g, ver_av, false, "/home/u/dirt.db", "main", "/usr/local/bin/dirt");
+        let (rc3, out3) = Cli.DaemonHook.run_with_daemon(ds_spec, ds_av, empty_g, ds_av, false, "", "", "");
+        let (rc4, out4) = Cli.Resources.route_with_daemon("dirt --no-daemon --version".split(" "), false);
+        let (rc5, out5) = Cli.Resources.route_with_daemon("dirt daemon --db /tmp/x.db status".split(" "), false);
+        rc1 == 0 && out1.contains("dirt ")
+            && rc2 == 0 && out2.contains("dirt ")
+            && rc3 == 1 && out3.contains("daemon:")
+            && rc4 == 0 && out4.contains("dirt ")
+            && rc5 == 1 && out5.contains("daemon:")
+    };
+    let my_uid = Cli.Daemon.current_uid_i64();
+    let +cid = Daemon.Client.compiler_id();
+    let +resp = Daemon.Protocol.Response { proto: 1, id: 1, ok: true, code: "OK", compiler_id: cid, served_snapshot: "", payload: "pid=1234 state=ready" };
+    let +mock_ok = if my_uid >= 0 {
+        provide { Test.CliDaemon.MockDaemonSock(my_uid, f"OK:${Daemon.Protocol.encode_resp(resp)}"), FixedClock(0) } {
+            let (rc_s, out_s) = Cli.Resources.route_with_daemon("dirt daemon status --socket /tmp/mock.sock".split(" "), false);
+            let (rc_p, out_p) = Cli.Resources.route_with_daemon("dirt daemon --socket /tmp/mock.sock stop".split(" "), false);
+            let (rc_c, out_c) = Cli.Resources.route_with_daemon("dirt daemon compact --socket /tmp/mock.sock".split(" "), false);
+            let (rc_skip, out_skip) = Cli.DaemonHook.run_with_daemon(ver_spec, ver_av, no_d_g, "dirt --no-daemon --version".split(" "), false, "/home/u/dirt.db", "main", "/usr/local/bin/dirt");
+            rc_s == 0 && out_s.contains("pid=1234 state=ready")
+                && rc_p == 0 && out_p.contains("daemon: stopped")
+                && rc_c == 0 && out_c.contains("daemon: compacted")
+                && rc_skip == 0 && out_skip.contains("dirt ")
+        }
+    } else {
+        true
+    };
+    rc_dir_d == 1 && out_dir_d.contains("daemon unavailable (direct mode)")
+        && rc_dir_v == 0 && out_dir_v.contains("dirt ")
+        && no_sock_ok
+        && mock_ok
+}
+
+fn Test.CliDaemon.check_get_root_on_fd() -> bool needs { Fs, Process } {
+    let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dirt_get_root_fd_XXXXXX", "", "", ""));
+    if dir.starts_with("/tmp/dirt_get_root_fd_") == false {
+        false
+    } else {
+        let +log = dir.concat("/root.log");
+        let +ok1 = provide { Test.CliDaemon.RootTestSock(log, "cid0", "snap0", "PAYLOAD0") } {
+            let +hit = match Daemon.Client.get_root_on_fd(102, "cid0", "2049:99", "main", "snap0") {
+                Option::Some(p) => p == "PAYLOAD0",
+                Option::None => false,
+            };
+            let +bad_snap = match Daemon.Client.get_root_on_fd(102, "cid0", "2049:99", "main", "snap1") {
+                Option::None => true,
+                Option::Some(_p) => false,
+            };
+            let +bad_cid = match Daemon.Client.get_root_on_fd(102, "cid1", "2049:99", "main", "snap0") {
+                Option::None => true,
+                Option::Some(_p) => false,
+            };
+            let +bad_fd = match Daemon.Client.get_root_on_fd(-1, "cid0", "2049:99", "main", "snap0") {
+                Option::None => true,
+                Option::Some(_p) => false,
+            };
+            let +empty_snap = match Daemon.Client.get_root_on_fd(102, "cid0", "2049:99", "main", "") {
+                Option::None => true,
+                Option::Some(_p) => false,
+            };
+            let +empty_cid = match Daemon.Client.get_root_on_fd(102, "", "2049:99", "main", "snap0") {
+                Option::None => true,
+                Option::Some(_p) => false,
+            };
+            hit && bad_snap && bad_cid && bad_fd && empty_snap && empty_cid
+        };
+        let +ok2 = provide { Test.CliDaemon.RootTestSock(log, "cid0", "", "PAYLOAD0") } {
+            match Daemon.Client.get_root_on_fd(102, "cid0", "2049:99", "main", "snap0") {
+                Option::None => true,
+                Option::Some(_p) => false,
+            }
+        };
+        let +rlog = Core.Fs.read_or(log, "");
+        let +no_close = rlog.contains("close:") == false && Test.CliDaemon.count_prefix(rlog, "send:102") == 4;
+        let _clean = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        ok1 && ok2 && no_close
+    }
+}
+
+fn Test.CliDaemon.check_hook_predicates() -> bool {
+    Cli.DaemonHook.is_write_cmd("tee")
+        && Cli.DaemonHook.is_write_cmd("patch")
+        && Cli.DaemonHook.is_write_cmd("rm")
+        && Cli.DaemonHook.is_write_cmd("mv")
+        && Cli.DaemonHook.is_write_cmd("batch")
+        && Cli.DaemonHook.is_write_cmd("rebase")
+        && Cli.DaemonHook.is_write_cmd("restore")
+        && Cli.DaemonHook.is_write_cmd("checkpoint")
+        && Cli.DaemonHook.is_write_cmd("branch create")
+        && Cli.DaemonHook.is_write_cmd("branch rm")
+        && Cli.DaemonHook.is_write_cmd("cat") == false
+        && Cli.DaemonHook.is_write_cmd("find") == false
+        && Cli.DaemonHook.is_write_cmd("grep") == false
+        && Cli.DaemonHook.is_write_cmd("status") == false
+        && Cli.DaemonHook.is_write_cmd("check") == false
+        && Cli.DaemonHook.is_write_cmd("merge") == false
+        && Cli.DaemonHook.is_heavy_admit_cmd("check")
+        && Cli.DaemonHook.is_heavy_admit_cmd("check-only")
+        && Cli.DaemonHook.is_heavy_admit_cmd("test")
+        && Cli.DaemonHook.is_heavy_admit_cmd("build")
+        && Cli.DaemonHook.is_heavy_admit_cmd("tee")
+        && Cli.DaemonHook.is_heavy_admit_cmd("cat") == false
+        && Cli.DaemonHook.is_heavy_admit_cmd("status") == false
+        && Cli.DaemonHook.is_heavy_admit_cmd("merge") == false
+        && Cli.DaemonHook.wants_write_lock("tee", false)
+        && Cli.DaemonHook.wants_write_lock("tee", true) == false
+        && Cli.DaemonHook.wants_write_lock("patch", true) == false
+        && Cli.DaemonHook.wants_write_lock("merge", false) == false
+        && Cli.DaemonHook.should_contact_daemon(true, false)
+        && Cli.DaemonHook.should_contact_daemon(false, false) == false
+        && Cli.DaemonHook.should_contact_daemon(true, true) == false
+        && Cli.DaemonHook.should_contact_daemon(false, true) == false
+        && Cli.DaemonHook.wants_warm_root("check", false, false)
+        && Cli.DaemonHook.wants_warm_root("check-only", false, false)
+        && Cli.DaemonHook.wants_warm_root("check", true, false) == false
+        && Cli.DaemonHook.wants_warm_root("check-only", true, false) == false
+        && Cli.DaemonHook.wants_warm_root("check", false, true) == false
+        && Cli.DaemonHook.wants_warm_root("check-only", false, true) == false
+        && Cli.DaemonHook.wants_warm_root("merge", false, false) == false
+        && Cli.DaemonHook.wants_warm_root("cat", false, false) == false
+        && Cli.DaemonHook.wants_warm_root("test", false, false) == false
+        && Cli.DaemonHook.wants_warm_root("tee", false, false) == false
+}
+
+fn Test.CliDaemon.check_no_daemon_flag() -> bool {
+    Test.CliDaemon.parse_ok("dirt --no-daemon check")
+        && Test.CliDaemon.parse_ok("dirt check --no-daemon")
+        && Test.CliDaemon.parse_ok("dirt status --no-daemon")
+        && Test.CliDaemon.parse_ok("dirt cat Foo.bar --no-daemon")
+        && Test.CliDaemon.parse_ok("dirt tee Foo.bar --no-daemon")
+        && Test.CliDaemon.parse_ok("dirt --no-daemon status --short")
+}
+
+fn Test.CliDaemon.check_stateful_hooks() -> bool needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
+    let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dirt_cli_daemon_test_XXXXXX", "", "", ""));
+    if dir.starts_with("/tmp/dirt_cli_daemon_test_") == false {
+        false
+    } else {
+        let +empty_g = Core.Str.empty_strs();
+        let +fake_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let +admit_land_ok = Test.CliDaemon.check_admit_and_land(dir);
+        let +log_zero = dir.concat("/zero.log");
+        let +proc_zero = dir.concat("/proc_zero.log");
+        let +proc_ctx = dir.concat("/proc_ctx.log");
+        let +ctx_ok = provide { Test.Dirtd.Client.MockEnv("", "", "", "/run/user/1000"), Test.CliDaemon.StateProc(proc_ctx, "0\n1000\n", "0\n/home/u/repo/dirt.db\n", fake_sha) } {
+            let +cmds = "dirt cat Foo.bar\ndirt find Foo\ndirt grep Foo\ndirt status\ndirt merge\ndirt patch --land".split("\n");
+            let +all_empty = for acc = true; i in 0..cmds.len() {
+                let +av = cmds.get_str(i).split(" ");
+                let +spec = Cli.Registry.resolve(av);
+                let (db, br, ex) = Cli.Resources.resolve_daemon_ctx(spec, av, empty_g, av);
+                acc && db == "" && br == "" && ex == ""
+            };
+            all_empty && Core.Fs.read_or(proc_ctx, "") == ""
+        };
+        let +zero_ok = ctx_ok && provide { Test.CliDaemon.StateSock(log_zero, 1000, fake_sha, 1, "", ""), Test.Dirtd.Client.MockEnv("", "", "", "/run/user/1000"), Test.CliDaemon.StateProc(proc_zero, "0\n1000\n", "0\n/home/u/repo/dirt.db\n", fake_sha), FixedClock(0) } {
+            let +cmds = "dirt cat Foo.bar\ndirt find Foo\ndirt grep Foo\ndirt status\ndirt merge".split("\n");
+            let _run = for acc = 0; i in 0..cmds.len() {
+                let +av = cmds.get_str(i).split(" ");
+                let +spec = Cli.Registry.resolve(av);
+                let _res = Cli.DaemonHook.run_with_daemon(spec, av, empty_g, av, false, "/home/u/repo/dirt.db", "main", "/usr/local/bin/dirt");
+                acc.wrap_add(1)
+            };
+            Core.Fs.read_or(log_zero, "") == ""
+                && Test.CliDaemon.count_prefix(Core.Fs.read_or(proc_zero, ""), "bin:id") == 0
+        };
+        let +sp = Daemon.Client.socket_path("/run/user/1000", "1000", "2049:99");
+        let +lp = Daemon.Client.lock_path("/run/user/1000", "1000", "2049:99");
+        let +log_ref = dir.concat("/refused.log");
+        let +proc_ref = dir.concat("/proc_ref.log");
+        let +ref_res = provide { Test.CliDaemon.StateSock(log_ref, 1000, fake_sha, -111, "", ""), Test.CliDaemon.StateProc(proc_ref, "0\n1000\n", "", fake_sha), FixedClock(0) } {
+            Daemon.Client.ensure_started("/home/u/repo/dirt.db", "/usr/local/bin/dirt", sp, lp, 1000) == false
+        };
+        let +rlog = Core.Fs.read_or(log_ref, "");
+        let +start_ok = ref_res
+            && lp == f"${sp}.start.lock"
+            && lp.ends_with(".start.lock")
+            && rlog.contains(f"flock_try:${lp}")
+            && rlog.contains("flock_unlock:8")
+            && rlog.contains("unlink:") == false;
+        let +idle_ok = provide { Test.CliDaemon.StateSock(dir.concat("/idle.log"), 1000, fake_sha, 1, "", ""), Test.Dirtd.Client.MockEnv("", "", "1000", "/run/user/1000"), Test.CliDaemon.StateProc(dir.concat("/proc_idle.log"), "0\n1000\n", "0\n/tmp/x.db\n", fake_sha), FixedClock(0) } {
+            let (rc1, out1) = Cli.Daemon.cmd_daemon_with_id("dirt daemon serve --db /tmp/x.db --socket /tmp/s.sock --idle-ms 60000".split(" "), "/tmp/x.db", fake_sha);
+            let (rc2, out2) = Cli.Daemon.cmd_daemon_with_id("dirt daemon serve --db=/tmp/x.db --socket=/tmp/s.sock --idle-ms=45000".split(" "), "/tmp/x.db", fake_sha);
+            rc1 == 1 && out1.contains("idle_ms=60000") && rc2 == 1 && out2.contains("idle_ms=45000")
+        };
+        let +proc_fwd = dir.concat("/proc_fwd.log");
+        let +fwd_ok = provide { Test.CliDaemon.StateProc(proc_fwd, "0\n1000\n", "", fake_sha) } {
+            let +av = "dirt check".split(" ");
+            let +spec = Cli.Registry.resolve(av);
+            let +q = Cli.Parse.request(spec, Cli.Parse.call(spec, "", "", empty_g, empty_g), av, empty_g, "/home/u/repo/dirt.db", "main");
+            let (rc, _out) = Cli.Toolchain.forward(q, av, empty_g, dir, fake_sha);
+            rc == 0 && Core.Fs.read_or(proc_fwd, "").contains("exec:DIRT_NO_DAEMON=1")
+        };
+        let _clean = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        admit_land_ok && zero_ok && start_ok && idle_ok && fwd_ok
+    }
+}
+
+fn Test.CliDaemon.check_warm_payload_guards(+dir: String, +fake_sha: String, +main_src: String, +base_rows: String, +main_snap: String) -> bool needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
+    let +empty_g = Core.Str.empty_strs();
+    let +chk_av = "dirt check".split(" ");
+    let +chk_spec = Cli.Registry.resolve(chk_av);
+    let +nc_av = "dirt check --no-cache".split(" ");
+    let +log_nc = dir.concat("/nc.log");
+    let (rc_nc, _out_nc) = provide { Test.CliDaemon.StateSock(log_nc, 1000, fake_sha, 1, main_snap, "WARM_PAYLOAD_V1"), Test.Dirtd.Client.MockEnv("", "", "", "/run/user/1000"), Test.CliDaemon.StateProc(log_nc, "0\n1000\n", "0\n/home/u/repo/dirt.db\n", fake_sha), Test.CliDaemon.MockSqlite(main_src, base_rows), FixedClock(0) } {
+        Cli.DaemonHook.run_with_daemon(chk_spec, nc_av, empty_g, nc_av, true, "/home/u/repo/dirt.db", "main", "/usr/local/bin/dirt")
+    };
+    let +nclog = Core.Fs.read_or(log_nc, "");
+    let +nc_ok = rc_nc == 0
+        && nclog.contains("send:102:admit:1:")
+        && nclog.contains(":root:") == false
+        && nclog.contains("/usr/bin/env -u DIRT_WARM_ROOT_PAYLOAD DIRT_RESOURCE_CHILD=1 ")
+        && nclog.contains("DIRT_WARM_ROOT_PAYLOAD=") == false
+        && nclog.contains("send:102:release:3:9");
+    let +log_mc = dir.concat("/mc.log");
+    let (rc_mc, _out_mc) = provide { Test.CliDaemon.StateSock(log_mc, 1000, fake_sha, 1, main_snap, "WARM_PAYLOAD_V1"), Test.Dirtd.Client.MockEnv("", "", "", "/run/user/1000"), Test.CliDaemon.StateProc(log_mc, "0\n1000\n", "0\n/home/u/repo/dirt.db\n", fake_sha), Test.CliDaemon.MockSqlite(main_src, base_rows), FixedClock(0) } {
+        Cli.DaemonHook.run_with_daemon(chk_spec, chk_av, empty_g, chk_av, true, "/home/u/repo/dirt.db", "_m_cand", "/usr/local/bin/dirt")
+    };
+    let +mclog = Core.Fs.read_or(log_mc, "");
+    let +mc_ok = rc_mc == 0
+        && mclog.contains("send:102:admit:1:")
+        && mclog.contains(":root:") == false
+        && mclog.contains("/usr/bin/env -u DIRT_WARM_ROOT_PAYLOAD DIRT_RESOURCE_CHILD=1 ")
+        && mclog.contains("DIRT_WARM_ROOT_PAYLOAD=") == false
+        && mclog.contains("send:102:release:3:9");
+    let +mrg_av = "dirt merge".split(" ");
+    let +mrg_spec = Cli.Registry.resolve(mrg_av);
+    let +log_mrg = dir.concat("/mrg.log");
+    let (rc_mrg, _out_mrg) = provide { Test.CliDaemon.StateSock(log_mrg, 1000, fake_sha, 1, main_snap, "WARM_PAYLOAD_V1"), Test.Dirtd.Client.MockEnv("", "", "", "/run/user/1000"), Test.CliDaemon.StateProc(log_mrg, "0\n1000\n", "0\n/home/u/repo/dirt.db\n", fake_sha), Test.CliDaemon.MockSqlite(main_src, base_rows), FixedClock(0) } {
+        Cli.DaemonHook.run_with_daemon(mrg_spec, mrg_av, empty_g, mrg_av, true, "/home/u/repo/dirt.db", "feat", "/usr/local/bin/dirt")
+    };
+    let +mrglog = Core.Fs.read_or(log_mrg, "");
+    let +mrg_ok = rc_mrg == 0
+        && mrglog.contains("connect:") == false
+        && mrglog.contains("/usr/bin/env -u DIRT_WARM_ROOT_PAYLOAD DIRT_RESOURCE_CHILD=1+ ")
+        && mrglog.contains("DIRT_WARM_ROOT_PAYLOAD=") == false;
+    let +big = for acc = "x"; _i in 0..64 { acc.concat(fake_sha) };
+    let +log_big = dir.concat("/big.log");
+    let (rc_big, _out_big) = provide { Test.CliDaemon.StateSock(log_big, 1000, fake_sha, 1, main_snap, big), Test.Dirtd.Client.MockEnv("", "", "", "/run/user/1000"), Test.CliDaemon.StateProc(log_big, "0\n1000\n", "0\n/home/u/repo/dirt.db\n", fake_sha), Test.CliDaemon.MockSqlite(main_src, base_rows), FixedClock(0) } {
+        Cli.DaemonHook.run_with_daemon(chk_spec, chk_av, empty_g, chk_av, true, "/home/u/repo/dirt.db", "main", "/usr/local/bin/dirt")
+    };
+    let +biglog = Core.Fs.read_or(log_big, "");
+    let +log_big_ex = dir.concat("/big_ex.log");
+    let (rc_big_ex, _out_big_ex) = provide { Test.Dirtd.Client.MockEnv("", "", "", "/run/user/1000"), Test.CliDaemon.StateProc(log_big_ex, "0\n1000\n", "0\n/home/u/repo/dirt.db\n", fake_sha), Test.CliDaemon.MockSqlite(main_src, base_rows) } {
+        let +q_chk = Cli.Parse.request(chk_spec, Cli.Parse.call(chk_spec, "", "", empty_g, empty_g), chk_av, empty_g, "/home/u/repo/dirt.db", "main");
+        Cli.Resources.execute_with_warm(chk_av, empty_g, q_chk, "/usr/local/bin/dirt", big)
+    };
+    let +big_ex_log = Core.Fs.read_or(log_big_ex, "");
+    let +big_ok = big.len() == 4097
+        && rc_big == 0
+        && biglog.contains("recv:102:root:2:OK")
+        && biglog.contains("/usr/bin/env -u DIRT_WARM_ROOT_PAYLOAD DIRT_RESOURCE_CHILD=1 ")
+        && biglog.contains("DIRT_WARM_ROOT_PAYLOAD=") == false
+        && biglog.contains("send:102:release:3:9")
+        && rc_big_ex == 0
+        && big_ex_log.contains("/usr/bin/env -u DIRT_WARM_ROOT_PAYLOAD DIRT_RESOURCE_CHILD=1 ")
+        && big_ex_log.contains("DIRT_WARM_ROOT_PAYLOAD=") == false;
+    let +log_unsup = dir.concat("/unsup.log");
+    let _r_unsup = provide { Test.CliDaemon.StateSock(log_unsup, 1000, fake_sha, 1, main_snap, "WARM_PAYLOAD_V1"), Test.Dirtd.Client.MockEnv("", "", "", "/run/user/1000"), Test.CliDaemon.StateProc(log_unsup, "0\n1000\n", "0\n/home/u/repo/dirt.db\n", fake_sha), Test.CliDaemon.MockSqlite(main_src, base_rows), FixedClock(0) } {
+        Cli.DaemonHook.run_with_daemon(chk_spec, chk_av, empty_g, chk_av, false, "/home/u/repo/dirt.db", "main", "/usr/local/bin/dirt")
+    };
+    let +ulog = Core.Fs.read_or(log_unsup, "");
+    let +unsup_ok = ulog.contains("send:102:admit:1:")
+        && ulog.contains(":root:") == false
+        && ulog.contains("send:102:release:3:9")
+        && ulog.contains("close:102");
+    nc_ok && mc_ok && mrg_ok && big_ok && unsup_ok
+}
+
+fn Test.CliDaemon.check_warm_payload_prop() -> bool needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena } {
+    let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/dirt_warm_prop_XXXXXX", "", "", ""));
+    if dir.starts_with("/tmp/dirt_warm_prop_") == false {
+        false
+    } else {
+        let +empty_g = Core.Str.empty_strs();
+        let +fake_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let +main_src = "fn Demo.x() -> i64 { 1 }\n";
+        let +base_rows = "Demo.x|h1\n";
+        let +main_snap = Core.Hash.content_hash(main_src);
+        let +feat_snap = Core.Hash.content_hash(base_rows);
+        let +chk_av = "dirt check".split(" ");
+        let +chk_spec = Cli.Registry.resolve(chk_av);
+        let +log_chk = dir.concat("/chk.log");
+        let (rc_chk, _out_chk) = provide { Test.CliDaemon.StateSock(log_chk, 1000, fake_sha, 1, main_snap, "WARM_PAYLOAD_V1"), Test.Dirtd.Client.MockEnv("", "", "", "/run/user/1000"), Test.CliDaemon.StateProc(log_chk, "0\n1000\n", "0\n/home/u/repo/dirt.db\n", fake_sha), Test.CliDaemon.MockSqlite(main_src, base_rows), FixedClock(0) } {
+            Cli.DaemonHook.run_with_daemon(chk_spec, chk_av, empty_g, chk_av, true, "/home/u/repo/dirt.db", "main", "/usr/local/bin/dirt")
+        };
+        let +clog = Core.Fs.read_or(log_chk, "");
+        let +root_line = f"send:102:root:2:main:${main_snap}";
+        let +c_r = clog.split(root_line);
+        let +c_rel = if c_r.len() == 2 { c_r.get_str(1).split("send:102:release:3:9") } else { empty_g };
+        let +chk_ok = rc_chk == 0
+            && feat_snap != main_snap
+            && Test.CliDaemon.count_prefix(clog, "connect:") == 2
+            && c_r.len() == 2
+            && c_r.get_str(0).contains("send:102:admit:1:")
+            && c_r.get_str(0).contains("close:102") == false
+            && c_rel.len() == 2
+            && c_rel.get_str(0).contains("recv:102:root:2:OK")
+            && c_rel.get_str(0).contains("/usr/bin/env -u DIRT_WARM_ROOT_PAYLOAD DIRT_RESOURCE_CHILD=1 DIRT_WARM_ROOT_PAYLOAD=WARM_PAYLOAD_V1 ")
+            && c_rel.get_str(0).contains("close:102") == false
+            && c_rel.get_str(1).contains("close:102");
+        let +co_av = "dirt check-only".split(" ");
+        let +co_spec = Cli.Registry.resolve(co_av);
+        let +log_co = dir.concat("/co.log");
+        let (rc_co, _out_co) = provide { Test.CliDaemon.StateSock(log_co, 1000, fake_sha, 1, main_snap, "WARM_PAYLOAD_V1"), Test.Dirtd.Client.MockEnv("", "", "", "/run/user/1000"), Test.CliDaemon.StateProc(log_co, "0\n1000\n", "0\n/home/u/repo/dirt.db\n", fake_sha), Test.CliDaemon.MockSqlite(main_src, base_rows), FixedClock(0) } {
+            Cli.DaemonHook.run_with_daemon(co_spec, co_av, empty_g, co_av, true, "/home/u/repo/dirt.db", "feat", "/usr/local/bin/dirt")
+        };
+        let +colog = Core.Fs.read_or(log_co, "");
+        let +co_ok = rc_co == 0
+            && Test.CliDaemon.count_prefix(colog, "connect:") == 2
+            && colog.contains(f"send:102:root:2:main:${main_snap}")
+            && colog.contains("recv:102:root:2:OK")
+            && colog.contains(feat_snap) == false
+            && colog.contains("/usr/bin/env -u DIRT_WARM_ROOT_PAYLOAD DIRT_RESOURCE_CHILD=1 DIRT_WARM_ROOT_PAYLOAD=WARM_PAYLOAD_V1 ")
+            && colog.contains("send:102:release:3:9");
+        let +log_st = dir.concat("/stale.log");
+        let (rc_st, _out_st) = provide { Test.CliDaemon.StateSock(log_st, 1000, fake_sha, 1, feat_snap, "WARM_PAYLOAD_V1"), Test.Dirtd.Client.MockEnv("", "", "", "/run/user/1000"), Test.CliDaemon.StateProc(log_st, "0\n1000\n", "0\n/home/u/repo/dirt.db\n", fake_sha), Test.CliDaemon.MockSqlite(main_src, base_rows), FixedClock(0) } {
+            Cli.DaemonHook.run_with_daemon(chk_spec, chk_av, empty_g, chk_av, true, "/home/u/repo/dirt.db", "main", "/usr/local/bin/dirt")
+        };
+        let +stlog = Core.Fs.read_or(log_st, "");
+        let +stale_ok = rc_st == 0
+            && stlog.contains(f"send:102:root:2:main:${main_snap}")
+            && stlog.contains("recv:102:root:2:STALE")
+            && stlog.contains("/usr/bin/env -u DIRT_WARM_ROOT_PAYLOAD DIRT_RESOURCE_CHILD=1 ")
+            && stlog.contains("DIRT_WARM_ROOT_PAYLOAD=") == false
+            && stlog.contains("send:102:release:3:9");
+        let +guards_ok = Test.CliDaemon.check_warm_payload_guards(dir, fake_sha, main_src, base_rows, main_snap);
+        let _clean = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+        chk_ok && co_ok && stale_ok && guards_ok
+    }
+}
+
+fn Test.CliDaemon.count_prefix(+text: String, +prefix: String) -> u64 {
+    if text == "" {
+        0
+    } else {
+        let +lines = text.split("\n");
+        for acc = 0; i in 0..lines.len() {
+            if lines.get_str(i).starts_with(prefix) { acc.wrap_add(1) } else { acc }
+        }
+    }
+}
+
+fn Test.CliDaemon.parse_ok(+cmd: String) -> bool {
+    let +raw = cmd.split(" ");
+    let input = Cli.Parse.global(raw);
+    let +av = Cli.Parse.canonical(input.args);
+    let s = Cli.Registry.resolve(av);
+    input.error == ""
+        && Core.Args.has_flag(input.globals, "--no-daemon")
+        && Core.Args.has_flag(av, "--no-daemon") == false
+        && s.path != ""
+        && Cli.Parse.preflight(s, av) == ""
+}
+
+fn Test.CliDaemon.resolve_daemon_ok(+cmd: String, +want: String) -> bool {
+    let +raw = cmd.split(" ");
+    let input = Cli.Parse.global(raw);
+    let +av = Cli.Parse.canonical(input.args);
+    let s = Cli.Registry.resolve(av);
+    input.error == "" && s.path == want && Cli.Parse.preflight(s, av) == ""
+}
+
+host_test Test.CliDaemon.cli_daemon_dispatch() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, CapIo, RealIoCap, RealHttp, RealArena } {
+        assert(Test.CliDaemon.check_no_daemon_flag(), "--no-daemon global flag parses cleanly")
+            .wrap_add(assert(Test.CliDaemon.check_daemon_registry(), "daemon subcommands resolve and canonicalize"))
+            .wrap_add(assert(Test.CliDaemon.check_hook_predicates(), "write, heavy-admit, and warm-root predicates"))
+            .wrap_add(assert(Test.CliDaemon.check_dispatch_and_fallback(), "daemon dispatch and NoUnixSock fallback"))
+            .wrap_add(assert(Test.CliDaemon.check_stateful_hooks(), "stateful mock socket: admit lease fd, zero-overhead reads/merge, tee --land, .start.lock/no-unlink, --idle-ms, toolchain DIRT_NO_DAEMON"))
+            .wrap_add(assert(Test.CliDaemon.check_get_root_on_fd(), "get_root_on_fd validates snapshot/compiler_id and never closes fd"))
+            .wrap_add(assert(Test.CliDaemon.check_warm_payload_prop(), "supervised check/check-only propagates DIRT_WARM_ROOT_PAYLOAD over admit lease fd; --no-cache and _m_cand skip root"))
+    }
+}
+

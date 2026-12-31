@@ -1,0 +1,293 @@
+fn Test.DaemonServe.check_clock_layer() -> bool {
+    provide { FixedClock(42) } {
+        Clock.now() == 42
+    }
+}
+
+fn Test.DaemonServe.check_run_and_negative(
+    +tmp_dir: String,
+    +db: String,
+    +cid: String,
+    +dev_ino: String,
+    +main_root: String,
+) -> u64 needs { Fs, Sqlite, UnixSock, Clock, Arena } {
+    let +sock_idle = f"${tmp_dir}/idle.sock";
+    let +stale_dir = f"${sock_idle}.images";
+    let _mk = Core.Fs.mkdir_ok(stale_dir);
+    let +stale_file = f"${stale_dir}/seg-0-stale.img";
+    let _ws = Core.Fs.write_ok(stale_file, "stale");
+    let +rc_idle = Daemon.Serve.run(db, sock_idle, 50, cid);
+    let +idle_ok = rc_idle == 0 && Fs.exists(sock_idle) == false && Fs.exists(stale_file) == false;
+
+    let +sock_locked = f"${tmp_dir}/locked.sock";
+    let +lock_path = Daemon.Broker.daemon_lock_path(sock_locked);
+    let +held_fd = UnixSock.flock_try(lock_path);
+    let _ws2 = Core.Fs.write_ok(sock_locked, "keep-me");
+    let +rc_dup = Daemon.Serve.run(db, sock_locked, 50, cid);
+    let +dup_ok = held_fd >= 0 && rc_dup == 0 && Fs.exists(sock_locked);
+    let _rm_s = Core.Fs.rm_quiet(sock_locked);
+    let _ulk = if held_fd >= 0 { UnixSock.flock_unlock(held_fd) } else { false };
+
+    let +st0 = Daemon.Serve.init_runtime(db, dev_ino, stale_dir, 60000, cid, Clock.now(), -1);
+    let +req_stale = Test.DaemonServe.mk_req(10, "root", cid, dev_ino, "main", "0000000000000000000000000000000000000000000000000000000000000000", "");
+    let (st_stale, opt_stale) = Daemon.Serve.handle_request(st0, 1, 1000, 100, 1000, req_stale, 1000);
+    let +stale_ok = match opt_stale {
+        Option::Some(r) => r.ok == false && r.code == "STALE" && st_stale.pub.store.next_gen == 1,
+        Option::None => false,
+    };
+    let +req_uid = Test.DaemonServe.mk_req(11, "root", cid, dev_ino, "main", main_root, "");
+    let (_st_u, opt_uid) = Daemon.Serve.handle_request(st0, 1, 1001, 100, 1000, req_uid, 1000);
+    let +uid_ok = match opt_uid {
+        Option::Some(r) => r.ok == false && r.code == "DENIED",
+        Option::None => false,
+    };
+    let +req_abs = Test.DaemonServe.mk_req(12, "root", "absent", dev_ino, "main", main_root, "");
+    let (st_abs, opt_abs) = Daemon.Serve.handle_request(st0, 1, 1000, 100, 1000, req_abs, 1000);
+    let +abs_ok = match opt_abs {
+        Option::Some(r) => r.ok == false && r.code == "STALE" && st_abs.pub.store.next_gen == 1,
+        Option::None => false,
+    };
+    let +req_br = Test.DaemonServe.mk_req(13, "root", cid, dev_ino, "feat", main_root, "");
+    let (st_br, opt_br) = Daemon.Serve.handle_request(st0, 1, 1000, 100, 1000, req_br, 1000);
+    let +br_ok = match opt_br {
+        Option::Some(r) => r.ok == false && r.code == "STALE" && st_br.pub.store.next_gen == 1,
+        Option::None => false,
+    };
+    assert(idle_ok, "Daemon.Serve.run idle exit cleans socket and sweeps stale images")
+        .wrap_add(assert(dup_ok, "Daemon.Serve.run with held .daemon.lock exits 0 and preserves socket"))
+        .wrap_add(assert(stale_ok, "stale root request returns STALE without rebuilding main"))
+        .wrap_add(assert(uid_ok && abs_ok && br_ok, "handle_request rejects wrong uid, absent cid, and non-main branch"))
+}
+
+fn Test.DaemonServe.check_warm_reuse_and_parity(
+    +db: String,
+    +db_cold: String,
+    +cid: String,
+    +warm_base: Emit.Overlay.Base,
+) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {
+    let +delta = Db.Overlay.delta_for_branch(db, "feat", warm_base);
+    let +src = Db.Store.db_load_branch_src(db, "feat");
+    let (s, ts) = Emit.Remote.parsed(src, false);
+    let +memo = Core.Str.empty_str_map().insert("$compiler_id", cid);
+    let +cold = Emit.Build.lower_selected(s, ts, false, true, memo);
+    let +scan = Emit.Overlay.scan_decls(ts, cold.syms, false, true, memo, warm_base);
+    let +plan = Emit.Overlay.plan_names(warm_base, delta, scan.target_order, scan.keys, scan.gen_dirty);
+    let +reusable_n = for n = 0; nm in plan.target_order {
+        if plan.reusable.contains(nm) { n.wrap_add(1) } else { n }
+    };
+    let (rc_cf, dg_cf, ca_cf) = Db.Query.check_result_pre(db_cold, "feat", false, true, false, "", "");
+    let (rc_wf, dg_wf, ca_wf) = Db.Query.check_result_with_base(db, "feat", false, true, false, warm_base);
+    assert(delta.base_root == warm_base.root, "delta.base_root matches warm_base.root")
+        .wrap_add(assert(reusable_n > 0, "Emit.Overlay.plan_names reuses unchanged units"))
+        .wrap_add(assert(plan.reusable.contains("App.keep"), "App.keep reused from warm base"))
+        .wrap_add(assert(plan.reusable.contains("App.edit") == false, "App.edit lowered cold"))
+        .wrap_add(assert(rc_cf == 0 && rc_wf == 0 && dg_cf == dg_wf && ca_cf == false && ca_wf == false, "warm check_result_with_base == cold check_result_pre"))
+}
+
+fn Test.DaemonServe.empty_fds() -> Vec<i64> {
+    Vec::new()
+}
+
+fn Test.DaemonServe.mk_req(
+    id: u64,
+    +op: String,
+    +cid: String,
+    +dev_ino: String,
+    +branch: String,
+    +expect_snap: String,
+    +payload: String,
+) -> Daemon.Protocol.Request {
+    Daemon.Protocol.Request {
+        proto: Daemon.Protocol.proto_major(),
+        id: id,
+        op: op,
+        compiler_id: cid,
+        db_dev_ino: dev_ino,
+        branch: branch,
+        expect_snapshot: expect_snap,
+        payload: payload,
+    }
+}
+
+fn Test.DaemonServe.none_resp() -> Option<Daemon.Protocol.Response> {
+    Option::None
+}
+
+fn Test.DaemonServe.rpc_step(
+    +st: Daemon.Serve.Runtime,
+    lfd: i64,
+    +clients: Vec<i64>,
+    cfd: i64,
+    +req: Daemon.Protocol.Request,
+) -> (Daemon.Serve.Runtime, Vec<i64>, Option<Daemon.Protocol.Response>) needs { Fs, Sqlite, UnixSock, Clock, Arena } {
+    let +sent = UnixSock.send_frame(cfd, Daemon.Protocol.encode_req(req));
+    if sent < 0 {
+        (st, clients, Test.DaemonServe.none_resp())
+    } else {
+        let (st1, cs1) = Daemon.Serve.step(st, lfd, clients, Clock.now());
+        let +raw = UnixSock.recv_frame(cfd, Daemon.Protocol.max_frame_bytes(), 5000);
+        (st1, cs1, Daemon.Client.parse_rpc_frame(raw, req))
+    }
+}
+
+fn Test.DaemonServe.run_compact_release_stop(
+    +st3: Daemon.Serve.Runtime,
+    lfd: i64,
+    +cs3: Vec<i64>,
+    cfd: i64,
+    +sock: String,
+    +cid: String,
+    +dev_ino: String,
+    +main_root: String,
+    +old_seg_path: String,
+    ticket_id: u64,
+) -> (Daemon.Serve.Runtime, Vec<i64>, u64) needs { Fs, Sqlite, UnixSock, Clock, Arena } {
+    let +req_cmp = Test.DaemonServe.mk_req(10, "compact", cid, dev_ino, "", "", "");
+    let (st4, cs4, opt_cmp) = Test.DaemonServe.rpc_step(st3, lfd, cs3, cfd, req_cmp);
+    let +cmp_ok = match opt_cmp {
+        Option::Some(r) => r.ok && r.code == "OK" && r.payload == main_root,
+        Option::None => false,
+    };
+    let +old_kept_while_pinned = Fs.exists(old_seg_path);
+    let +new_seg_path = st4.pub.current_seg_path;
+    let +new_exists_1 = new_seg_path != "" && new_seg_path != old_seg_path && Fs.exists(new_seg_path);
+
+    let +req_rel = Test.DaemonServe.mk_req(3, "release", cid, dev_ino, "", "", ticket_id.to_string());
+    let (st5, cs5, opt_rel) = Test.DaemonServe.rpc_step(st4, lfd, cs4, cfd, req_rel);
+    let +rel_ok = match opt_rel {
+        Option::Some(r) => r.ok && r.code == "OK",
+        Option::None => false,
+    };
+    let _cl_c = UnixSock.close(cfd);
+    let (st6, cs6) = Daemon.Serve.step(st5, lfd, cs5, Clock.now());
+    let +old_swept = Fs.exists(old_seg_path) == false;
+    let +new_kept = Fs.exists(new_seg_path);
+
+    let +cfd2 = UnixSock.connect(sock);
+    let (st7, cs7) = Daemon.Serve.step(st6, lfd, cs6, Clock.now());
+    let +req_stop = Test.DaemonServe.mk_req(4, "stop", cid, dev_ino, "", "", "");
+    let (st8, cs8, opt_stop) = Test.DaemonServe.rpc_step(st7, lfd, cs7, cfd2, req_stop);
+    let +stop_ok = match opt_stop {
+        Option::Some(r) => r.ok && r.code == "OK",
+        Option::None => false,
+    };
+    let _cl_c2 = UnixSock.close(cfd2);
+    let +rc = assert(cmp_ok, "compact RPC succeeded")
+        .wrap_add(assert(old_kept_while_pinned, "old segment kept on disk while pinned"))
+        .wrap_add(assert(new_exists_1, "compacted segment published to distinct path"))
+        .wrap_add(assert(rel_ok && st5.rt.ledger.active.len() == 0, "release RPC cleared ticket"))
+        .wrap_add(assert(cs6.len() == 0 && st6.pub.store.leases.len() == 0, "drop_client removed fd and unpinned lease"))
+        .wrap_add(assert(old_swept, "retired segment swept after client close"))
+        .wrap_add(assert(new_kept, "current compacted segment preserved after sweep"))
+        .wrap_add(assert(cfd2 >= 0 && stop_ok && st8.rt.srv.stop_requested, "stop RPC stopped daemon"));
+    (st8, cs8, rc)
+}
+
+fn Test.DaemonServe.run_e2e_body(
+    +tmp_dir: String,
+) -> u64 needs { Fs, Sqlite, UnixSock, Clock, Arena, Frozen, Process, Env, Io } {
+    let +db = f"${tmp_dir}/test.db";
+    let +db_cold = f"${tmp_dir}/cold.db";
+    let +sock = f"${tmp_dir}/dirtd.sock";
+    let +img_dir = f"${sock}.images";
+    let +lock_path = Daemon.Broker.daemon_lock_path(sock);
+    let _s1 = Test.DaemonServe.seed_db(db);
+    let _s2 = Test.DaemonServe.seed_db(db_cold);
+    let (_m0, tools_init) = Db.Identity.capture_check(db, "main");
+    let +cid = Db.Overlay.compiler_id_from_tools(tools_init);
+    let +main_root = Db.Identity.source(db, "main");
+    let +dev_ino = UnixSock.stat_dev_ino(db);
+    let +lock_fd = UnixSock.flock_try(lock_path);
+    let +lfd = UnixSock.listen(sock);
+    let +st0 = Daemon.Serve.init_runtime(db, dev_ino, img_dir, 60000, cid, Clock.now(), lock_fd);
+    let +cfd = UnixSock.connect(sock);
+    let (st1, cs1) = Daemon.Serve.step(st0, lfd, Test.DaemonServe.empty_fds(), Clock.now());
+
+    let +ask = Daemon.Protocol.Ask { kind: "check", est_mb: 64, cpus: 1, cgroup_path: "", client_pid: 0 };
+    let +req_adm = Test.DaemonServe.mk_req(1, "admit", cid, dev_ino, "feat", "", Daemon.Protocol.encode_ask(ask));
+    let (st2, cs2, opt_adm) = Test.DaemonServe.rpc_step(st1, lfd, cs1, cfd, req_adm);
+    let +ticket_id = match opt_adm {
+        Option::Some(r) => if r.ok && r.code == "OK" {
+            match Daemon.Protocol.decode_ticket(r.payload) {
+                Option::Some(tk) => tk.id,
+                Option::None => 0,
+            }
+        } else { 0 },
+        Option::None => 0,
+    };
+
+    let +req_root = Test.DaemonServe.mk_req(2, "root", cid, dev_ino, "main", main_root, "");
+    let (st3, cs3, opt_root) = Test.DaemonServe.rpc_step(st2, lfd, cs2, cfd, req_root);
+    let (root_ok, root_payload) = match opt_root {
+        Option::Some(r) => (
+            r.ok && r.code == "OK" && r.served_snapshot == main_root && r.compiler_id == cid && r.payload != "",
+            r.payload
+        ),
+        Option::None => (false, ""),
+    };
+    let (dec_ok, old_seg_path, old_receipt) = match Cli.WarmRead.decode_root_payload(root_payload) {
+        Option::Some(p) => (p.ref_seg.root == main_root && p.ref_seg.path != "", p.ref_seg.path, p.ref_seg.receipt),
+        Option::None => (false, "", ""),
+    };
+    let +trusted_ok = Cli.WarmCheck.is_trusted_receipt(db, main_root, cid, old_receipt);
+    let +warm_base = Cli.WarmCheck.load_base_for_db(db, "feat", root_payload, tools_init, true, true);
+    let +rc_warm = Test.DaemonServe.check_warm_reuse_and_parity(db, db_cold, cid, warm_base);
+    let (_st8, cs8, rc_tail) = Test.DaemonServe.run_compact_release_stop(
+        st3, lfd, cs3, cfd, sock, cid, dev_ino, main_root, old_seg_path, ticket_id,
+    );
+
+    let _cl_all = for n = 0; i in 0..cs8.len() {
+        match cs8.get(i) {
+            Option::Some(fd) => { let _c = UnixSock.close(fd); n.sat_add(1) },
+            Option::None => n,
+        }
+    };
+    let _ul = UnixSock.unlink(sock);
+    let _cl_l = UnixSock.close(lfd);
+    let _ulk = UnixSock.flock_unlock(lock_fd);
+    let _rm_lk = Core.Fs.rm_quiet(lock_path);
+    let +rc_run = Test.DaemonServe.check_run_and_negative(tmp_dir, db, cid, dev_ino, main_root);
+    let _cl_sql = Core.Sql.close_all();
+
+    assert(lock_fd >= 0 && lfd >= 0 && cfd >= 0 && cs1.len() == 1, "daemon socket and client accepted")
+        .wrap_add(assert(ticket_id > 0, "admit RPC returned valid Ticket"))
+        .wrap_add(assert(root_ok && dec_ok, "root RPC returned valid 7-field RootPayload"))
+        .wrap_add(assert(st3.pub.store.next_gen == 2 && st3.pub.store.segments.len() == 1 && st3.pub.store.leases.len() == 1, "main built once and lease pinned"))
+        .wrap_add(assert(trusted_ok, "daemon recorded trusted receipt into <db>.cache.db"))
+        .wrap_add(assert(warm_base.units.len() > 0 && warm_base.root == main_root, "Cli.WarmCheck.load_base_for_db loaded warm base via RealFrozen mmap"))
+        .wrap_add(rc_warm)
+        .wrap_add(rc_tail)
+        .wrap_add(rc_run)
+        .wrap_add(assert(Fs.exists(sock) == false && Fs.exists(lock_path) == false, "daemon cleaned up socket and .daemon.lock"))
+}
+
+fn Test.DaemonServe.seed_db(+db: String) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+    let _init = Db.Store.db_init(db);
+    let _b0 = Db.Vcs.db_branch_create(db, "seed");
+    let _t1 = Db.Store.db_tee_src_core(db, "seed", "App.keep", "fn App.keep(x: u64) -> u64 { x.wrap_add(10) }", "k");
+    let _t2 = Db.Store.db_tee_src_core(db, "seed", "App.edit", "fn App.edit(x: u64) -> u64 { x.wrap_add(1) }", "e");
+    let _t3 = Db.Store.db_tee_src_core(db, "seed", "App.both", "fn App.both(x: u64) -> u64 { App.keep(x).wrap_add(App.edit(x)) }", "b");
+    let _t4 = Db.Store.db_tee_src_core(db, "seed", "App.keep_id", "law App.keep_id(x: u64) -> { App.keep(x) == x.wrap_add(10) }", "lk");
+    let _t5 = Db.Store.db_tee_src_core(db, "seed", "App.edit_id", "law App.edit_id(x: u64) -> { App.edit(x) == x.wrap_add(1) }", "le");
+    let +ub = Db.Compact.has_defs_blobs(db);
+    let +ue = Db.Compact.has_cov_edges(db);
+    let _m0 = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("seed", "seed", "_m0_srv", ub, ue));
+    let _bf = Db.Vcs.db_branch_create(db, "feat");
+    let _f1 = Db.Store.db_tee_src_core(db, "feat", "App.edit", "fn App.edit(x: u64) -> u64 { x.wrap_add(99) }", "fe");
+    let _f2 = Db.Store.db_tee_src_core(db, "feat", "App.edit_id", "law App.edit_id(x: u64) -> { App.edit(x) == x.wrap_add(99) }", "fle");
+    0
+}
+
+host_test Test.DaemonServe.live_daemon_publish_and_warm_check() {
+    provide { RealFs, RealSqlite, RealUnixSock, RealClock, RealArena, RealFrozen, RealProcess, RealEnv, RealIo } {
+        let +tmp_dir = f"/tmp/dirtd_serve_e2e_${Clock.now().to_string()}";
+        let _rm0 = Core.Proc.run_out("/bin/rm", "-rf", "--", tmp_dir, "", "");
+        let _mk = Core.Fs.mkdir_ok(tmp_dir);
+        let +rc_body = Test.DaemonServe.run_e2e_body(tmp_dir);
+        let _rm1 = Core.Proc.run_out("/bin/rm", "-rf", "--", tmp_dir, "", "");
+        rc_body
+            .wrap_add(assert(Test.DaemonServe.check_clock_layer(), "FixedClock helper ok"))
+            .wrap_add(assert(Fs.exists(tmp_dir) == false, "temp dir cleaned up"))
+    }
+}
+

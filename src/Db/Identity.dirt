@@ -146,7 +146,11 @@ fn Db.Identity.engine_installed(+db: String, +branch: String) -> bool needs { Pr
 
 fn Db.Identity.engines(+db: String, +branch: String) -> (String, String) needs { Sqlite } {
     // WHY: First: lowering, proving, worker and codegen. Second: recursion rule, proof search and checking.
-    (Db.Identity.engine_hash(db, branch, "Db.Mut.check_full_uncached Db.Build.compile_file_opts Db.ProofPool.work"), Db.Identity.engine_hash(db, branch, "Db.Build.verify_laws_arena Ir.Shrink.check Ir.Reach.edges Ir.Reach.marks Ir.Reach.settle Ir.Term.check_rec_measures"))
+    let +e0 = "Db.Mut.check_full_uncached Db.Build.compile_file_opts Db.ProofPool.work";
+    let +has_wb = Db.Identity.has_fn(db, branch, "Db.Build.run_check_body_with_base");
+    let +e1 = if has_wb == 1 { e0.concat(" Db.Build.run_check_body_with_base") } else { e0 };
+    let +eng0 = if has_wb == 2 { "" } else { Db.Identity.engine_hash(db, branch, e1) };
+    (eng0, Db.Identity.engine_hash(db, branch, "Db.Build.verify_laws_arena Ir.Shrink.check Ir.Reach.edges Ir.Reach.marks Ir.Reach.settle Ir.Term.check_rec_measures"))
 }
 
 fn Db.Identity.fingerprint(+db: String) -> String needs { Process, Sqlite } {
@@ -157,7 +161,10 @@ fn Db.Identity.generator(+db: String, +branch: String) -> String needs { Process
     if Db.Policy.is_self_hosting(db) == false { Core.Identity.process() } else {
         // WHY: A promote keeps "installed", so passes survive it. That word is only true while main is not newer.
         let +own = Db.ProverKey.installed(db, 1) != "" && Db.Vcs.seed_is_stale(db) == false;
-        let +engine = Db.Identity.engine_hash(db, branch, "Emit.Build.compile_direct_bin Emit.Build.lower_dirt_ir_arena");
+        let +g0 = "Emit.Build.compile_direct_bin Emit.Build.lower_dirt_ir_arena";
+        let +has_lu = Db.Identity.has_fn(db, branch, "Emit.Build.lower_units");
+        let +g1 = if has_lu == 1 { g0.concat(" Emit.Build.lower_units") } else { g0 };
+        let +engine = if has_lu == 2 { "" } else { Db.Identity.engine_hash(db, branch, g1) };
         let +wraps = Core.Sql.run_ro(db, Core.Sql.from("defs").select("name || ':' || hash").where_eq("branch", branch).where_in("name", Core.Str.empty_strs().push("Cli.Compile.file").push("Compiler.File.compile_with_options")).order_by("name", ""));
         Core.Identity.bound("generator", if engine == "" || wraps.starts_with("ERROR") { "" } else { f"${engine}\n${wraps}" }, if own { "installed" } else { Core.Identity.process() })
     }
@@ -167,6 +174,19 @@ fn Db.Identity.has_commands(+db: String, +branch: String) -> bool needs { Sqlite
     let +branches = Core.Str.empty_strs().push("main").push(branch);
     let +rows = Core.Sql.run_ro(db, Core.Sql.from("defs").select("1").where_in("branch", branches).where_eq("kind", "fn").where_or(Core.Sql.pred().where("name", "LIKE", "Cli.%").where("src", "LIKE", "@register(Cli%")).limit(1));
     rows != "" && rows != "OK"
+}
+
+fn Db.Identity.has_fn(+db: String, +branch: String, +name: String) -> u64 needs { Sqlite } {
+    let +res = Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", branch).where_eq("name", name).where_eq("kind", "fn"));
+    if res.starts_with("ERROR") {
+        2
+    } else if res == "1" {
+        1
+    } else if res == "0" {
+        0
+    } else {
+        2
+    }
 }
 
 fn Db.Identity.host_env_fp(+db: String) -> String needs { Process, Sqlite } {

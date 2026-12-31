@@ -1,0 +1,375 @@
+fn Image.Freeze.align16(off: u64) -> u64 {
+    off.wrap_add(15).wrap_div(16).wrap_mul(16)
+}
+
+/// Aligns a frozen string payload offset up to 16 bytes and skips page-offset 0 so valid_str_payload_addr holds.
+@public fn Image.Freeze.align_str_off(base: u64, off: u64) -> u64 {
+    Image.Freeze.skip_page0(base, Image.Freeze.align16(off))
+}
+
+fn Image.Freeze.emit_index(buf: Vec<u64>, base: u64, +name_ptrs: Vec<u64>, +unit_ptrs: Vec<u64>) -> (Vec<u64>, u64) {
+    // WHY: Parallel frozen Vec<String> + Vec<u64> avoids Rt.Coll Map layout coupling for O(log N) lookup.
+    let (b1, names_vec_ptr) = Image.Freeze.emit_u64_vec(buf, base, name_ptrs);
+    let (b2, ptrs_vec_ptr) = Image.Freeze.emit_u64_vec(b1, base, unit_ptrs);
+    let +b3 = Image.Freeze.emit_rc_hdr(Image.Freeze.pad_align16(b2), 0);
+    let +idx_ptr = base.wrap_add(b3.len());
+    let +b4 = Ir.Bin.u64_le(Ir.Bin.u64_le(b3, names_vec_ptr), ptrs_vec_ptr);
+    (Image.Freeze.pad_align16(b4), idx_ptr)
+}
+
+fn Image.Freeze.emit_rc_hdr(buf: Vec<u64>, tag: u64) -> Vec<u64> {
+    Ir.Bin.u64_le(Ir.Bin.u64_le(buf, Ir.Image.immortal_rc()), tag)
+}
+
+fn Image.Freeze.emit_str(buf: Vec<u64>, base: u64, +s: String) -> (Vec<u64>, u64) {
+    let +b0 = Image.Freeze.pad_align16(buf);
+    let +p_off = Image.Freeze.align_str_off(base, b0.len().wrap_add(16));
+    let +hdr_off = p_off.sat_sub(16);
+    let +b1 = Image.Freeze.pad_zeros(b0, hdr_off.sat_sub(b0.len()));
+    let +b2 = Image.Freeze.emit_rc_hdr(b1, Ir.Image.encode_str_tag(s.len()));
+    let +b3 = for cur = b2; i in 0..s.len() { cur.push(s.byte_at(i)) };
+    let +b4 = Image.Freeze.pad_align16(b3.push(0));
+    (b4, base.wrap_add(p_off))
+}
+
+fn Image.Freeze.emit_str_vec(buf: Vec<u64>, base: u64, +xs: Vec<String>) -> (Vec<u64>, u64) {
+    let (b1, ptrs) = for (cur, ps) = (buf, Core.Util.empty_u64s()); i in 0..xs.len() {
+        let (nb, ptr) = Image.Freeze.emit_str(cur, base, xs.get_str(i));
+        (nb, ps.push(ptr))
+    };
+    Image.Freeze.emit_u64_vec(b1, base, ptrs)
+}
+
+fn Image.Freeze.emit_u64_vec(buf: Vec<u64>, base: u64, +xs: Vec<u64>) -> (Vec<u64>, u64) {
+    let +n = xs.len();
+    let +b0 = Image.Freeze.emit_rc_hdr(Image.Freeze.pad_align16(buf), 0);
+    let +data_ptr = base.wrap_add(b0.len());
+    let +b1 = for cur = b0; i in 0..n { Ir.Bin.u64_le(cur, xs.get_u64(i)) };
+    let +b2 = Image.Freeze.emit_rc_hdr(Image.Freeze.pad_align16(b1), 0);
+    let +vec_ptr = base.wrap_add(b2.len());
+    // WHY: cap == len (exact-fit) guarantees Rt.Coll.rt__array_push never mutates frozen storage.
+    let +b3 = Ir.Bin.u64_le(Ir.Bin.u64_le(Ir.Bin.u64_le(b2, n), n), data_ptr);
+    (Image.Freeze.pad_align16(b3), vec_ptr)
+}
+
+fn Image.Freeze.emit_unit(buf: Vec<u64>, base: u64, +u: Ir.Unit.RelocUnit) -> (Vec<u64>, u64, u64) {
+    let (ba, wa) = Image.Freeze.emit_unit_a(buf, base, u);
+    let (bb, wb) = Image.Freeze.emit_unit_b(ba, base, u, wa);
+    let (bc, wc) = Image.Freeze.emit_unit_c(bb, base, u, wb);
+    let (bd, wd) = Image.Freeze.emit_unit_d(bc, base, u, wc);
+    let +b0 = Image.Freeze.emit_rc_hdr(Image.Freeze.pad_align16(bd), 0);
+    let +unit_ptr = base.wrap_add(b0.len());
+    let +b1 = for cur = b0; i in 0..wd.len() { Ir.Bin.u64_le(cur, wd.get_u64(i)) };
+    (Image.Freeze.pad_align16(b1), unit_ptr, wd.get_u64(1))
+}
+
+fn Image.Freeze.emit_unit_a(buf: Vec<u64>, base: u64, +u: Ir.Unit.RelocUnit) -> (Vec<u64>, Vec<u64>) {
+    let (b0, p0) = Image.Freeze.emit_str(buf, base, u.key);
+    let (b1, p1) = Image.Freeze.emit_str(b0, base, u.name);
+    let (b2, p2) = Image.Freeze.emit_str(b1, base, u.kind);
+    let (b3, p3) = Image.Freeze.emit_str(b2, base, u.iface_hash);
+    let (b4, p4) = Image.Freeze.emit_str(b3, base, u.impl_hash);
+    let (b5, p5) = Image.Freeze.emit_str_vec(b4, base, u.dep_hashes);
+    let (b6, p6) = Image.Freeze.emit_str_vec(b5, base, u.spec_hashes);
+    let (b7, p7) = Image.Freeze.emit_u64_vec(b6, base, u.tok_kinds);
+    let +ws = Core.Util.empty_u64s().push(p0).push(p1).push(p2).push(p3).push(p4).push(p5).push(p6).push(p7);
+    (b7, ws)
+}
+
+fn Image.Freeze.emit_unit_b(buf: Vec<u64>, base: u64, +u: Ir.Unit.RelocUnit, ws: Vec<u64>) -> (Vec<u64>, Vec<u64>) {
+    let (b0, p8) = Image.Freeze.emit_str_vec(buf, base, u.tok_texts);
+    let (b1, p9) = Image.Freeze.emit_u64_vec(b0, base, u.tok_lines);
+    let (b2, p10) = Image.Freeze.emit_u64_vec(b1, base, u.tok_cols);
+    let (b3, p11) = Image.Freeze.emit_u64_vec(b2, base, u.tok_offsets);
+    let (b4, p12) = Image.Freeze.emit_u64_vec(b3, base, u.ir_ops);
+    let (b5, p13) = Image.Freeze.emit_str_vec(b4, base, u.ir_tys);
+    let (b6, p14) = Image.Freeze.emit_str_vec(b5, base, u.ir_s1);
+    let (b7, p15) = Image.Freeze.emit_str_vec(b6, base, u.ir_s2);
+    (b7, ws.push(p8).push(p9).push(p10).push(p11).push(p12).push(p13).push(p14).push(p15))
+}
+
+fn Image.Freeze.emit_unit_c(buf: Vec<u64>, base: u64, +u: Ir.Unit.RelocUnit, ws: Vec<u64>) -> (Vec<u64>, Vec<u64>) {
+    let (b0, p16) = Image.Freeze.emit_str_vec(buf, base, u.ir_s3);
+    let (b1, p17) = Image.Freeze.emit_u64_vec(b0, base, u.ir_a);
+    let (b2, p18) = Image.Freeze.emit_u64_vec(b1, base, u.ir_b);
+    let (b3, p19) = Image.Freeze.emit_u64_vec(b2, base, u.ir_c);
+    let (b4, p20) = Image.Freeze.emit_u64_vec(b3, base, u.ir_d);
+    let (b5, p21) = Image.Freeze.emit_u64_vec(b4, base, u.ir_lv);
+    let (b6, p22) = Image.Freeze.emit_u64_vec(b5, base, u.ir_ln);
+    (b6, ws.push(p16).push(p17).push(p18).push(p19).push(p20).push(p21).push(p22))
+}
+
+fn Image.Freeze.emit_unit_d(buf: Vec<u64>, base: u64, +u: Ir.Unit.RelocUnit, ws: Vec<u64>) -> (Vec<u64>, Vec<u64>) {
+    let (b0, p25) = Image.Freeze.emit_str(buf, base, u.ret_ty);
+    let (b1, p26) = Image.Freeze.emit_str(b0, base, u.c_params);
+    let (b2, p27) = Image.Freeze.emit_str(b1, base, u.smt_params);
+    let (b3, p28) = Image.Freeze.emit_str(b2, base, u.smt_decls);
+    let (b4, p29) = Image.Freeze.emit_str(b3, base, u.extra);
+    let (b5, p30) = Image.Freeze.emit_str(b4, base, u.extra2);
+    (b5, ws.push(u.root).push(u.flags).push(p25).push(p26).push(p27).push(p28).push(p29).push(p30))
+}
+
+fn Image.Freeze.iota_u64(n: u64) -> Vec<u64> {
+    for out = Core.Util.empty_u64s(); i in 0..n {
+        out.push(i)
+    }
+}
+
+fn Image.Freeze.is_sorted_units(+units: Vec<Ir.Unit.RelocUnit>) -> bool {
+    let +n = units.len();
+    if n <= 1 {
+        true
+    } else {
+        for ok = true; i in 1..n {
+            if Image.Freeze.unit_lt(units, i, i.sat_sub(1)) {
+                break false
+            } else {
+                ok
+            }
+        }
+    }
+}
+
+/// Magic word "DIRTIMG1" (0x44495254494D4731) stored at offset 0 of every frozen segment header.
+@public fn Image.Freeze.magic() -> u64 {
+    4920554589839509297
+}
+
+fn Image.Freeze.merge_chunk_count(n: u64, step: u64) -> u64 {
+    if step == 0 || n == 0 {
+        0
+    } else {
+        n.sat_sub(1).wrap_div(step).wrap_add(1)
+    }
+}
+
+fn Image.Freeze.merge_next_width(w: u64) -> u64 {
+    w.sat_add(w)
+}
+
+fn Image.Freeze.merge_span_end(n: u64, lo: u64, span: u64) -> u64 {
+    if n.sat_sub(lo) > span {
+        lo.wrap_add(span)
+    } else {
+        n
+    }
+}
+
+fn Image.Freeze.merge_unit_pass(+units: Vec<Ir.Unit.RelocUnit>, +order: Vec<u64>, w: u64) -> Vec<u64> {
+    let +n = order.len();
+    let +step = Image.Freeze.merge_next_width(w);
+    let +chunks = Image.Freeze.merge_chunk_count(n, step);
+    for out = Core.Util.empty_u64s(); ci in 0..chunks {
+        let +lo = ci.wrap_mul(step);
+        let +mid = Image.Freeze.merge_span_end(n, lo, w);
+        let +hi = Image.Freeze.merge_span_end(n, lo, step);
+        let (o2, _i, _j) = for (acc, i, j) = (out, lo, mid); _k in lo..hi {
+            if i >= mid {
+                (acc.push(order.get_u64(j)), i, j.wrap_add(1))
+            } else if j >= hi {
+                (acc.push(order.get_u64(i)), i.wrap_add(1), j)
+            } else {
+                let +li = order.get_u64(i);
+                let +rj = order.get_u64(j);
+                if Image.Freeze.unit_lt(units, rj, li) {
+                    (acc.push(rj), i, j.wrap_add(1))
+                } else {
+                    (acc.push(li), i.wrap_add(1), j)
+                }
+            }
+        };
+        o2
+    }
+}
+
+/// Deterministically freezes units into a fixed-address page-aligned 64 GiB zone segment image.
+@public fn Image.Freeze.pack_segment(
+    base: u64,
+    +root_hash: String,
+    +receipt: String,
+    +units: Vec<Ir.Unit.RelocUnit>,
+) -> Option<Vec<u64>> {
+    if Ir.Image.valid_range(base, 4096) == false {
+        Option::None
+    } else {
+        let +b0 = Image.Freeze.pad_zeros(Core.Util.empty_u64s(), 64);
+        let (b1, root_ptr) = Image.Freeze.emit_str(b0, base, root_hash);
+        let (b2, receipt_ptr) = Image.Freeze.emit_str(b1, base, receipt);
+        let +order = Image.Freeze.sort_unit_indices(units);
+        let (b3, nptrs, uptrs) = for (cur, nps, ups) = (b2, Core.Util.empty_u64s(), Core.Util.empty_u64s()); i in 0..order.len() {
+            match units.get(order.get_u64(i)) {
+                Option::Some(u) => {
+                    let (nb, uptr, nptr) = Image.Freeze.emit_unit(cur, base, u);
+                    (nb, nps.push(nptr), ups.push(uptr))
+                },
+                Option::None => (cur, nps, ups),
+            }
+        };
+        let (b4, idx_ptr) = Image.Freeze.emit_index(b3, base, nptrs, uptrs);
+        let +rem = b4.len().wrap_rem(4096);
+        let +pad = if rem == 0 { 0 } else { 4096.sat_sub(rem) };
+        let +b5 = Image.Freeze.pad_zeros(b4, pad);
+        let +total_len = b5.len();
+        if Ir.Image.valid_range(base, total_len) == false {
+            Option::None
+        } else {
+            Option::Some(Image.Freeze.patch_hdr(b5, base, total_len, units.len(), idx_ptr, root_ptr, receipt_ptr))
+        }
+    }
+}
+
+fn Image.Freeze.pad_align16(buf: Vec<u64>) -> Vec<u64> {
+    let +rem = buf.len().wrap_rem(16);
+    if rem == 0 { buf } else { Image.Freeze.pad_zeros(buf, 16.sat_sub(rem)) }
+}
+
+fn Image.Freeze.pad_zeros(buf: Vec<u64>, n: u64) -> Vec<u64> {
+    for b = buf; _i in 0..n { b.push(0) }
+}
+
+fn Image.Freeze.patch_hdr(
+    buf: Vec<u64>,
+    base: u64,
+    total_len: u64,
+    unit_count: u64,
+    index_ptr: u64,
+    root_ptr: u64,
+    receipt_ptr: u64,
+) -> Vec<u64> {
+    let +b0 = Image.Freeze.patch_u64_le(buf, 0, Image.Freeze.magic());
+    let +b1 = Image.Freeze.patch_u64_le(b0, 8, Ir.Image.layout_abi());
+    let +b2 = Image.Freeze.patch_u64_le(b1, 16, base);
+    let +b3 = Image.Freeze.patch_u64_le(b2, 24, total_len);
+    let +b4 = Image.Freeze.patch_u64_le(b3, 32, unit_count);
+    let +b5 = Image.Freeze.patch_u64_le(b4, 40, index_ptr);
+    let +b6 = Image.Freeze.patch_u64_le(b5, 48, root_ptr);
+    Image.Freeze.patch_u64_le(b6, 56, receipt_ptr)
+}
+
+fn Image.Freeze.patch_u64_le(buf: Vec<u64>, off: u64, v: u64) -> Vec<u64> {
+    buf.set(off, v.bit_and(255))
+        .set(off.wrap_add(1), v.shr(8).bit_and(255))
+        .set(off.wrap_add(2), v.shr(16).bit_and(255))
+        .set(off.wrap_add(3), v.shr(24).bit_and(255))
+        .set(off.wrap_add(4), v.shr(32).bit_and(255))
+        .set(off.wrap_add(5), v.shr(40).bit_and(255))
+        .set(off.wrap_add(6), v.shr(48).bit_and(255))
+        .set(off.wrap_add(7), v.shr(56).bit_and(255))
+}
+
+/// Reads a little-endian u64 word from a frozen segment byte buffer at offset off.
+@public fn Image.Freeze.read_u64_le(+buf: Vec<u64>, off: u64) -> u64 {
+    buf.get_u64(off)
+        .bit_or(buf.get_u64(off.wrap_add(1)).shl(8))
+        .bit_or(buf.get_u64(off.wrap_add(2)).shl(16))
+        .bit_or(buf.get_u64(off.wrap_add(3)).shl(24))
+        .bit_or(buf.get_u64(off.wrap_add(4)).shl(32))
+        .bit_or(buf.get_u64(off.wrap_add(5)).shl(40))
+        .bit_or(buf.get_u64(off.wrap_add(6)).shl(48))
+        .bit_or(buf.get_u64(off.wrap_add(7)).shl(56))
+}
+
+/// Computes a deterministic BLAKE3 digest over a frozen segment byte buffer for receipt verification.
+@public fn Image.Freeze.segment_hash(+bytes: Vec<u64>) -> String {
+    Ir.Bin.to_hex_sb(bytes.len(), bytes, 0, StrBuf::new()).finish().blake3()
+}
+
+fn Image.Freeze.skip_page0(base: u64, a: u64) -> u64 {
+    // WHY: 4096 = 64 * 64; expressing page-offset 0 via mod/div 64 lets the native BV prover close universally.
+    if base.wrap_add(a).wrap_rem(64) == 0 && base.wrap_add(a).wrap_div(64).wrap_rem(64) == 0 {
+        a.wrap_add(16)
+    } else {
+        a
+    }
+}
+
+/// Returns unit indices sorted stably by (name, key) in O(N) when already sorted or O(N log N) via merge sort.
+@public fn Image.Freeze.sort_unit_indices(+units: Vec<Ir.Unit.RelocUnit>) -> Vec<u64> {
+    let +n = units.len();
+    if Image.Freeze.is_sorted_units(units) {
+        Image.Freeze.iota_u64(n)
+    } else {
+        let +init = Image.Freeze.iota_u64(n);
+        let (sorted, _w) = for (cur, w) = (init, 1.to_u64()); _p in 0..64 {
+            if w >= n {
+                break (cur, w)
+            } else {
+                (Image.Freeze.merge_unit_pass(units, cur, w), Image.Freeze.merge_next_width(w))
+            }
+        };
+        sorted
+    }
+}
+
+fn Image.Freeze.unit_lt(+units: Vec<Ir.Unit.RelocUnit>, a: u64, b: u64) -> bool {
+    match units.get(a) {
+        Option::Some(ua) => match units.get(b) {
+            Option::Some(ub) => {
+                if ua.name != ub.name {
+                    Core.Str.str_lt(ua.name, ub.name)
+                } else {
+                    Core.Str.str_lt(ua.key, ub.key)
+                }
+            },
+            Option::None => false,
+        },
+        Option::None => false,
+    }
+}
+
+law Image.Freeze.align_str_off_implies_valid_addr(base: u64, off: u64) -> {
+    base < 68719476736
+        || base >= 137438953472
+        || base.wrap_rem(64) != 0
+        || base.wrap_div(64).wrap_rem(64) != 0
+        || off >= 137438953472.wrap_sub(base).wrap_sub(32)
+        || (base.wrap_add(Image.Freeze.align_str_off(base, off)) >= 68719476736
+            && base.wrap_add(Image.Freeze.align_str_off(base, off)) < 137438953472
+            && base.wrap_add(Image.Freeze.align_str_off(base, off)).wrap_rem(16) == 0
+            && (base.wrap_add(Image.Freeze.align_str_off(base, off)).wrap_rem(64) != 0
+                || base.wrap_add(Image.Freeze.align_str_off(base, off)).wrap_div(64).wrap_rem(64) != 0))
+}
+
+law Image.Freeze.align_str_off_monotone(base: u64, off1: u64, off2: u64) -> {
+    off2 >= 137438953472
+        || off1 > off2
+        || Image.Freeze.align_str_off(base, off1) <= Image.Freeze.align_str_off(base, off2)
+}
+
+law Image.Freeze.align_str_off_valid(base: u64, off: u64) -> {
+    off >= 137438953472
+        || (Image.Freeze.align_str_off(base, off) >= off
+            && Image.Freeze.align_str_off(base, off).wrap_rem(16) == 0
+            && (base.wrap_add(Image.Freeze.align_str_off(base, off)).wrap_rem(64) != 0
+                || base.wrap_add(Image.Freeze.align_str_off(base, off)).wrap_div(64).wrap_rem(64) != 0))
+}
+
+law Image.Freeze.merge_bounds_ordered(n: u64, lo: u64, w: u64) -> {
+    lo > n
+        || (lo <= Image.Freeze.merge_span_end(n, lo, w)
+            && Image.Freeze.merge_span_end(n, lo, w) <= Image.Freeze.merge_span_end(n, lo, Image.Freeze.merge_next_width(w))
+            && Image.Freeze.merge_span_end(n, lo, Image.Freeze.merge_next_width(w)) <= n)
+}
+
+law Image.Freeze.merge_span_end_contiguous(n: u64, lo: u64, w: u64) -> {
+    lo >= n
+        || Image.Freeze.merge_span_end(n, lo, w) == n
+        || Image.Freeze.merge_span_end(n, lo, w) == lo.sat_add(w)
+}
+
+law Image.Freeze.merge_span_end_progress(n: u64, lo: u64, w: u64) -> {
+    lo >= n
+        || w == 0
+        || (Image.Freeze.merge_span_end(n, lo, w) > lo
+            && Image.Freeze.merge_span_end(n, lo, w) <= n
+            && Image.Freeze.merge_span_end(n, lo, w).wrap_sub(lo) <= w)
+}
+
+law Image.Freeze.merge_step_size_doubles(w: u64) -> {
+    w == 0
+        || (w < 9223372036854775808
+            && Image.Freeze.merge_next_width(w) == w.wrap_add(w)
+            && Image.Freeze.merge_next_width(w) > w)
+        || (w >= 9223372036854775808 && Image.Freeze.merge_next_width(w) >= w)
+}
+

@@ -1,0 +1,566 @@
+fn Test.Image.build_sample_arena() -> (IrArena, IrDecls) {
+    let +a0 = Ir.Arena.new();
+    let (a1, _noise) = Ir.Arena.push(a0, 1, "u64", "999", "", "", 0, 0, 0, 0);
+    let (a2, _noise_l) = Ir.Arena.cons(a1, _noise, 0);
+    let (a3, lit_b) = Ir.Arena.push(a2, 3, "bool", "", "", "", 1, 0, 0, 0);
+    let (a4, lit_s) = Ir.Arena.push(a3, 4, "String", "hi\0lo", "", "", 0, 0, 0, 0);
+    let (a5, cmp) = Ir.Arena.push(a4, 21, "bool", "bool", "bool", "", lit_b, lit_b, 18, 1);
+    let (a6, fld) = Ir.Arena.push(a5, 42, "String", "f", "Rec", "", lit_s, 0, 0, 1);
+    let (a7, pf) = Ir.Arena.push(a6, 17, "String", "f", "bf", "", 0, 0, 0, 0);
+    let (a8, pfl) = Ir.Arena.cons(a7, pf, 0);
+    let (a9, arm) = Ir.Arena.push(a8, 16, "String", "enum_pay", "V", "E", cmp, fld, pfl, 0);
+    let (a10, arms) = Ir.Arena.cons(a9, arm, 0);
+    let (a11, mat) = Ir.Arena.push(a10, 15, "String", "E", "", "", lit_s, arms, 0, 0);
+    let (a12, call_args) = Ir.Arena.cons(a11, mat, 0);
+    let (a13, call) = Ir.Arena.push(a12, 30, "String", "App.z", "fn_u__App__z", "", call_args, 0, 0, 1);
+    let (a14, root) = Ir.Arena.push(a13, 10, "String", "x", "x", "String", lit_s, call, 0, 27);
+    let +d0 = Ir.Arena.decls_push(Ir.Arena.decls_new(), "fn", "Noise.unused", "u64", "", "", "", "", "", _noise, 0);
+    let +d1 = Ir.Arena.decls_push(d0, "fn", "App.z", "String", "uint64_t a", "(a Int)", "", "ex1", "ex2", root, 7);
+    (a14, d1)
+}
+
+fn Test.Image.check_freeze_segment() -> u64 {
+    let +base = Ir.Image.base_addr();
+    let (ar, ds) = Test.Image.build_sample_arena();
+    let +uz = Ir.Unit.extract_unit(ar, ds, 1, "k_z", "if_z", "im_z", Core.Str.empty_strs(), Core.Str.empty_strs());
+    let +ua = Test.Image.make_unit_a();
+    let +units = Vec::new().push(uz).push(ua);
+    let +s1 = match Image.Freeze.pack_segment(base, "root_h", "rcpt_1", units) { Option::Some(b) => b, Option::None => Core.Util.empty_u64s() };
+    let +s2 = match Image.Freeze.pack_segment(base, "root_h", "rcpt_1", units) { Option::Some(b) => b, Option::None => Core.Util.empty_u64s() };
+    let +h1 = Image.Freeze.segment_hash(s1);
+    let +h2 = Image.Freeze.segment_hash(s2);
+    let +same_bytes = s1.len() == s2.len() && (for ok = true; i in 0..s1.len() { ok && s1.get_u64(i) == s2.get_u64(i) });
+    let +idx_ptr = Image.Freeze.read_u64_le(s1, 40);
+    let +root_ptr = Image.Freeze.read_u64_le(s1, 48);
+    let +rcpt_ptr = Image.Freeze.read_u64_le(s1, 56);
+    let (r_ok, r_len, _rt, _rh) = Test.Image.read_frozen_str(s1, base, root_ptr);
+    let (p_ok, p_len, _pt, _ph) = Test.Image.read_frozen_str(s1, base, rcpt_ptr);
+    let +idx_off = idx_ptr.sat_sub(base);
+    let +names_v = Image.Freeze.read_u64_le(s1, idx_off);
+    let +units_v = Image.Freeze.read_u64_le(s1, idx_off.wrap_add(8));
+    let (nv_ok, nd_ptr) = Test.Image.check_vec_exact(s1, base, names_v, 2);
+    let (uv_ok, ud_ptr) = Test.Image.check_vec_exact(s1, base, units_v, 2);
+    let +n0_ptr = Image.Freeze.read_u64_le(s1, nd_ptr.sat_sub(base));
+    let +n1_ptr = Image.Freeze.read_u64_le(s1, nd_ptr.sat_sub(base).wrap_add(8));
+    let (n0_ok, n0_len, _t0, n0_hex) = Test.Image.read_frozen_str(s1, base, n0_ptr);
+    let (n1_ok, n1_len, _t1, n1_hex) = Test.Image.read_frozen_str(s1, base, n1_ptr);
+    let +u0_ptr = Image.Freeze.read_u64_le(s1, ud_ptr.sat_sub(base));
+    let +u0_off = u0_ptr.sat_sub(base);
+    let +u0_ops_v = Image.Freeze.read_u64_le(s1, u0_off.wrap_add(96));
+    let +u0_s1_v = Image.Freeze.read_u64_le(s1, u0_off.wrap_add(112));
+    let (ops_ok, _ops_d) = Test.Image.check_vec_exact(s1, base, u0_ops_v, 2);
+    let (s1v_ok, s1_d) = Test.Image.check_vec_exact(s1, base, u0_s1_v, 2);
+    let +nul_ptr = Image.Freeze.read_u64_le(s1, s1_d.sat_sub(base));
+    let (nul_ok, nul_len, _nt, nul_hex) = Test.Image.read_frozen_str(s1, base, nul_ptr);
+    assert(same_bytes && h1 == h2 && h1.len() == 64, "pack_segment deterministic bytes and hash")
+        .wrap_add(assert(Image.Freeze.read_u64_le(s1, 0) == Image.Freeze.magic() && Image.Freeze.magic() == 4920554589839509297 && Image.Freeze.read_u64_le(s1, 8) == Ir.Image.layout_abi(), "header magic DIRTIMG1 and abi"))
+        .wrap_add(assert(Image.Freeze.read_u64_le(s1, 16) == base && Image.Freeze.read_u64_le(s1, 24) == s1.len() && s1.len().wrap_rem(4096) == 0, "header base and page-aligned len"))
+        .wrap_add(assert(Image.Freeze.read_u64_le(s1, 32) == 2 && r_ok && r_len == 6 && p_ok && p_len == 6, "header unit_count and root/receipt strings"))
+        .wrap_add(assert(Image.Freeze.read_u64_le(s1, idx_off.sat_sub(16)) == Ir.Image.immortal_rc() && nv_ok && uv_ok, "index table immortal RC and exact-fit vecs"))
+        .wrap_add(assert(n0_ok && n1_ok && n0_len == 5 && n1_len == 5 && n0_hex == "4170702e61" && n1_hex == "4170702e7a", "index names sorted App.a before App.z"))
+        .wrap_add(assert(Image.Freeze.read_u64_le(s1, u0_off.sat_sub(16)) == Ir.Image.immortal_rc() && ops_ok && s1v_ok, "frozen unit RC header and exact-fit field vecs"))
+        .wrap_add(assert(nul_ok && nul_len == 5 && nul_hex == "6162006364", "embedded NUL string length and raw bytes preserved"))
+}
+
+fn Test.Image.check_overlay_env_and_lines(+memo: Map<String, String>) -> u64 {
+    let +r1 = "struct Row { v: u64 }\nfn App.mk() -> Row { Row { v: 1 } }\nfn App.use_v() -> u64 { App.mk().v.wrap_add(1) }\n";
+    let +r2 = "struct Row { v: String }\nfn App.mk() -> Row { Row { v: \"hi\" } }\nfn App.use_v() -> u64 { App.mk().v.wrap_add(1) }\n";
+    let (rs1, rts1) = Emit.Remote.parsed(r1, false);
+    let (rs2, rts2) = Emit.Remote.parsed(r2, false);
+    let +rc1 = Emit.Build.lower_selected(rs1, rts1, false, false, memo);
+    let +rbase = Emit.Overlay.build_base("root_r1", 1, "rcpt_r1", rts1, rc1.im, rc1.syms, false, false, memo);
+    let +rdelta = Emit.Overlay.put_upsert(Emit.Overlay.empty_delta("root_r1"), Ir.Unit.empty("App.mk"));
+    let +rc2 = Emit.Build.lower_selected(rs2, rts2, false, false, memo);
+    let +rw2 = Emit.Build.lower_units(rs2, rts2, false, false, memo, rbase, rdelta);
+    let +rsc2 = Emit.Overlay.scan_decls(rts2, rc2.syms, false, false, memo, rbase);
+    let +rpl2 = Emit.Overlay.plan_names(rbase, rdelta, rsc2.target_order, rsc2.keys, rsc2.gen_dirty);
+    let +g1 = "@register(Routes, \"a\") fn App.ha() -> String { \"a\" }\nfn App.route(k: String) -> String { dispatch Routes(k) else \"none\" }\n";
+    let +g2 = "@register(Routes, \"a\") fn App.ha() -> String { \"a\" }\n@register(Routes, \"b\") fn App.hb() -> String { \"b\" }\nfn App.route(k: String) -> String { dispatch Routes(k) else \"none\" }\n";
+    let (gs1, gts1) = Emit.Remote.parsed(g1, false);
+    let (gs2, gts2) = Emit.Remote.parsed(g2, false);
+    let +gc1 = Emit.Build.lower_selected(gs1, gts1, false, false, memo);
+    let +gbase = Emit.Overlay.build_base("root_g1", 1, "rcpt_g1", gts1, gc1.im, gc1.syms, false, false, memo);
+    let +gdelta = Emit.Overlay.empty_delta("root_g1");
+    let +gc2 = Emit.Build.lower_selected(gs2, gts2, false, false, memo);
+    let +gw2 = Emit.Build.lower_units(gs2, gts2, false, false, memo, gbase, gdelta);
+    let +gsc2 = Emit.Overlay.scan_decls(gts2, gc2.syms, false, false, memo, gbase);
+    let +gpl2 = Emit.Overlay.plan_names(gbase, gdelta, gsc2.target_order, gsc2.keys, gsc2.gen_dirty);
+    let +l1 = "error TryErr { code: u64 }\nfn App.keep(x: u64) -> u64 { x.wrap_add(1) }\nfn App.try_fn(r: Result<u64, TryErr>) -> Result<u64, TryErr> { let +v = r?; Result::Ok(v.wrap_add(1)) }\n";
+    let +l2 = "error TryErr { code: u64 }\nfn App.keep(x: u64) -> u64 { x.wrap_add(1) }\n\n\nfn App.try_fn(r: Result<u64, TryErr>) -> Result<u64, TryErr> { let +v = r?; Result::Ok(v.wrap_add(1)) }\n";
+    let (ls1, lts1) = Emit.Remote.parsed(l1, false);
+    let (ls2, lts2) = Emit.Remote.parsed(l2, false);
+    let +lc1 = Emit.Build.lower_selected(ls1, lts1, false, false, memo);
+    let +lbase = Emit.Overlay.build_base("root_l1", 1, "rcpt_l1", lts1, lc1.im, lc1.syms, false, false, memo);
+    let +ldelta = Emit.Overlay.empty_delta("root_l1");
+    let +lc2 = Emit.Build.lower_selected(ls2, lts2, false, false, memo);
+    let +lw2 = Emit.Build.lower_units(ls2, lts2, false, false, memo, lbase, ldelta);
+    let +lsc2 = Emit.Overlay.scan_decls(lts2, lc2.syms, false, false, memo, lbase);
+    let +lpl2 = Emit.Overlay.plan_names(lbase, ldelta, lsc2.target_order, lsc2.keys, lsc2.gen_dirty);
+    assert(rpl2.reusable.contains("App.use_v") == false && rc2.im.err.contains("TypeMismatch") && rw2.im.err == rc2.im.err, "indirect struct field type change invalidates and preserves TypeMismatch")
+        .wrap_add(assert(gpl2.reusable.contains("App.route") == false && gc2.im.err == "" && gw2.im.err == "" && Test.Image.ir_mods_match(gw2.im, gc2.im), "@register handler addition invalidates dispatch caller and matches cold"))
+        .wrap_add(assert(lpl2.reusable.contains("App.keep") && lpl2.reusable.contains("App.try_fn") == false && lc2.im.err == "" && lw2.im.err == "" && Test.Image.ir_mods_match(lw2.im, lc2.im), "line shift above ? invalidates shifted fn and matches op 50 line"))
+}
+
+fn Test.Image.check_overlay_guards(
+    +src_v2: String,
+    +ts1: TokStream,
+    +ts2: TokStream,
+    +cold1_opt: Emit.Build.LowerResult,
+    +cold2: IrMod,
+    +base: Emit.Overlay.Base,
+    +delta: Emit.Overlay.Delta,
+    +keep_key: String,
+    +memo: Map<String, String>,
+) -> u64 {
+    let +empty_m = Core.Str.empty_str_map();
+    let +stale_d = Emit.Overlay.empty_delta("stale_root");
+    let +no_rcpt = Emit.Overlay.Base {
+        root: base.root, abi: base.abi, receipt: "",
+        ordered_names: base.ordered_names, units: base.units, index: base.index,
+    };
+    let +bad_abi = Emit.Overlay.Base {
+        root: base.root, abi: 999, receipt: base.receipt,
+        ordered_names: base.ordered_names, units: base.units, index: base.index,
+    };
+    let +base_opt = Emit.Overlay.build_base("root_v1", 1, "rcpt_v1", ts1, cold1_opt.im, cold1_opt.syms, true, false, memo);
+    let +scan_nocid = Emit.Overlay.scan_decls(ts2, cold1_opt.syms, false, false, empty_m, base);
+    let +plan_nocid = Emit.Overlay.plan_names(base, delta, scan_nocid.target_order, scan_nocid.keys, scan_nocid.gen_dirty);
+    let +r_stale = Emit.Build.lower_units(src_v2, ts2, false, false, memo, base, stale_d);
+    let +r_rcpt = Emit.Build.lower_units(src_v2, ts2, false, false, memo, no_rcpt, delta);
+    let +r_abi = Emit.Build.lower_units(src_v2, ts2, false, false, memo, bad_abi, delta);
+    let +r_opt = Emit.Build.lower_units(src_v2, ts2, false, false, memo, base_opt, delta);
+    let +r_nocid = Emit.Build.lower_units(src_v2, ts2, false, false, empty_m, base, delta);
+    let +r_badk = Emit.Build.lower_units(src_v2, ts2, false, false, memo.insert("$unit_key:App.keep", "wrong_key"), base, delta);
+    let +r_gend = Emit.Build.lower_units(src_v2, ts2, false, false, memo.insert("$gen_dirty:App.keep", "1"), base, delta);
+    assert(Emit.Overlay.can_reuse_unit(base, stale_d, "App.keep", keep_key, false) == false, "stale root forbids reuse")
+        .wrap_add(assert(Emit.Overlay.can_reuse_unit(no_rcpt, delta, "App.keep", keep_key, false) == false, "empty receipt forbids reuse"))
+        .wrap_add(assert(Emit.Overlay.can_reuse_unit(bad_abi, delta, "App.keep", keep_key, false) == false, "abi=999 forbids reuse"))
+        .wrap_add(assert(Emit.Overlay.can_reuse_unit(base_opt, delta, "App.keep", keep_key, false) == false, "run_opt=true base rejected for run_opt=false"))
+        .wrap_add(assert(plan_nocid.reusable.contains("App.keep") == false, "missing $compiler_id forbids reuse"))
+        .wrap_add(assert(Emit.Overlay.can_reuse_unit(base, delta, "App.keep", "wrong_key", false) == false, "key mismatch forbids reuse"))
+        .wrap_add(assert(Emit.Overlay.can_reuse_unit(base, delta, "App.keep", keep_key, true) == false, "generic change forbids reuse"))
+        .wrap_add(assert(r_stale.im.err == "" && Test.Image.ir_mods_match(r_stale.im, cold2), "stale root forces cold lowering cleanly"))
+        .wrap_add(assert(r_rcpt.im.err == "" && Test.Image.ir_mods_match(r_rcpt.im, cold2), "empty receipt forces cold lowering cleanly"))
+        .wrap_add(assert(r_abi.im.err == "" && Test.Image.ir_mods_match(r_abi.im, cold2), "abi=999 forces cold lowering cleanly"))
+        .wrap_add(assert(r_opt.im.err == "" && Test.Image.ir_mods_match(r_opt.im, cold2), "run_opt=false against run_opt=true base falls back cleanly"))
+        .wrap_add(assert(r_nocid.im.err == "" && Test.Image.ir_mods_match(r_nocid.im, cold2), "missing $compiler_id forces cold lowering cleanly"))
+        .wrap_add(assert(r_badk.im.err == "" && Test.Image.ir_mods_match(r_badk.im, cold2), "mismatched key forces cold lowering cleanly"))
+        .wrap_add(assert(r_gend.im.err == "" && Test.Image.ir_mods_match(r_gend.im, cold2), "generic dirty flag forces cold lowering cleanly"))
+}
+
+fn Test.Image.check_overlay_helpers_and_order(+memo: Map<String, String>) -> u64 {
+    let +d1 = "struct Row { v: u64 }\nfn App.keep(x: u64) -> u64 { x.wrap_add(1) }\nfn App.show(r: Row) -> String { r.to_dbg() }\nfn App.edit(x: u64) -> u64 { x.wrap_add(2) }\n";
+    let +d2 = "struct Row { v: u64 }\nfn App.keep(x: u64) -> u64 { x.wrap_add(1) }\nfn App.show(r: Row) -> String { r.to_dbg() }\nfn App.edit(x: u64) -> u64 { x.wrap_add(9) }\n";
+    let (ds1, dts1) = Emit.Remote.parsed(d1, false);
+    let (ds2, dts2) = Emit.Remote.parsed(d2, false);
+    let +dc1 = Emit.Build.lower_selected(ds1, dts1, false, false, memo);
+    let +dbase = Emit.Overlay.build_base("root_d1", 1, "rcpt_d1", dts1, dc1.im, dc1.syms, false, false, memo);
+    let +ddelta = Emit.Overlay.put_upsert(Emit.Overlay.empty_delta("root_d1"), Ir.Unit.empty("App.edit"));
+    let +dc2 = Emit.Build.lower_selected(ds2, dts2, false, false, memo);
+    let +dw2 = Emit.Build.lower_units(ds2, dts2, false, false, memo, dbase, ddelta);
+    let +dsc2 = Emit.Overlay.scan_decls(dts2, dc2.syms, false, false, memo, dbase);
+    let +dpl2 = Emit.Overlay.plan_names(dbase, ddelta, dsc2.target_order, dsc2.keys, dsc2.gen_dirty);
+    assert(dpl2.reusable.contains("App.keep") && dpl2.reusable.contains("App.show") == false, "to_dbg caller forced cold while untouched fn reuses")
+        .wrap_add(assert(dc2.im.err == "" && dw2.im.err == "" && Test.Image.ir_mods_match(dw2.im, dc2.im), "to_dbg printer decl order and mono_names match lower_selected"))
+}
+
+fn Test.Image.check_overlay_postorder_opt(+memo: Map<String, String>) -> u64 {
+    let +v1 = "fn App.edit(x: u64) -> u64 { x.wrap_add(1) }\nfn App.last(xs: Vec<u64>) -> Vec<u64> { let +a = xs.push(1); let b = a; let c = b.push(2); c }\n";
+    let +v2 = "fn App.edit(x: u64) -> u64 { x.wrap_add(9) }\nfn App.last(xs: Vec<u64>) -> Vec<u64> { let +a = xs.push(1); let b = a; let c = b.push(2); c }\n";
+    let (s1, ts1) = Emit.Remote.parsed(v1, false);
+    let (s2, ts2) = Emit.Remote.parsed(v2, false);
+    let +c1 = Emit.Build.lower_selected(s1, ts1, false, false, memo);
+    let +base = Emit.Overlay.build_base("root_po1", 1, "rcpt_po1", ts1, c1.im, c1.syms, false, false, memo);
+    let +delta = Emit.Overlay.put_upsert(Emit.Overlay.empty_delta("root_po1"), Ir.Unit.empty("App.edit"));
+    let +c2 = Emit.Build.lower_selected(s2, ts2, true, false, memo);
+    let +w2 = Emit.Build.lower_units(s2, ts2, true, false, memo, base, delta);
+    let +sc2 = Emit.Overlay.scan_decls(ts2, c2.syms, false, false, memo, base);
+    let +pl2 = Emit.Overlay.plan_names(base, delta, sc2.target_order, sc2.keys, sc2.gen_dirty);
+    assert(pl2.reusable.contains("App.last") && pl2.cold_needed.contains("App.edit"), "post-order repro reuses last fn")
+        .wrap_add(assert(c2.im.err == "" && w2.im.err == "" && Test.Image.ir_mods_match(w2.im, c2.im), "post-order last fn with run_opt=true matches lower_selected"))
+}
+
+fn Test.Image.check_page_boundary_and_bounds() -> u64 {
+    let +base = Ir.Image.base_addr();
+    // WHY: 64B hdr + 16B str hdr + 3999B payload + 1B NUL = 4080B, so next string hits offset 4096 (page offset 0).
+    let +pad_str = for sb = StrBuf::new(); _i in 0..3999 { sb.push("x") };
+    let +root_3999 = pad_str.finish();
+    let +empty_u = Test.Image.empty_units();
+    let +seg = match Image.Freeze.pack_segment(base, root_3999, "ab\0cd", empty_u) { Option::Some(b) => b, Option::None => Core.Util.empty_u64s() };
+    let +rcpt_ptr = Image.Freeze.read_u64_le(seg, 56);
+    let (rok, rlen, _rt, rhex) = Test.Image.read_frozen_str(seg, base, rcpt_ptr);
+    let +bad_zero = Image.Freeze.pack_segment(0, "r", "p", empty_u).is_none();
+    let +bad_align = Image.Freeze.pack_segment(base.wrap_add(16), "r", "p", empty_u).is_none();
+    let +bad_ovf = Image.Freeze.pack_segment(Ir.Image.max_addr().sat_sub(4096), root_3999, "ab\0cd", empty_u).is_none();
+    assert(Image.Freeze.align_str_off(base, 4096) == 4112 && Image.Freeze.align_str_off(base, 4097) == 4112, "align_str_off skips page offset 0")
+        .wrap_add(assert(seg.len() == 8192 && rcpt_ptr == base.wrap_add(4112), "string at 4096 boundary bumped by 16 bytes"))
+        .wrap_add(assert(rok && rlen == 5 && rhex == "6162006364", "bumped embedded-NUL string valid and exact"))
+        .wrap_add(assert(bad_zero && bad_align && bad_ovf, "invalid base and 64 GiB overflow return None"))
+}
+
+fn Test.Image.check_stable_perm(+units: Vec<Ir.Unit.RelocUnit>, +ord: Vec<u64>) -> bool {
+    let +n = units.len();
+    if ord.len() != n {
+        false
+    } else {
+        let +init_seen = for s = Core.Util.empty_u64s(); _i in 0..n { s.push(0) };
+        let (perm_ok, seen) = for (ok, s) = (true, init_seen); k in 0..n {
+            let +idx = ord.get_u64(k);
+            if ok && idx < n && s.get_u64(idx) == 0 {
+                (true, s.set(idx, 1))
+            } else {
+                (false, s)
+            }
+        };
+        let +all_seen = for ok = perm_ok; i in 0..n {
+            ok && seen.get_u64(i) == 1
+        };
+        if all_seen == false {
+            false
+        } else {
+            for ok = true; k in 0..n.sat_sub(1) {
+                let +a = ord.get_u64(k);
+                let +b = ord.get_u64(k.wrap_add(1));
+                let +pair_ok = match units.get(a) {
+                    Option::Some(ua) => match units.get(b) {
+                        Option::Some(ub) => {
+                            if ua.name != ub.name {
+                                Core.Str.str_lt(ua.name, ub.name)
+                            } else if ua.key != ub.key {
+                                Core.Str.str_lt(ua.key, ub.key)
+                            } else {
+                                a < b
+                            }
+                        },
+                        Option::None => false,
+                    },
+                    Option::None => false,
+                };
+                ok && pair_ok
+            }
+        }
+    }
+}
+
+fn Test.Image.check_unit_roundtrip() -> u64 {
+    let (ar, ds) = Test.Image.build_sample_arena();
+    let +deps1 = Core.Str.empty_strs().push("h_c").push("h_a").push("h_b");
+    let +deps2 = Core.Str.empty_strs().push("h_b").push("h_c").push("h_a");
+    let +specs1 = Core.Str.empty_strs().push("s2").push("s1");
+    let +specs2 = Core.Str.empty_strs().push("s1").push("s2");
+    let +k1 = Ir.Unit.canonical_key("cid", 1, "impl1", deps1, specs1);
+    let +k2 = Ir.Unit.canonical_key("cid", 1, "impl1", deps2, specs2);
+    let +k3 = Ir.Unit.canonical_key("cid", 1, "impl2", deps1, specs1);
+    let +u = Ir.Unit.extract_unit(ar, ds, 1, k1, "if1", "impl1", deps1, specs1);
+    let (t0, pre_n) = Ir.Arena.push(Ir.Arena.new(), 1, "u64", "7", "", "", 0, 0, 0, 0);
+    let (t1, _pre_l) = Ir.Arena.cons(t0, pre_n, 0);
+    let +nb = t1.op.len().sat_sub(1);
+    let +lb = t1.list_val.len().sat_sub(1);
+    let (t2, td) = Ir.Unit.append_unit(t1, Ir.Arena.decls_new(), u);
+    let +r = td.roots.get_u64(0);
+    let +rhs = t2.a.get_u64(r);
+    let +call = t2.b.get_u64(r);
+    let +cargs = t2.a.get_u64(call);
+    let +mat = t2.list_val.get_u64(cargs);
+    let +arms = t2.b.get_u64(mat);
+    let +arm = t2.list_val.get_u64(arms);
+    let +cmp = t2.a.get_u64(arm);
+    let +fld = t2.b.get_u64(arm);
+    let +pfl = t2.c.get_u64(arm);
+    let +pf = t2.list_val.get_u64(pfl);
+    let +lit_b = t2.a.get_u64(cmp);
+    let +po_ok = lit_b < cmp && cmp < arm && fld < arm && pf < arm && arm < mat && mat < call && rhs < r && call < r;
+    assert(k1 == k2 && k1 != k3 && Ir.Unit.sort_csv(deps1) == "h_a,h_b,h_c", "canonical_key permutation invariant")
+        .wrap_add(assert(u.root == 9 && u.ir_ops.len() == 9 && u.ir_lv.len() == 3, "extract_unit preserves post-order with root last"))
+        .wrap_add(assert(r == nb.wrap_add(9) && po_ok && t2.op.get_u64(r) == 10 && t2.d.get_u64(r) == 27, "op 10 let root last in post-order and packed flags preserved"))
+        .wrap_add(assert(t2.op.get_u64(rhs) == 4 && t2.s1.get_str(rhs) == "hi\0lo", "op 4 embedded NUL string preserved"))
+        .wrap_add(assert(t2.op.get_u64(call) == 30 && t2.d.get_u64(call) == 1 && cargs > lb, "op 30 args list relocated and tail flag kept"))
+        .wrap_add(assert(t2.op.get_u64(mat) == 15 && t2.op.get_u64(arm) == 16 && t2.op.get_u64(pf) == 17, "match arms and pfl list chain relocated"))
+        .wrap_add(assert(t2.op.get_u64(cmp) == 21 && t2.c.get_u64(cmp) == 18 && t2.d.get_u64(cmp) == 1, "op 21 raw slots c/d preserved"))
+        .wrap_add(assert(t2.op.get_u64(lit_b) == 3 && t2.a.get_u64(lit_b) == 1, "op 3 bool immediate preserved"))
+        .wrap_add(assert(t2.op.get_u64(fld) == 42 && t2.d.get_u64(fld) == 1, "op 42 elide flag preserved"))
+        .wrap_add(assert(td.names.get_str(0) == "App.z" && td.flags.get_u64(0) == 7 && td.extra.get_str(0) == "ex1" && td.extra2.get_str(0) == "ex2" && td.mono_names.contains("App.z") == false, "decl metadata and mono_names preserved"))
+}
+
+fn Test.Image.check_vec_exact(+buf: Vec<u64>, base: u64, vptr: u64, want_len: u64) -> (bool, u64) {
+    let +voff = vptr.sat_sub(base);
+    let +vrc = Image.Freeze.read_u64_le(buf, voff.sat_sub(16));
+    let +vlen = Image.Freeze.read_u64_le(buf, voff);
+    let +vcap = Image.Freeze.read_u64_le(buf, voff.wrap_add(8));
+    let +dptr = Image.Freeze.read_u64_le(buf, voff.wrap_add(16));
+    let +doff = dptr.sat_sub(base);
+    let +drc = Image.Freeze.read_u64_le(buf, doff.sat_sub(16));
+    let +ok = vrc == Ir.Image.immortal_rc()
+        && drc == Ir.Image.immortal_rc()
+        && vlen == want_len
+        && vcap == vlen;
+    (ok, dptr)
+}
+
+fn Test.Image.empty_units() -> Vec<Ir.Unit.RelocUnit> {
+    Vec::new()
+}
+
+fn Test.Image.ir_list_same(rem: u64, +a1: IrArena, l1: u64, +a2: IrArena, l2: u64) -> bool {
+    if rem == 0 {
+        false
+    } else if l1 == 0 || l2 == 0 {
+        l1 == l2
+    } else {
+        Test.Image.ir_tree_same(rem.sat_sub(1), a1, a1.list_val.get_u64(l1), a2, a2.list_val.get_u64(l2))
+            && Test.Image.ir_list_same(rem.sat_sub(1), a1, a1.list_nxt.get_u64(l1), a2, a2.list_nxt.get_u64(l2))
+    }
+}
+
+fn Test.Image.ir_mods_match(+m1: IrMod, +m2: IrMod) -> bool {
+    if m1.err != m2.err || m1.decls.names.len() != m2.decls.names.len() || m1.decls.mono_names.len() != m2.decls.mono_names.len() {
+        false
+    } else {
+        for ok = true; i in 0..m1.decls.names.len() {
+            let +nm = m1.decls.names.get_str(i);
+            let +same_meta = m1.decls.kinds.get_str(i) == m2.decls.kinds.get_str(i)
+                && nm == m2.decls.names.get_str(i)
+                && m1.decls.ret_tys.get_str(i) == m2.decls.ret_tys.get_str(i)
+                && m1.decls.c_params.get_str(i) == m2.decls.c_params.get_str(i)
+                && m1.decls.smt_params.get_str(i) == m2.decls.smt_params.get_str(i)
+                && m1.decls.smt_decls.get_str(i) == m2.decls.smt_decls.get_str(i)
+                && m1.decls.extra.get_str(i) == m2.decls.extra.get_str(i)
+                && m1.decls.extra2.get_str(i) == m2.decls.extra2.get_str(i)
+                && m1.decls.flags.get_u64(i) == m2.decls.flags.get_u64(i);
+            let +h1 = m1.decls.mono_names.contains(nm);
+            let +h2 = m2.decls.mono_names.contains(nm);
+            let +f1 = m1.decls.mono_names.get_u64(nm);
+            let +f2 = m2.decls.mono_names.get_u64(nm);
+            let +r1 = m1.decls.roots.get_u64(i);
+            let +r2 = m2.decls.roots.get_u64(i);
+            let +same_mono = h1 == h2 && (h1 == false || (f1 > 0 && f1 <= r1 && f2 > 0 && f2 <= r2 && r1.sat_sub(f1) == r2.sat_sub(f2)));
+            let +same_ir = Test.Image.ir_tree_same(128, m1.arena, r1, m2.arena, r2);
+            ok && same_meta && same_mono && same_ir
+        }
+    }
+}
+
+fn Test.Image.ir_slot_same(rem: u64, kind: u64, +a1: IrArena, v1: u64, +a2: IrArena, v2: u64) -> bool {
+    if kind == 1 {
+        Test.Image.ir_tree_same(rem.sat_sub(1), a1, v1, a2, v2)
+    } else if kind == 2 {
+        Test.Image.ir_list_same(rem.sat_sub(1), a1, v1, a2, v2)
+    } else {
+        v1 == v2
+    }
+}
+
+fn Test.Image.ir_tree_same(rem: u64, +a1: IrArena, n1: u64, +a2: IrArena, n2: u64) -> bool {
+    if rem == 0 {
+        false
+    } else if n1 == 0 || n2 == 0 {
+        n1 == n2
+    } else {
+        let +op = a1.op.get_u64(n1);
+        let +s2 = a1.s2.get_str(n1);
+        op == a2.op.get_u64(n2)
+            && a1.ty.get_str(n1) == a2.ty.get_str(n2)
+            && a1.s1.get_str(n1) == a2.s1.get_str(n2)
+            && s2 == a2.s2.get_str(n2)
+            && a1.s3.get_str(n1) == a2.s3.get_str(n2)
+            && Test.Image.ir_slot_same(rem, Ir.Unit.slot_kind(op, s2, 0), a1, a1.a.get_u64(n1), a2, a2.a.get_u64(n2))
+            && Test.Image.ir_slot_same(rem, Ir.Unit.slot_kind(op, s2, 1), a1, a1.b.get_u64(n1), a2, a2.b.get_u64(n2))
+            && Test.Image.ir_slot_same(rem, Ir.Unit.slot_kind(op, s2, 2), a1, a1.c.get_u64(n1), a2, a2.c.get_u64(n2))
+            && Test.Image.ir_slot_same(rem, Ir.Unit.slot_kind(op, s2, 3), a1, a1.d.get_u64(n1), a2, a2.d.get_u64(n2))
+    }
+}
+
+fn Test.Image.make_interleaved_units(n: u64) -> Vec<Ir.Unit.RelocUnit> {
+    for acc = Test.Image.empty_units(); i in 0..n {
+        let +nb = i.wrap_mul(2).wrap_add(2).wrap_rem(3);
+        let +kb = i.wrap_div(2).wrap_rem(2);
+        acc.push(Test.Image.make_unit_nk("N.".concat(nb.to_string()), "k".concat(kb.to_string())))
+    }
+}
+
+fn Test.Image.make_unit_a() -> Ir.Unit.RelocUnit {
+    let +u0 = Ir.Unit.empty("App.a");
+    Ir.Unit.RelocUnit {
+        key: "k_a",
+        name: "App.a",
+        kind: "fn",
+        iface_hash: "if_a",
+        impl_hash: "im_a",
+        dep_hashes: Core.Str.empty_strs().push("d1"),
+        spec_hashes: Core.Str.empty_strs(),
+        tok_kinds: Core.Util.empty_u64s(),
+        tok_texts: Core.Str.empty_strs(),
+        tok_lines: Core.Util.empty_u64s(),
+        tok_cols: Core.Util.empty_u64s(),
+        tok_offsets: Core.Util.empty_u64s(),
+        ir_ops: Core.Util.empty_u64s().push(4).push(1),
+        ir_tys: Core.Str.empty_strs().push("String").push("u64"),
+        ir_s1: Core.Str.empty_strs().push("ab\0cd").push("42"),
+        ir_s2: Core.Str.empty_strs().push("").push(""),
+        ir_s3: Core.Str.empty_strs().push("").push(""),
+        ir_a: Core.Util.empty_u64s().push(0).push(0),
+        ir_b: Core.Util.empty_u64s().push(0).push(0),
+        ir_c: Core.Util.empty_u64s().push(0).push(0),
+        ir_d: Core.Util.empty_u64s().push(0).push(0),
+        ir_lv: Core.Util.empty_u64s(),
+        ir_ln: Core.Util.empty_u64s(),
+        root: 1,
+        flags: 5,
+        ret_ty: "String",
+        c_params: "",
+        smt_params: "",
+        smt_decls: "",
+        extra: "",
+        extra2: "",
+    }
+}
+
+fn Test.Image.make_unit_nk(+name: String, +key: String) -> Ir.Unit.RelocUnit {
+    Ir.Unit.RelocUnit {
+        key: key,
+        name: name,
+        kind: "fn",
+        iface_hash: "",
+        impl_hash: "",
+        dep_hashes: Core.Str.empty_strs(),
+        spec_hashes: Core.Str.empty_strs(),
+        tok_kinds: Core.Util.empty_u64s(),
+        tok_texts: Core.Str.empty_strs(),
+        tok_lines: Core.Util.empty_u64s(),
+        tok_cols: Core.Util.empty_u64s(),
+        tok_offsets: Core.Util.empty_u64s(),
+        ir_ops: Core.Util.empty_u64s(),
+        ir_tys: Core.Str.empty_strs(),
+        ir_s1: Core.Str.empty_strs(),
+        ir_s2: Core.Str.empty_strs(),
+        ir_s3: Core.Str.empty_strs(),
+        ir_a: Core.Util.empty_u64s(),
+        ir_b: Core.Util.empty_u64s(),
+        ir_c: Core.Util.empty_u64s(),
+        ir_d: Core.Util.empty_u64s(),
+        ir_lv: Core.Util.empty_u64s(),
+        ir_ln: Core.Util.empty_u64s(),
+        root: 0,
+        flags: 0,
+        ret_ty: "",
+        c_params: "",
+        smt_params: "",
+        smt_decls: "",
+        extra: "",
+        extra2: "",
+    }
+}
+
+fn Test.Image.pad4(n: u64) -> String {
+    let +s = n.to_string();
+    if n < 10 {
+        "000".concat(s)
+    } else if n < 100 {
+        "00".concat(s)
+    } else if n < 1000 {
+        "0".concat(s)
+    } else {
+        s
+    }
+}
+
+fn Test.Image.read_frozen_str(+buf: Vec<u64>, base: u64, ptr: u64) -> (bool, u64, u64, String) {
+    let +off = ptr.sat_sub(base);
+    let +rc = Image.Freeze.read_u64_le(buf, off.sat_sub(16));
+    let +tag = Image.Freeze.read_u64_le(buf, off.sat_sub(8));
+    let +slen = Ir.Image.decode_str_len(tag);
+    let +ok = Ir.Image.valid_str_payload_addr(ptr)
+        && rc == Ir.Image.immortal_rc()
+        && Ir.Image.is_str_tag(tag)
+        && buf.get_u64(off.wrap_add(slen)) == 0;
+    let +hex = Ir.Bin.to_hex_sb(slen, buf, off, StrBuf::new()).finish();
+    (ok, slen, tag, hex)
+}
+
+test Test.Image.freeze_sort_scale() {
+    let +n = 500.to_u64();
+    let +sorted_u = for acc = Test.Image.empty_units(); i in 0..n {
+        acc.push(Ir.Unit.empty("U.".concat(Test.Image.pad4(i))))
+    };
+    let +ord_s = Image.Freeze.sort_unit_indices(sorted_u);
+    let +ok_s = ord_s.len() == n && (for ok = true; i in 0..n {
+        ok && ord_s.get_u64(i) == i
+    });
+    let +rev_u = for acc = Test.Image.empty_units(); i in 0..n {
+        acc.push(Ir.Unit.empty("U.".concat(Test.Image.pad4(n.sat_sub(1).sat_sub(i)))))
+    };
+    let +ord_r = Image.Freeze.sort_unit_indices(rev_u);
+    let +ok_r = ord_r.len() == n && (for ok = true; i in 0..n {
+        ok && ord_r.get_u64(i) == n.sat_sub(1).sat_sub(i)
+    });
+    let +ties = Test.Image.empty_units()
+        .push(Test.Image.make_unit_nk("App.t", "k2"))
+        .push(Test.Image.make_unit_nk("App.t", "k1"))
+        .push(Test.Image.make_unit_nk("App.t", "k1"))
+        .push(Test.Image.make_unit_nk("App.a", "k9"));
+    let +ord_t = Image.Freeze.sort_unit_indices(ties);
+    let +ok_t = ord_t.len() == 4
+        && ord_t.get_u64(0) == 3
+        && ord_t.get_u64(1) == 1
+        && ord_t.get_u64(2) == 2
+        && ord_t.get_u64(3) == 0;
+    let +ord_0 = Image.Freeze.sort_unit_indices(Test.Image.empty_units());
+    let +ord_1 = Image.Freeze.sort_unit_indices(Test.Image.empty_units().push(Ir.Unit.empty("Solo")));
+    let +ok_small = ord_0.len() == 0 && ord_1.len() == 1 && ord_1.get_u64(0) == 0;
+    let +ok_sweep = for ok = true; sz in 0..35 {
+        let +us = Test.Image.make_interleaved_units(sz);
+        let +ord = Image.Freeze.sort_unit_indices(us);
+        ok && Test.Image.check_stable_perm(us, ord)
+    };
+    assert(ok_s, "500 already-sorted units stay in exact index order")
+        .wrap_add(assert(ok_r, "500 reverse-sorted units sort to exact reversed index order"))
+        .wrap_add(assert(ok_t, "merge sort preserves key tie-break and equal-(name,key) stability"))
+        .wrap_add(assert(ok_small, "empty and singleton unit vectors sort cleanly"))
+        .wrap_add(assert(ok_sweep, "all sizes 0..=34 with interleaved duplicate names and keys sort stably as exact permutations"))
+}
+
+test Test.Image.overlay_lowering() {
+    let +memo = Core.Str.empty_str_map().insert("$compiler_id", "test-compiler-v1");
+    let +src_v1 = "fn App.keep(x: u64) -> u64 { x.wrap_add(10) }\nfn App.edit(x: u64) -> u64 { x.wrap_add(1) }\nfn App.call_edit(x: u64) -> u64 { App.edit(x).wrap_add(App.keep(x)) }\nfn App.drop(x: u64) -> u64 { x.wrap_mul(2) }\n";
+    let +src_v2 = "fn App.keep(x: u64) -> u64 { x.wrap_add(10) }\nfn App.edit(x: u64) -> u64 { x.wrap_add(42) }\nfn App.call_edit(x: u64) -> u64 { App.edit(x).wrap_add(App.keep(x)) }\n";
+    let +src_v3 = "fn App.keep(x: u64) -> u64 { x.wrap_add(10) }\nfn App.edit(x: u64, y: u64) -> u64 { x.wrap_add(y) }\nfn App.call_edit(x: u64) -> u64 { App.edit(x).wrap_add(App.keep(x)) }\n";
+    let (s1, ts1) = Emit.Remote.parsed(src_v1, false);
+    let (s2, ts2) = Emit.Remote.parsed(src_v2, false);
+    let (s3, ts3) = Emit.Remote.parsed(src_v3, false);
+    let +cold1 = Emit.Build.lower_selected(s1, ts1, false, false, memo);
+    let +u_empty = Emit.Build.lower_units(s1, ts1, false, false, memo, Emit.Overlay.empty_base(), Emit.Overlay.empty_delta(""));
+    let +cold1_opt = Emit.Build.lower_selected(s1, ts1, true, false, memo);
+    let +u_empty_opt = Emit.Build.lower_units(s1, ts1, true, false, memo, Emit.Overlay.empty_base(), Emit.Overlay.empty_delta(""));
+    let +base = Emit.Overlay.build_base("root_v1", 1, "rcpt_v1", ts1, cold1.im, cold1.syms, false, false, memo);
+    let +d0 = Emit.Overlay.empty_delta("root_v1");
+    let +d1 = Emit.Overlay.put_upsert(d0, Ir.Unit.empty("App.edit"));
+    let +delta = Emit.Overlay.put_tombstone(d1, "App.drop");
+    let +cold2 = Emit.Build.lower_selected(s2, ts2, false, false, memo);
+    let +warm2 = Emit.Build.lower_units(s2, ts2, false, false, memo, base, delta);
+    let +cold2_opt = Emit.Build.lower_selected(s2, ts2, true, false, memo);
+    let +warm2_opt = Emit.Build.lower_units(s2, ts2, true, false, memo, base, delta);
+    let +scan2 = Emit.Overlay.scan_decls(ts2, cold2.syms, false, false, memo, base);
+    let +plan2 = Emit.Overlay.plan_names(base, delta, scan2.target_order, scan2.keys, scan2.gen_dirty);
+    let +keep_key = scan2.keys.get_str("App.keep");
+    let +cold3 = Emit.Build.lower_selected(s3, ts3, false, false, memo);
+    let +warm3 = Emit.Build.lower_units(s3, ts3, false, false, memo, base, delta);
+    assert(cold1.im.err == "" && u_empty.im.err == "" && Test.Image.ir_mods_match(u_empty.im, cold1.im), "empty base matches lower_selected")
+        .wrap_add(assert(cold1_opt.im.err == "" && u_empty_opt.im.err == "" && Test.Image.ir_mods_match(u_empty_opt.im, cold1_opt.im), "empty base run_opt matches lower_selected"))
+        .wrap_add(assert(plan2.reusable.contains("App.keep") && plan2.reusable.contains("App.call_edit"), "untouched def and caller of body-only edit are reusable"))
+        .wrap_add(assert(plan2.cold_needed.contains("App.edit") && plan2.reusable.contains("App.edit") == false, "upserted body-only edit requires cold lowering"))
+        .wrap_add(assert(Emit.Overlay.has_unit(base, delta, "App.drop") == false, "tombstoned def hidden in overlay"))
+        .wrap_add(assert(warm2.im.err == "" && cold2.im.err == "" && Test.Image.ir_mods_match(warm2.im, cold2.im), "populated base+delta matches lower_selected identically"))
+        .wrap_add(assert(warm2_opt.im.err == "" && cold2_opt.im.err == "" && Test.Image.ir_mods_match(warm2_opt.im, cold2_opt.im), "populated base+delta run_opt matches lower_selected"))
+        .wrap_add(assert(cold3.im.err != "" && warm3.im.err == cold3.im.err, "signature change invalidates caller and emits byte-identical diagnostic"))
+        .wrap_add(Test.Image.check_overlay_guards(s2, ts1, ts2, cold1_opt, cold2.im, base, delta, keep_key, memo))
+        .wrap_add(Test.Image.check_overlay_postorder_opt(memo))
+        .wrap_add(Test.Image.check_overlay_env_and_lines(memo))
+        .wrap_add(Test.Image.check_overlay_helpers_and_order(memo))
+}
+
+test Test.Image.unit_and_freeze() {
+    Test.Image.check_unit_roundtrip()
+        .wrap_add(Test.Image.check_freeze_segment())
+        .wrap_add(Test.Image.check_page_boundary_and_bounds())
+}
+

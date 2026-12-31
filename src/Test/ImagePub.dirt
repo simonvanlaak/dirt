@@ -1,0 +1,330 @@
+fn Test.ImagePub.check_e2e(+cid: String) -> u64 needs { Fs, Sqlite, Env, Io, Process } {
+    let +td = Env.get("TMPDIR");
+    let +root = if td == "" { "/tmp" } else { td };
+    let +dir = f"${root}/dirt_test_image_pub";
+    let +db = f"${dir}/dirt.db";
+    let +img_dir = f"${dir}/img";
+    let _rm0 = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+    let _mk = Core.Fs.mkdir_ok(dir);
+    let +expect_hash = Test.ImagePub.setup_db(db);
+
+    let +st0 = Daemon.ImagePub.init(img_dir);
+    let (st0b, stale0) = Daemon.ImagePub.pin_client(st0, 10, 1000);
+    let +f_init = assert(stale0 == "" && st0b.store.leases.len() == 0, "unpublished pin_client returns empty without lease");
+
+    let +st1 = Daemon.ImagePub.publish_main(st0b, db, cid);
+    let +seg1 = Test.ImagePub.first_seg(st1.store);
+    let +pub_ok = st1.current_root == expect_hash
+        && st1.current_root.len() == 64
+        && st1.current_seg_hash.len() == 64
+        && st1.store.segments.len() == 1
+        && Fs.exists(seg1.path)
+        && Core.Fs.size_or(seg1.path, 0) == seg1.len
+        && seg1.len > 0
+        && Test.ImagePub.verify_root_payload(st1.current_payload, seg1, st1.current_seg_hash, cid);
+    let +f_pub = assert(pub_ok, "publish_main writes valid segment, receipt, and 7-field RootPayload");
+
+    let +st1_dup = Daemon.ImagePub.publish_main(st1, db, cid);
+    let +f_dup = assert(
+        st1_dup.store.next_gen == st1.store.next_gen
+            && st1_dup.store.segments.len() == 1
+            && st1_dup.current_payload == st1.current_payload,
+        "publish_main is idempotent for unchanged main snapshot"
+    );
+
+    let (st2, p2) = Daemon.ImagePub.pin_client(st1_dup, 42, 9001);
+    let (st2_dup, p2_dup) = Daemon.ImagePub.pin_client(st2, 42, 9001);
+    let +f_pin = assert(
+        p2 == st1.current_payload
+            && p2_dup == st1.current_payload
+            && st2.store.leases.len() == 1
+            && st2_dup.store.leases.len() == 1,
+        "pin_client acquires one lease per client_fd and returns RootPayload"
+    );
+
+    let (st3, gc3) = Daemon.ImagePub.compact_main(st2_dup, db, cid);
+    let +seg2 = Test.ImagePub.first_seg(st3.store);
+    let +compact_leased_ok = gc3.len() == 0
+        && Fs.exists(seg1.path)
+        && st3.store.retired.len() == 1
+        && st3.store.segments.len() == 1
+        && seg2.path != seg1.path
+        && seg2.base > seg1.base
+        && Fs.exists(seg2.path)
+        && Test.ImagePub.verify_root_payload(st3.current_payload, seg2, st3.current_seg_hash, cid);
+    let +f_cmp_leased = assert(compact_leased_ok, "compact_main preserves leased old segment on disk and publishes compacted segment");
+
+    let (st4, gc4) = Daemon.ImagePub.unpin_client(st3, 42);
+    let +unlinked4 = Daemon.ImagePub.unlink_paths(gc4);
+    let +unpin_ok = st4.store.leases.len() == 0
+        && st4.store.retired.len() == 0
+        && gc4.len() == 1
+        && gc4.get_str(0) == seg1.path
+        && unlinked4 == 1
+        && Fs.exists(seg1.path) == false
+        && Fs.exists(seg2.path);
+    let +f_unpin = assert(unpin_ok, "unpin_client releases lease and sweeps retired old segment");
+
+    let (st5, gc5) = Daemon.ImagePub.compact_main(st4, db, cid);
+    let +seg3 = Test.ImagePub.first_seg(st5.store);
+    let +compact_unleased_ok = gc5.len() == 1
+        && gc5.get_str(0) == seg2.path
+        && Fs.exists(seg2.path) == false
+        && seg3.base == Image.Contract.base_addr()
+        && Fs.exists(seg3.path)
+        && Test.ImagePub.verify_root_payload(st5.current_payload, seg3, st5.current_seg_hash, cid);
+    let +f_cmp_unleased = assert(compact_unleased_ok, "compact_main unlinks unleased retired segment and resets zone base");
+
+    let +st6 = Daemon.ImagePub.invalidate(st5);
+    let (st7, p7) = Daemon.ImagePub.pin_client(st6, 99, 9002);
+    let +st8 = Daemon.ImagePub.publish_main(st5, f"${dir}/missing.db", cid);
+    let +inv_ok = st6.current_root == ""
+        && st6.current_payload == ""
+        && st6.current_seg_hash == ""
+        && Fs.exists(seg3.path)
+        && p7 == ""
+        && st7.store.leases.len() == 0
+        && st8.current_root == ""
+        && st8.current_payload == "";
+    let +f_inv = assert(inv_ok, "invalidate and failed publish_main fail closed without deleting segments");
+
+    let _rm1 = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+    f_init.wrap_add(f_pub).wrap_add(f_dup).wrap_add(f_pin).wrap_add(f_cmp_leased).wrap_add(f_unpin).wrap_add(f_cmp_unleased).wrap_add(f_inv)
+}
+
+fn Test.ImagePub.check_repin_and_retire(+cid: String) -> u64 needs { Fs, Sqlite, Env, Io, Process } {
+    let +td = Env.get("TMPDIR");
+    let +root = if td == "" { "/tmp" } else { td };
+    let +dir = f"${root}/dirt_test_image_pub_b1";
+    let +db = f"${dir}/dirt.db";
+    let +img_dir = f"${dir}/img";
+    let _rm0 = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+    let _mk = Core.Fs.mkdir_ok(dir);
+    let _h0 = Test.ImagePub.setup_db(db);
+
+    let +st0 = Daemon.ImagePub.init(img_dir);
+    let (st1, _gc1) = Daemon.ImagePub.compact_main(st0, db, cid);
+    let +seg1 = Test.ImagePub.first_seg(st1.store);
+
+    let (st2, p2) = Daemon.ImagePub.pin_client(st1, 42, 100);
+    let +l2 = Test.ImagePub.first_lease(st2.store);
+    let (st3, gc3) = Daemon.ImagePub.compact_main(st2, db, cid);
+    let +seg2 = Test.ImagePub.first_seg(st3.store);
+
+    let (st4, p4) = Daemon.ImagePub.pin_client(st3, 42, 100);
+    let +l4 = Test.ImagePub.first_lease(st4.store);
+    let (st5, gc5) = Daemon.ImagePub.compact_main(st4, db, cid);
+    let +seg3 = Test.ImagePub.first_seg(st5.store);
+
+    let +repin_ok = p2 == st1.current_payload
+        && gc3.len() == 0
+        && p4 == st3.current_payload
+        && st4.store.leases.len() == 1
+        && l4.lease_id > l2.lease_id
+        && l4.client_pid == 100
+        && gc5.len() == 1
+        && gc5.get_str(0) == seg1.path
+        && Fs.exists(seg1.path) == false
+        && Fs.exists(seg2.path)
+        && st5.store.retired.len() == 1
+        && seg3.base > seg2.base
+        && Fs.exists(seg3.path);
+    let +f_repin = assert(repin_ok, "B1 repin refreshes lease so seg2 stays on disk across compact(seg3)");
+
+    let (st6, gc6) = Daemon.ImagePub.unpin_client(st5, 42);
+    let +rm6 = Daemon.ImagePub.unlink_paths(gc6);
+    let +f_unpin2 = assert(
+        st6.store.leases.len() == 0
+            && st6.store.retired.len() == 0
+            && gc6.len() == 1
+            && gc6.get_str(0) == seg2.path
+            && rm6 == 1
+            && Fs.exists(seg2.path) == false
+            && Fs.exists(seg3.path),
+        "unpin after repin sweeps and deletes seg2"
+    );
+
+    let (st7, p7) = Daemon.ImagePub.pin_client(st6, 42, 100);
+    let +l7 = Test.ImagePub.first_lease(st7.store);
+    let (st8, p8) = Daemon.ImagePub.pin_client(st7, 42, 200);
+    let +l8 = Test.ImagePub.first_lease(st8.store);
+    let +f_pid = assert(
+        p7 == st6.current_payload
+            && p8 == p7
+            && st8.store.leases.len() == 1
+            && l8.lease_id > l7.lease_id
+            && l8.client_pid == 200,
+        "reused client_fd with different client_pid acquires fresh lease"
+    );
+
+    let +h2 = Test.ImagePub.mutate_main(db, "App.mul", "fn App.mul(x: u64, y: u64) -> u64 { x.wrap_mul(y) }");
+    let +st9 = Daemon.ImagePub.publish_main(st8, db, cid);
+    let +seg4 = Test.ImagePub.first_seg(st9.store);
+    let +f_pub_leased = assert(
+        st9.current_root == h2
+            && st9.store.segments.len() == 1
+            && st9.store.retired.len() == 1
+            && seg4.path != seg3.path
+            && seg4.base > seg3.base
+            && Fs.exists(seg3.path)
+            && Fs.exists(seg4.path)
+            && Test.ImagePub.verify_root_payload(st9.current_payload, seg4, st9.current_seg_hash, cid),
+        "publish_main preserves leased seg3 on disk and advances base"
+    );
+
+    let (st10, gc10) = Daemon.ImagePub.unpin_client(st9, 42);
+    let _rm10 = Daemon.ImagePub.unlink_paths(gc10);
+    let +h3 = Test.ImagePub.mutate_main(db, "App.sub", "fn App.sub(x: u64, y: u64) -> u64 { x.sat_sub(y) }");
+    let +st11 = Daemon.ImagePub.publish_main(st10, db, cid);
+    let +seg5 = Test.ImagePub.first_seg(st11.store);
+    let +f_pub_unleased = assert(
+        st11.current_root == h3
+            && st11.store.segments.len() == 1
+            && st11.store.retired.len() == 0
+            && Fs.exists(seg4.path) == false
+            && seg5.base == Image.Contract.base_addr()
+            && Fs.exists(seg5.path)
+            && Test.ImagePub.verify_root_payload(st11.current_payload, seg5, st11.current_seg_hash, cid),
+        "publish_main retires and unlinks unleased seg4 and resets base"
+    );
+
+    let +f_compat = assert(
+        Test.ImagePub.check_store_compat(db, dir, cid),
+        "Image.Store legacy publish_segment/compact_plan and publish_segment_hashed work"
+    );
+
+    let _rm1 = Core.Proc.run_out("rm", "-rf", dir, "", "", "");
+    f_repin.wrap_add(f_unpin2).wrap_add(f_pid).wrap_add(f_pub_leased).wrap_add(f_pub_unleased).wrap_add(f_compat)
+}
+
+fn Test.ImagePub.check_store_compat(+db: String, +dir: String, +cid: String) -> bool needs { Fs, Sqlite } {
+    match Image.Build.build_branch_units(db, "main", cid) {
+        Option::None => false,
+        Option::Some(bu) => {
+            let +reg0 = Image.Store.init(f"${dir}/compat");
+            let (reg1, oref1) = Image.Store.publish_segment(reg0, bu.snapshot_hash, cid, bu.units);
+            let (reg2, oref2, gc2) = Image.Store.compact_plan(reg1, bu.units, bu.snapshot_hash, cid);
+            let +hres = Image.Store.publish_segment_hashed(reg2, bu.units, cid, bu.snapshot_hash);
+            match oref1 {
+                Option::None => false,
+                Option::Some(r1) => match oref2 {
+                    Option::None => false,
+                    Option::Some(r2) => match hres.seg {
+                        Option::None => false,
+                        Option::Some(r3) =>
+                            gc2.len() == 1
+                                && gc2.get_str(0) == r1.path
+                                && Fs.exists(r2.path)
+                                && Fs.exists(r3.path)
+                                && hres.seg_hash.len() == 64
+                                && Image.Store.verify_receipt(r3, cid, hres.seg_hash),
+                    },
+                },
+            }
+        },
+    }
+}
+
+fn Test.ImagePub.decode_lp(+s: String, pos: u64) -> (bool, String, u64) {
+    if pos >= s.len() {
+        (false, "", s.len())
+    } else {
+        let +col = for acc = s.len(); i in pos..s.len() {
+            if acc < s.len() { acc } else if s.byte_at(i) == 58 { i } else { acc }
+        };
+        if col >= s.len() || col == pos {
+            (false, "", s.len())
+        } else {
+            match Test.ImagePub.parse_u64_dec(s.slice(pos, col)) {
+                Option::None => (false, "", s.len()),
+                Option::Some(n) => {
+                    let +st = col.wrap_add(1);
+                    if n > s.len().sat_sub(st) {
+                        (false, "", s.len())
+                    } else {
+                        (true, s.slice(st, st.wrap_add(n)), st.wrap_add(n))
+                    }
+                },
+            }
+        }
+    }
+}
+
+fn Test.ImagePub.first_lease(+reg: Image.Store.Registry) -> Image.Store.Lease {
+    match reg.leases.get(0) {
+        Option::Some(l) => l,
+        Option::None => Image.Store.Lease { lease_id: 0, client_pid: 0, gen: 0, seg_paths: Core.Str.empty_strs() },
+    }
+}
+
+fn Test.ImagePub.first_seg(+reg: Image.Store.Registry) -> Image.Contract.ImageRef {
+    match reg.segments.get(0) {
+        Option::Some(r) => r,
+        Option::None => Image.Contract.ImageRef { path: "", base: 0, len: 0, root: "", receipt: "", abi: 0 },
+    }
+}
+
+fn Test.ImagePub.mutate_main(+db: String, +name: String, +src: String) -> String needs { Sqlite, Io } {
+    let _t = Db.Store.db_tee_src_core(db, "dev", name, src, "mutate main");
+    let _cp = Core.Sql.run_tx(db, Db.Schema.copy_branch_tx_ex("main", "dev", true, Db.Compact.has_defs_blobs(db)));
+    Db.Identity.source(db, "main")
+}
+
+fn Test.ImagePub.parse_u64_dec(+s: String) -> Option<u64> {
+    if s.len() == 0 || s.len() > 20 {
+        Option::None
+    } else {
+        let (ok, acc) = for (good, val) = (true, 0); i in 0..s.len() {
+            let +b = s.byte_at(i);
+            if good == false || b < 48 || b > 57 {
+                (false, 0)
+            } else {
+                (true, val.wrap_mul(10).wrap_add(b.sat_sub(48)))
+            }
+        };
+        if ok { Option::Some(acc) } else { Option::None }
+    }
+}
+
+fn Test.ImagePub.setup_db(+db: String) -> String needs { Sqlite, Io } {
+    let _init = Db.Store.db_init(db);
+    let _br = Core.Sql.run(db, Core.Sql.insert_or_ignore("branches").set("name", "dev"));
+    let _t0 = Db.Store.db_tee_src_core(db, "dev", "Point", "struct Point { x: u64, y: u64 }", "add Point");
+    let _t1 = Db.Store.db_tee_src_core(db, "dev", "App.add", "fn App.add(p: Point) -> u64 { p.x.wrap_add(p.y) }", "add App.add");
+    let _t2 = Db.Store.db_tee_src_core(db, "dev", "main", "fn main() -> u64 { App.add(Point { x: 2, y: 3 }) }", "add main");
+    let _cp = Core.Sql.run_tx(db, Db.Schema.copy_branch_tx_ex("main", "dev", true, Db.Compact.has_defs_blobs(db)));
+    Db.Identity.source(db, "main")
+}
+
+fn Test.ImagePub.verify_root_payload(
+    +payload: String,
+    +ref_seg: Image.Contract.ImageRef,
+    +seg_hash: String,
+    +cid: String,
+) -> bool {
+    let (ok0, f0, p0) = Test.ImagePub.decode_lp(payload, 0);
+    let (ok1, f1, p1) = if ok0 { Test.ImagePub.decode_lp(payload, p0) } else { (false, "", 0) };
+    let (ok2, f2, p2) = if ok1 { Test.ImagePub.decode_lp(payload, p1) } else { (false, "", 0) };
+    let (ok3, f3, p3) = if ok2 { Test.ImagePub.decode_lp(payload, p2) } else { (false, "", 0) };
+    let (ok4, f4, p4) = if ok3 { Test.ImagePub.decode_lp(payload, p3) } else { (false, "", 0) };
+    let (ok5, f5, p5) = if ok4 { Test.ImagePub.decode_lp(payload, p4) } else { (false, "", 0) };
+    let (ok6, f6, p6) = if ok5 { Test.ImagePub.decode_lp(payload, p5) } else { (false, "", 0) };
+    ok6
+        && p6 == payload.len()
+        && f0 == ref_seg.path
+        && f1 == ref_seg.base.to_string()
+        && f2 == ref_seg.len.to_string()
+        && f3 == ref_seg.root
+        && f4 == ref_seg.receipt
+        && f5 == ref_seg.abi.to_string()
+        && f6 == seg_hash
+        && Image.Store.verify_receipt(ref_seg, cid, seg_hash)
+}
+
+host_test Test.ImagePub.publish_lease_and_compact() {
+    provide { RealSqlite, RealFs, RealEnv, RealIo, RealProcess } {
+        Test.ImagePub.check_e2e("image-pub-test-v1")
+            .wrap_add(Test.ImagePub.check_repin_and_retire("image-pub-test-v1"))
+    }
+}
+

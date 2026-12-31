@@ -1,0 +1,341 @@
+fn Test.DbOverlay.build_poison_base(+base: Emit.Overlay.Base, +bad_src: String, +memo: Map<String, String>) -> Emit.Overlay.Base {
+    let (sb, tsb) = Emit.Remote.scoped_input(bad_src);
+    let +tsbc = Syntax.Names.checked(tsb);
+    let +bad_cold = Emit.Build.lower_selected(sb, tsbc, false, true, memo);
+    let +real_slot = base.index.get_u64("App.keep");
+    let +real_key = if real_slot > 0 && real_slot <= base.units.len() {
+        match base.units.get(real_slot.sat_sub(1)) {
+            Option::Some(u) => u.key,
+            Option::None => "",
+        }
+    } else {
+        ""
+    };
+    let +bad_slot = for found = 0; i in 0..bad_cold.im.decls.names.len() {
+        if found == 0 && bad_cold.im.decls.names.get_str(i) == "App.keep" { i.wrap_add(1) } else { found }
+    };
+    if real_key != "" && bad_slot > 0 {
+        let +pu = Ir.Unit.extract_unit(
+            bad_cold.im.arena,
+            bad_cold.im.decls,
+            bad_slot.sat_sub(1),
+            real_key,
+            "",
+            "",
+            Core.Str.empty_strs(),
+            Core.Str.empty_strs(),
+        );
+        Emit.Overlay.put_base(base, pu)
+    } else {
+        base
+    }
+}
+
+fn Test.DbOverlay.ir_list_same(rem: u64, +a1: IrArena, l1: u64, +a2: IrArena, l2: u64) -> bool {
+    if rem == 0 {
+        false
+    } else if l1 == 0 || l2 == 0 {
+        l1 == l2
+    } else {
+        Test.DbOverlay.ir_tree_same(rem.sat_sub(1), a1, a1.list_val.get_u64(l1), a2, a2.list_val.get_u64(l2))
+            && Test.DbOverlay.ir_list_same(rem.sat_sub(1), a1, a1.list_nxt.get_u64(l1), a2, a2.list_nxt.get_u64(l2))
+    }
+}
+
+fn Test.DbOverlay.ir_mods_match(+m1: IrMod, +m2: IrMod) -> bool {
+    if m1.err != m2.err || m1.decls.names.len() != m2.decls.names.len() || m1.decls.mono_names.len() != m2.decls.mono_names.len() {
+        false
+    } else {
+        for ok = true; i in 0..m1.decls.names.len() {
+            let +nm = m1.decls.names.get_str(i);
+            let +same_meta = m1.decls.kinds.get_str(i) == m2.decls.kinds.get_str(i)
+                && nm == m2.decls.names.get_str(i)
+                && m1.decls.ret_tys.get_str(i) == m2.decls.ret_tys.get_str(i)
+                && m1.decls.c_params.get_str(i) == m2.decls.c_params.get_str(i)
+                && m1.decls.smt_params.get_str(i) == m2.decls.smt_params.get_str(i)
+                && m1.decls.smt_decls.get_str(i) == m2.decls.smt_decls.get_str(i)
+                && m1.decls.extra.get_str(i) == m2.decls.extra.get_str(i)
+                && m1.decls.extra2.get_str(i) == m2.decls.extra2.get_str(i)
+                && m1.decls.flags.get_u64(i) == m2.decls.flags.get_u64(i);
+            let +h1 = m1.decls.mono_names.contains(nm);
+            let +h2 = m2.decls.mono_names.contains(nm);
+            let +f1 = m1.decls.mono_names.get_u64(nm);
+            let +f2 = m2.decls.mono_names.get_u64(nm);
+            let +r1 = m1.decls.roots.get_u64(i);
+            let +r2 = m2.decls.roots.get_u64(i);
+            let +same_mono = h1 == h2 && (h1 == false || (f1 > 0 && f1 <= r1 && f2 > 0 && f2 <= r2 && r1.sat_sub(f1) == r2.sat_sub(f2)));
+            let +same_ir = Test.DbOverlay.ir_tree_same(128, m1.arena, r1, m2.arena, r2);
+            ok && same_meta && same_mono && same_ir
+        }
+    }
+}
+
+fn Test.DbOverlay.ir_slot_same(rem: u64, kind: u64, +a1: IrArena, v1: u64, +a2: IrArena, v2: u64) -> bool {
+    if kind == 1 {
+        Test.DbOverlay.ir_tree_same(rem.sat_sub(1), a1, v1, a2, v2)
+    } else if kind == 2 {
+        Test.DbOverlay.ir_list_same(rem.sat_sub(1), a1, v1, a2, v2)
+    } else {
+        v1 == v2
+    }
+}
+
+fn Test.DbOverlay.ir_tree_same(rem: u64, +a1: IrArena, n1: u64, +a2: IrArena, n2: u64) -> bool {
+    if rem == 0 {
+        false
+    } else if n1 == 0 || n2 == 0 {
+        n1 == n2
+    } else {
+        let +op = a1.op.get_u64(n1);
+        let +s2 = a1.s2.get_str(n1);
+        op == a2.op.get_u64(n2)
+            && a1.ty.get_str(n1) == a2.ty.get_str(n2)
+            && a1.s1.get_str(n1) == a2.s1.get_str(n2)
+            && s2 == a2.s2.get_str(n2)
+            && a1.s3.get_str(n1) == a2.s3.get_str(n2)
+            && Test.DbOverlay.ir_slot_same(rem, Ir.Unit.slot_kind(op, s2, 0), a1, a1.a.get_u64(n1), a2, a2.a.get_u64(n2))
+            && Test.DbOverlay.ir_slot_same(rem, Ir.Unit.slot_kind(op, s2, 1), a1, a1.b.get_u64(n1), a2, a2.b.get_u64(n2))
+            && Test.DbOverlay.ir_slot_same(rem, Ir.Unit.slot_kind(op, s2, 2), a1, a1.c.get_u64(n1), a2, a2.c.get_u64(n2))
+            && Test.DbOverlay.ir_slot_same(rem, Ir.Unit.slot_kind(op, s2, 3), a1, a1.d.get_u64(n1), a2, a2.d.get_u64(n2))
+    }
+}
+
+fn Test.DbOverlay.seed_check_db(+db: String) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+    let _init = Db.Store.db_init(db);
+    let _b0 = Db.Vcs.db_branch_create(db, "seed");
+    let _t1 = Db.Store.db_tee_src_core(db, "seed", "App.keep", "fn App.keep(x: u64) -> u64 { x.wrap_add(10) }", "k");
+    let _t2 = Db.Store.db_tee_src_core(db, "seed", "App.edit", "fn App.edit(x: u64) -> u64 { x.wrap_add(1) }", "e");
+    let _t3 = Db.Store.db_tee_src_core(db, "seed", "App.keep_id", "law App.keep_id(x: u64) -> { App.keep(x) == x.wrap_add(10) }", "lk");
+    let _t4 = Db.Store.db_tee_src_core(db, "seed", "App.edit_id", "law App.edit_id(x: u64) -> { App.edit(x) == x.wrap_add(1) }", "le");
+    let +ub = Db.Compact.has_defs_blobs(db);
+    let +ue = Db.Compact.has_cov_edges(db);
+    let _m0 = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("seed", "seed", "_m0_chk", ub, ue));
+    let _bc = Db.Vcs.db_branch_create(db, "clean");
+    let _be = Db.Vcs.db_branch_create(db, "body_edit");
+    let _e1 = Db.Store.db_tee_src_core(db, "body_edit", "App.edit", "fn App.edit(x: u64) -> u64 { x.wrap_add(99) }", "edit");
+    let _e2 = Db.Store.db_tee_src_core(db, "body_edit", "App.edit_id", "law App.edit_id(x: u64) -> { App.edit(x) == x.wrap_add(99) }", "le2");
+    let _bt = Db.Vcs.db_branch_create(db, "type_err");
+    let _te1 = Db.Store.db_tee_src_core(db, "type_err", "App.edit", "fn App.edit(x: u64) -> u64 { \"bad\" }", "terr");
+    let _bl = Db.Vcs.db_branch_create(db, "bad_law");
+    let _bl1 = Db.Store.db_tee_src_core(db, "bad_law", "App.bad", "law App.bad(x: u64) -> { App.keep(x) == x.wrap_add(999) }", "blaw");
+    let _bp = Db.Vcs.db_branch_create(db, "poison_chk");
+    let _p1 = Db.Store.db_tee_src_core(db, "poison_chk", "App.edit", "fn App.edit(x: u64) -> u64 { x.wrap_add(7) }", "pe");
+    let _p2 = Db.Store.db_tee_src_core(db, "poison_chk", "App.edit_id", "law App.edit_id(x: u64) -> { App.edit(x) == x.wrap_add(7) }", "ple");
+    let _bm = Db.Vcs.db_branch_create(db, "_m_cand");
+    let _m1 = Db.Store.db_tee_src_core(db, "_m_cand", "App.edit", "fn App.edit(x: u64) -> u64 { x.wrap_add(42) }", "me");
+    let _m2 = Db.Store.db_tee_src_core(db, "_m_cand", "App.edit_id", "law App.edit_id(x: u64) -> { App.edit(x) == x.wrap_add(42) }", "mle");
+    0
+}
+
+fn Test.DbOverlay.seed_identity_db(+db: String) -> u64 needs { Fs, Process, Sqlite, Env, Io } {
+    let _init = Db.Store.db_init(db);
+    let _b0 = Db.Vcs.db_branch_create(db, "seed");
+    let _t0 = Db.Store.db_tee_src_core(db, "seed", "Emit.Build.compile_dirt_source", "fn Emit.Build.compile_dirt_source(x: u64) -> u64 { x }", "sh");
+    let _t1 = Db.Store.db_tee_src_core(db, "seed", "Db.Mut.check_full_uncached", "fn Db.Mut.check_full_uncached(x: u64) -> u64 { x }", "e1");
+    let _t2 = Db.Store.db_tee_src_core(db, "seed", "Db.Build.compile_file_opts", "fn Db.Build.compile_file_opts(x: u64) -> u64 { x }", "e2");
+    let _t2w = Db.Store.db_tee_src_core(db, "seed", "Db.ProofPool.work", "fn Db.ProofPool.work(x: u64) -> u64 { x }", "e2w");
+    let _t2b = Db.Store.db_tee_src_core(db, "seed", "Db.Build.run_check_body_with_base", "fn Db.Build.run_check_body_with_base(x: u64) -> u64 { Emit.Build.lower_units(x) }", "wb");
+    let _t3 = Db.Store.db_tee_src_core(db, "seed", "Emit.Build.compile_direct_bin", "fn Emit.Build.compile_direct_bin(x: u64) -> u64 { x }", "g1");
+    let _t4 = Db.Store.db_tee_src_core(db, "seed", "Emit.Build.lower_dirt_ir_arena", "fn Emit.Build.lower_dirt_ir_arena(x: u64) -> u64 { x }", "g2");
+    let _t5 = Db.Store.db_tee_src_core(db, "seed", "Emit.Build.lower_units", "fn Emit.Build.lower_units(x: u64) -> u64 { x }", "lu");
+    let _t6 = Db.Store.db_tee_src_core(db, "seed", "Cli.Compile.file", "fn Cli.Compile.file(x: u64) -> u64 { x }", "cf");
+    let _t7 = Db.Store.db_tee_src_core(db, "seed", "App.keep", "fn App.keep(x: u64) -> u64 { x.wrap_add(10) }", "k");
+    let _t8 = Db.Store.db_tee_src_core(db, "seed", "App.edit", "fn App.edit(x: u64) -> u64 { x.wrap_add(1) }", "e");
+    let _t9 = Db.Store.db_tee_src_core(db, "seed", "App.drop", "fn App.drop(x: u64) -> u64 { x.wrap_mul(2) }", "d");
+    let +ub = Db.Compact.has_defs_blobs(db);
+    let +ue = Db.Compact.has_cov_edges(db);
+    let _m0 = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("seed", "seed", "_m0_ov", ub, ue));
+    0
+}
+
+test Test.DbOverlay.bridge_parity() {
+    let +cid = "bridge-compiler-v1";
+    let +empty_memo = Core.Str.empty_str_map();
+    let +memo_cid = empty_memo.insert("$compiler_id", cid);
+    let +src_v1 = "fn App.keep(x: u64) -> u64 { x.wrap_add(10) }\nfn App.edit(x: u64) -> u64 { x.wrap_add(1) }\nfn App.call_edit(x: u64) -> u64 { App.edit(x).wrap_add(App.keep(x)) }\nfn App.drop(x: u64) -> u64 { x.wrap_mul(2) }\n";
+    let +src_v2 = "fn App.keep(x: u64) -> u64 { x.wrap_add(10) }\nfn App.edit(x: u64) -> u64 { x.wrap_add(99) }\nfn App.call_edit(x: u64) -> u64 { App.edit(x).wrap_add(App.keep(x)) }\n";
+    let (s1, ts1) = Emit.Remote.parsed(src_v1, false);
+    let (s2, ts2) = Emit.Remote.parsed(src_v2, false);
+    let +cold1 = Emit.Build.lower_selected(s1, ts1, false, false, empty_memo);
+    let +cold1_opt = Emit.Build.lower_selected(s1, ts1, true, false, empty_memo);
+    let +empty_base = Emit.Overlay.empty_base();
+    let +empty_delta = Emit.Overlay.empty_delta("");
+    let +bridge_empty = Db.Overlay.lower_with_base(s1, ts1, false, false, empty_memo, cid, empty_base, empty_delta);
+    let +bridge_empty_opt = Db.Overlay.lower_with_base(s1, ts1, true, false, empty_memo, cid, empty_base, empty_delta);
+    let +base = Emit.Overlay.build_base("root_m1", Ir.Image.layout_abi(), "rcpt_m1", ts1, cold1.im, cold1.syms, false, false, memo_cid);
+    let +d0 = Emit.Overlay.empty_delta("root_m1");
+    let +d1 = Emit.Overlay.put_upsert(d0, Ir.Unit.empty("App.edit"));
+    let +delta = Emit.Overlay.put_tombstone(d1, "App.drop");
+    let +cold2 = Emit.Build.lower_selected(s2, ts2, false, false, empty_memo);
+    let +warm2 = Db.Overlay.lower_with_base(s2, ts2, false, false, empty_memo, cid, base, delta);
+    let +cold2_opt = Emit.Build.lower_selected(s2, ts2, true, false, empty_memo);
+    let +warm2_opt = Db.Overlay.lower_with_base(s2, ts2, true, false, empty_memo, cid, base, delta);
+    let +scan2 = Emit.Overlay.scan_decls(ts2, cold2.syms, false, false, memo_cid, base);
+    let +plan2 = Emit.Overlay.plan_names(base, delta, scan2.target_order, scan2.keys, scan2.gen_dirty);
+    let +no_cid = Db.Overlay.lower_with_base(s2, ts2, false, false, empty_memo, "", base, delta);
+    let +no_rcpt_base = Emit.Overlay.Base {
+        root: base.root, abi: base.abi, receipt: "",
+        ordered_names: base.ordered_names, units: base.units, index: base.index,
+    };
+    let +no_rcpt = Db.Overlay.lower_with_base(s2, ts2, false, false, empty_memo, cid, no_rcpt_base, delta);
+    let (pnames, phashes) = Db.Overlay.parse_hash_rows("App.a\th1\nApp.b\th2\n");
+    assert(Db.Overlay.should_use_overlay("", 4, cid) == false, "empty receipt disables overlay")
+        .wrap_add(assert(Db.Overlay.should_use_overlay("rcpt", 0, cid) == false, "zero units disables overlay"))
+        .wrap_add(assert(Db.Overlay.should_use_overlay("rcpt", 4, "") == false, "empty compiler_id disables overlay"))
+        .wrap_add(assert(Db.Overlay.should_use_overlay("rcpt", 4, cid), "valid base and compiler_id enable overlay"))
+        .wrap_add(assert(cold1.im.err == "" && bridge_empty.im.err == "" && Test.DbOverlay.ir_mods_match(bridge_empty.im, cold1.im), "empty base matches lower_selected"))
+        .wrap_add(assert(cold1_opt.im.err == "" && bridge_empty_opt.im.err == "" && Test.DbOverlay.ir_mods_match(bridge_empty_opt.im, cold1_opt.im), "empty base opt matches lower_selected"))
+        .wrap_add(assert(plan2.reusable.contains("App.keep") && plan2.reusable.contains("App.call_edit"), "untouched def and caller reusable"))
+        .wrap_add(assert(plan2.cold_needed.contains("App.edit") && plan2.reusable.contains("App.edit") == false, "edited def cold-lowered"))
+        .wrap_add(assert(cold2.im.err == "" && warm2.im.err == "" && Test.DbOverlay.ir_mods_match(warm2.im, cold2.im), "populated base+delta matches lower_selected"))
+        .wrap_add(assert(cold2_opt.im.err == "" && warm2_opt.im.err == "" && Test.DbOverlay.ir_mods_match(warm2_opt.im, cold2_opt.im), "populated base+delta opt matches lower_selected"))
+        .wrap_add(assert(no_cid.im.err == "" && Test.DbOverlay.ir_mods_match(no_cid.im, cold2.im), "missing compiler_id forces cold lowering cleanly"))
+        .wrap_add(assert(no_rcpt.im.err == "" && Test.DbOverlay.ir_mods_match(no_rcpt.im, cold2.im), "empty receipt forces cold lowering cleanly"))
+        .wrap_add(assert(pnames.len() == 2 && phashes.get_str("App.a") == "h1" && phashes.get_str("App.b") == "h2", "parse_hash_rows parses ordered tab rows"))
+}
+
+host_test Test.DbOverlay.check_result_warm_vs_cold() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo, RealArena } {
+        let +dir = f"/tmp/dt_db_overlay_e2e_${Db.CheckSpill.self_pid()}";
+        let _rm0 = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        let _mk = Core.Proc.run_out("mkdir", "-p", "--", dir, "", "");
+        let +db_cold = dir.concat("/cold.db");
+        let +db_warm = dir.concat("/warm.db");
+        let _s1 = Test.DbOverlay.seed_check_db(db_cold);
+        let _s2 = Test.DbOverlay.seed_check_db(db_warm);
+        let +cid = Db.Overlay.compiler_id_from_tools("");
+        let +memo = Core.Str.empty_str_map().insert("$compiler_id", cid);
+        let +root = Db.Identity.base(db_warm, "main");
+        let +main_src = Db.Store.db_load_branch_src(db_warm, "main");
+        let (sm, tsm) = Emit.Remote.scoped_input(main_src);
+        let +tsmc = Syntax.Names.checked(tsm);
+        let +cold_m = Emit.Build.lower_selected(sm, tsmc, false, true, memo);
+        let +base = Emit.Overlay.build_base(root, Ir.Image.layout_abi(), "rcpt_e2e", tsmc, cold_m.im, cold_m.syms, false, true, memo);
+        let +eb = Emit.Overlay.empty_base();
+        let +delta_edit = Db.Overlay.delta_for_branch(db_warm, "body_edit", base);
+        let +edit_src = Db.Store.db_load_branch_src(db_warm, "body_edit");
+        let (se, tse) = Emit.Remote.scoped_input(edit_src);
+        let +tsec = Syntax.Names.checked(tse);
+        let +cold_e = Emit.Build.lower_selected(se, tsec, false, true, memo);
+        let +scan_e = Emit.Overlay.scan_decls(tsec, cold_e.syms, false, true, memo, base);
+        let +plan_e = Emit.Overlay.plan_names(base, delta_edit, scan_e.target_order, scan_e.keys, scan_e.gen_dirty);
+        let (rc_c_clean, dg_c_clean, ca_c_clean) = Db.Query.check_result_with_base(db_cold, "clean", true, true, false, eb);
+        let (rc_w_clean, dg_w_clean, ca_w_clean) = Db.Query.check_result_with_base(db_warm, "clean", true, true, false, base);
+        let (rc_c_edit, dg_c_edit, ca_c_edit) = Db.Query.check_result_with_base(db_cold, "body_edit", true, true, false, eb);
+        let (rc_w_edit, dg_w_edit, ca_w_edit) = Db.Query.check_result_with_base(db_warm, "body_edit", true, true, false, base);
+        let (rc_c_terr, dg_c_terr, ca_c_terr) = Db.Query.check_result_with_base(db_cold, "type_err", true, true, false, eb);
+        let (rc_w_terr, dg_w_terr, ca_w_terr) = Db.Query.check_result_with_base(db_warm, "type_err", true, true, false, base);
+        let (rc_c_blaw, dg_c_blaw, ca_c_blaw) = Db.Query.check_result_with_base(db_cold, "bad_law", true, true, false, eb);
+        let (rc_w_blaw, dg_w_blaw, ca_w_blaw) = Db.Query.check_result_with_base(db_warm, "bad_law", true, true, false, base);
+        let (rc_c_nc, dg_c_nc, ca_c_nc) = Db.Query.check_result_with_base(db_cold, "body_edit", true, false, false, eb);
+        let (rc_w_nc, dg_w_nc, ca_w_nc) = Db.Query.check_result_with_base(db_warm, "body_edit", true, false, false, base);
+        let +bad_src = "fn App.keep(x: u64) -> u64 { x.wrap_add(999) }\nfn App.edit(x: u64) -> u64 { x.wrap_add(1) }\nlaw App.keep_id(x: u64) -> { App.keep(x) == x.wrap_add(10) }\nlaw App.edit_id(x: u64) -> { App.edit(x) == x.wrap_add(1) }\n";
+        let +poison_base = Test.DbOverlay.build_poison_base(base, bad_src, memo);
+        let (rc_p_warm, _dg_pw, _ca_pw) = Db.Query.check_result_with_base(db_warm, "poison_chk", true, true, false, poison_base);
+        let (rc_p_nocache, dg_p_nc, ca_p_nc) = Db.Query.check_result_with_base(db_warm, "poison_chk", true, false, false, poison_base);
+        let (rc_p_merge, dg_p_m, ca_p_m) = Db.Query.check_result_with_base(db_warm, "_m_cand", true, true, false, poison_base);
+        let _rm1 = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+        assert(Db.Overlay.is_hex64(cid) && base.units.len() > 0, "real multi_err=true warm base built")
+            .wrap_add(assert(plan_e.reusable.len() > 0 && plan_e.reusable.contains("App.keep") && plan_e.cold_needed.contains("App.edit"), "body_edit achieves non-zero warm reuse"))
+            .wrap_add(assert(rc_c_clean == 0 && rc_w_clean == 0 && dg_c_clean == dg_w_clean && ca_c_clean == false && ca_w_clean == false, "clean branch warm==cold"))
+            .wrap_add(assert(rc_c_edit == 0 && rc_w_edit == 0 && dg_c_edit == dg_w_edit && ca_c_edit == false && ca_w_edit == false, "body_edit branch warm==cold"))
+            .wrap_add(assert(rc_c_terr != 0 && rc_w_terr == rc_c_terr && dg_c_terr != "" && dg_w_terr == dg_c_terr && ca_c_terr == false && ca_w_terr == false, "type_err branch warm==cold"))
+            .wrap_add(assert(rc_c_blaw != 0 && rc_w_blaw == rc_c_blaw && dg_w_blaw == dg_c_blaw && ca_c_blaw == false && ca_w_blaw == false, "bad_law branch warm==cold"))
+            .wrap_add(assert(rc_c_nc == 0 && rc_w_nc == 0 && dg_c_nc == dg_w_nc && ca_c_nc == false && ca_w_nc == false, "reuse=false parity"))
+            .wrap_add(assert(rc_p_warm != 0, "warm path actually consumes base units when reuse=true"))
+            .wrap_add(assert(rc_p_nocache == 0 && dg_p_nc == "" && ca_p_nc == false, "reuse=false bypasses warm base"))
+            .wrap_add(assert(rc_p_merge == 0 && dg_p_m == "" && ca_p_m == false, "_m_* merge candidate bypasses warm base"))
+    }
+}
+
+host_test Test.DbOverlay.delta_and_identity() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +cold_d = Db.Overlay.delta_for_branch("/nonexistent/should_not_open.db", "main", Emit.Overlay.empty_base());
+        let +err_has = Db.Identity.has_fn("/nonexistent/should_not_open.db", "main", "Emit.Build.lower_units");
+        let +valid_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let +cid_valid = Db.Overlay.compiler_id_from_tools(f"a\tb\tc\td\t${valid_hex}");
+        let +cid_absent = Db.Overlay.compiler_id_from_tools("a\tb\tc\td\tabsent");
+        let +db = f"/tmp/dt_db_overlay_slice_m_${Db.CheckSpill.self_pid()}.db";
+        let _rm0 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        let _sd = Test.DbOverlay.seed_identity_db(db);
+        let +has_present = Db.Identity.has_fn(db, "main", "Emit.Build.lower_units");
+        let +has_absent = Db.Identity.has_fn(db, "main", "No.Such.fn");
+        let +root = Db.Identity.base(db, "main");
+        let +main_src = Db.Store.db_load_branch_src(db, "main");
+        let (s1, ts1) = Emit.Remote.parsed(main_src, false);
+        let +memo = Core.Str.empty_str_map().insert("$compiler_id", valid_hex);
+        let +cold1 = Emit.Build.lower_selected(s1, ts1, false, true, memo);
+        let +base = Emit.Overlay.build_base(root, Ir.Image.layout_abi(), "rcpt_host", ts1, cold1.im, cold1.syms, false, true, memo);
+        let _b1 = Db.Vcs.db_branch_create(db, "work");
+        let _w1 = Db.Store.db_tee_src_core(db, "work", "App.edit", "fn App.edit(x: u64) -> u64 { x.wrap_add(77) }", "edit");
+        let _w2 = Db.Store.db_tee_src_core(db, "work", "App.added", "fn App.added(x: u64) -> u64 { App.keep(x) }", "add");
+        let _w3 = Db.Vcs.db_rm(db, "work", "App.drop");
+        let +delta = Db.Overlay.delta_for_branch(db, "work", base);
+        let +stale_base = Emit.Overlay.Base {
+            root: "stale_root_mismatch", abi: base.abi, receipt: base.receipt,
+            ordered_names: base.ordered_names, units: base.units, index: base.index,
+        };
+        let +stale_delta = Db.Overlay.delta_for_branch(db, "work", stale_base);
+        let +work_src = Db.Store.db_load_branch_src(db, "work");
+        let (s2, ts2) = Emit.Remote.parsed(work_src, false);
+        let +cold2 = Emit.Build.lower_selected(s2, ts2, false, true, Core.Str.empty_str_map());
+        let +warm2 = Db.Overlay.lower_with_base(s2, ts2, false, true, Core.Str.empty_str_map(), valid_hex, base, delta);
+        let +scan2 = Emit.Overlay.scan_decls(ts2, cold2.syms, false, true, memo, base);
+        let +plan2 = Emit.Overlay.plan_names(base, delta, scan2.target_order, scan2.keys, scan2.gen_dirty);
+        let (eng1, _s1) = Db.Identity.engines(db, "main");
+        let +gen1 = Db.Identity.generator(db, "main");
+        let _b2 = Db.Vcs.db_branch_create(db, "lu_edit");
+        let _lu2 = Db.Store.db_tee_src_core(db, "lu_edit", "Emit.Build.lower_units", "fn Emit.Build.lower_units(x: u64) -> u64 { x.wrap_add(1) }", "lu2");
+        let (eng2, _s2) = Db.Identity.engines(db, "lu_edit");
+        let +gen2 = Db.Identity.generator(db, "lu_edit");
+        let _rm1 = Core.Proc.run_out("rm", "-f", db, "", "", "");
+        assert(cold_d.base_root == "" && cold_d.upserts.len() == 0, "empty base skips sqlite cleanly")
+            .wrap_add(assert(err_has == 2 && has_present == 1 && has_absent == 0, "has_fn distinguishes error/present/absent"))
+            .wrap_add(assert(cid_valid == valid_hex && cid_absent != "absent" && (cid_absent == "" || Db.Overlay.is_hex64(cid_absent)), "compiler_id_from_tools rejects absent and validates hex64"))
+            .wrap_add(assert(delta.base_root == root, "delta matches base root"))
+            .wrap_add(assert(delta.tombstones.get_u64("App.drop") != 0 && Emit.Overlay.has_unit(base, delta, "App.drop") == false, "deleted def tombstoned"))
+            .wrap_add(assert(delta.upsert_idx.get_u64("App.edit") != 0 && delta.upsert_idx.get_u64("App.added") != 0, "modified and new defs upserted"))
+            .wrap_add(assert(delta.upsert_idx.get_u64("App.keep") == 0 && delta.tombstones.get_u64("App.keep") == 0, "unchanged def stays reusable"))
+            .wrap_add(assert(plan2.reusable.len() > 0 && plan2.reusable.contains("App.keep"), "db delta multi_err=true achieves non-zero unit reuse"))
+            .wrap_add(assert(stale_delta.base_root == "", "stale base root rejected"))
+            .wrap_add(assert(cold2.im.err == "" && warm2.im.err == "" && Test.DbOverlay.ir_mods_match(warm2.im, cold2.im), "db delta warm lowering matches cold"))
+            .wrap_add(assert(eng1 != "" && eng2 != "" && eng1 != eng2, "Db.Identity.engines transitively tracks Emit.Build.lower_units"))
+            .wrap_add(assert(gen1 != "" && gen2 != "" && gen1 != gen2, "Db.Identity.generator tracks Emit.Build.lower_units"))
+    }
+}
+
+test Test.DbOverlay.multi_err_and_guards() {
+    let +cid = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let +bad_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeg";
+    let +empty_memo = Core.Str.empty_str_map();
+    let +memo_cid = empty_memo.insert("$compiler_id", cid);
+    let +src_v1 = "fn App.keep(x: u64) -> u64 { x.wrap_add(10) }\nfn App.edit(x: u64) -> u64 { x.wrap_add(1) }\nfn App.call_edit(x: u64) -> u64 { App.edit(x).wrap_add(App.keep(x)) }\nfn App.drop(x: u64) -> u64 { x.wrap_mul(2) }\n";
+    let +src_v2 = "fn App.keep(x: u64) -> u64 { x.wrap_add(10) }\nfn App.edit(x: u64) -> u64 { x.wrap_add(99) }\nfn App.call_edit(x: u64) -> u64 { App.edit(x).wrap_add(App.keep(x)) }\n";
+    let +src_err = "fn App.keep(x: u64) -> u64 { x.wrap_add(10) }\nfn App.edit(x: u64) -> u64 { \"bad\" }\nfn App.call_edit(x: u64) -> u64 { App.edit(x).wrap_add(App.keep(x)) }\n";
+    let (s1, ts1) = Emit.Remote.parsed(src_v1, false);
+    let (s2, ts2) = Emit.Remote.parsed(src_v2, false);
+    let (se, tse) = Emit.Remote.parsed(src_err, false);
+    let +cold1_m = Emit.Build.lower_selected(s1, ts1, false, true, empty_memo);
+    let +base_m = Emit.Overlay.build_base("root_m1", Ir.Image.layout_abi(), "rcpt_m1", ts1, cold1_m.im, cold1_m.syms, false, true, memo_cid);
+    let +d0 = Emit.Overlay.empty_delta("root_m1");
+    let +d1 = Emit.Overlay.put_upsert(d0, Ir.Unit.empty("App.edit"));
+    let +delta = Emit.Overlay.put_tombstone(d1, "App.drop");
+    let +cold2_m = Emit.Build.lower_selected(s2, ts2, false, true, empty_memo);
+    let +warm2_m = Db.Overlay.lower_with_base(s2, ts2, false, true, empty_memo, cid, base_m, delta);
+    let +scan2_m = Emit.Overlay.scan_decls(ts2, cold2_m.syms, false, true, memo_cid, base_m);
+    let +plan2_m = Emit.Overlay.plan_names(base_m, delta, scan2_m.target_order, scan2_m.keys, scan2_m.gen_dirty);
+    let +cold_err = Emit.Build.lower_selected(se, tse, false, true, empty_memo);
+    let +warm_err = Db.Overlay.lower_with_base(se, tse, false, true, empty_memo, cid, base_m, delta);
+    let +scan_err = Emit.Overlay.scan_decls(tse, cold_err.syms, false, true, memo_cid, base_m);
+    let +plan_err = Emit.Overlay.plan_names(base_m, delta, scan_err.target_order, scan_err.keys, scan_err.gen_dirty);
+    assert(Db.Overlay.is_hex64(cid), "valid 64-char hex accepted")
+        .wrap_add(assert(Db.Overlay.is_hex64("absent") == false && Db.Overlay.is_hex64("") == false && Db.Overlay.is_hex64(bad_hex) == false, "invalid compiler_id strings rejected"))
+        .wrap_add(assert(Db.Overlay.classify_def_change(true, true, true) == 0 && Db.Overlay.classify_def_change(false, false, false) == 0, "untouched classified as 0"))
+        .wrap_add(assert(Db.Overlay.classify_def_change(true, true, false) == 1 && Db.Overlay.classify_def_change(false, true, true) == 1, "modified/new classified as 1"))
+        .wrap_add(assert(Db.Overlay.classify_def_change(true, false, true) == 2 && Db.Overlay.classify_def_change(true, false, false) == 2, "deleted classified as 2"))
+        .wrap_add(assert(plan2_m.reusable.len() > 0 && plan2_m.reusable.contains("App.keep") && plan2_m.reusable.contains("App.call_edit"), "multi_err=true achieves non-zero unit reuse"))
+        .wrap_add(assert(plan2_m.cold_needed.contains("App.edit") && plan2_m.reusable.contains("App.edit") == false, "multi_err=true cold-lowers edited unit"))
+        .wrap_add(assert(cold2_m.im.err == "" && warm2_m.im.err == "" && Test.DbOverlay.ir_mods_match(warm2_m.im, cold2_m.im), "multi_err=true warm lowering matches cold"))
+        .wrap_add(assert(plan_err.reusable.len() > 0 && cold_err.im.err != "" && warm_err.im.err == cold_err.im.err, "multi_err=true type error parity with unit reuse"))
+}
+

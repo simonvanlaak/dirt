@@ -23,51 +23,11 @@ fn Db.Query.check_result(+db: String, +branch: String, as_json: bool, reuse: boo
 }
 
 fn Db.Query.check_result_pre(+db: String, +branch: String, as_json: bool, reuse: bool, profile: bool, +manifest0: String, +tools0: String) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io, Arena } {
-    if db == "--mut" {
-        (Db.Mut.check_mut_file(branch), "", false)
-    } else if db.starts_with("--full:") {
-        (Db.Mut.check_full_uncached(db.slice(7, db.len()), branch, true), "", false)
-    } else {
-        let (manifest, tools) = if manifest0 != "" && manifest0 != "unavailable" {
-            (manifest0, tools0)
-        } else {
-            Db.CheckSpill.capture_check_compact(db, branch, f"chk_${branch}")
-        };
-        if manifest == "" {
-            let _e = Io.println(if as_json { f"{\"ok\":false,\"cached\":false,\"branch\":\"${branch.json_escape()}\",\"error_count\":1,\"errors\":[{\"def\":\"\",\"line\":0,\"col\":0,\"code\":\"DbReadFailed\",\"message\":\"failed to read branch defs\",\"hint\":\"\"}]}" } else { "error: DbReadFailed" });
-            (3, "", false)
-        } else {
-            let +ch = Core.Hash.content_hash(manifest);
-            let +slot = if db.starts_with("postgres") == false { Db.Receipt.slot(db, branch, tools) } else { "" };
-            let +trusted = if reuse { Db.Receipt.load(db, slot) } else { Core.Util.empty_u64_map() };
-            let +proved = Db.CheckSpill.proved_key_compact(db, branch, manifest, ch.slice(0, 16));
-            let +checked = reuse && trusted.contains(Core.Hash.content_hash("checked:".concat(ch)));
-            let +certs = if checked { Db.Receipt.certificates(db, branch) } else { "" };
-            let +complete = certs != "" && trusted.contains(Db.Receipt.batch(ch, certs));
-            let +empty = reuse && trusted.contains(Core.Hash.content_hash("empty:".concat(ch))) && Core.Sql.run_ro(db, Core.Sql.from("defs").select("COUNT(*)").where_eq("branch", branch).where_eq("kind", "law")) == "0";
-            if reuse && (complete || empty) && Db.Identity.passed(db, manifest) && Db.Ops.branch_check_is_cached(db, proved) && Db.Identity.check_inputs(db, branch) == manifest {
-                if as_json {
-                    let _p = Io.println(f"{\"ok\":true,\"cached\":true,\"branch\":\"${branch.json_escape()}\",\"error_count\":0,\"errors\":[]}");
-                    (0, "", true)
-                } else {
-                    let _cache = if profile { Db.Stats.proof_sample("-", "receipt", 0, 4) } else { true };
-                    let _report = if complete {
-                        let +n = certs.split("\n").len();
-                        let _hit = Io.println(f"local receipts: ${n}/${n} reused");
-                        Smt.print_law_summary(n, n, "", Core.Str.empty_strs(), 0)
-                    } else { 0 };
-                    let _p = Io.println("check: ok");
-                    (0, "", true)
-                }
-            } else if reuse && Db.ProvedLaws.reuse(db, branch, proved, as_json, profile) {
-                (0, "", true)
-            } else {
-                let (rc, diagnostics, covered) = Db.Build.run_check_body(db, branch, manifest, tools, as_json, reuse, slot, trusted, profile);
-                let _seal = if rc == 0 { Db.ProvedLaws.seal(db, branch, proved, covered) } else { false };
-                (rc, diagnostics, false)
-            }
-        }
-    }
+    Db.Overlay.check_result_pre_with_base(db, branch, as_json, reuse, profile, manifest0, tools0, Emit.Overlay.empty_base())
+}
+
+fn Db.Query.check_result_with_base(+db: String, +branch: String, as_json: bool, reuse: bool, profile: bool, +base: Emit.Overlay.Base) -> (u64, String, bool) needs { Fs, Process, Sqlite, Io, Arena } {
+    Db.Overlay.check_result_pre_with_base(db, branch, as_json, reuse, profile, "", "", base)
 }
 
 fn Db.Query.db_build(+db: String, +branch: String, +out_path: String) -> u64 needs { Fs, Process, Sqlite, Io, Arena } {

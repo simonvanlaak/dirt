@@ -1,0 +1,605 @@
+/// Holds an open daemon admission socket fd alongside the granted ticket until release.
+@public struct Daemon.Client.AdmitLease {
+    fd: i64,
+    ticket: Daemon.Protocol.Ticket,
+}
+
+fn Daemon.Client.acquire_lock_loop(rem: u64, +lock_path: String, +sock_path: String, my_uid: i64) -> i64 needs { UnixSock, Clock } {
+    if rem == 0 {
+        -11
+    } else {
+        let lfd = UnixSock.flock_try(lock_path);
+        if lfd >= 0 {
+            lfd
+        } else if lfd == -11 {
+            let cfd = Daemon.Client.connect_authed(sock_path, my_uid);
+            if cfd >= 0 {
+                let _cl = UnixSock.close(cfd);
+                -200
+            } else if cfd == -13 {
+                -13
+            } else if rem == 1 {
+                -11
+            } else {
+                let _sl = Clock.sleep_ms(10);
+                Daemon.Client.acquire_lock_loop(rem.sat_sub(1), lock_path, sock_path, my_uid)
+            }
+        } else {
+            lfd
+        }
+    }
+}
+
+/// Requests an admission ticket from the daemon, keeping the socket fd open until release.
+/// Returns None (closing fd on error or timeout) for direct fallback.
+@public fn Daemon.Client.admit(+sock_path: String, my_uid: i64, +compiler_id: String, +dev_ino: String, +branch: String, +ask: Daemon.Protocol.Ask) -> Option<Daemon.Client.AdmitLease> needs { UnixSock } {
+    let fd = Daemon.Client.connect_authed(sock_path, my_uid);
+    if fd < 0 {
+        Option::None
+    } else {
+        let +req = Daemon.Client.mk_req(1, "admit", compiler_id, dev_ino, branch, "", Daemon.Protocol.encode_ask(ask));
+        match Daemon.Client.rpc_on_fd(fd, req, 5000) {
+            Option::Some(resp) => if resp.ok && resp.code == "OK" {
+                match Daemon.Protocol.decode_ticket(resp.payload) {
+                    Option::Some(ticket) => Option::Some(Daemon.Client.AdmitLease { fd: fd, ticket: ticket }),
+                    Option::None => {
+                        let _cl = UnixSock.close(fd);
+                        Option::None
+                    },
+                }
+            } else {
+                let _cl = UnixSock.close(fd);
+                Option::None
+            },
+            Option::None => {
+                let _cl = UnixSock.close(fd);
+                Option::None
+            },
+        }
+    }
+}
+
+fn Daemon.Client.collapse_slashes(+s: String) -> String {
+    let (buf, _prev) = for (b, prev) = (StrBuf::new(), false); i in 0..s.len() {
+        let ch = s.byte_at(i);
+        if ch == 47 {
+            if prev { (b, true) } else { (b.push("/"), true) }
+        } else {
+            (b.push(s.slice(i, i.wrap_add(1))), false)
+        }
+    };
+    buf.finish()
+}
+
+/// Requests daemon cache compaction.
+@public fn Daemon.Client.compact(+sock_path: String, my_uid: i64, +compiler_id: String, +dev_ino: String) -> bool needs { UnixSock } {
+    let +req = Daemon.Client.mk_req(1, "compact", compiler_id, dev_ino, "", "", "");
+    Daemon.Client.resp_ok(Daemon.Client.rpc(sock_path, my_uid, req, 30000))
+}
+
+/// Returns the running compiler identity string used in daemon RPC envelopes.
+@public fn Daemon.Client.compiler_id() -> String needs { Process } {
+    Core.Hash.compiler_id()
+}
+
+fn Daemon.Client.connect_authed(+sock_path: String, my_uid: i64) -> i64 needs { UnixSock } {
+    if sock_path == "" || my_uid < 0 {
+        -1
+    } else {
+        let fd = UnixSock.connect(sock_path);
+        if fd < 0 {
+            fd
+        } else if UnixSock.peer_uid(fd) == my_uid {
+            fd
+        } else {
+            let _cl = UnixSock.close(fd);
+            -13
+        }
+    }
+}
+
+fn Daemon.Client.ensure_dir(+path: String, my_uid: i64) -> bool needs { Process } {
+    let +dir = Daemon.Client.parent_dir(path);
+    if dir == "" || my_uid < 0 {
+        false
+    } else {
+        // WHY: Create runtime dir with 0700 and lstat-verify it is a real directory owned by my_uid with mode 0700.
+        let +cmd = "d=\"$1\"; u=\"$2\"; [ -n \"$d\" ] || exit 1; if [ ! -e \"$d\" ] && [ ! -L \"$d\" ]; then mkdir -p -m 0700 \"$d\" 2>/dev/null; fi; [ ! -L \"$d\" ] && [ -d \"$d\" ] || exit 1; m=$(stat -c '%F|%u|%a' -- \"$d\" 2>/dev/null) || exit 1; [ \"$m\" = \"directory|$u|700\" ]";
+        let +argv = Core.Str.empty_strs()
+            .push("/bin/sh")
+            .push("-c")
+            .push(cmd)
+            .push("dirtd-dir")
+            .push(dir)
+            .push(my_uid.to_string());
+        match Process.exec(argv, Core.Str.empty_strs(), false, "", 0, "", "") {
+            Result::Ok(code) => code == 0,
+            Result::Err(_e) => false,
+        }
+    }
+}
+
+fn Daemon.Client.ensure_locked(+db_path: String, +exe_path: String, +sock_path: String, +lock_path: String, my_uid: i64) -> bool needs { UnixSock, Process, Clock } {
+    if Daemon.Client.ensure_dir(lock_path, my_uid) == false || Daemon.Client.ensure_dir(sock_path, my_uid) == false {
+        false
+    } else {
+        let lfd = Daemon.Client.acquire_lock_loop(20, lock_path, sock_path, my_uid);
+        if lfd >= 0 {
+            Daemon.Client.start_under_lock(lfd, db_path, exe_path, sock_path, my_uid)
+        } else if lfd == -200 {
+            true
+        } else if lfd == -13 {
+            false
+        } else {
+            let fd3 = Daemon.Client.connect_authed(sock_path, my_uid);
+            if fd3 >= 0 { let _c3 = UnixSock.close(fd3); true } else { false }
+        }
+    }
+}
+
+/// Ensures the per-DB daemon is listening and owned by my_uid via flock auto-start.
+@public fn Daemon.Client.ensure_started(+db_path: String, +exe_path: String, +sock_path: String, +lock_path: String, my_uid: i64) -> bool needs { UnixSock, Process, Clock } {
+    if db_path == "" || exe_path == "" || sock_path == "" || lock_path == "" || my_uid < 0 {
+        false
+    } else {
+        let fd = Daemon.Client.connect_authed(sock_path, my_uid);
+        if fd >= 0 {
+            let _c = UnixSock.close(fd);
+            true
+        } else if fd == -2 || fd == -111 {
+            Daemon.Client.ensure_locked(db_path, exe_path, sock_path, lock_path, my_uid)
+        } else {
+            false
+        }
+    }
+}
+
+/// Requests the cached frozen root for expect_snap, validating served_snapshot and compiler_id.
+@public fn Daemon.Client.get_root(+sock_path: String, my_uid: i64, +compiler_id: String, +dev_ino: String, +branch: String, +expect_snap: String) -> Option<String> needs { UnixSock } {
+    if expect_snap == "" || compiler_id == "" {
+        Option::None
+    } else {
+        let +req = Daemon.Client.mk_req(1, "root", compiler_id, dev_ino, branch, expect_snap, "");
+        match Daemon.Client.rpc(sock_path, my_uid, req, 2000) {
+            Option::Some(resp) => if resp.ok
+                && resp.code == "OK"
+                && resp.served_snapshot != ""
+                && resp.served_snapshot == expect_snap
+                && resp.compiler_id == compiler_id {
+                Option::Some(resp.payload)
+            } else {
+                Option::None
+            },
+            Option::None => Option::None,
+        }
+    }
+}
+
+@public fn Daemon.Client.get_root_on_fd(fd: i64, +compiler_id: String, +dev_ino: String, +branch: String, +expect_snap: String) -> Option<String> needs { UnixSock } {
+    if fd < 0 || expect_snap == "" || compiler_id == "" {
+        Option::None
+    } else {
+        let +req = Daemon.Client.mk_req(2, "root", compiler_id, dev_ino, branch, expect_snap, "");
+        match Daemon.Client.rpc_on_fd(fd, req, 2000) {
+            Option::Some(resp) => if resp.ok
+                && resp.code == "OK"
+                && resp.served_snapshot != ""
+                && resp.served_snapshot == expect_snap
+                && resp.compiler_id == compiler_id {
+                Option::Some(resp.payload)
+            } else {
+                Option::None
+            },
+            Option::None => Option::None,
+        }
+    }
+}
+
+/// Returns true if db_path is empty, temporary, or scratch database path excluded from daemon use.
+@public fn Daemon.Client.is_temp_db(+db_path: String) -> bool {
+    if db_path == ""
+        || db_path.starts_with("/tmp/")
+        || db_path.starts_with("/var/tmp/")
+        || db_path.starts_with("/dev/shm/")
+        || db_path.contains(".tmp.db")
+        || db_path.contains("scratch") {
+        true
+    } else {
+        let +norm = Daemon.Client.collapse_slashes(db_path);
+        norm.starts_with("/tmp/")
+            || norm.starts_with("/var/tmp/")
+            || norm.starts_with("/dev/shm/")
+    }
+}
+
+fn Daemon.Client.is_truthy_env(+s: String) -> bool {
+    s == "1"
+        || s == "true" || s == "TRUE" || s == "True"
+        || s == "yes" || s == "YES" || s == "Yes"
+        || s == "on" || s == "ON" || s == "On"
+        || (s.len() == 2 && (s.byte_at(0) == 111 || s.byte_at(0) == 79) && (s.byte_at(1) == 110 || s.byte_at(1) == 78))
+        || (s.len() == 3 && (s.byte_at(0) == 121 || s.byte_at(0) == 89) && (s.byte_at(1) == 101 || s.byte_at(1) == 69) && (s.byte_at(2) == 115 || s.byte_at(2) == 83))
+        || (s.len() == 4 && (s.byte_at(0) == 116 || s.byte_at(0) == 84) && (s.byte_at(1) == 114 || s.byte_at(1) == 82) && (s.byte_at(2) == 117 || s.byte_at(2) == 85) && (s.byte_at(3) == 101 || s.byte_at(3) == 69))
+}
+
+/// Derives the startup flock path strictly from database dev:ino identity.
+@public fn Daemon.Client.lock_path(+xdg_runtime: String, +uid_str: String, +db_dev_ino: String) -> String {
+    if db_dev_ino == "" {
+        ""
+    } else {
+        let +sp = Daemon.Client.socket_path(xdg_runtime, uid_str, db_dev_ino);
+        if sp == "" { "" } else { f"${sp}.start.lock" }
+    }
+}
+
+fn Daemon.Client.mk_req(
+    id: u64,
+    +op: String,
+    +compiler_id: String,
+    +dev_ino: String,
+    +branch: String,
+    +expect_snap: String,
+    +payload: String,
+) -> Daemon.Protocol.Request {
+    Daemon.Protocol.Request {
+        proto: Daemon.Protocol.proto_major(),
+        id: id,
+        op: op,
+        compiler_id: compiler_id,
+        db_dev_ino: dev_ino,
+        branch: branch,
+        expect_snapshot: expect_snap,
+        payload: payload,
+    }
+}
+
+fn Daemon.Client.parent_dir(+path: String) -> String {
+    let +last = for acc = path.len(); i in 0..path.len() {
+        if path.byte_at(i) == 47 { i } else { acc }
+    };
+    if last >= path.len() || last == 0 { "" } else { path.slice(0, last) }
+}
+
+/// Validates and decodes an RPC response frame against the originating request.
+@public fn Daemon.Client.parse_rpc_frame(+raw: String, +req: Daemon.Protocol.Request) -> Option<Daemon.Protocol.Response> {
+    if raw.starts_with("OK:") == false {
+        Option::None
+    } else {
+        match Daemon.Protocol.decode_resp(raw.slice(3, raw.len())) {
+            Option::None => Option::None,
+            Option::Some(resp) => if Daemon.Protocol.proto_compatible(req.proto, resp.proto) && resp.id == req.id {
+                Option::Some(resp)
+            } else {
+                Option::None
+            },
+        }
+    }
+}
+
+/// Sends a liveness ping RPC to the daemon.
+@public fn Daemon.Client.ping(+sock_path: String, my_uid: i64, +compiler_id: String, +dev_ino: String) -> bool needs { UnixSock } {
+    let +req = Daemon.Client.mk_req(1, "ping", compiler_id, dev_ino, "", "", "");
+    Daemon.Client.resp_ok(Daemon.Client.rpc(sock_path, my_uid, req, 2000))
+}
+
+fn Daemon.Client.poll_connect_loop(rem: u64, +sock_path: String, my_uid: i64, delay_ms: u64, spent_ms: u64) -> bool needs { UnixSock, Clock } {
+    if rem == 0 {
+        false
+    } else {
+        let fd = Daemon.Client.connect_authed(sock_path, my_uid);
+        if fd >= 0 {
+            let _cl = UnixSock.close(fd);
+            true
+        } else if fd == -13 || spent_ms >= 500 {
+            false
+        } else {
+            let _sl = Clock.sleep_ms(delay_ms);
+            let next_delay = if delay_ms < 40 { delay_ms.wrap_mul(2) } else { 40 };
+            Daemon.Client.poll_connect_loop(rem.sat_sub(1), sock_path, my_uid, next_delay, spent_ms.sat_add(delay_ms))
+        }
+    }
+}
+
+/// Releases a granted admission ticket over its owning socket fd and always closes the connection.
+@public fn Daemon.Client.release(+lease: Daemon.Client.AdmitLease, +compiler_id: String, +dev_ino: String) -> bool needs { UnixSock } {
+    if lease.fd < 0 {
+        false
+    } else {
+        let +req = Daemon.Client.mk_req(3, "release", compiler_id, dev_ino, "", "", lease.ticket.id.to_string());
+        let +ok = Daemon.Client.resp_ok(Daemon.Client.rpc_on_fd(lease.fd, req, 2000));
+        let _cl = UnixSock.close(lease.fd);
+        ok
+    }
+}
+
+/// Resolves (dev_ino, socket_path, lock_path) by statting db_path via UnixSock.
+@public fn Daemon.Client.resolve_paths(+db_path: String, +xdg_runtime: String, +uid_str: String) -> (String, String, String) needs { UnixSock } {
+    if db_path == "" {
+        ("", "", "")
+    } else {
+        let +dev_ino = UnixSock.stat_dev_ino(db_path);
+        if dev_ino == "" {
+            ("", "", "")
+        } else {
+            let +sp = Daemon.Client.socket_path(xdg_runtime, uid_str, dev_ino);
+            let +lp = Daemon.Client.lock_path(xdg_runtime, uid_str, dev_ino);
+            if sp == "" || lp == "" { ("", "", "") } else { (dev_ino, sp, lp) }
+        }
+    }
+}
+
+fn Daemon.Client.resp_ok(+opt: Option<Daemon.Protocol.Response>) -> bool {
+    match opt {
+        Option::Some(r) => r.ok && r.code == "OK",
+        Option::None => false,
+    }
+}
+
+/// Executes a single-shot daemon RPC after peer_uid check; returns None on error or UID mismatch.
+@public fn Daemon.Client.rpc(+sock_path: String, my_uid: i64, +req: Daemon.Protocol.Request, timeout_ms: u64) -> Option<Daemon.Protocol.Response> needs { UnixSock } {
+    let fd = Daemon.Client.connect_authed(sock_path, my_uid);
+    if fd < 0 {
+        Option::None
+    } else {
+        let res = Daemon.Client.rpc_on_fd(fd, req, timeout_ms);
+        let _cl = UnixSock.close(fd);
+        res
+    }
+}
+
+fn Daemon.Client.rpc_on_fd(fd: i64, +req: Daemon.Protocol.Request, timeout_ms: u64) -> Option<Daemon.Protocol.Response> needs { UnixSock } {
+    let sent = UnixSock.send_frame(fd, Daemon.Protocol.encode_req(req));
+    if sent < 0 {
+        Option::None
+    } else {
+        let +raw = UnixSock.recv_frame(fd, Daemon.Protocol.max_frame_bytes(), timeout_ms);
+        Daemon.Client.parse_rpc_frame(raw, req)
+    }
+}
+
+/// Resolves the per-user runtime directory for daemon sockets and locks; empty if UID is missing.
+@public fn Daemon.Client.runtime_dir(+xdg_runtime: String, +uid_str: String) -> String {
+    if xdg_runtime != "" {
+        if xdg_runtime.ends_with("/") && xdg_runtime.len() > 1 {
+            xdg_runtime.strip_suffix("/")
+        } else {
+            xdg_runtime
+        }
+    } else if uid_str != "" {
+        f"/tmp/dirtd-${uid_str}"
+    } else {
+        ""
+    }
+}
+
+/// Decides whether a CLI invocation may safely use the per-database daemon.
+@public fn Daemon.Client.should_use_daemon(
+    no_daemon_flag: bool,
+    +no_daemon_env: String,
+    +ci: String,
+    +res_child: String,
+    +merge_child: String,
+    +in_host_test: String,
+    +db_path: String,
+    +exe_path: String,
+) -> bool {
+    if no_daemon_flag
+        || Daemon.Client.is_truthy_env(no_daemon_env)
+        || Daemon.Protocol.is_excluded_env(no_daemon_env, ci, res_child, merge_child, in_host_test)
+        || db_path == ""
+        || Daemon.Client.is_temp_db(db_path)
+        || Db.Runner.is_test_bin(exe_path) {
+        false
+    } else {
+        true
+    }
+}
+
+/// Derives the Unix socket path strictly from database dev:ino identity.
+@public fn Daemon.Client.socket_path(+xdg_runtime: String, +uid_str: String, +db_dev_ino: String) -> String {
+    if db_dev_ino == "" {
+        ""
+    } else {
+        let +dir = Daemon.Client.runtime_dir(xdg_runtime, uid_str);
+        if dir == "" { "" } else { f"${dir}/${Daemon.Protocol.socket_name(db_dev_ino)}" }
+    }
+}
+
+fn Daemon.Client.spawn_daemon(+db_path: String, +exe_path: String, +sock_path: String) -> bool needs { Process } {
+    // WHY: setsid detaches session/pgroup and closing fds > 2 prevents inheriting caller flock/merge locks.
+    let +cmd = "setsid /bin/sh -c 'trap \"\" HUP; for fd in /proc/$$/fd/*; do n=${fd##*/}; case \"$n\" in \"\"|*[!0-9]*) continue;; esac; [ \"$n\" -gt 2 ] && eval \"exec $n>&-\" 2>/dev/null; done; exec \"$@\"' dirtd-serve \"$1\" daemon serve --db \"$2\" --socket \"$3\" </dev/null >/dev/null 2>&1 &";
+    let +argv = Core.Str.empty_strs()
+        .push("/bin/sh")
+        .push("-c")
+        .push(cmd)
+        .push("dirtd-spawn")
+        .push(exe_path)
+        .push(db_path)
+        .push(sock_path);
+    let +env = Core.Str.empty_strs()
+        .push("DIRT_NO_DAEMON=1")
+        .push("DIRT_DAEMON_SERVER=1");
+    match Process.exec(argv, env, false, "", 0, "", "") {
+        Result::Ok(code) => code == 0,
+        Result::Err(_e) => false,
+    }
+}
+
+fn Daemon.Client.start_under_lock(lfd: i64, +db_path: String, +exe_path: String, +sock_path: String, my_uid: i64) -> bool needs { UnixSock, Process, Clock } {
+    let fd2 = Daemon.Client.connect_authed(sock_path, my_uid);
+    let +ok = if fd2 >= 0 {
+        let _c2 = UnixSock.close(fd2);
+        true
+    } else if fd2 == -13 {
+        false
+    } else {
+        // WHY: Only the broker unlinks stale sockets under its own .daemon.lock; client unlink races bind->listen.
+        if Daemon.Client.spawn_daemon(db_path, exe_path, sock_path) {
+            Daemon.Client.poll_connect_loop(20, sock_path, my_uid, 5, 0)
+        } else {
+            false
+        }
+    };
+    let _ul = UnixSock.flock_unlock(lfd);
+    ok
+}
+
+/// Queries the daemon status summary payload.
+@public fn Daemon.Client.status(+sock_path: String, my_uid: i64, +compiler_id: String, +dev_ino: String) -> Option<String> needs { UnixSock } {
+    let +req = Daemon.Client.mk_req(1, "status", compiler_id, dev_ino, "", "", "");
+    match Daemon.Client.rpc(sock_path, my_uid, req, 2000) {
+        Option::Some(resp) => if resp.ok && resp.code == "OK" { Option::Some(resp.payload) } else { Option::None },
+        Option::None => Option::None,
+    }
+}
+
+/// Requests a graceful daemon shutdown.
+@public fn Daemon.Client.stop(+sock_path: String, my_uid: i64, +compiler_id: String, +dev_ino: String) -> bool needs { UnixSock } {
+    let +req = Daemon.Client.mk_req(1, "stop", compiler_id, dev_ino, "", "", "");
+    Daemon.Client.resp_ok(Daemon.Client.rpc(sock_path, my_uid, req, 2000))
+}
+
+/// Acquires an advisory fast-path FIFO branch write lock fd until write_unlock.
+/// Returns None for direct fallback, which still takes SQLite/file locks.
+@public fn Daemon.Client.write_lock(+sock_path: String, my_uid: i64, +compiler_id: String, +dev_ino: String, +branch: String) -> Option<i64> needs { UnixSock } {
+    let fd = Daemon.Client.connect_authed(sock_path, my_uid);
+    if fd < 0 {
+        Option::None
+    } else {
+        let +req = Daemon.Client.mk_req(1, "write_lock", compiler_id, dev_ino, branch, "", "");
+        if Daemon.Client.resp_ok(Daemon.Client.rpc_on_fd(fd, req, 30000)) {
+            Option::Some(fd)
+        } else {
+            let _cl = UnixSock.close(fd);
+            Option::None
+        }
+    }
+}
+
+/// Releases a held FIFO write lock on fd and always closes the connection.
+@public fn Daemon.Client.write_unlock(fd: i64, +compiler_id: String, +dev_ino: String) -> bool needs { UnixSock } {
+    if fd < 0 {
+        false
+    } else {
+        let +req = Daemon.Client.mk_req(2, "write_unlock", compiler_id, dev_ino, "", "", "");
+        let +ok = Daemon.Client.resp_ok(Daemon.Client.rpc_on_fd(fd, req, 2000));
+        let _cl = UnixSock.close(fd);
+        ok
+    }
+}
+
+law Daemon.Client.ci_env_always_disables(
+    no_flag: bool,
+    +no_env: String,
+    +ci: String,
+    +res_ch: String,
+    +merge_ch: String,
+    +host_t: String,
+    +db_path: String,
+    +exe: String,
+) -> {
+    if ci != "" {
+        Daemon.Client.should_use_daemon(no_flag, no_env, ci, res_ch, merge_ch, host_t, db_path, exe) == false
+    } else {
+        true
+    }
+}
+
+law Daemon.Client.env_flags_disable_daemon(
+    no_flag: bool,
+    +no_env: String,
+    +ci: String,
+    +res_ch: String,
+    +merge_ch: String,
+    +host_t: String,
+    +db_path: String,
+    +exe: String,
+) -> {
+    if Daemon.Client.is_truthy_env(no_env)
+        || ci != ""
+        || res_ch != ""
+        || merge_ch != ""
+        || host_t != "" {
+        Daemon.Client.should_use_daemon(no_flag, no_env, ci, res_ch, merge_ch, host_t, db_path, exe) == false
+    } else {
+        true
+    }
+} proof {
+    // WHY: Exclusion holds propositionally for any truthy predicate without unfolding collapse_slashes or byte_at.
+    opaque Daemon.Client.is_truthy_env, Daemon.Client.is_temp_db, Db.Runner.is_test_bin;
+    {==}
+}
+
+law Daemon.Client.no_daemon_flag_always_disables(
+    +no_env: String,
+    +ci: String,
+    +res_ch: String,
+    +merge_ch: String,
+    +host_t: String,
+    +db_path: String,
+    +exe: String,
+) -> {
+    Daemon.Client.should_use_daemon(true, no_env, ci, res_ch, merge_ch, host_t, db_path, exe) == false
+}
+
+law Daemon.Client.parse_rpc_frame_matches_proto_and_id(
+    +raw: String,
+    +req: Daemon.Protocol.Request,
+) -> {
+    match Daemon.Client.parse_rpc_frame(raw, req) {
+        Option::Some(resp) => Daemon.Protocol.proto_compatible(req.proto, resp.proto) && resp.id == req.id,
+        Option::None => true,
+    }
+} proof {
+    // WHY: Frame validation holds for any decoded response without unfolding lp_dec.
+    opaque Daemon.Protocol.decode_resp;
+    {==}
+}
+
+law Daemon.Client.temp_db_always_excluded(
+    +db_path: String,
+    no_flag: bool,
+    +no_env: String,
+    +ci: String,
+    +res_ch: String,
+    +merge_ch: String,
+    +host_t: String,
+    +exe: String,
+) -> {
+    if db_path == ""
+        || db_path.starts_with("/tmp/")
+        || db_path.starts_with("/var/tmp/")
+        || db_path.starts_with("/dev/shm/")
+        || db_path.contains(".tmp.db")
+        || db_path.contains("scratch") {
+        Daemon.Client.is_temp_db(db_path)
+            && Daemon.Client.should_use_daemon(no_flag, no_env, ci, res_ch, merge_ch, host_t, db_path, exe) == false
+    } else {
+        true
+    }
+} proof {
+    // WHY: Guarded prefixes/substrings short-circuit before collapse_slashes and env/bin helpers.
+    opaque Daemon.Client.collapse_slashes, Daemon.Client.is_truthy_env, Daemon.Protocol.is_excluded_env, Db.Runner.is_test_bin;
+    {==}
+}
+
+law Daemon.Client.test_bin_disables_daemon(
+    no_flag: bool,
+    +no_env: String,
+    +ci: String,
+    +res_ch: String,
+    +merge_ch: String,
+    +host_t: String,
+    +db_path: String,
+    +exe: String,
+) -> {
+    if exe.contains("dirt_test_slice_")
+        || exe.contains("dirt_ht_")
+        || exe.contains("dirt_bin_")
+        || exe.contains("dirt_test_") {
+        Daemon.Client.should_use_daemon(no_flag, no_env, ci, res_ch, merge_ch, host_t, db_path, exe) == false
+    } else {
+        true
+    }
+}
+

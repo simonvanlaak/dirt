@@ -1,0 +1,347 @@
+layer Test.Dirtd.Client.MockEnv(k1: String, v1: String, uid_v: String, xdg_v: String) : Env {
+    fn get(key: String) -> String {
+        if k1 != "" && key == k1 {
+            v1
+        } else if key == "UID" {
+            uid_v
+        } else if key == "XDG_RUNTIME_DIR" {
+            xdg_v
+        } else {
+            ""
+        }
+    }
+}
+
+layer Test.Dirtd.Client.MockProc(id_out: String, rp_out: String, dir_rc: i64, spawn_rc: i64) : Process {
+    fn compile_c(c_path: String, out_path: String) -> Result<i64, ProcErr> { Result::Ok(0) }
+    fn compile_c_fast(c_path: String, out_path: String) -> Result<i64, ProcErr> { Result::Ok(0) }
+    fn compile_wasm(c_path: String, out_path: String) -> Result<i64, ProcErr> { Result::Ok(0) }
+    fn run_z3(smt_path: String) -> Result<String, ProcErr> { Result::Ok("") }
+    fn run_bin_out(bin: String, a1: String, a2: String, a3: String, a4: String, a5: String) -> Result<String, ProcErr> {
+        if bin == "id" {
+            Result::Ok(id_out)
+        } else if bin == "realpath" {
+            Result::Ok(rp_out)
+        } else {
+            Result::Ok("1\n")
+        }
+    }
+    fn run_bin_env(bin: String, env_k: String, env_v: String, a1: String, a2: String) -> Result<String, ProcErr> { Result::Ok("") }
+    fn run_bin_stdin(bin: String, a1: String, a2: String, stdin_data: String) -> Result<String, ProcErr> { Result::Ok("") }
+    fn git_mirror(path: String, msg: String, remote: String, branch: String) -> Result<i64, ProcErr> { Result::Ok(0) }
+    fn run_to_files(bin: String, a1: String, a2: String, a3: String, stdout_path: String, stderr_path: String) -> Result<i64, ProcErr> { Result::Ok(0) }
+    fn exec(argv: Vec<String>, env_lines: Vec<String>, clear_env: bool, cwd: String, timeout_ms: u64, stdout_path: String, stderr_path: String) -> Result<i64, ProcErr> {
+        if argv.len() >= 4 && argv.get_str(3) == "dirtd-dir" {
+            Result::Ok(dir_rc)
+        } else if argv.len() >= 4 && argv.get_str(3) == "dirtd-spawn" {
+            Result::Ok(spawn_rc)
+        } else {
+            Result::Ok(1)
+        }
+    }
+}
+
+layer Test.Dirtd.Client.MockSock(resp_frame: String) : UnixSock {
+    fn poll_ready(fds_csv: String, timeout_ms: u64) -> i64 { -1 }
+    fn listen(path: String) -> i64 { 5 }
+    fn accept(fd: i64, timeout_ms: u64) -> i64 { 6 }
+    fn connect(path: String) -> i64 { 7 }
+    fn send_frame(fd: i64, payload: String) -> i64 { 1 }
+    fn recv_frame(fd: i64, max_bytes: u64, timeout_ms: u64) -> String { resp_frame }
+    fn close(fd: i64) -> bool { true }
+    fn flock_try(path: String) -> i64 { 8 }
+    fn flock_unlock(fd: i64) -> bool { true }
+    fn stat_dev_ino(path: String) -> String { "2049:99" }
+    fn peer_pid(fd: i64) -> i64 { 1234 }
+    fn peer_uid(fd: i64) -> i64 { 1000 }
+    fn unlink(path: String) -> bool { true }
+}
+
+layer Test.Dirtd.Client.MockStartSock(conn_rc: i64, lock_rc: i64, puid: i64) : UnixSock {
+    fn poll_ready(fds_csv: String, timeout_ms: u64) -> i64 { -1 }
+    fn listen(path: String) -> i64 { 5 }
+    fn accept(fd: i64, timeout_ms: u64) -> i64 { 6 }
+    fn connect(path: String) -> i64 { conn_rc }
+    fn send_frame(fd: i64, payload: String) -> i64 { 1 }
+    fn recv_frame(fd: i64, max_bytes: u64, timeout_ms: u64) -> String { "ERR:11" }
+    fn close(fd: i64) -> bool { true }
+    fn flock_try(path: String) -> i64 { lock_rc }
+    fn flock_unlock(fd: i64) -> bool { true }
+    fn stat_dev_ino(path: String) -> String { "2049:99" }
+    fn peer_pid(fd: i64) -> i64 { 1234 }
+    fn peer_uid(fd: i64) -> i64 { puid }
+    fn unlink(path: String) -> bool { true }
+}
+
+layer Test.Dirtd.Client.StrictLeaseSock(conn_rc: i64, expect_fd: i64, expect_op: String, expect_id: u64, expect_payload: String, resp_frame: String) : UnixSock {
+    fn poll_ready(fds_csv: String, timeout_ms: u64) -> i64 { -1 }
+    fn listen(path: String) -> i64 { 5 }
+    fn accept(fd: i64, timeout_ms: u64) -> i64 { 6 }
+    fn connect(path: String) -> i64 { conn_rc }
+    fn send_frame(fd: i64, payload: String) -> i64 {
+        match Daemon.Protocol.decode_req(payload) {
+            Option::Some(r) => if fd == expect_fd && r.op == expect_op && r.id == expect_id && r.payload == expect_payload { 1 } else { -1 },
+            Option::None => -1,
+        }
+    }
+    fn recv_frame(fd: i64, max_bytes: u64, timeout_ms: u64) -> String {
+        if fd == expect_fd { resp_frame } else { "ERR:9" }
+    }
+    fn close(fd: i64) -> bool { fd == expect_fd }
+    fn flock_try(path: String) -> i64 { 8 }
+    fn flock_unlock(fd: i64) -> bool { true }
+    fn stat_dev_ino(path: String) -> String { "2049:99" }
+    fn peer_pid(fd: i64) -> i64 { 1234 }
+    fn peer_uid(fd: i64) -> i64 { 1000 }
+    fn unlink(path: String) -> bool { true }
+}
+
+fn Test.Dirtd.Client.check_canon_and_uid() -> bool {
+    let +av = Core.Str.empty_strs().push("dirt").push("status");
+    let +no_uid = provide { Test.Dirtd.Client.MockEnv("", "", "", "/run/user/1000"), Test.Dirtd.Client.MockProc("1\n", "0\n/home/u/repo/dirt.db\n", 0, 0), Test.Dirtd.Client.MockStartSock(7, 8, 1000) } {
+        let (di, sp, lp) = Cli.Daemon.resolve_target("/home/u/repo/dirt.db");
+        Cli.Daemon.current_uid() == ""
+            && Cli.Daemon.is_enabled(av, "/home/u/repo/dirt.db", "/usr/local/bin/dirt") == false
+            && di == "" && sp == "" && lp == ""
+    };
+    let +id_fb = provide { Test.Dirtd.Client.MockEnv("", "", "", ""), Test.Dirtd.Client.MockProc("0\n1000\n", "0\n/home/u/repo/dirt.db\n", 0, 0), Test.Dirtd.Client.MockStartSock(7, 8, 1000) } {
+        let (di, sp, _lp) = Cli.Daemon.resolve_target("./dirt.db");
+        Cli.Daemon.current_uid() == "1000"
+            && Cli.Daemon.is_enabled(av, "./dirt.db", "/usr/local/bin/dirt")
+            && di == "2049:99" && sp.starts_with("/tmp/dirtd-1000/")
+    };
+    let +sym_tmp = provide { Test.Dirtd.Client.MockEnv("", "", "1000", "/run/user/1000"), Test.Dirtd.Client.MockProc("0\n1000\n", "0\n/tmp/linked.db\n", 0, 0), Test.Dirtd.Client.MockStartSock(7, 8, 1000) } {
+        let (di, sp, lp) = Cli.Daemon.resolve_target("./link.db");
+        Cli.Daemon.is_enabled(av, "./link.db", "/usr/local/bin/dirt") == false && di == "" && sp == "" && lp == ""
+    };
+    let +rp_fail = provide { Test.Dirtd.Client.MockEnv("", "", "1000", "/run/user/1000"), Test.Dirtd.Client.MockProc("0\n1000\n", "1\n", 0, 0), Test.Dirtd.Client.MockStartSock(7, 8, 1000) } {
+        let (di, sp, lp) = Cli.Daemon.resolve_target("./missing.db");
+        Cli.Daemon.is_enabled(av, "./missing.db", "/usr/local/bin/dirt") == false && di == "" && sp == "" && lp == ""
+    };
+    no_uid && id_fb && sym_tmp && rp_fail
+}
+
+fn Test.Dirtd.Client.check_ensure_started() -> bool {
+    let +db = "/home/u/repo/dirt.db";
+    let +exe = "/usr/local/bin/dirt";
+    let +sp = "/run/user/1000/dirtd-a.sock";
+    let +lp = "/run/user/1000/dirtd-a.sock.start.lock";
+    let +live_ok = provide { FixedClock(0), Test.Dirtd.Client.MockProc("0\n1000\n", "", 0, 0), Test.Dirtd.Client.MockStartSock(7, 8, 1000) } {
+        Daemon.Client.ensure_started(db, exe, sp, lp, 1000)
+            && Daemon.Client.ensure_started(db, exe, sp, lp, -1) == false
+    };
+    let +live_bad_uid = provide { FixedClock(0), Test.Dirtd.Client.MockProc("0\n1000\n", "", 0, 0), Test.Dirtd.Client.MockStartSock(7, 8, 2000) } {
+        Daemon.Client.ensure_started(db, exe, sp, lp, 1000) == false
+    };
+    let +enoent_to = provide { FixedClock(0), Test.Dirtd.Client.MockProc("0\n1000\n", "", 0, 0), Test.Dirtd.Client.MockStartSock(-2, 8, 1000) } {
+        Daemon.Client.ensure_started(db, exe, sp, lp, 1000) == false
+    };
+    let +refused_to = provide { FixedClock(0), Test.Dirtd.Client.MockProc("0\n1000\n", "", 0, 0), Test.Dirtd.Client.MockStartSock(-111, 8, 1000) } {
+        Daemon.Client.ensure_started(db, exe, sp, lp, 1000) == false
+    };
+    let +dir_bad = provide { FixedClock(0), Test.Dirtd.Client.MockProc("0\n1000\n", "", 1, 0), Test.Dirtd.Client.MockStartSock(-111, 8, 1000) } {
+        Daemon.Client.ensure_started(db, exe, sp, lp, 1000) == false
+    };
+    let +busy_lock = provide { FixedClock(0), Test.Dirtd.Client.MockProc("0\n1000\n", "", 0, 0), Test.Dirtd.Client.MockStartSock(-2, -11, 1000) } {
+        Daemon.Client.ensure_started(db, exe, sp, lp, 1000) == false
+    };
+    let +spawn_fail = provide { FixedClock(0), Test.Dirtd.Client.MockProc("0\n1000\n", "", 0, 1), Test.Dirtd.Client.MockStartSock(-2, 8, 1000) } {
+        Daemon.Client.ensure_started(db, exe, sp, lp, 1000) == false
+    };
+    live_ok && live_bad_uid && enoent_to && refused_to && dir_bad && busy_lock && spawn_fail
+}
+
+fn Test.Dirtd.Client.check_exclusions() -> bool {
+    let +ok_db = "/home/user/repo/dirt.db";
+    let +ok_exe = "/usr/local/bin/dirt";
+    let +base_ok = Daemon.Client.should_use_daemon(false, "", "", "", "", "", ok_db, ok_exe);
+    let +flag_off = Daemon.Client.should_use_daemon(true, "", "", "", "", "", ok_db, ok_exe) == false;
+    let +av_yes = Core.Str.empty_strs().push("dirt").push("--no-daemon").push("status");
+    let +av_no = Core.Str.empty_strs().push("dirt").push("status");
+    let +cli_flag_ok = Cli.Daemon.has_no_daemon_flag(av_yes) && Cli.Daemon.has_no_daemon_flag(av_no) == false;
+    let +env_off = Daemon.Client.should_use_daemon(false, "1", "", "", "", "", ok_db, ok_exe) == false
+        && Daemon.Client.should_use_daemon(false, "true", "", "", "", "", ok_db, ok_exe) == false
+        && Daemon.Client.should_use_daemon(false, "TRUE", "", "", "", "", ok_db, ok_exe) == false
+        && Daemon.Client.should_use_daemon(false, "yes", "", "", "", "", ok_db, ok_exe) == false
+        && Daemon.Client.should_use_daemon(false, "on", "", "", "", "", ok_db, ok_exe) == false
+        && Daemon.Client.should_use_daemon(false, "", "true", "", "", "", ok_db, ok_exe) == false
+        && Daemon.Client.should_use_daemon(false, "", "", "1", "", "", ok_db, ok_exe) == false
+        && Daemon.Client.should_use_daemon(false, "", "", "", "1", "", ok_db, ok_exe) == false
+        && Daemon.Client.should_use_daemon(false, "", "", "", "", "1", ok_db, ok_exe) == false;
+    let +tmp_off = Daemon.Client.is_temp_db("/tmp/foo.dirt.db")
+        && Daemon.Client.is_temp_db("//tmp/foo.dirt.db")
+        && Daemon.Client.is_temp_db("///var//tmp/foo.dirt.db")
+        && Daemon.Client.is_temp_db("//dev//shm/x.db")
+        && Daemon.Client.is_temp_db("/var/tmp/foo.dirt.db")
+        && Daemon.Client.is_temp_db("/dev/shm/x.db")
+        && Daemon.Client.is_temp_db("/work/a.tmp.db")
+        && Daemon.Client.is_temp_db("/work/scratch/dirt.db")
+        && Daemon.Client.is_temp_db("")
+        && Daemon.Client.is_temp_db(ok_db) == false
+        && Daemon.Client.should_use_daemon(false, "", "", "", "", "", "//tmp/foo.dirt.db", ok_exe) == false
+        && Daemon.Client.should_use_daemon(false, "", "", "", "", "", "", ok_exe) == false;
+    let +bin_off = Daemon.Client.should_use_daemon(false, "", "", "", "", "", ok_db, "/tmp/dirt_test_slice_0") == false
+        && Daemon.Client.should_use_daemon(false, "", "", "", "", "", ok_db, "/x/dirt_ht_1") == false
+        && Daemon.Client.should_use_daemon(false, "", "", "", "", "", ok_db, "/x/dirt_bin_2") == false
+        && Daemon.Client.should_use_daemon(false, "", "", "", "", "", ok_db, "/x/dirt_test_3") == false;
+    base_ok && flag_off && cli_flag_ok && env_off && tmp_off && bin_off
+}
+
+fn Test.Dirtd.Client.check_mock_rpc() -> bool {
+    let +sock = "/run/user/1000/dirtd-test.sock";
+    let +tk = Daemon.Protocol.Ticket { id: 9, granted_mb: 1024, cpus: 2 };
+    let +resp_ok1 = Daemon.Protocol.Response { proto: 1, id: 1, ok: true, code: "OK", compiler_id: "cid0", served_snapshot: "snap0", payload: "alive" };
+    let +resp_tk = Daemon.Protocol.Response { proto: 1, id: 1, ok: true, code: "OK", compiler_id: "cid0", served_snapshot: "", payload: Daemon.Protocol.encode_ticket(tk) };
+    let +resp_ul = Daemon.Protocol.Response { proto: 1, id: 2, ok: true, code: "OK", compiler_id: "cid0", served_snapshot: "", payload: "" };
+    let +resp_rel = Daemon.Protocol.Response { proto: 1, id: 3, ok: true, code: "OK", compiler_id: "cid0", served_snapshot: "", payload: "" };
+    let +ask = Daemon.Protocol.Ask { kind: "check", est_mb: 512, cpus: 2, cgroup_path: "", client_pid: 42 };
+    let +ok1 = provide { Test.Dirtd.Client.MockSock(f"OK:${Daemon.Protocol.encode_resp(resp_ok1)}") } {
+        let (di, sp, lp) = Daemon.Client.resolve_paths("/home/user/dirt.db", "/run/user/1000", "1000");
+        let +wl_ok = match Daemon.Client.write_lock(sock, 1000, "cid0", "2049:99", "main") { Option::Some(fd) => fd == 7, Option::None => false };
+        let +wl_uid_bad = match Daemon.Client.write_lock(sock, 1001, "cid0", "2049:99", "main") { Option::None => true, Option::Some(_fd) => false };
+        let +gr_ok = match Daemon.Client.get_root(sock, 1000, "cid0", "2049:99", "main", "snap0") { Option::Some(p) => p == "alive", Option::None => false };
+        let +gr_stale = match Daemon.Client.get_root(sock, 1000, "cid0", "2049:99", "main", "snap1") { Option::None => true, Option::Some(_p) => false };
+        let +gr_empty_snap = match Daemon.Client.get_root(sock, 1000, "cid0", "2049:99", "main", "") { Option::None => true, Option::Some(_p) => false };
+        let +gr_bad_cid = match Daemon.Client.get_root(sock, 1000, "cid1", "2049:99", "main", "snap0") { Option::None => true, Option::Some(_p) => false };
+        let +gr_empty_cid = match Daemon.Client.get_root(sock, 1000, "", "2049:99", "main", "snap0") { Option::None => true, Option::Some(_p) => false };
+        let +st_ok = match Daemon.Client.status(sock, 1000, "cid0", "2049:99") { Option::Some(p) => p == "alive", Option::None => false };
+        di == "2049:99" && sp != "" && lp.ends_with(".start.lock") && Daemon.Client.ping(sock, 1000, "cid0", "2049:99") && Daemon.Client.stop(sock, 1000, "cid0", "2049:99") && Daemon.Client.compact(sock, 1000, "cid0", "2049:99") && wl_ok && wl_uid_bad && gr_ok && gr_stale && gr_empty_snap && gr_bad_cid && gr_empty_cid && st_ok && Daemon.Client.ping(sock, 1001, "cid0", "2049:99") == false && Daemon.Client.ping(sock, -1, "cid0", "2049:99") == false
+    };
+    let +tk_ok = match provide { Test.Dirtd.Client.StrictLeaseSock(42, 42, "admit", 1, Daemon.Protocol.encode_ask(ask), f"OK:${Daemon.Protocol.encode_resp(resp_tk)}") } { Daemon.Client.admit(sock, 1000, "cid0", "2049:99", "main", ask) } {
+        Option::Some(lease) => lease.fd == 42 && lease.ticket.id == 9 && lease.ticket.granted_mb == 1024 && lease.ticket.cpus == 2
+            // WHY: conn_rc = -1 proves release sends over lease.fd (42) directly with distinct id 3.
+            && provide { Test.Dirtd.Client.StrictLeaseSock(-1, 42, "release", 3, "9", f"OK:${Daemon.Protocol.encode_resp(resp_rel)}") } {
+                Daemon.Client.release(lease, "cid0", "2049:99")
+                    && Daemon.Client.release(Daemon.Client.AdmitLease { fd: -1, ticket: tk }, "cid0", "2049:99") == false
+            },
+        Option::None => false,
+    };
+    let +resp_bad_id = Daemon.Protocol.Response { proto: 1, id: 99, ok: true, code: "OK", compiler_id: "cid0", served_snapshot: "", payload: "" };
+    let +resp_bad_proto = Daemon.Protocol.Response { proto: 2, id: 1, ok: true, code: "OK", compiler_id: "cid0", served_snapshot: "", payload: "" };
+    ok1
+        && tk_ok
+        && provide { Test.Dirtd.Client.MockSock(f"OK:${Daemon.Protocol.encode_resp(resp_ok1)}") } {
+            match Daemon.Client.admit(sock, 1000, "cid0", "2049:99", "main", ask) { Option::None => true, Option::Some(_l) => false }
+        }
+        && provide { Test.Dirtd.Client.MockSock(f"OK:${Daemon.Protocol.encode_resp(resp_ul)}") } {
+            Daemon.Client.write_unlock(7, "cid0", "2049:99") && Daemon.Client.write_unlock(-1, "cid0", "2049:99") == false
+        }
+        && provide { Test.Dirtd.Client.MockSock(f"OK:${Daemon.Protocol.encode_resp(resp_bad_id)}") } {
+            Daemon.Client.ping(sock, 1000, "cid0", "2049:99") == false
+        }
+        && provide { Test.Dirtd.Client.MockSock(f"OK:${Daemon.Protocol.encode_resp(resp_bad_proto)}") } {
+            Daemon.Client.ping(sock, 1000, "cid0", "2049:99") == false
+        }
+        && provide { Test.Dirtd.Client.MockSock("ERR:11") } {
+            Daemon.Client.ping(sock, 1000, "cid0", "2049:99") == false
+        }
+}
+
+fn Test.Dirtd.Client.check_no_unix_sock() -> bool {
+    provide { Daemon.Protocol.NoUnixSock } {
+        let +sock = "/run/user/1000/dirtd-test.sock";
+        let +req = Daemon.Protocol.Request {
+            proto: Daemon.Protocol.proto_major(),
+            id: 1,
+            op: "ping",
+            compiler_id: "cid0",
+            db_dev_ino: "2049:1",
+            branch: "main",
+            expect_snapshot: "",
+            payload: "",
+        };
+        let +ask = Daemon.Protocol.Ask { kind: "check", est_mb: 512, cpus: 1, cgroup_path: "", client_pid: 42 };
+        let +lease = Daemon.Client.AdmitLease { fd: 3, ticket: Daemon.Protocol.Ticket { id: 7, granted_mb: 512, cpus: 1 } };
+        let (di, sp, lp) = Daemon.Client.resolve_paths("/home/user/dirt.db", "/run/user/1000", "1000");
+        let +rp_none = di == "" && sp == "" && lp == "";
+        let +rpc_none = match Daemon.Client.rpc(sock, 1000, req, 1000) { Option::None => true, Option::Some(_r) => false };
+        let +admit_none = match Daemon.Client.admit(sock, 1000, "cid0", "2049:1", "main", ask) { Option::None => true, Option::Some(_l) => false };
+        let +wl_none = match Daemon.Client.write_lock(sock, 1000, "cid0", "2049:1", "main") { Option::None => true, Option::Some(_fd) => false };
+        let +gr_none = match Daemon.Client.get_root(sock, 1000, "cid0", "2049:1", "main", "snap0") { Option::None => true, Option::Some(_s) => false };
+        let +st_none = match Daemon.Client.status(sock, 1000, "cid0", "2049:1") { Option::None => true, Option::Some(_s) => false };
+        let +bools_off = Daemon.Client.ping(sock, 1000, "cid0", "2049:1") == false
+            && Daemon.Client.release(lease, "cid0", "2049:1") == false
+            && Daemon.Client.write_unlock(3, "cid0", "2049:1") == false
+            && Daemon.Client.stop(sock, 1000, "cid0", "2049:1") == false
+            && Daemon.Client.compact(sock, 1000, "cid0", "2049:1") == false;
+        rp_none && rpc_none && admit_none && wl_none && gr_none && st_none && bools_off
+    }
+}
+
+fn Test.Dirtd.Client.check_paths() -> bool {
+    let +r1 = Daemon.Client.runtime_dir("/run/user/1000", "1000") == "/run/user/1000";
+    let +r2 = Daemon.Client.runtime_dir("/run/user/1000/", "1000") == "/run/user/1000";
+    let +r3 = Daemon.Client.runtime_dir("", "1000") == "/tmp/dirtd-1000";
+    let +r4 = Daemon.Client.runtime_dir("", "") == "";
+    let +sp1 = Daemon.Client.socket_path("/run/user/1000", "1000", "2049:12345");
+    let +lp1 = Daemon.Client.lock_path("/run/user/1000", "1000", "2049:12345");
+    let +sp2 = Daemon.Client.socket_path("/run/user/1000", "1000", "2049:12346");
+    let +sp_fb = Daemon.Client.socket_path("", "1000", "2049:12345");
+    let +p_ok = sp1 == f"/run/user/1000/${Daemon.Protocol.socket_name("2049:12345")}"
+        && lp1 == f"${sp1}.start.lock"
+        && lp1.starts_with("/run/user/1000/dirtd-")
+        && lp1.ends_with(".start.lock")
+        && sp1 != sp2
+        && sp_fb.starts_with("/tmp/dirtd-1000/dirtd-")
+        && sp_fb.ends_with(".sock")
+        && Daemon.Client.socket_path("", "", "2049:12345") == ""
+        && Daemon.Client.lock_path("", "", "2049:12345") == ""
+        && Daemon.Client.socket_path("/run/user/1000", "1000", "") == ""
+        && Daemon.Client.lock_path("/run/user/1000", "1000", "") == "";
+    let +sub_ok = Cli.Daemon.subcommand(Core.Str.empty_strs().push("dirt").push("daemon").push("status")) == "status"
+        && Cli.Daemon.subcommand(Core.Str.empty_strs().push("dirt").push("daemon").push("--db").push("X").push("status")) == "status"
+        && Cli.Daemon.subcommand(Core.Str.empty_strs().push("dirt").push("--db").push("status").push("daemon").push("stop")) == "stop"
+        && Cli.Daemon.subcommand(Core.Str.empty_strs().push("dirt").push("-b").push("status").push("daemon").push("compact")) == "compact"
+        && Cli.Daemon.subcommand(Core.Str.empty_strs().push("dirt").push("daemon").push("--branch").push("main").push("--socket").push("/s").push("--idle-ms").push("60000").push("serve")) == "serve"
+        && Cli.Daemon.subcommand(Core.Str.empty_strs().push("dirt").push("--no-daemon").push("daemon").push("status")) == "status"
+        && Cli.Daemon.subcommand(Core.Str.empty_strs().push("dirt").push("daemon").push("--db").push("status")) == ""
+        && Cli.Daemon.subcommand(Core.Str.empty_strs().push("dirt").push("daemon")) == "";
+    r1 && r2 && r3 && r4 && p_ok && sub_ok
+}
+
+fn Test.Dirtd.Client.check_real_env() -> bool {
+    let +av = Core.Str.empty_strs().push("dirt").push("status");
+    let +on_ok = provide { Test.Dirtd.Client.MockEnv("", "", "1000", "/run/user/1000"), Test.Dirtd.Client.MockProc("0\n1000\n", "0\n/home/u/repo/dirt.db\n", 0, 0) } {
+        Cli.Daemon.is_enabled(av, "/home/u/repo/dirt.db", "/usr/local/bin/dirt")
+    };
+    let +nd_ok = Test.Dirtd.Client.env_off_for("DIRT_NO_DAEMON", "1")
+        && Test.Dirtd.Client.env_off_for("DIRT_NO_DAEMON", "true")
+        && Test.Dirtd.Client.env_off_for("DIRT_NO_DAEMON", "TRUE")
+        && Test.Dirtd.Client.env_off_for("DIRT_NO_DAEMON", "yes")
+        && Test.Dirtd.Client.env_off_for("DIRT_NO_DAEMON", "on")
+        && Test.Dirtd.Client.env_off_for("DIRT_NO_DAEMON", "On")
+        && Test.Dirtd.Client.env_off_for("DIRT_DAEMON_SERVER", "1")
+        && Test.Dirtd.Client.env_off_for("CI", "1")
+        && Test.Dirtd.Client.env_off_for("DIRT_RESOURCE_CHILD", "1");
+    let +ch_ok = Test.Dirtd.Client.env_off_for("DIRT_MERGE_LOCKED", "/x.lock")
+        && Test.Dirtd.Client.env_off_for("DIRT_QUEUE_WORKER", "/x/dirt.db")
+        && Test.Dirtd.Client.env_off_for("DIRT_MERGE_JOB", "1")
+        && Test.Dirtd.Client.env_off_for("DIRT_VERIFY_LOCKED", "/x/dirt.db")
+        && Test.Dirtd.Client.env_off_for("DIRT_TEST_LOCKED", "/x/dirt.db")
+        && Test.Dirtd.Client.env_off_for("DIRT_MERGE_CHILD", "1")
+        && Test.Dirtd.Client.env_off_for("DIRT_HOST_TEST", "1")
+        && Test.Dirtd.Client.env_off_for("DIRT_HOST_TESTS", "1");
+    on_ok && nd_ok && ch_ok
+}
+
+fn Test.Dirtd.Client.env_off_for(+k: String, +v: String) -> bool {
+    let +av = Core.Str.empty_strs().push("dirt").push("status");
+    provide { Test.Dirtd.Client.MockEnv(k, v, "1000", "/run/user/1000"), Test.Dirtd.Client.MockProc("0\n1000\n", "0\n/home/u/repo/dirt.db\n", 0, 0) } {
+        Cli.Daemon.is_enabled(av, "/home/u/repo/dirt.db", "/usr/local/bin/dirt") == false
+    }
+}
+
+test Test.Dirtd.Client.client_lifecycle() {
+    if Test.Dirtd.Client.check_exclusions()
+        && Test.Dirtd.Client.check_paths()
+        && Test.Dirtd.Client.check_no_unix_sock()
+        && Test.Dirtd.Client.check_mock_rpc()
+        && Test.Dirtd.Client.check_real_env()
+        && Test.Dirtd.Client.check_canon_and_uid()
+        && Test.Dirtd.Client.check_ensure_started() {
+        0
+    } else {
+        1
+    }
+}
+

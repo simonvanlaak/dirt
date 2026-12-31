@@ -1,0 +1,693 @@
+struct Daemon.Broker.RelParse {
+    ok: bool,
+    ticket_id: u64,
+    obs_mb: Option<u64>,
+}
+
+/// Composed dirtd broker runtime: server state, admission ledger, compiler id, ticket owners, and flock fd.
+@public struct Daemon.Broker.Runtime {
+    srv: Daemon.Server.State,
+    ledger: Daemon.Admit.Ledger,
+    server_compiler_id: String,
+    ticket_owner: Map<String, i64>,
+    lock_fd: i64,
+}
+
+/// Pure release decision: reject non-owners with DENIED; otherwise record RSS and release the ticket.
+@public fn Daemon.Broker.apply_release(
+    +rt: Daemon.Broker.Runtime,
+    +req: Daemon.Protocol.Request,
+    ticket_id: u64,
+    owner_fd: i64,
+    client_fd: i64,
+    +res: Daemon.Admit.Reservation,
+    obs: Option<u64>,
+) -> (Daemon.Broker.Runtime, Daemon.Protocol.Response) {
+    if Daemon.Broker.owner_matches(owner_fd, client_fd) == false {
+        (rt, Daemon.Broker.mk_resp(rt, req, false, "DENIED", "not ticket owner"))
+    } else {
+        let +ledger1 = Daemon.Admit.record_rss(rt.ledger, res.kind, obs, 128, 65536);
+        let +ledger2 = Daemon.Admit.release(ledger1, ticket_id);
+        let +owners2 = Daemon.Broker.prune_owners(ledger2, rt.ticket_owner);
+        let +rt2 = Daemon.Broker.with_admit(rt, ledger2, owners2);
+        (rt2, Daemon.Broker.mk_resp(rt2, req, true, "OK", "released"))
+    }
+}
+
+fn Daemon.Broker.build_fds_csv(lfd: i64, +clients: Vec<i64>) -> String {
+    let +sb0 = StrBuf::new().push(lfd.to_string());
+    let +sb = for acc = sb0; i in 0..clients.len() {
+        match clients.get(i) {
+            Option::Some(fd) => acc.push(",").push(fd.to_string()),
+            Option::None => acc,
+        }
+    };
+    sb.finish()
+}
+
+/// Return the lifetime daemon lock path for sock_path, distinct from client .start.lock.
+@public fn Daemon.Broker.daemon_lock_path(+sock_path: String) -> String {
+    f"${sock_path}.daemon.lock"
+}
+
+fn Daemon.Broker.drop_client(
+    cfd: i64,
+    +clients: Vec<i64>,
+    +rt: Daemon.Broker.Runtime,
+    prev_holder: i64,
+) -> (Vec<i64>, Daemon.Broker.Runtime) needs { UnixSock, Arena } {
+    let _cl = UnixSock.close(cfd);
+    let +cs1 = Daemon.Broker.fds_remove(clients, cfd);
+    let +rt1 = Daemon.Broker.drop_client_state(rt, cfd);
+    Daemon.Broker.notify_handoff(128, cs1, rt1, prev_holder)
+}
+
+/// Release both write locks (promoting next FIFO waiter) and all admission tickets owned by client_fd.
+@public fn Daemon.Broker.drop_client_state(+rt: Daemon.Broker.Runtime, client_fd: i64) -> Daemon.Broker.Runtime {
+    let +srv1 = Daemon.Server.drop_client_locks(rt.srv, client_fd);
+    let (ledger1, owners1) = Daemon.Broker.release_client_tickets(rt.ledger, rt.ticket_owner, client_fd);
+    Daemon.Broker.Runtime {
+        srv: srv1,
+        ledger: ledger1,
+        server_compiler_id: rt.server_compiler_id,
+        ticket_owner: owners1,
+        lock_fd: rt.lock_fd,
+    }
+}
+
+fn Daemon.Broker.empty_fds() -> Vec<i64> {
+    Vec::new()
+}
+
+fn Daemon.Broker.empty_owners() -> Map<String, i64> {
+    Map::new()
+}
+
+fn Daemon.Broker.fds_remove(+fds: Vec<i64>, fd: i64) -> Vec<i64> {
+    for acc = Daemon.Broker.empty_fds(); i in 0..fds.len() {
+        match fds.get(i) {
+            Option::Some(v) => if v == fd { acc } else { acc.push(v) },
+            Option::None => acc,
+        }
+    }
+}
+
+fn Daemon.Broker.find_reservation(+ledger: Daemon.Admit.Ledger, ticket_id: u64) -> Option<Daemon.Admit.Reservation> {
+    for acc = Daemon.Broker.no_res(); i in 0..ledger.active.len() {
+        match acc {
+            Option::Some(found) => Option::Some(found),
+            Option::None => match ledger.active.get(i) {
+                Option::Some(r) => if r.id == ticket_id { Option::Some(r) } else { Option::None },
+                Option::None => Option::None,
+            },
+        }
+    }
+}
+
+fn Daemon.Broker.handle_admit(+rt: Daemon.Broker.Runtime, +req: Daemon.Protocol.Request, client_fd: i64, peer_pid: i64) -> (Daemon.Broker.Runtime, Daemon.Protocol.Response) needs { Fs } {
+    if client_fd < 0 {
+        (rt, Daemon.Broker.mk_resp(rt, req, false, "BAD_REQ", "invalid client fd"))
+    } else if peer_pid <= 0 {
+        (rt, Daemon.Broker.mk_resp(rt, req, false, "DENIED", "unverified peer pid"))
+    } else {
+        match Daemon.Protocol.decode_ask(req.payload) {
+            Option::None => (rt, Daemon.Broker.mk_resp(rt, req, false, "BAD_REQ", "invalid ask")),
+            Option::Some(ask) => if ask.est_mb == 0 || ask.cpus == 0 {
+                (rt, Daemon.Broker.mk_resp(rt, req, false, "BAD_REQ", "zero ask"))
+            } else {
+                // WHY: Always overwrite client-claimed PID with kernel SO_PEERCRED peer_pid.
+                let +vask = Daemon.Broker.verified_ask(ask, peer_pid.to_u64());
+                let +ledger1 = Daemon.Admit.reap_dead(rt.ledger);
+                let +owners1 = Daemon.Broker.prune_owners(ledger1, rt.ticket_owner);
+                let (ledger2, maybe_tk) = Daemon.Admit.try_admit(ledger1, vask);
+                match maybe_tk {
+                    Option::Some(tk) => {
+                        let +owners2 = owners1.insert(tk.id.to_string(), client_fd);
+                        let +rt2 = Daemon.Broker.with_admit(rt, ledger2, owners2);
+                        (rt2, Daemon.Broker.mk_resp(rt2, req, true, "OK", Daemon.Protocol.encode_ticket(tk)))
+                    }
+                    Option::None => {
+                        let +rt2 = Daemon.Broker.with_admit(rt, ledger2, owners1);
+                        (rt2, Daemon.Broker.mk_resp(rt2, req, false, "BUSY", "admission denied"))
+                    }
+                }
+            },
+        }
+    }
+}
+
+fn Daemon.Broker.handle_release(+rt: Daemon.Broker.Runtime, +req: Daemon.Protocol.Request, client_fd: i64, peer_pid: i64) -> (Daemon.Broker.Runtime, Daemon.Protocol.Response) needs { Fs } {
+    let +rp = Daemon.Broker.parse_release_payload(req.payload);
+    if rp.ok == false {
+        (rt, Daemon.Broker.mk_resp(rt, req, false, "BAD_REQ", "invalid ticket"))
+    } else {
+        let +owner_fd = Daemon.Broker.ticket_owner_fd(rt.ticket_owner, rp.ticket_id);
+        match Daemon.Broker.find_reservation(rt.ledger, rp.ticket_id) {
+            Option::None => (rt, Daemon.Broker.mk_resp(rt, req, false, "BAD_REQ", "unknown ticket")),
+            Option::Some(res) => {
+                let +obs = if Daemon.Broker.owner_matches(owner_fd, client_fd) == false {
+                    Daemon.Broker.no_u64()
+                } else {
+                    // WHY: Prefer kernel /proc RssAnon; fallback to client RSS only if unavailable, capped at 2x granted_mb.
+                    let +proc_obs = if peer_pid > 0 {
+                        Daemon.Admit.parse_rss_anon_mb(Core.Fs.read_or(f"/proc/${peer_pid.to_string()}/status", ""))
+                    } else if res.pid > 0 {
+                        Daemon.Admit.parse_rss_anon_mb(Core.Fs.read_or(f"/proc/${res.pid.to_string()}/status", ""))
+                    } else {
+                        Daemon.Broker.no_u64()
+                    };
+                    match proc_obs {
+                        Option::Some(mb) => Option::Some(mb),
+                        Option::None => match rp.obs_mb {
+                            Option::None => Daemon.Broker.no_u64(),
+                            Option::Some(mb) => {
+                                let +cap = if res.granted_mb > 32768 { 65536 } else { res.granted_mb.wrap_mul(2) };
+                                Option::Some(if mb > cap { cap } else { mb })
+                            },
+                        },
+                    }
+                };
+                Daemon.Broker.apply_release(rt, req, rp.ticket_id, owner_fd, client_fd, res, obs)
+            },
+        }
+    }
+}
+
+/// Dispatch one broker request with real admission, peer_pid verification, owner check, and server compiler_id.
+@public fn Daemon.Broker.handle_request(
+    +rt: Daemon.Broker.Runtime,
+    +req: Daemon.Protocol.Request,
+    client_fd: i64,
+    peer_uid: i64,
+    peer_pid: i64,
+    my_uid: i64,
+    now_ms: u64,
+) -> (Daemon.Broker.Runtime, Daemon.Protocol.Response) needs { Fs } {
+    if peer_uid < 0 || my_uid < 0 || peer_uid != my_uid {
+        (rt, Daemon.Broker.mk_resp(rt, req, false, "DENIED", "uid mismatch"))
+    } else if Daemon.Protocol.proto_compatible(req.proto, Daemon.Protocol.proto_major()) == false {
+        (rt, Daemon.Broker.mk_resp(rt, req, false, "PROTO_MISMATCH", "proto mismatch"))
+    } else if req.db_dev_ino != rt.srv.db_dev_ino {
+        (rt, Daemon.Broker.mk_resp(rt, req, false, "STALE", "db_dev_ino mismatch"))
+    } else if req.op == "admit" {
+        Daemon.Broker.handle_admit(Daemon.Broker.with_activity(rt, now_ms), req, client_fd, peer_pid)
+    } else if req.op == "release" {
+        Daemon.Broker.handle_release(Daemon.Broker.with_activity(rt, now_ms), req, client_fd, peer_pid)
+    } else if req.op == "status" {
+        let +rt1 = Daemon.Broker.with_activity(rt, now_ms);
+        let +body = f"dv=${rt1.srv.last_data_version}\troot=${rt1.srv.root_snapshot}\twrite_holder=${rt1.srv.write_holder_fd.to_string()}\twaiters=${rt1.srv.write_waiters.len().to_string()}\ttickets=${rt1.ledger.active.len().to_string()}";
+        (rt1, Daemon.Broker.mk_resp(rt1, req, true, "OK", body))
+    } else {
+        let (srv2, resp) = Daemon.Server.handle_request(rt.srv, req, client_fd, peer_uid, my_uid, now_ms);
+        (Daemon.Broker.with_srv(rt, srv2), Daemon.Broker.stamp_resp(resp, rt.server_compiler_id))
+    }
+}
+
+/// Construct a broker runtime with an empty admission ledger, capped server_compiler_id, and lock_fd.
+@public fn Daemon.Broker.init_runtime(
+    +db_path: String,
+    +db_dev_ino: String,
+    +server_compiler_id: String,
+    now_ms: u64,
+    idle_ms: u64,
+    lock_fd: i64,
+) -> Daemon.Broker.Runtime {
+    let +srv = Daemon.Server.State {
+        db_path: db_path,
+        db_dev_ino: db_dev_ino,
+        last_data_version: "",
+        root_snapshot: "",
+        root_receipt: "",
+        write_holder_fd: -1,
+        write_waiters: Vec::new(),
+        write_waiter_ids: Map::new(),
+        active_tickets: Map::new(),
+        last_activity_ms: now_ms,
+        idle_timeout_ms: idle_ms,
+        stop_requested: false,
+    };
+    Daemon.Broker.Runtime {
+        srv: srv,
+        ledger: Daemon.Admit.empty_ledger(),
+        server_compiler_id: Daemon.Broker.stamp_compiler_id(server_compiler_id),
+        ticket_owner: Daemon.Broker.empty_owners(),
+        lock_fd: lock_fd,
+    }
+}
+
+fn Daemon.Broker.mk_resp(+rt: Daemon.Broker.Runtime, +req: Daemon.Protocol.Request, ok: bool, +code: String, +payload: String) -> Daemon.Protocol.Response {
+    Daemon.Protocol.Response {
+        proto: Daemon.Protocol.proto_major(),
+        id: req.id,
+        ok: ok,
+        code: code,
+        compiler_id: Daemon.Broker.stamp_compiler_id(rt.server_compiler_id),
+        served_snapshot: rt.srv.root_snapshot,
+        payload: payload,
+    }
+}
+
+fn Daemon.Broker.no_res() -> Option<Daemon.Admit.Reservation> {
+    Option::None
+}
+
+fn Daemon.Broker.no_u64() -> Option<u64> {
+    Option::None
+}
+
+fn Daemon.Broker.notify_handoff(
+    rem: u64,
+    +clients: Vec<i64>,
+    +rt: Daemon.Broker.Runtime,
+    prev_holder: i64,
+) -> (Vec<i64>, Daemon.Broker.Runtime) needs { UnixSock, Arena } {
+    if rem == 0 || rt.srv.write_holder_fd < 0 || rt.srv.write_holder_fd == prev_holder {
+        (clients, rt)
+    } else {
+        let +next_fd = rt.srv.write_holder_fd;
+        let +rid = rt.srv.write_waiter_ids.get_u64(next_fd.to_string());
+        let +mk = Arena.mark();
+        let +grant = Daemon.Protocol.Response {
+            proto: Daemon.Protocol.proto_major(),
+            id: rid,
+            ok: true,
+            code: "OK",
+            compiler_id: Daemon.Broker.stamp_compiler_id(rt.server_compiler_id),
+            served_snapshot: rt.srv.root_snapshot,
+            payload: f"granted:${next_fd.to_string()}",
+        };
+        let +sent = UnixSock.send_frame(next_fd, Daemon.Protocol.encode_resp(grant));
+        let _ar = Arena.reset(mk);
+        if sent >= 0 {
+            (clients, rt)
+        } else {
+            let _cl = UnixSock.close(next_fd);
+            let +cs2 = Daemon.Broker.fds_remove(clients, next_fd);
+            let +rt2 = Daemon.Broker.drop_client_state(rt, next_fd);
+            Daemon.Broker.notify_handoff(rem.sat_sub(1), cs2, rt2, next_fd)
+        }
+    }
+}
+
+/// Return true only when both owner_fd and client_fd are valid non-negative fds and equal.
+@public fn Daemon.Broker.owner_matches(owner_fd: i64, client_fd: i64) -> bool {
+    owner_fd >= 0 && client_fd >= 0 && owner_fd == client_fd
+}
+
+fn Daemon.Broker.parse_release_payload(+payload: String) -> Daemon.Broker.RelParse {
+    let +sep = for acc = payload.len(); i in 0..payload.len() {
+        if acc < payload.len() {
+            acc
+        } else {
+            let +b = payload.byte_at(i);
+            if b == 58 || b == 9 || b == 44 { i } else { acc }
+        }
+    };
+    if sep == payload.len() {
+        match Daemon.Protocol.parse_u64_strict(payload) {
+            Option::Some(tid) => Daemon.Broker.RelParse { ok: true, ticket_id: tid, obs_mb: Daemon.Broker.no_u64() },
+            Option::None => Daemon.Broker.RelParse { ok: false, ticket_id: 0, obs_mb: Daemon.Broker.no_u64() },
+        }
+    } else {
+        match Daemon.Protocol.parse_u64_strict(payload.slice(0, sep)) {
+            Option::None => Daemon.Broker.RelParse { ok: false, ticket_id: 0, obs_mb: Daemon.Broker.no_u64() },
+            Option::Some(tid) => match Daemon.Protocol.parse_u64_strict(payload.slice(sep.wrap_add(1), payload.len())) {
+                Option::None => Daemon.Broker.RelParse { ok: false, ticket_id: 0, obs_mb: Daemon.Broker.no_u64() },
+                Option::Some(rss) => Daemon.Broker.RelParse { ok: true, ticket_id: tid, obs_mb: Option::Some(rss) },
+            },
+        }
+    }
+}
+
+fn Daemon.Broker.prune_owners(+ledger: Daemon.Admit.Ledger, +owners: Map<String, i64>) -> Map<String, i64> {
+    for acc = Daemon.Broker.empty_owners(); i in 0..ledger.active.len() {
+        match ledger.active.get(i) {
+            Option::Some(r) => {
+                let +k = r.id.to_string();
+                match owners.get(k) {
+                    Option::Some(fd) => if fd >= 0 { acc.insert(k, fd) } else { acc },
+                    Option::None => acc,
+                }
+            }
+            Option::None => acc,
+        }
+    }
+}
+
+fn Daemon.Broker.release_client_tickets(
+    +ledger: Daemon.Admit.Ledger,
+    +owners: Map<String, i64>,
+    client_fd: i64,
+) -> (Daemon.Admit.Ledger, Map<String, i64>) {
+    if client_fd < 0 || ledger.active.len() == 0 {
+        (ledger, owners)
+    } else {
+        let +ledger2 = for acc = ledger; i in 0..ledger.active.len() {
+            match ledger.active.get(i) {
+                Option::Some(r) => {
+                    let +own = Daemon.Broker.ticket_owner_fd(owners, r.id);
+                    if Daemon.Broker.owner_matches(own, client_fd) {
+                        Daemon.Admit.release(acc, r.id)
+                    } else {
+                        acc
+                    }
+                }
+                Option::None => acc,
+            }
+        };
+        let +owners2 = Daemon.Broker.prune_owners(ledger2, owners);
+        (ledger2, owners2)
+    }
+}
+
+/// Serve dirtd broker under a lifetime flock, unlinking sock_path before closing lfd and unlocking lock_fd.
+@public fn Daemon.Broker.serve(
+    +db_path: String,
+    +sock_path: String,
+    +lock_path: String,
+    +server_compiler_id: String,
+    idle_ms: u64,
+    my_uid: i64,
+) -> u64 needs { UnixSock, Fs, Sqlite, Arena } {
+    if Fs.exists(db_path) == false {
+        1
+    } else {
+        let +di = UnixSock.stat_dev_ino(db_path);
+        if di == "" {
+            1
+        } else {
+            let +lock_fd = UnixSock.flock_try(lock_path);
+            if lock_fd == -11 {
+                0
+            } else if lock_fd < 0 {
+                2
+            } else {
+                // WHY: Safe to unlink stale socket because we hold the exclusive DB daemon flock.
+                let _rm_stale = UnixSock.unlink(sock_path);
+                let +lfd = UnixSock.listen(sock_path);
+                if lfd < 0 {
+                    let _ulk = UnixSock.flock_unlock(lock_fd);
+                    2
+                } else {
+                    let +rt0 = Daemon.Broker.init_runtime(db_path, di, server_compiler_id, 0, idle_ms, lock_fd);
+                    let +rt1 = Daemon.Broker.with_srv(rt0, Daemon.Server.refresh_observer(rt0.srv));
+                    let (end_cs, _end_rt) = Daemon.Broker.serve_loop(100000000, lfd, Daemon.Broker.empty_fds(), 0, rt1, my_uid);
+                    let _cl_all = for n = 0; i in 0..end_cs.len() {
+                        match end_cs.get(i) {
+                            Option::Some(fd) => { let _c = UnixSock.close(fd); n.sat_add(1) },
+                            Option::None => n,
+                        }
+                    };
+                    // WHY: Unlink socket BEFORE closing lfd and BEFORE unlocking lock_fd so no successor races.
+                    let _ul = UnixSock.unlink(sock_path);
+                    let _cl = UnixSock.close(lfd);
+                    let _ulk = UnixSock.flock_unlock(lock_fd);
+                    0
+                }
+            }
+        }
+    }
+}
+
+fn Daemon.Broker.serve_client_one(
+    cfd: i64,
+    +clients: Vec<i64>,
+    +rt: Daemon.Broker.Runtime,
+    my_uid: i64,
+    now_ms: u64,
+) -> (Vec<i64>, Daemon.Broker.Runtime) needs { UnixSock, Fs, Arena } {
+    let +frame = UnixSock.recv_frame(cfd, Daemon.Protocol.max_frame_bytes(), 250);
+    if frame == "TIMEOUT" {
+        (Daemon.Broker.fds_remove(clients, cfd).push(cfd), rt)
+    } else if frame.starts_with("OK:") == false {
+        Daemon.Broker.drop_client(cfd, clients, rt, rt.srv.write_holder_fd)
+    } else {
+        let +body = frame.slice(3, frame.len());
+        match Daemon.Protocol.decode_req(body) {
+            Option::None => {
+                let +mk_bad = Arena.mark();
+                let +bad = Daemon.Protocol.Response {
+                    proto: Daemon.Protocol.proto_major(),
+                    id: 0,
+                    ok: false,
+                    code: "BAD_REQ",
+                    compiler_id: Daemon.Broker.stamp_compiler_id(rt.server_compiler_id),
+                    served_snapshot: rt.srv.root_snapshot,
+                    payload: "malformed request",
+                };
+                let _s = UnixSock.send_frame(cfd, Daemon.Protocol.encode_resp(bad));
+                let _ab = Arena.reset(mk_bad);
+                Daemon.Broker.drop_client(cfd, clients, rt, rt.srv.write_holder_fd)
+            }
+            Option::Some(req) => {
+                let +puid = UnixSock.peer_uid(cfd);
+                let +ppid = UnixSock.peer_pid(cfd);
+                let (rt2, resp) = Daemon.Broker.handle_request(rt, req, cfd, puid, ppid, my_uid, now_ms);
+                // WHY: Only write_lock BUSY is deferred until FIFO handoff; admit BUSY must reply immediately.
+                let +deferred = req.op == "write_lock" && resp.ok == false && resp.code == "BUSY";
+                let +sent = if deferred {
+                    0
+                } else {
+                    let +mk_s = Arena.mark();
+                    let +s = UnixSock.send_frame(cfd, Daemon.Protocol.encode_resp(resp));
+                    let _as = Arena.reset(mk_s);
+                    s
+                };
+                if sent < 0 {
+                    Daemon.Broker.drop_client(cfd, clients, rt2, rt.srv.write_holder_fd)
+                } else if rt.srv.write_holder_fd == cfd && rt2.srv.write_holder_fd != cfd {
+                    let +cs1 = Daemon.Broker.fds_remove(clients, cfd).push(cfd);
+                    Daemon.Broker.notify_handoff(128, cs1, rt2, rt.srv.write_holder_fd)
+                } else {
+                    let +cs1 = Daemon.Broker.fds_remove(clients, cfd).push(cfd);
+                    (cs1, rt2)
+                }
+            }
+        }
+    }
+}
+
+fn Daemon.Broker.serve_loop(
+    rem: u64,
+    lfd: i64,
+    +clients: Vec<i64>,
+    elapsed_ms: u64,
+    +rt: Daemon.Broker.Runtime,
+    my_uid: i64,
+) -> (Vec<i64>, Daemon.Broker.Runtime) needs { UnixSock, Fs, Sqlite, Arena } {
+    if rem == 0 || rt.srv.stop_requested {
+        (clients, rt)
+    } else if rt.srv.idle_timeout_ms > 0
+        && rt.srv.write_holder_fd < 0
+        && rt.ledger.active.len() == 0
+        && elapsed_ms.sat_sub(rt.srv.last_activity_ms) >= rt.srv.idle_timeout_ms {
+        (clients, rt)
+    } else {
+        let +poll_ms = if rt.srv.idle_timeout_ms > 0 && rt.srv.idle_timeout_ms < 250 { rt.srv.idle_timeout_ms } else { 250 };
+        let (cs2, rt2, el2) = Daemon.Broker.step(lfd, clients, rt, my_uid, elapsed_ms, poll_ms);
+        Daemon.Broker.serve_loop(rem.sat_sub(1), lfd, cs2, el2, rt2, my_uid)
+    }
+}
+
+/// Return the server-owned compiler_id capped to <= 256 bytes.
+@public fn Daemon.Broker.stamp_compiler_id(+srv_id: String) -> String {
+    if srv_id.len() > 256 {
+        let +cut = srv_id.slice(0, 256);
+        if cut.len() <= 256 { cut } else { "" }
+    } else {
+        srv_id
+    }
+}
+
+/// Overwrite a protocol response compiler_id with the server-owned compiler_id.
+@public fn Daemon.Broker.stamp_resp(+resp: Daemon.Protocol.Response, +srv_id: String) -> Daemon.Protocol.Response {
+    Daemon.Protocol.Response {
+        proto: resp.proto,
+        id: resp.id,
+        ok: resp.ok,
+        code: resp.code,
+        compiler_id: Daemon.Broker.stamp_compiler_id(srv_id),
+        served_snapshot: resp.served_snapshot,
+        payload: resp.payload,
+    }
+}
+
+/// Execute one non-blocking poll/accept/dispatch iteration of the composed dirtd broker.
+@public fn Daemon.Broker.step(
+    lfd: i64,
+    +clients: Vec<i64>,
+    +rt: Daemon.Broker.Runtime,
+    my_uid: i64,
+    elapsed_ms: u64,
+    poll_ms: u64,
+) -> (Vec<i64>, Daemon.Broker.Runtime, u64) needs { UnixSock, Fs, Sqlite, Arena } {
+    let +mk_obs = Arena.mark();
+    let +srv_probe = Daemon.Server.refresh_observer(rt.srv);
+    let +obs_changed = srv_probe.last_data_version != rt.srv.last_data_version
+        || srv_probe.root_snapshot != rt.srv.root_snapshot
+        || srv_probe.stop_requested != rt.srv.stop_requested;
+    let _ro = Arena.reset(mk_obs);
+    let +rt1 = if obs_changed {
+        Daemon.Broker.with_srv(rt, Daemon.Server.refresh_observer(rt.srv))
+    } else {
+        rt
+    };
+    if rt1.srv.stop_requested {
+        (clients, rt1, elapsed_ms)
+    } else {
+        let +mk_p = Arena.mark();
+        let +rdy = UnixSock.poll_ready(Daemon.Broker.build_fds_csv(lfd, clients), poll_ms);
+        let _rp = Arena.reset(mk_p);
+        if rdy == -110 {
+            let +rt_reap = if rt1.ledger.active.len() == 0 {
+                rt1
+            } else {
+                let +mk_r = Arena.mark();
+                let +l_probe = Daemon.Admit.reap_dead(rt1.ledger);
+                let +reaped = l_probe.active.len() != rt1.ledger.active.len();
+                let _rr = Arena.reset(mk_r);
+                if reaped {
+                    let +l1 = Daemon.Admit.reap_dead(rt1.ledger);
+                    Daemon.Broker.with_admit(rt1, l1, Daemon.Broker.prune_owners(l1, rt1.ticket_owner))
+                } else {
+                    rt1
+                }
+            };
+            (clients, rt_reap, elapsed_ms.sat_add(poll_ms))
+        } else if rdy == -4 || rdy < 0 {
+            (clients, rt1, elapsed_ms)
+        } else if rdy == lfd {
+            let +cfd = UnixSock.accept(lfd, 0);
+            if cfd < 0 {
+                (clients, rt1, elapsed_ms)
+            } else {
+                let +puid = UnixSock.peer_uid(cfd);
+                if puid >= 0 && my_uid >= 0 && puid == my_uid && clients.len() < 127 {
+                    (clients.push(cfd), rt1, elapsed_ms)
+                } else {
+                    let _cl = UnixSock.close(cfd);
+                    (clients, rt1, elapsed_ms)
+                }
+            }
+        } else {
+            let (cs2, rt2) = Daemon.Broker.serve_client_one(rdy, clients, rt1, my_uid, elapsed_ms);
+            (cs2, rt2, elapsed_ms)
+        }
+    }
+}
+
+fn Daemon.Broker.ticket_owner_fd(+owners: Map<String, i64>, ticket_id: u64) -> i64 {
+    match owners.get(ticket_id.to_string()) {
+        Option::Some(fd) => fd,
+        Option::None => -1,
+    }
+}
+
+/// Overwrite client-claimed PID with the kernel-verified peer PID.
+@public fn Daemon.Broker.verified_ask(+ask: Daemon.Protocol.Ask, peer_pid: u64) -> Daemon.Protocol.Ask {
+    Daemon.Protocol.Ask {
+        kind: ask.kind,
+        est_mb: ask.est_mb,
+        cpus: ask.cpus,
+        cgroup_path: ask.cgroup_path,
+        client_pid: peer_pid,
+    }
+}
+
+fn Daemon.Broker.with_activity(+rt: Daemon.Broker.Runtime, now_ms: u64) -> Daemon.Broker.Runtime {
+    let +st = rt.srv;
+    let +srv2 = Daemon.Server.State {
+        db_path: st.db_path,
+        db_dev_ino: st.db_dev_ino,
+        last_data_version: st.last_data_version,
+        root_snapshot: st.root_snapshot,
+        root_receipt: st.root_receipt,
+        write_holder_fd: st.write_holder_fd,
+        write_waiters: st.write_waiters,
+        write_waiter_ids: st.write_waiter_ids,
+        active_tickets: st.active_tickets,
+        last_activity_ms: now_ms,
+        idle_timeout_ms: st.idle_timeout_ms,
+        stop_requested: st.stop_requested,
+    };
+    Daemon.Broker.with_srv(rt, srv2)
+}
+
+fn Daemon.Broker.with_admit(+rt: Daemon.Broker.Runtime, +ledger: Daemon.Admit.Ledger, +owners: Map<String, i64>) -> Daemon.Broker.Runtime {
+    Daemon.Broker.Runtime {
+        srv: rt.srv,
+        ledger: ledger,
+        server_compiler_id: rt.server_compiler_id,
+        ticket_owner: owners,
+        lock_fd: rt.lock_fd,
+    }
+}
+
+fn Daemon.Broker.with_srv(+rt: Daemon.Broker.Runtime, +srv: Daemon.Server.State) -> Daemon.Broker.Runtime {
+    Daemon.Broker.Runtime {
+        srv: srv,
+        ledger: rt.ledger,
+        server_compiler_id: rt.server_compiler_id,
+        ticket_owner: rt.ticket_owner,
+        lock_fd: rt.lock_fd,
+    }
+}
+
+law Daemon.Broker.non_owner_release_rejected(
+    rt: Daemon.Broker.Runtime,
+    req: Daemon.Protocol.Request,
+    ticket_id: u64,
+    owner_fd: i64,
+    client_fd: i64,
+    res: Daemon.Admit.Reservation,
+    obs: Option<u64>,
+) -> {
+    if Daemon.Broker.owner_matches(owner_fd, client_fd) == false {
+        let +out = Daemon.Broker.apply_release(rt, req, ticket_id, owner_fd, client_fd, res, obs);
+        out.1.ok == false
+            && out.1.code == "DENIED"
+            && out.0.ledger.active.len() == rt.ledger.active.len()
+            && out.0.srv.write_holder_fd == rt.srv.write_holder_fd
+    } else {
+        true
+    }
+}
+
+law Daemon.Broker.owner_check_blocks_spoof(owner_fd: i64, client_fd: i64) -> {
+    if owner_fd < 0 || client_fd < 0 || owner_fd != client_fd {
+        Daemon.Broker.owner_matches(owner_fd, client_fd) == false
+    } else {
+        Daemon.Broker.owner_matches(owner_fd, client_fd)
+    }
+}
+
+law Daemon.Broker.server_id_used_not_client(srv_id: String, cli_id: String) -> {
+    let +out = Daemon.Broker.stamp_compiler_id(srv_id);
+    (srv_id.len() > 256 || out == srv_id)
+        && (srv_id == cli_id || srv_id.len() > 256 || out != cli_id)
+}
+
+law Daemon.Broker.stamp_compiler_id_bounded(srv_id: String) -> {
+    Daemon.Broker.stamp_compiler_id(srv_id).len() <= 256
+}
+
+law Daemon.Broker.stamp_resp_ignores_client_id(resp: Daemon.Protocol.Response, srv_id: String) -> {
+    let +r = Daemon.Broker.stamp_resp(resp, srv_id);
+    r.compiler_id == Daemon.Broker.stamp_compiler_id(srv_id)
+        && r.proto == resp.proto
+        && r.id == resp.id
+        && r.ok == resp.ok
+        && r.code == resp.code
+        && r.served_snapshot == resp.served_snapshot
+        && r.payload == resp.payload
+}
+
+law Daemon.Broker.verified_ask_uses_peer_pid(ask: Daemon.Protocol.Ask, pid: u64) -> {
+    let +v = Daemon.Broker.verified_ask(ask, pid);
+    v.client_pid == pid
+        && v.kind == ask.kind
+        && v.est_mb == ask.est_mb
+        && v.cpus == ask.cpus
+        && v.cgroup_path == ask.cgroup_path
+}
+

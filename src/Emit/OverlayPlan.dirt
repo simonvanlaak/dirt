@@ -1,0 +1,304 @@
+struct Emit.OverlayPlan.RefAcc {
+    deps: Vec<String>,
+    specs: Vec<String>,
+    seen_dep: Map<String, u64>,
+    seen_spec: Map<String, u64>,
+    force_cold: bool,
+}
+
+struct Emit.OverlayPlan.SpanState {
+    pos: u64,
+    attr_s: u64,
+    order: Vec<String>,
+    starts: Vec<u64>,
+    ends: Vec<u64>,
+    kw_pos: Vec<u64>,
+    ifaces: Map<String, String>,
+    impls: Map<String, String>,
+    has_proof: Map<String, u64>,
+    env_parts: Vec<String>,
+}
+
+fn Emit.OverlayPlan.env_hash(+parts: Vec<String>) -> String {
+    let +sb = for b = StrBuf::new(); s in parts {
+        b.push(s).push("\n")
+    };
+    Core.Hash.content_hash(sb.finish())
+}
+
+fn Emit.OverlayPlan.has_env_attr(+ts: TokStream, s0: u64, p: u64) -> bool {
+    for hit = false; i in s0..p {
+        let +t = ts.texts.get_str(i);
+        if t == "register" || t == "runtime" || t == "ffi" { break true } else { hit }
+    }
+}
+
+fn Emit.OverlayPlan.has_thunk_decl(+ds: IrDecls) -> bool {
+    for hit = false; i in 0..ds.kinds.len() {
+        if Ir.Owner.is_thunk(ds.kinds.get_str(i), ds.names.get_str(i)) { break true } else { hit }
+    }
+}
+
+fn Emit.OverlayPlan.scan_refs(
+    +ts: TokStream,
+    start: u64,
+    end_pos: u64,
+    +self_name: String,
+    +iface_hashes: Map<String, String>,
+    +impl_hashes: Map<String, String>,
+    +syms: SymTables,
+) -> Emit.OverlayPlan.RefAcc {
+    let +hi = if end_pos <= ts.kinds.len() { end_pos } else { ts.kinds.len() };
+    let +acc0 = Emit.OverlayPlan.RefAcc {
+        deps: Core.Str.empty_strs(),
+        specs: Core.Str.empty_strs(),
+        seen_dep: Core.Util.empty_u64_map(),
+        seen_spec: Core.Util.empty_u64_map(),
+        force_cold: false,
+    };
+    for acc = acc0; i in start..hi {
+        let +k = ts.kinds.get_u64(i);
+        let +t = ts.texts.get_str(i);
+        let +is_aux_tok = t == "to_dbg"
+            || t == "|"
+            || t == "||"
+            || ",scope_spawn,Async.scope_spawn,spawn_workers,Async.spawn_workers,scope_spawn_cpu,Async.scope_spawn_cpu,par_map,Async.par_map,".contains(f",${t},");
+        if k == 1 {
+            let +is_gfn = syms.struct_fields.contains("$gfn_pos:".concat(t));
+            let +is_thunk_fn = syms.struct_fields.get_str("$fn_ptys:".concat(t)).contains("Thunk");
+            let +other = t != self_name;
+            let +ih = if other { iface_hashes.get_str(t) } else { "" };
+            let +add_d = other && ih != "" && acc.seen_dep.contains(t) == false;
+            let +add_s = other && is_gfn && acc.seen_spec.contains(t) == false;
+            Emit.OverlayPlan.RefAcc {
+                deps: if add_d { acc.deps.push(f"${t}:${ih}") } else { acc.deps },
+                specs: if add_s { acc.specs.push(f"${t}:${impl_hashes.get_str(t)}") } else { acc.specs },
+                seen_dep: if add_d { acc.seen_dep.insert(t, 1) } else { acc.seen_dep },
+                seen_spec: if add_s { acc.seen_spec.insert(t, 1) } else { acc.seen_spec },
+                force_cold: acc.force_cold || is_aux_tok || is_gfn || is_thunk_fn,
+            }
+        } else if is_aux_tok {
+            Emit.OverlayPlan.RefAcc {
+                deps: acc.deps,
+                specs: acc.specs,
+                seen_dep: acc.seen_dep,
+                seen_spec: acc.seen_spec,
+                force_cold: true,
+            }
+        } else {
+            acc
+        }
+    }
+}
+
+fn Emit.OverlayPlan.scan_spans(+ts: TokStream, +syms: SymTables) -> Emit.OverlayPlan.SpanState {
+    let +n = ts.kinds.len();
+    let +lim = n.wrap_add(2);
+    let +st0 = Emit.OverlayPlan.SpanState {
+        pos: 0,
+        attr_s: 0,
+        order: Core.Str.empty_strs(),
+        starts: Core.Util.empty_u64s(),
+        ends: Core.Util.empty_u64s(),
+        kw_pos: Core.Util.empty_u64s(),
+        ifaces: Core.Str.empty_str_map(),
+        impls: Core.Str.empty_str_map(),
+        has_proof: Core.Util.empty_u64_map(),
+        env_parts: Core.Str.empty_strs(),
+    };
+    for st = st0; _step in 0..lim {
+        let +p = st.pos;
+        if p >= n || ts.kinds.get_u64(p) == 0 {
+            break st
+        } else {
+            let +kw = ts.texts.get_str(p);
+            let +kt = f",${kw},";
+            if kw == "@" {
+                let +next_p = Syntax.Token.skip_attr(ts, p);
+                let +as1 = if st.attr_s == 0 { p.wrap_add(1) } else { st.attr_s };
+                Emit.OverlayPlan.SpanState {
+                    pos: next_p, attr_s: as1, order: st.order, starts: st.starts, ends: st.ends,
+                    kw_pos: st.kw_pos, ifaces: st.ifaces, impls: st.impls, has_proof: st.has_proof, env_parts: st.env_parts,
+                }
+            } else {
+                let +nx = Emit.OverlayPlan.skip_decl(lim, ts, p);
+                let +s0 = if st.attr_s > 0 { st.attr_s.sat_sub(1) } else { p };
+                let +nm = ts.texts.get_str(p.wrap_add(1));
+                let +is_law = kw == "law";
+                let +is_fn_like = ",fn,host_test,".contains(kt) && ts.kinds.get_u64(p.wrap_add(2)) != 8;
+                let +sig_end = if is_fn_like {
+                    let (pr_pos, _hp) = Ir.Parameters.skip_params(ts, p.wrap_add(2));
+                    let +tr = if ts.kinds.get_u64(pr_pos) == 15 { Check.TypeRef.parse_type_ref(ts, pr_pos.wrap_add(1)) } else { TypeRes { pos: pr_pos, bty: "u64", cty: "uint64_t" } };
+                    Ir.Functions.parse_needs(lim, ts, tr.pos).pos
+                } else if is_law {
+                    let +pa = Ir.LowFast.skip_parens(n.wrap_add(1), ts, p.wrap_add(2), 0);
+                    if ts.kinds.get_u64(pa) == 15 { pa.wrap_add(1) } else { pa }
+                } else {
+                    nx
+                };
+                let +ih = Emit.OverlayPlan.tok_hash(ts, s0, sig_end);
+                let +raw_impl = Emit.OverlayPlan.tok_hash_lines(ts, s0, nx);
+                let +psrc = if is_law { syms.struct_fields.get_str("$proof_src:".concat(nm)) } else { "" };
+                let +inline_pr = is_law && (for hit = false; k in p..nx {
+                    if ts.texts.get_str(k) == "proof" && ts.kinds.get_u64(k.wrap_add(1)) == 6 { break true } else { hit }
+                });
+                let +mh = if psrc == "" { raw_impl } else { Core.Hash.content_hash(f"${raw_impl}|${psrc}") };
+                let +rec_nm = nm != "" && ",topology,impl,proof,extern,".contains(kt) == false;
+                let +ifm1 = if rec_nm { st.ifaces.insert(nm, ih) } else { st.ifaces };
+                let +imm1 = if rec_nm { st.impls.insert(nm, mh) } else { st.impls };
+                let +hp1 = if is_law && (psrc != "" || inline_pr) { st.has_proof.insert(nm, 1) } else { st.has_proof };
+                let +is_env_kw = ",struct,enum,error,effect,trait,type,extern,impl,layer,topology,".contains(kt);
+                let +env1 = if is_env_kw {
+                    st.env_parts.push(f"${kw}:${Emit.OverlayPlan.tok_hash(ts, s0, nx)}")
+                } else if Emit.OverlayPlan.has_env_attr(ts, s0, p) {
+                    st.env_parts.push(f"attr:${ih}")
+                } else {
+                    st.env_parts
+                };
+                let +is_u = is_fn_like || ",const,law,".contains(kt);
+                let +has_decl = is_u
+                    || ",type,".contains(kt)
+                    || (",struct,".contains(kt) && ts.kinds.get_u64(p.wrap_add(2)) != 8 && syms.struct_fields.contains("$has_from_json:".concat(nm)));
+                Emit.OverlayPlan.SpanState {
+                    pos: nx,
+                    attr_s: 0,
+                    order: if has_decl { st.order.push(nm) } else { st.order },
+                    starts: if has_decl { st.starts.push(s0) } else { st.starts },
+                    ends: if has_decl { st.ends.push(nx) } else { st.ends },
+                    kw_pos: if has_decl { st.kw_pos.push(p) } else { st.kw_pos },
+                    ifaces: ifm1,
+                    impls: imm1,
+                    has_proof: hp1,
+                    env_parts: env1,
+                }
+            }
+        }
+    }
+}
+
+fn Emit.OverlayPlan.scan_with_abi(
+    +ts: TokStream,
+    +syms: SymTables,
+    key_abi: u64,
+    is_opt: bool,
+    multi_err: bool,
+    +memo: Map<String, String>,
+    +base: Emit.Overlay.Base,
+) -> Emit.Overlay.ScanInfo {
+    let +cid = memo.get_str("$compiler_id");
+    let +opt_tag = if is_opt { "opt1" } else { "opt0" };
+    let +err_tag = if multi_err { "multi1" } else { "multi0" };
+    let +stage_cid = if cid == "" { "" } else { f"${cid}|${opt_tag}|${err_tag}" };
+    let +sp = Emit.OverlayPlan.scan_spans(ts, syms);
+    let +env_h = Emit.OverlayPlan.env_hash(sp.env_parts);
+    let (keys, gen_dirty) = for (km, gm) = (Core.Str.empty_str_map(), Core.Util.empty_u64_map()); i in 0..sp.order.len() {
+        let +nm = sp.order.get_str(i);
+        let +kp = sp.kw_pos.get_u64(i);
+        let +kw = ts.texts.get_str(kp);
+        let +is_u = ",fn,host_test,const,law,".contains(f",${kw},") && (kw != "fn" || ts.kinds.get_u64(kp.wrap_add(2)) != 8);
+        let +ra = Emit.OverlayPlan.scan_refs(ts, sp.starts.get_u64(i), sp.ends.get_u64(i), nm, sp.ifaces, sp.impls, syms);
+        let +deps0 = ra.deps.push(f"$env:${env_h}");
+        let +peers = syms.struct_fields.get_str("$peers:".concat(nm));
+        let +deps = if peers == "" { deps0 } else { deps0.push(f"$peers:${peers}") };
+        let +memo_key = memo.get_str("$unit_key:".concat(nm));
+        let +ek = if stage_cid == "" {
+            ""
+        } else if memo_key != "" {
+            memo_key
+        } else if is_u {
+            Ir.Unit.canonical_key(stage_cid, key_abi, sp.impls.get_str(nm), deps, ra.specs)
+        } else {
+            ""
+        };
+        let +bs = base.index.get_u64(nm);
+        let +unit_bad = if bs > 0 && bs <= base.units.len() {
+            match base.units.get(bs.sat_sub(1)) {
+                Option::Some(bu) => Emit.OverlayPlan.unit_has_aux(bu) || Ir.Unit.sort_csv(bu.spec_hashes) != Ir.Unit.sort_csv(ra.specs),
+                Option::None => false,
+            }
+        } else {
+            false
+        };
+        let +is_dirty = memo.contains("$gen_dirty:".concat(nm)) || ra.force_cold || sp.has_proof.contains(nm) || unit_bad;
+        (km.insert(nm, ek), if is_dirty { gm.insert(nm, 1) } else { gm })
+    };
+    Emit.Overlay.ScanInfo {
+        target_order: sp.order,
+        keys: keys,
+        gen_dirty: gen_dirty,
+        iface_hashes: sp.ifaces,
+        impl_hashes: sp.impls,
+    }
+}
+
+fn Emit.OverlayPlan.skip_decl(rem: u64, +ts: TokStream, pos: u64) -> u64 {
+    if rem == 0 || pos >= ts.kinds.len() || ts.kinds.get_u64(pos) == 0 {
+        pos
+    } else {
+        let +nx = if ts.texts.get_str(pos) == "@" {
+            Syntax.Token.skip_attr(ts, pos)
+        } else {
+            Emit.OverlayPlan.skip_non_attr(rem, ts, pos)
+        };
+        if nx > pos { nx } else { pos.wrap_add(1) }
+    }
+}
+
+fn Emit.OverlayPlan.skip_non_attr(rem: u64, +ts: TokStream, pos: u64) -> u64 {
+    let +kw = ts.texts.get_str(pos);
+    if kw == "topology" {
+        Syntax.Topology.end_position(rem, ts, pos)
+    } else if kw == "extern" {
+        let +p_col = if ts.kinds.get_u64(pos.wrap_add(3)) == 4 {
+            Ir.LowFast.skip_parens(ts.kinds.len().wrap_add(1), ts, pos.wrap_add(3), 0)
+        } else {
+            pos.wrap_add(3)
+        };
+        Core.Ast.skip_braced(rem, ts, p_col.wrap_add(3), 1)
+    } else {
+        let +p1 = Core.Ast.skip_to_next_decl(rem, ts, pos.wrap_add(1), 0);
+        if kw == "law" && p1 < ts.kinds.len() && ts.texts.get_str(p1) == "proof" && ts.kinds.get_u64(p1.wrap_add(1)) == 6 {
+            Core.Ast.skip_braced(rem, ts, p1.wrap_add(2), 1)
+        } else {
+            p1
+        }
+    }
+}
+
+fn Emit.OverlayPlan.tok_hash(+ts: TokStream, start: u64, end_pos: u64) -> String {
+    let +hi = if end_pos <= ts.kinds.len() { end_pos } else { ts.kinds.len() };
+    let +sb = for b = StrBuf::new(); i in start..hi {
+        let +txt = ts.texts.get_str(i);
+        b.push(ts.kinds.get_u64(i).to_string()).push(":").push(txt.len().to_string()).push(":").push(txt).push("\n")
+    };
+    Core.Hash.content_hash(sb.finish())
+}
+
+fn Emit.OverlayPlan.tok_hash_lines(+ts: TokStream, start: u64, end_pos: u64) -> String {
+    let +hi = if end_pos <= ts.kinds.len() { end_pos } else { ts.kinds.len() };
+    let +ln_n = ts.lines.len();
+    let +sb = for b = StrBuf::new(); i in start..hi {
+        let +txt = ts.texts.get_str(i);
+        let +ln = if i < ln_n { ts.lines.get_u64(i) } else { 0 };
+        b.push(ln.to_string()).push(":").push(ts.kinds.get_u64(i).to_string()).push(":").push(txt.len().to_string()).push(":").push(txt).push("\n")
+    };
+    Core.Hash.content_hash(sb.finish())
+}
+
+fn Emit.OverlayPlan.unit_has_aux(+u: Ir.Unit.RelocUnit) -> bool {
+    if u.kind == "mono_fn" || u.name.starts_with("dbg$") {
+        true
+    } else {
+        for hit = false; i in 0..u.ir_ops.len() {
+            let +op = u.ir_ops.get_u64(i);
+            let +s1 = u.ir_s1.get_str(i);
+            let +s2 = u.ir_s2.get_str(i);
+            if op == 30 && (s2 == "fn_u____dirt_make_thunk" || s1.starts_with("__thunk_") || s1.starts_with("dbg$") || s1.starts_with("gfn__")) {
+                break true
+            } else {
+                hit
+            }
+        }
+    }
+}
+

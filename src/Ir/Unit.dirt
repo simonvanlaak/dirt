@@ -32,6 +32,56 @@ struct Ir.Unit.RelocUnit {
     extra2: String,
 }
 
+struct Ir.Unit.WalkState {
+    node_ids: Vec<u64>,
+    node_map: Map<String, u64>,
+    list_ids: Vec<u64>,
+    list_map: Map<String, u64>,
+    ni: u64,
+    li: u64,
+}
+
+fn Ir.Unit.append_unit(ar: IrArena, ds: IrDecls, +u: Ir.Unit.RelocUnit) -> (IrArena, IrDecls) {
+    let +ar0 = if ar.op.len() == 0 { Ir.Arena.new() } else { ar };
+    let +node_base = ar0.op.len().sat_sub(1);
+    let +list_base = ar0.list_val.len().sat_sub(1);
+    let +ar1 = for cur = ar0; i in 0..u.ir_ops.len() {
+        let +op = u.ir_ops.get_u64(i);
+        let +s2 = u.ir_s2.get_str(i);
+        let +na = Ir.Unit.relocate_slot(Ir.Unit.slot_kind(op, s2, 0), u.ir_a.get_u64(i), node_base, list_base);
+        let +nb = Ir.Unit.relocate_slot(Ir.Unit.slot_kind(op, s2, 1), u.ir_b.get_u64(i), node_base, list_base);
+        let +nc = Ir.Unit.relocate_slot(Ir.Unit.slot_kind(op, s2, 2), u.ir_c.get_u64(i), node_base, list_base);
+        let +nd = Ir.Unit.relocate_slot(Ir.Unit.slot_kind(op, s2, 3), u.ir_d.get_u64(i), node_base, list_base);
+        let (nxt, _id) = Ir.Arena.push(cur, op, u.ir_tys.get_str(i), u.ir_s1.get_str(i), s2, u.ir_s3.get_str(i), na, nb, nc, nd);
+        nxt
+    };
+    let +ar2 = for cur = ar1; i in 0..u.ir_lv.len() {
+        let +nlv = Ir.Unit.relocate_node(u.ir_lv.get_u64(i), node_base);
+        let +nln = Ir.Unit.relocate_list(u.ir_ln.get_u64(i), list_base);
+        let (nxt, _lid) = Ir.Arena.cons(cur, nlv, nln);
+        nxt
+    };
+    let +rel_root = Ir.Unit.relocate_node(u.root, node_base);
+    let +ds1 = Ir.Arena.decls_push(ds, u.kind, u.name, u.ret_ty, u.c_params, u.smt_params, u.smt_decls, u.extra, u.extra2, rel_root, u.flags);
+    let +mark_mono = (u.kind == "mono_fn" && Ir.Owner.is_thunk(u.kind, u.name) == false) || u.name.starts_with("dbg$");
+    let +ds2 = if mark_mono && ds1.mono_names.contains(u.name) == false {
+        Ir.Arena.decls_mark_mono(ds1, u.name, node_base.wrap_add(1))
+    } else {
+        ds1
+    };
+    (ar2, ds2)
+}
+
+fn Ir.Unit.canonical_key(
+    +compiler_id: String,
+    abi: u64,
+    +impl_hash: String,
+    +deps: Vec<String>,
+    +specs: Vec<String>,
+) -> String {
+    Ir.Unit.unit_key(compiler_id, abi, impl_hash, Ir.Unit.sort_csv(deps), Ir.Unit.sort_csv(specs))
+}
+
 fn Ir.Unit.empty(+name: String) -> Ir.Unit.RelocUnit {
     Ir.Unit.RelocUnit {
         key: "",
@@ -68,16 +118,155 @@ fn Ir.Unit.empty(+name: String) -> Ir.Unit.RelocUnit {
     }
 }
 
+fn Ir.Unit.extract_d_vec(+ar: IrArena, +ws: Ir.Unit.WalkState) -> Vec<u64> {
+    for vd = Core.Util.empty_u64s(); i in 0..ws.node_ids.len() {
+        let +old = ws.node_ids.get_u64(i);
+        let +op = ar.op.get_u64(old);
+        let +s2 = ar.s2.get_str(old);
+        vd.push(Ir.Unit.remap_slot(Ir.Unit.slot_kind(op, s2, 3), ar.d.get_u64(old), ws.node_map, ws.list_map))
+    }
+}
+
+fn Ir.Unit.extract_list_vecs(+ar: IrArena, +ws: Ir.Unit.WalkState) -> (Vec<u64>, Vec<u64>) {
+    for (vlv, vln) = (Core.Util.empty_u64s(), Core.Util.empty_u64s()); i in 0..ws.list_ids.len() {
+        let +old_l = ws.list_ids.get_u64(i);
+        let +lv = ar.list_val.get_u64(old_l);
+        let +ln = ar.list_nxt.get_u64(old_l);
+        let +nlv = if lv == 0 { 0 } else { ws.node_map.get_u64(lv.to_string()) };
+        let +nln = if ln == 0 { 0 } else { ws.list_map.get_u64(ln.to_string()) };
+        (vlv.push(nlv), vln.push(nln))
+    }
+}
+
+fn Ir.Unit.extract_node_vecs(+ar: IrArena, +ws: Ir.Unit.WalkState) -> (Vec<u64>, Vec<String>, Vec<String>, Vec<String>) {
+    for (vo, vt, v1, v2) = (Core.Util.empty_u64s(), Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Str.empty_strs()); i in 0..ws.node_ids.len() {
+        let +old = ws.node_ids.get_u64(i);
+        (vo.push(ar.op.get_u64(old)), vt.push(ar.ty.get_str(old)), v1.push(ar.s1.get_str(old)), v2.push(ar.s2.get_str(old)))
+    }
+}
+
+fn Ir.Unit.extract_slot_vecs(+ar: IrArena, +ws: Ir.Unit.WalkState) -> (Vec<String>, Vec<u64>, Vec<u64>, Vec<u64>) {
+    for (v3, va, vb, vc) = (Core.Str.empty_strs(), Core.Util.empty_u64s(), Core.Util.empty_u64s(), Core.Util.empty_u64s()); i in 0..ws.node_ids.len() {
+        let +old = ws.node_ids.get_u64(i);
+        let +op = ar.op.get_u64(old);
+        let +s2 = ar.s2.get_str(old);
+        let +na = Ir.Unit.remap_slot(Ir.Unit.slot_kind(op, s2, 0), ar.a.get_u64(old), ws.node_map, ws.list_map);
+        let +nb = Ir.Unit.remap_slot(Ir.Unit.slot_kind(op, s2, 1), ar.b.get_u64(old), ws.node_map, ws.list_map);
+        let +nc = Ir.Unit.remap_slot(Ir.Unit.slot_kind(op, s2, 2), ar.c.get_u64(old), ws.node_map, ws.list_map);
+        (v3.push(ar.s3.get_str(old)), va.push(na), vb.push(nb), vc.push(nc))
+    }
+}
+
+fn Ir.Unit.extract_unit(
+    +ar: IrArena,
+    +ds: IrDecls,
+    decl_idx: u64,
+    +key: String,
+    +iface_hash: String,
+    +impl_hash: String,
+    +dep_hashes: Vec<String>,
+    +spec_hashes: Vec<String>,
+) -> Ir.Unit.RelocUnit {
+    let +root = if decl_idx < ds.roots.len() { ds.roots.get_u64(decl_idx) } else { 0 };
+    let +ws = Ir.Unit.walk_reachable(ar, root);
+    let (ops, tys, s1s, s2s) = Ir.Unit.extract_node_vecs(ar, ws);
+    let (s3s, as_v, bs_v, cs_v) = Ir.Unit.extract_slot_vecs(ar, ws);
+    let +ds_v = Ir.Unit.extract_d_vec(ar, ws);
+    let (lvs, lns) = Ir.Unit.extract_list_vecs(ar, ws);
+    let +loc_root = if root == 0 { 0 } else { ws.node_map.get_u64(root.to_string()) };
+    let +in_b = decl_idx < ds.kinds.len();
+    Ir.Unit.RelocUnit {
+        key: key,
+        name: if in_b { ds.names.get_str(decl_idx) } else { "" },
+        kind: if in_b { ds.kinds.get_str(decl_idx) } else { "" },
+        iface_hash: iface_hash,
+        impl_hash: impl_hash,
+        dep_hashes: dep_hashes,
+        spec_hashes: spec_hashes,
+        tok_kinds: Core.Util.empty_u64s(),
+        tok_texts: Core.Str.empty_strs(),
+        tok_lines: Core.Util.empty_u64s(),
+        tok_cols: Core.Util.empty_u64s(),
+        tok_offsets: Core.Util.empty_u64s(),
+        ir_ops: ops,
+        ir_tys: tys,
+        ir_s1: s1s,
+        ir_s2: s2s,
+        ir_s3: s3s,
+        ir_a: as_v,
+        ir_b: bs_v,
+        ir_c: cs_v,
+        ir_d: ds_v,
+        ir_lv: lvs,
+        ir_ln: lns,
+        root: loc_root,
+        flags: if in_b { ds.flags.get_u64(decl_idx) } else { 0 },
+        ret_ty: if in_b { ds.ret_tys.get_str(decl_idx) } else { "" },
+        c_params: if in_b { ds.c_params.get_str(decl_idx) } else { "" },
+        smt_params: if in_b { ds.smt_params.get_str(decl_idx) } else { "" },
+        smt_decls: if in_b { ds.smt_decls.get_str(decl_idx) } else { "" },
+        extra: if in_b { ds.extra.get_str(decl_idx) } else { "" },
+        extra2: if in_b { ds.extra2.get_str(decl_idx) } else { "" },
+    }
+}
+
+fn Ir.Unit.merge_u64_pass(+xs: Vec<u64>, w: u64) -> Vec<u64> {
+    let +n = xs.len();
+    let +step = w.wrap_mul(2);
+    let +chunks = n.wrap_add(step.sat_sub(1)).wrap_div(step);
+    for out = Core.Util.empty_u64s(); ci in 0..chunks {
+        let +lo = ci.wrap_mul(step);
+        let +mid0 = lo.wrap_add(w);
+        let +mid = if mid0 < n { mid0 } else { n };
+        let +hi0 = lo.wrap_add(step);
+        let +hi = if hi0 < n { hi0 } else { n };
+        let (o2, _i, _j) = for (acc, i, j) = (out, lo, mid); _k in lo..hi {
+            if i < mid && (j >= hi || xs.get_u64(i) <= xs.get_u64(j)) {
+                (acc.push(xs.get_u64(i)), i.wrap_add(1), j)
+            } else {
+                (acc.push(xs.get_u64(j)), i, j.wrap_add(1))
+            }
+        };
+        o2
+    }
+}
+
 fn Ir.Unit.operand_kind(op: u64, slot: u64) -> u64 {
     // WHY: 0 = raw/flag/imm, 1 = node index, 2 = list index. Prevents corrupting packed flag bits in ar.a..d.
-    if op == 1 || op == 2 || op == 3 || op == 4 {
-        0
-    } else if op == 5 || op == 6 || op == 7 {
-        if slot == 0 || slot == 1 { 1 } else { 0 }
-    } else if op == 10 || op == 11 || op == 12 {
-        if slot == 0 { 1 } else if slot == 1 { 2 } else { 0 }
+    if slot == 0 {
+        if op == 30 || op == 31 || op == 40 || op == 43 || op == 44 {
+            2
+        } else if (op >= 10 && op <= 16) || (op >= 18 && op <= 25) || op == 32 || op == 33 || op == 35 || op == 36 || op == 41 || op == 42 || op == 45 || op == 46 || (op >= 48 && op <= 52) || (op >= 55 && op <= 57) {
+            1
+        } else {
+            0
+        }
+    } else if slot == 1 {
+        if op == 15 || op == 32 || op == 33 {
+            2
+        } else if op == 10 || op == 11 || op == 12 || op == 14 || op == 16 || (op >= 18 && op <= 21) || op == 23 || op == 25 || op == 35 || op == 36 || op == 55 || op == 56 {
+            1
+        } else {
+            0
+        }
+    } else if slot == 2 {
+        if op == 16 {
+            2
+        } else if op == 12 || op == 14 || (op >= 18 && op <= 20) || op == 35 || op == 36 || op == 55 {
+            1
+        } else {
+            0
+        }
+    } else if slot == 3 {
+        if op == 18 || op == 19 { 1 } else { 0 }
     } else {
         0
+    }
+}
+
+fn Ir.Unit.rebuild_id_map(+ids: Vec<u64>) -> Map<String, u64> {
+    for m = Core.Util.empty_u64_map(); i in 0..ids.len() {
+        m.insert(ids.get_u64(i).to_string(), i.wrap_add(1))
     }
 }
 
@@ -89,8 +278,64 @@ fn Ir.Unit.relocate_node(local_idx: u64, node_base: u64) -> u64 {
     if local_idx == 0 { 0 } else { local_idx +| node_base }
 }
 
+fn Ir.Unit.relocate_slot(kind: u64, val: u64, node_base: u64, list_base: u64) -> u64 {
+    if kind == 1 {
+        Ir.Unit.relocate_node(val, node_base)
+    } else if kind == 2 {
+        Ir.Unit.relocate_list(val, list_base)
+    } else {
+        val
+    }
+}
+
 fn Ir.Unit.relocate_tok(local_idx: u64, tok_base: u64) -> u64 {
     local_idx +| tok_base
+}
+
+fn Ir.Unit.remap_slot(kind: u64, val: u64, +nmap: Map<String, u64>, +lmap: Map<String, u64>) -> u64 {
+    if kind == 1 {
+        if val == 0 { 0 } else { nmap.get_u64(val.to_string()) }
+    } else if kind == 2 {
+        if val == 0 { 0 } else { lmap.get_u64(val.to_string()) }
+    } else {
+        val
+    }
+}
+
+fn Ir.Unit.slot_kind(op: u64, +s2: String, slot: u64) -> u64 {
+    // WHY: fn_u____dirt_make_thunk stores a par_map mapping node in slot d; regular op 30 stores is_tail flag.
+    if op == 30 && slot == 3 && s2 == "fn_u____dirt_make_thunk" {
+        1
+    } else {
+        Ir.Unit.operand_kind(op, slot)
+    }
+}
+
+fn Ir.Unit.sort_csv(+items: Vec<String>) -> String {
+    let +sorted = for acc = Core.Str.empty_strs(); i in 0..items.len() {
+        Core.Str.insert_sorted_str_loop(acc.len().wrap_add(1), acc, 0, items.get_str(i), false, Core.Str.empty_strs())
+    };
+    let +sb = for s = StrBuf::new(); i in 0..sorted.len() {
+        let +s1 = if i > 0 { s.push(",") } else { s };
+        s1.push(sorted.get_str(i))
+    };
+    sb.finish()
+}
+
+fn Ir.Unit.sort_u64s(+xs: Vec<u64>) -> Vec<u64> {
+    let +n = xs.len();
+    if n <= 1 {
+        xs
+    } else {
+        let (sorted, _w) = for (cur, w) = (xs, 1.to_u64()); _p in 0..32 {
+            if w >= n {
+                break (cur, w)
+            } else {
+                (Ir.Unit.merge_u64_pass(cur, w), w.wrap_mul(2))
+            }
+        };
+        sorted
+    }
 }
 
 fn Ir.Unit.unit_key(
@@ -103,10 +348,135 @@ fn Ir.Unit.unit_key(
     Core.Hash.content_hash(f"${compiler_id}|${abi}|${impl_hash}|${deps_csv}|${specs_csv}")
 }
 
+fn Ir.Unit.walk_enq_list(st: Ir.Unit.WalkState, old_id: u64, max_lists: u64) -> Ir.Unit.WalkState {
+    if old_id == 0 || old_id >= max_lists {
+        st
+    } else {
+        let +k = old_id.to_string();
+        if st.list_map.contains(k) {
+            st
+        } else {
+            let +lids = st.list_ids.push(old_id);
+            let +loc = lids.len();
+            Ir.Unit.WalkState {
+                node_ids: st.node_ids,
+                node_map: st.node_map,
+                list_ids: lids,
+                list_map: st.list_map.insert(k, loc),
+                ni: st.ni,
+                li: st.li,
+            }
+        }
+    }
+}
+
+fn Ir.Unit.walk_enq_node(st: Ir.Unit.WalkState, old_id: u64, max_nodes: u64) -> Ir.Unit.WalkState {
+    if old_id == 0 || old_id >= max_nodes {
+        st
+    } else {
+        let +k = old_id.to_string();
+        if st.node_map.contains(k) {
+            st
+        } else {
+            let +nids = st.node_ids.push(old_id);
+            let +loc = nids.len();
+            Ir.Unit.WalkState {
+                node_ids: nids,
+                node_map: st.node_map.insert(k, loc),
+                list_ids: st.list_ids,
+                list_map: st.list_map,
+                ni: st.ni,
+                li: st.li,
+            }
+        }
+    }
+}
+
+fn Ir.Unit.walk_reachable(+ar: IrArena, root: u64) -> Ir.Unit.WalkState {
+    let +mn = ar.op.len();
+    let +ml = ar.list_val.len();
+    let +st0 = Ir.Unit.WalkState {
+        node_ids: Core.Util.empty_u64s(),
+        node_map: Core.Util.empty_u64_map(),
+        list_ids: Core.Util.empty_u64s(),
+        list_map: Core.Util.empty_u64_map(),
+        ni: 0,
+        li: 0,
+    };
+    let +init = Ir.Unit.walk_enq_node(st0, root, mn);
+    let +lim = mn.wrap_add(ml).wrap_add(1);
+    let +raw = for st = init; _i in 0..lim {
+        if st.ni < st.node_ids.len() {
+            let +old = st.node_ids.get_u64(st.ni);
+            let +op = ar.op.get_u64(old);
+            let +s2 = ar.s2.get_str(old);
+            let +s1 = Ir.Unit.walk_slot(st, Ir.Unit.slot_kind(op, s2, 0), ar.a.get_u64(old), mn, ml);
+            let +s2w = Ir.Unit.walk_slot(s1, Ir.Unit.slot_kind(op, s2, 1), ar.b.get_u64(old), mn, ml);
+            let +s3w = Ir.Unit.walk_slot(s2w, Ir.Unit.slot_kind(op, s2, 2), ar.c.get_u64(old), mn, ml);
+            let +s4w = Ir.Unit.walk_slot(s3w, Ir.Unit.slot_kind(op, s2, 3), ar.d.get_u64(old), mn, ml);
+            Ir.Unit.WalkState {
+                node_ids: s4w.node_ids,
+                node_map: s4w.node_map,
+                list_ids: s4w.list_ids,
+                list_map: s4w.list_map,
+                ni: s4w.ni.wrap_add(1),
+                li: s4w.li,
+            }
+        } else if st.li < st.list_ids.len() {
+            let +old_l = st.list_ids.get_u64(st.li);
+            let +s1 = Ir.Unit.walk_enq_node(st, ar.list_val.get_u64(old_l), mn);
+            let +s2w = Ir.Unit.walk_enq_list(s1, ar.list_nxt.get_u64(old_l), ml);
+            Ir.Unit.WalkState {
+                node_ids: s2w.node_ids,
+                node_map: s2w.node_map,
+                list_ids: s2w.list_ids,
+                list_map: s2w.list_map,
+                ni: s2w.ni,
+                li: s2w.li.wrap_add(1),
+            }
+        } else {
+            break st
+        }
+    };
+    // WHY: Sorting reachable IDs ascending preserves original arena post-order (children before parents, root last).
+    let +snodes = Ir.Unit.sort_u64s(raw.node_ids);
+    let +slists = Ir.Unit.sort_u64s(raw.list_ids);
+    Ir.Unit.WalkState {
+        node_ids: snodes,
+        node_map: Ir.Unit.rebuild_id_map(snodes),
+        list_ids: slists,
+        list_map: Ir.Unit.rebuild_id_map(slists),
+        ni: snodes.len(),
+        li: slists.len(),
+    }
+}
+
+fn Ir.Unit.walk_slot(st: Ir.Unit.WalkState, kind: u64, val: u64, max_nodes: u64, max_lists: u64) -> Ir.Unit.WalkState {
+    if kind == 1 {
+        Ir.Unit.walk_enq_node(st, val, max_nodes)
+    } else if kind == 2 {
+        Ir.Unit.walk_enq_list(st, val, max_lists)
+    } else {
+        st
+    }
+}
+
+law Ir.Unit.operand_kind_bounded(op: u64, slot: u64) -> {
+    Ir.Unit.operand_kind(op, slot) <= 2
+}
+
+law Ir.Unit.relocate_list_monotone(a: u64, b: u64, base: u64) -> {
+    a > b || Ir.Unit.relocate_list(a, base) <= Ir.Unit.relocate_list(b, base)
+}
+
 law Ir.Unit.relocate_list_preserves_nullity(local_idx: u64, list_base: u64) -> {
     local_idx >= 4294967296 || list_base >= 4294967296
         || ((local_idx == 0 && Ir.Unit.relocate_list(local_idx, list_base) == 0)
             || (local_idx > 0 && Ir.Unit.relocate_list(local_idx, list_base) > 0 && Ir.Unit.relocate_list(local_idx, list_base) >= local_idx))
+}
+
+law Ir.Unit.relocate_node_monotone(a: u64, b: u64, base: u64) -> {
+    a > b || Ir.Unit.relocate_node(a, base) <= Ir.Unit.relocate_node(b, base)
 }
 
 law Ir.Unit.relocate_node_preserves_nullity(local_idx: u64, node_base: u64) -> {

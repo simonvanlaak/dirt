@@ -1,0 +1,277 @@
+fn Test.DirtdCtrlE2E.check_admit_lifecycle(
+    lfd: i64,
+    cA: i64,
+    cB: i64,
+    cC: i64,
+    +di: String,
+    my_uid: i64,
+    +srv_id: String,
+    +cs: Vec<i64>,
+    +rt: Daemon.Broker.Runtime,
+    el: u64,
+) -> (Vec<i64>, Daemon.Broker.Runtime, u64, u64) needs { UnixSock, Fs, Sqlite, Arena } {
+    let +askA = Daemon.Protocol.encode_ask(Daemon.Protocol.Ask { kind: "check", est_mb: 128, cpus: 1, cgroup_path: "/", client_pid: 111111 });
+    let _sa = UnixSock.send_frame(cA, Daemon.Protocol.encode_req(Test.DirtdCtrlE2E.mk_req(101, "admit", di, askA)));
+    let (cs1, rt1, el1) = Daemon.Broker.step(lfd, cs, rt, my_uid, el, 250);
+    let +tidA = match Test.DirtdCtrlE2E.recv_resp(cA, 500) {
+        Option::Some(r) => if r.ok && r.id == 101 && r.code == "OK" && r.compiler_id == srv_id {
+            match Daemon.Protocol.decode_ticket(r.payload) {
+                Option::Some(t) => if t.granted_mb >= 128 && t.cpus == 1 { t.id } else { 0 },
+                Option::None => 0,
+            }
+        } else { 0 },
+        Option::None => 0,
+    };
+    let +askB = Daemon.Protocol.encode_ask(Daemon.Protocol.Ask { kind: "test", est_mb: 128, cpus: 1, cgroup_path: "/", client_pid: 222222 });
+    let _sb = UnixSock.send_frame(cB, Daemon.Protocol.encode_req(Test.DirtdCtrlE2E.mk_req(102, "admit", di, askB)));
+    let (cs2, rt2, el2) = Daemon.Broker.step(lfd, cs1, rt1, my_uid, el1, 250);
+    let +tidB = match Test.DirtdCtrlE2E.recv_resp(cB, 500) {
+        Option::Some(r) => if r.ok && r.id == 102 && r.code == "OK" && r.compiler_id == srv_id {
+            match Daemon.Protocol.decode_ticket(r.payload) {
+                Option::Some(t) => if t.granted_mb >= 128 && t.cpus == 1 { t.id } else { 0 },
+                Option::None => 0,
+            }
+        } else { 0 },
+        Option::None => 0,
+    };
+    let +both_granted = tidA > 0 && tidB > 0 && tidB != tidA && rt1.ledger.active.len() == 1 && rt2.ledger.active.len() == 2;
+    let _sc_spoof = UnixSock.send_frame(cC, Daemon.Protocol.encode_req(Test.DirtdCtrlE2E.mk_req(103, "release", di, tidA.to_string())));
+    let (cs3, rt3, el3) = Daemon.Broker.step(lfd, cs2, rt2, my_uid, el2, 250);
+    let +spoof_denied = match Test.DirtdCtrlE2E.recv_resp(cC, 500) {
+        Option::Some(r) => r.ok == false && r.id == 103 && r.code == "DENIED" && r.compiler_id == srv_id && rt3.ledger.active.len() == 2,
+        Option::None => false,
+    };
+    let _sa_rel = UnixSock.send_frame(cA, Daemon.Protocol.encode_req(Test.DirtdCtrlE2E.mk_req(104, "release", di, tidA.to_string())));
+    let (cs4, rt4, el4) = Daemon.Broker.step(lfd, cs3, rt3, my_uid, el3, 250);
+    let +relA_ok = match Test.DirtdCtrlE2E.recv_resp(cA, 500) {
+        Option::Some(r) => r.ok && r.id == 104 && r.code == "OK" && r.compiler_id == srv_id && rt4.ledger.active.len() == 1,
+        Option::None => false,
+    };
+    let _sb_rel = UnixSock.send_frame(cB, Daemon.Protocol.encode_req(Test.DirtdCtrlE2E.mk_req(105, "release", di, tidB.to_string())));
+    let (cs5, rt5, el5) = Daemon.Broker.step(lfd, cs4, rt4, my_uid, el4, 250);
+    let +relB_ok = match Test.DirtdCtrlE2E.recv_resp(cB, 500) {
+        Option::Some(r) => r.ok && r.id == 105 && r.code == "OK" && r.compiler_id == srv_id && rt5.ledger.active.len() == 0,
+        Option::None => false,
+    };
+    let +errs = assert(both_granted, "concurrent admit granted for A and B")
+        .wrap_add(assert(spoof_denied, "client C release of A ticket denied"))
+        .wrap_add(assert(relA_ok, "client A own release drops active tickets"))
+        .wrap_add(assert(relB_ok, "client B own release clears active tickets"));
+    (cs5, rt5, el5, errs)
+}
+
+fn Test.DirtdCtrlE2E.check_overflow_frames(
+    lfd: i64,
+    +sock: String,
+    cA: i64,
+    cC: i64,
+    +di: String,
+    my_uid: i64,
+    +srv_id: String,
+    +cs: Vec<i64>,
+    +rt: Daemon.Broker.Runtime,
+    el: u64,
+) -> (Vec<i64>, Daemon.Broker.Runtime, u64, u64) needs { UnixSock, Fs, Sqlite, Arena } {
+    let +over = "18446744073709551616";
+    let +bad_id_wire = StrBuf::new()
+        .push(Daemon.Protocol.lp_enc("1"))
+        .push(Daemon.Protocol.lp_enc(over))
+        .push(Daemon.Protocol.lp_enc("ping"))
+        .push(Daemon.Protocol.lp_enc("0.371.0"))
+        .push(Daemon.Protocol.lp_enc(di))
+        .push(Daemon.Protocol.lp_enc("main"))
+        .push(Daemon.Protocol.lp_enc(""))
+        .push(Daemon.Protocol.lp_enc(""))
+        .finish();
+    let +cBad1 = UnixSock.connect(sock);
+    let (cs1, rt1, el1) = Daemon.Broker.step(lfd, cs, rt, my_uid, el, 250);
+    let _s1 = UnixSock.send_frame(cBad1, bad_id_wire);
+    let (cs2, rt2, el2) = Daemon.Broker.step(lfd, cs1, rt1, my_uid, el1, 250);
+    let +bad1_err = match Test.DirtdCtrlE2E.recv_resp(cBad1, 500) {
+        Option::Some(r) => r.ok == false && r.code == "BAD_REQ" && r.compiler_id == srv_id,
+        Option::None => false,
+    };
+    let _cl1 = UnixSock.close(cBad1);
+    let +cBad2 = UnixSock.connect(sock);
+    let (cs3, rt3, el3) = Daemon.Broker.step(lfd, cs2, rt2, my_uid, el2, 250);
+    let _s2 = UnixSock.send_frame(cBad2, over);
+    let (cs4, rt4, el4) = Daemon.Broker.step(lfd, cs3, rt3, my_uid, el3, 250);
+    let +bad2_err = match Test.DirtdCtrlE2E.recv_resp(cBad2, 500) {
+        Option::Some(r) => r.ok == false && r.code == "BAD_REQ" && r.compiler_id == srv_id,
+        Option::None => false,
+    };
+    let _cl2 = UnixSock.close(cBad2);
+    let +bad_ask = StrBuf::new()
+        .push(Daemon.Protocol.lp_enc("check"))
+        .push(Daemon.Protocol.lp_enc(over))
+        .push(Daemon.Protocol.lp_enc("1"))
+        .push(Daemon.Protocol.lp_enc("/"))
+        .push(Daemon.Protocol.lp_enc("1"))
+        .finish();
+    let _s3 = UnixSock.send_frame(cC, Daemon.Protocol.encode_req(Test.DirtdCtrlE2E.mk_req(201, "admit", di, bad_ask)));
+    let (cs5, rt5, el5) = Daemon.Broker.step(lfd, cs4, rt4, my_uid, el4, 250);
+    let +bad_ask_err = match Test.DirtdCtrlE2E.recv_resp(cC, 500) {
+        Option::Some(r) => r.ok == false && r.id == 201 && r.code == "BAD_REQ" && r.compiler_id == srv_id,
+        Option::None => false,
+    };
+    let _s4 = UnixSock.send_frame(cC, Daemon.Protocol.encode_req(Test.DirtdCtrlE2E.mk_req(202, "release", di, over)));
+    let (cs6, rt6, el6) = Daemon.Broker.step(lfd, cs5, rt5, my_uid, el5, 250);
+    let +bad_rel_err = match Test.DirtdCtrlE2E.recv_resp(cC, 500) {
+        Option::Some(r) => r.ok == false && r.id == 202 && r.code == "BAD_REQ" && r.compiler_id == srv_id,
+        Option::None => false,
+    };
+    let _sp = UnixSock.send_frame(cA, Daemon.Protocol.encode_req(Test.DirtdCtrlE2E.mk_req(203, "ping", di, "")));
+    let (cs7, rt7, el7) = Daemon.Broker.step(lfd, cs6, rt6, my_uid, el6, 250);
+    let +ping_ok = match Test.DirtdCtrlE2E.recv_resp(cA, 500) {
+        Option::Some(r) => r.ok && r.id == 203 && r.code == "OK" && r.payload == "pong" && r.compiler_id == srv_id,
+        Option::None => false,
+    };
+    let +errs = assert(cBad1 >= 0 && bad1_err, "u64::MAX+1 request id frame rejected with BAD_REQ")
+        .wrap_add(assert(cBad2 >= 0 && bad2_err, "raw u64::MAX+1 frame rejected with BAD_REQ"))
+        .wrap_add(assert(bad_ask_err && bad_rel_err, "u64::MAX+1 ask and release payloads rejected"))
+        .wrap_add(assert(ping_ok && cs7.len() == 3, "broker stays healthy and answers ping after overflow frames"));
+    (cs7, rt7, el7, errs)
+}
+
+fn Test.DirtdCtrlE2E.check_write_lock_handoff(
+    lfd: i64,
+    cA: i64,
+    cB: i64,
+    cC: i64,
+    +di: String,
+    my_uid: i64,
+    +srv_id: String,
+    +cs: Vec<i64>,
+    +rt: Daemon.Broker.Runtime,
+    el: u64,
+) -> (Vec<i64>, Daemon.Broker.Runtime, u64, u64) needs { UnixSock, Fs, Sqlite, Arena } {
+    let _sa_lk = UnixSock.send_frame(cA, Daemon.Protocol.encode_req(Test.DirtdCtrlE2E.mk_req(301, "write_lock", di, "")));
+    let (cs1, rt1, el1) = Daemon.Broker.step(lfd, cs, rt, my_uid, el, 250);
+    let +lkA_ok = match Test.DirtdCtrlE2E.recv_resp(cA, 500) {
+        Option::Some(r) => r.ok && r.id == 301 && r.code == "OK" && r.payload.starts_with("granted:") && r.compiler_id == srv_id,
+        Option::None => false,
+    };
+    let +holder_a = rt1.srv.write_holder_fd;
+    let _sb_lk = UnixSock.send_frame(cB, Daemon.Protocol.encode_req(Test.DirtdCtrlE2E.mk_req(302, "write_lock", di, "")));
+    let (cs2, rt2, el2) = Daemon.Broker.step(lfd, cs1, rt1, my_uid, el1, 250);
+    let +b_queued = rt2.srv.write_holder_fd == holder_a
+        && rt2.srv.write_waiters.len() == 1
+        && UnixSock.recv_frame(cB, 4096, 20) == "TIMEOUT";
+    let _sa_un = UnixSock.send_frame(cA, Daemon.Protocol.encode_req(Test.DirtdCtrlE2E.mk_req(303, "write_unlock", di, "")));
+    let (cs3, rt3, el3) = Daemon.Broker.step(lfd, cs2, rt2, my_uid, el2, 250);
+    let +unA_ok = match Test.DirtdCtrlE2E.recv_resp(cA, 500) {
+        Option::Some(r) => r.ok && r.id == 303 && r.code == "OK" && r.compiler_id == srv_id,
+        Option::None => false,
+    };
+    let +handoff_b_ok = match Test.DirtdCtrlE2E.recv_resp(cB, 500) {
+        Option::Some(r) => r.ok && r.id == 302 && r.code == "OK" && r.payload.starts_with("granted:") && r.compiler_id == srv_id,
+        Option::None => false,
+    };
+    let +holder_b = rt3.srv.write_holder_fd;
+    let _sc_lk = UnixSock.send_frame(cC, Daemon.Protocol.encode_req(Test.DirtdCtrlE2E.mk_req(304, "write_lock", di, "")));
+    let (cs4, rt4, el4) = Daemon.Broker.step(lfd, cs3, rt3, my_uid, el3, 250);
+    let +c_queued = rt4.srv.write_holder_fd == holder_b
+        && rt4.srv.write_waiters.len() == 1
+        && UnixSock.recv_frame(cC, 4096, 20) == "TIMEOUT";
+    let _cl_b = UnixSock.close(cB);
+    let (cs5, rt5, el5) = Daemon.Broker.step(lfd, cs4, rt4, my_uid, el4, 250);
+    let +handoff_c_ok = match Test.DirtdCtrlE2E.recv_resp(cC, 500) {
+        Option::Some(r) => r.ok && r.id == 304 && r.code == "OK" && r.payload.starts_with("granted:") && r.compiler_id == srv_id,
+        Option::None => false,
+    };
+    let _sc_un = UnixSock.send_frame(cC, Daemon.Protocol.encode_req(Test.DirtdCtrlE2E.mk_req(305, "write_unlock", di, "")));
+    let (cs6, rt6, el6) = Daemon.Broker.step(lfd, cs5, rt5, my_uid, el5, 250);
+    let +unC_ok = match Test.DirtdCtrlE2E.recv_resp(cC, 500) {
+        Option::Some(r) => r.ok && r.id == 305 && r.code == "OK" && rt6.srv.write_holder_fd == -1,
+        Option::None => false,
+    };
+    let +errs = assert(lkA_ok && holder_a >= 0, "client A acquires write_lock")
+        .wrap_add(assert(b_queued, "client B queues with no immediate reply"))
+        .wrap_add(assert(unA_ok && handoff_b_ok && holder_b >= 0 && holder_b != holder_a, "write_unlock hands off FIFO to client B"))
+        .wrap_add(assert(c_queued && handoff_c_ok && cs5.len() == 2, "client B disconnect hands off FIFO to client C"))
+        .wrap_add(assert(unC_ok, "client C unlocks cleanly"));
+    (cs6, rt6, el6, errs)
+}
+
+fn Test.DirtdCtrlE2E.mk_req(id: u64, +op: String, +di: String, +pay: String) -> Daemon.Protocol.Request {
+    Daemon.Protocol.Request {
+        proto: Daemon.Protocol.proto_major(),
+        id: id,
+        op: op,
+        compiler_id: "0.371.0-client",
+        db_dev_ino: di,
+        branch: "main",
+        expect_snapshot: "",
+        payload: pay,
+    }
+}
+
+fn Test.DirtdCtrlE2E.recv_resp(fd: i64, timeout_ms: u64) -> Option<Daemon.Protocol.Response> needs { UnixSock } {
+    let +fr = UnixSock.recv_frame(fd, 4096, timeout_ms);
+    if fr.starts_with("OK:") {
+        Daemon.Protocol.decode_resp(fr.slice(3, fr.len()))
+    } else {
+        Option::None
+    }
+}
+
+host_test Test.DirtdCtrlE2E.live_broker_protocol_e2e() {
+    provide { RealFs, RealUnixSock, RealSqlite, RealArena, RealClock, RealProcess } {
+        let +dir = f"/tmp/dirtd_ctrl_e2e_${Clock.now().to_string()}";
+        let +mk_ok = match Fs.mkdir_all(dir) { Result::Ok(b) => b, Result::Err(_) => false };
+        let +db = f"${dir}/t.db";
+        let +sock = f"${dir}/d.sock";
+        let +lock_p = Daemon.Broker.daemon_lock_path(sock);
+        let +db_out = Core.Sql.run(db, Core.Sql.pragma("journal_mode", "WAL"));
+        let +db_ok = db_out.starts_with("ERROR") == false;
+        let +di = UnixSock.stat_dev_ino(db);
+        let +lock_fd = UnixSock.flock_try(lock_p);
+        let +lock_busy = UnixSock.flock_try(lock_p) == -11;
+        let +lfd = UnixSock.listen(sock);
+        let +cA = UnixSock.connect(sock);
+        let +my_uid = UnixSock.peer_uid(cA);
+        let +srv_id = "dirtd-ctrl-e2e-0.371.0";
+        let +rt0 = Daemon.Broker.init_runtime(db, di, srv_id, 0, 10000, lock_fd);
+        let (cs1, rt1, el1) = Daemon.Broker.step(lfd, Vec::new(), rt0, my_uid, 0, 250);
+        let +cB = UnixSock.connect(sock);
+        let (cs2, rt2, el2) = Daemon.Broker.step(lfd, cs1, rt1, my_uid, el1, 250);
+        let +cC = UnixSock.connect(sock);
+        let (cs3, rt3, el3) = Daemon.Broker.step(lfd, cs2, rt2, my_uid, el2, 250);
+        let (cs4, rt4, el4, admit_errs) = Test.DirtdCtrlE2E.check_admit_lifecycle(lfd, cA, cB, cC, di, my_uid, srv_id, cs3, rt3, el3);
+        let (cs5, rt5, el5, over_errs) = Test.DirtdCtrlE2E.check_overflow_frames(lfd, sock, cA, cC, di, my_uid, srv_id, cs4, rt4, el4);
+        let (cs6, rt6, el6, lock_errs) = Test.DirtdCtrlE2E.check_write_lock_handoff(lfd, cA, cB, cC, di, my_uid, srv_id, cs5, rt5, el5);
+        let _sa_stop = UnixSock.send_frame(cA, Daemon.Protocol.encode_req(Test.DirtdCtrlE2E.mk_req(401, "stop", di, "")));
+        let (cs7, rt7, el7) = Daemon.Broker.step(lfd, cs6, rt6, my_uid, el6, 250);
+        let +stop_resp_ok = match Test.DirtdCtrlE2E.recv_resp(cA, 500) {
+            Option::Some(r) => r.ok && r.id == 401 && r.code == "OK" && r.payload == "stopping" && r.compiler_id == srv_id,
+            Option::None => false,
+        };
+        let (end_cs, end_rt) = Daemon.Broker.serve_loop(16, lfd, cs7, el7, rt7, my_uid);
+        let _cl_srv = for n = 0; i in 0..end_cs.len() {
+            match end_cs.get(i) {
+                Option::Some(fd) => { let _c = UnixSock.close(fd); n.sat_add(1) },
+                Option::None => n,
+            }
+        };
+        let _ul = UnixSock.unlink(sock);
+        let _cl_l = UnixSock.close(lfd);
+        let _ulk = UnixSock.flock_unlock(end_rt.lock_fd);
+        let +probe_lk = UnixSock.flock_try(lock_p);
+        let +stop_clean_ok = stop_resp_ok && end_rt.srv.stop_requested && Fs.exists(sock) == false && probe_lk >= 0;
+        let _ulk_probe = if probe_lk >= 0 { UnixSock.flock_unlock(probe_lk) } else { false };
+        let +serve_rc = Daemon.Broker.serve(db, sock, lock_p, srv_id, 30, my_uid);
+        let +probe_lk2 = UnixSock.flock_try(lock_p);
+        let +serve_clean_ok = serve_rc == 0 && Fs.exists(sock) == false && probe_lk2 >= 0;
+        let _ulk_probe2 = if probe_lk2 >= 0 { UnixSock.flock_unlock(probe_lk2) } else { false };
+        let _cl_a = UnixSock.close(cA);
+        let _cl_c = UnixSock.close(cC);
+        let +rm_ok = match Process.run_bin_out("/usr/bin/rm", "-rf", dir, "", "", "") { Result::Ok(_) => true, Result::Err(_) => false };
+        assert(mk_ok && db_ok && di != "" && lock_fd >= 0 && lock_busy && lfd >= 0 && my_uid >= 0 && cs3.len() == 3, "ctrl e2e setup and flock")
+            .wrap_add(admit_errs)
+            .wrap_add(over_errs)
+            .wrap_add(lock_errs)
+            .wrap_add(assert(stop_clean_ok && serve_clean_ok, "stop shuts down broker and releases daemon.lock"))
+            .wrap_add(assert(rm_ok && Fs.exists(dir) == false, "temp dir and socket cleaned up"))
+    }
+}
+

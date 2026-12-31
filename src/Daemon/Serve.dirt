@@ -1,0 +1,668 @@
+/// Composed dirtd serve runtime pairing broker control state, frozen image publisher, and image directory.
+@public struct Daemon.Serve.Runtime {
+    rt: Daemon.Broker.Runtime,
+    pub: Daemon.ImagePub.State,
+    img_dir: String,
+}
+
+fn Daemon.Serve.build_fds_csv(lfd: i64, +clients: Vec<i64>) -> String {
+    let +sb0 = StrBuf::new().push(lfd.to_string());
+    let +sb = for acc = sb0; i in 0..clients.len() {
+        match clients.get(i) {
+            Option::Some(fd) => acc.push(",").push(fd.to_string()),
+            Option::None => acc,
+        }
+    };
+    sb.finish()
+}
+
+fn Daemon.Serve.can_serve_root_req(
+    +req_cid: String,
+    +srv_cid: String,
+    +branch: String,
+    +expect_snap: String,
+) -> bool {
+    Db.Overlay.is_hex64(req_cid) && req_cid == srv_cid && branch == "main" && expect_snap != ""
+}
+
+fn Daemon.Serve.cleanup_pub_files(+pub: Daemon.ImagePub.State) -> u64 needs { Fs } {
+    let +n1 = for acc = 0; i in 0..pub.store.segments.len() {
+        match pub.store.segments.get(i) {
+            Option::Some(seg) => {
+                let _rm = Core.Fs.rm_quiet(seg.path);
+                acc.sat_add(1)
+            },
+            Option::None => acc,
+        }
+    };
+    let +n2 = Daemon.ImagePub.unlink_paths(pub.store.retired);
+    n1.sat_add(n2)
+}
+
+fn Daemon.Serve.delegate_broker(
+    +st: Daemon.Serve.Runtime,
+    client_fd: i64,
+    peer_uid: i64,
+    peer_pid: i64,
+    my_uid: i64,
+    +req: Daemon.Protocol.Request,
+    now_ms: u64,
+) -> (Daemon.Serve.Runtime, Option<Daemon.Protocol.Response>) needs { Fs } {
+    let (rt2, resp) = Daemon.Broker.handle_request(st.rt, req, client_fd, peer_uid, peer_pid, my_uid, now_ms);
+    let +st2 = Daemon.Serve.Runtime { rt: rt2, pub: st.pub, img_dir: st.img_dir };
+    // WHY: Only write_lock BUSY is deferred until FIFO handoff; all other ops reply immediately.
+    if req.op == "write_lock" && resp.ok == false && resp.code == "BUSY" {
+        (st2, Daemon.Serve.none_resp())
+    } else {
+        (st2, Option::Some(resp))
+    }
+}
+
+fn Daemon.Serve.drop_client(
+    +st: Daemon.Serve.Runtime,
+    fd: i64,
+    +clients: Vec<i64>,
+    prev_holder: i64,
+) -> (Daemon.Serve.Runtime, Vec<i64>) needs { Fs, UnixSock, Arena } {
+    let _cl = UnixSock.close(fd);
+    let +cs1 = Daemon.Serve.fds_remove(clients, fd);
+    let +rt1 = Daemon.Broker.drop_client_state(st.rt, fd);
+    let (pub1, gc_paths) = Daemon.ImagePub.unpin_client(st.pub, fd);
+    let _u = Daemon.ImagePub.unlink_paths(gc_paths);
+    let +st1 = Daemon.Serve.Runtime { rt: rt1, pub: pub1, img_dir: st.img_dir };
+    Daemon.Serve.notify_handoff(128, st1, cs1, prev_holder)
+}
+
+fn Daemon.Serve.effective_idle_ms(idle_ms: u64) -> u64 {
+    if idle_ms == 0 { 300000 } else { idle_ms }
+}
+
+fn Daemon.Serve.empty_fds() -> Vec<i64> {
+    Vec::new()
+}
+
+fn Daemon.Serve.empty_owners() -> Map<String, i64> {
+    Map::new()
+}
+
+fn Daemon.Serve.fds_remove(+fds: Vec<i64>, fd: i64) -> Vec<i64> {
+    for acc = Daemon.Serve.empty_fds(); i in 0..fds.len() {
+        match fds.get(i) {
+            Option::Some(v) => if v == fd { acc } else { acc.push(v) },
+            Option::None => acc,
+        }
+    }
+}
+
+fn Daemon.Serve.handle_compact(
+    +st: Daemon.Serve.Runtime,
+    +req: Daemon.Protocol.Request,
+    now_ms: u64,
+) -> (Daemon.Serve.Runtime, Option<Daemon.Protocol.Response>) needs { Fs, Sqlite } {
+    let +rt_act = Daemon.Serve.with_activity(st.rt, now_ms);
+    if req.compiler_id == "" || req.compiler_id != rt_act.server_compiler_id {
+        let +st1 = Daemon.Serve.Runtime { rt: rt_act, pub: st.pub, img_dir: st.img_dir };
+        (st1, Option::Some(Daemon.Serve.mk_resp(rt_act, req, false, "ERR", "BAD_COMPILER")))
+    } else {
+        let (pub1, _gc) = Daemon.ImagePub.compact_main(st.pub, rt_act.srv.db_path, rt_act.server_compiler_id);
+        let +srv1 = Daemon.Server.set_root_cache(rt_act.srv, pub1.current_root, pub1.current_payload);
+        let +rt1 = Daemon.Serve.with_srv(rt_act, srv1);
+        let +st1 = Daemon.Serve.Runtime { rt: rt1, pub: pub1, img_dir: st.img_dir };
+        let _rec = Daemon.Serve.sync_published_receipt(st1);
+        if pub1.current_root != "" {
+            (st1, Option::Some(Daemon.Serve.mk_resp(rt1, req, true, "OK", pub1.current_root)))
+        } else {
+            (st1, Option::Some(Daemon.Serve.mk_resp(rt1, req, false, "ERR", "compact failed")))
+        }
+    }
+}
+
+fn Daemon.Serve.handle_request(
+    +st: Daemon.Serve.Runtime,
+    client_fd: i64,
+    peer_uid: i64,
+    peer_pid: i64,
+    my_uid: i64,
+    +req: Daemon.Protocol.Request,
+    now_ms: u64,
+) -> (Daemon.Serve.Runtime, Option<Daemon.Protocol.Response>) needs { Fs, Sqlite } {
+    if peer_uid < 0 || my_uid < 0 || peer_uid != my_uid {
+        (st, Option::Some(Daemon.Serve.mk_resp(st.rt, req, false, "DENIED", "uid mismatch")))
+    } else if Daemon.Protocol.proto_compatible(req.proto, Daemon.Protocol.proto_major()) == false {
+        (st, Option::Some(Daemon.Serve.mk_resp(st.rt, req, false, "PROTO_MISMATCH", "proto mismatch")))
+    } else if req.db_dev_ino != st.rt.srv.db_dev_ino {
+        (st, Option::Some(Daemon.Serve.mk_resp(st.rt, req, false, "STALE", "db_dev_ino mismatch")))
+    } else if req.op == "root" {
+        let pid_u64 = if peer_pid >= 0 { peer_pid.to_u64() } else { 0 };
+        Daemon.Serve.handle_root(st, client_fd, pid_u64, req, now_ms)
+    } else if req.op == "compact" {
+        Daemon.Serve.handle_compact(st, req, now_ms)
+    } else {
+        Daemon.Serve.delegate_broker(st, client_fd, peer_uid, peer_pid, my_uid, req, now_ms)
+    }
+}
+
+fn Daemon.Serve.handle_root(
+    +st: Daemon.Serve.Runtime,
+    client_fd: i64,
+    peer_pid: u64,
+    +req: Daemon.Protocol.Request,
+    now_ms: u64,
+) -> (Daemon.Serve.Runtime, Option<Daemon.Protocol.Response>) needs { Fs, Sqlite } {
+    let +rt_act = Daemon.Serve.with_activity(st.rt, now_ms);
+    if Daemon.Serve.can_serve_root_req(
+        req.compiler_id,
+        rt_act.server_compiler_id,
+        req.branch,
+        req.expect_snapshot,
+    ) == false {
+        let +st1 = Daemon.Serve.Runtime { rt: rt_act, pub: st.pub, img_dir: st.img_dir };
+        (st1, Option::Some(Daemon.Serve.mk_resp(rt_act, req, false, "STALE", "root request rejected")))
+    } else {
+        let +cur_main = Db.Identity.source(rt_act.srv.db_path, "main");
+        if cur_main == "" || cur_main != req.expect_snapshot {
+            let +st1 = Daemon.Serve.Runtime { rt: rt_act, pub: st.pub, img_dir: st.img_dir };
+            (st1, Option::Some(Daemon.Serve.mk_resp(rt_act, req, false, "STALE", "snapshot mismatch")))
+        } else {
+            let +st1 = if st.pub.current_root != cur_main || st.pub.current_payload == "" {
+                let +pub1 = Daemon.ImagePub.publish_main(st.pub, rt_act.srv.db_path, rt_act.server_compiler_id);
+                Daemon.Serve.Runtime { rt: rt_act, pub: pub1, img_dir: st.img_dir }
+            } else {
+                Daemon.Serve.Runtime { rt: rt_act, pub: st.pub, img_dir: st.img_dir }
+            };
+            if st1.pub.current_root == cur_main && st1.pub.current_payload != "" {
+                let _rec = Daemon.Serve.sync_published_receipt(st1);
+                let (pub2, payload) = Daemon.ImagePub.pin_client(st1.pub, client_fd, peer_pid);
+                if payload != "" {
+                    let +srv2 = Daemon.Server.set_root_cache(st1.rt.srv, pub2.current_root, payload);
+                    let +rt2 = Daemon.Serve.with_srv(st1.rt, srv2);
+                    let +st2 = Daemon.Serve.Runtime { rt: rt2, pub: pub2, img_dir: st.img_dir };
+                    (st2, Option::Some(Daemon.Serve.mk_resp(rt2, req, true, "OK", payload)))
+                } else {
+                    (st1, Option::Some(Daemon.Serve.mk_resp(st1.rt, req, false, "STALE", "empty root payload")))
+                }
+            } else {
+                (st1, Option::Some(Daemon.Serve.mk_resp(st1.rt, req, false, "STALE", "publish failed")))
+            }
+        }
+    }
+}
+
+/// Initializes the composed dirtd broker and image-publisher runtime for db_path and img_dir.
+@public fn Daemon.Serve.init_runtime(
+    +db_path: String,
+    +dev_ino: String,
+    +img_dir: String,
+    idle_ms: u64,
+    +server_compiler_id: String,
+    now_ms: u64,
+    lock_fd: i64,
+) -> Daemon.Serve.Runtime needs { Fs, Sqlite } {
+    let +eff_idle = Daemon.Serve.effective_idle_ms(idle_ms);
+    let _mk = if img_dir != "" { Core.Fs.mkdir_ok(img_dir) } else { false };
+    let +rt0 = Daemon.Broker.init_runtime(db_path, dev_ino, server_compiler_id, now_ms, eff_idle, lock_fd);
+    let +dv = if db_path != "" && Fs.exists(db_path) {
+        Core.Sql.run_ro(db_path, Core.Sql.pragma("data_version", "")).trim()
+    } else {
+        ""
+    };
+    let +srv1 = if dv != "" { Daemon.Server.apply_observer(rt0.srv, dev_ino, dv) } else { rt0.srv };
+    Daemon.Serve.Runtime {
+        rt: Daemon.Serve.with_srv(rt0, srv1),
+        pub: Daemon.ImagePub.init(img_dir),
+        img_dir: img_dir,
+    }
+}
+
+fn Daemon.Serve.mk_resp(
+    +rt: Daemon.Broker.Runtime,
+    +req: Daemon.Protocol.Request,
+    ok: bool,
+    +code: String,
+    +payload: String,
+) -> Daemon.Protocol.Response {
+    Daemon.Protocol.Response {
+        proto: Daemon.Protocol.proto_major(),
+        id: req.id,
+        ok: ok,
+        code: code,
+        compiler_id: Daemon.Broker.stamp_compiler_id(rt.server_compiler_id),
+        served_snapshot: rt.srv.root_snapshot,
+        payload: payload,
+    }
+}
+
+fn Daemon.Serve.none_resp() -> Option<Daemon.Protocol.Response> {
+    Option::None
+}
+
+fn Daemon.Serve.notify_handoff(
+    rem: u64,
+    +st: Daemon.Serve.Runtime,
+    +clients: Vec<i64>,
+    prev_holder: i64,
+) -> (Daemon.Serve.Runtime, Vec<i64>) needs { Fs, UnixSock, Arena } {
+    if rem == 0 || st.rt.srv.write_holder_fd < 0 || st.rt.srv.write_holder_fd == prev_holder {
+        (st, clients)
+    } else {
+        let +next_fd = st.rt.srv.write_holder_fd;
+        let +rid = st.rt.srv.write_waiter_ids.get_u64(next_fd.to_string());
+        let +mk = Arena.mark();
+        let +grant = Daemon.Protocol.Response {
+            proto: Daemon.Protocol.proto_major(),
+            id: rid,
+            ok: true,
+            code: "OK",
+            compiler_id: Daemon.Broker.stamp_compiler_id(st.rt.server_compiler_id),
+            served_snapshot: st.rt.srv.root_snapshot,
+            payload: f"granted:${next_fd.to_string()}",
+        };
+        let +sent = UnixSock.send_frame(next_fd, Daemon.Protocol.encode_resp(grant));
+        let _ar = Arena.reset(mk);
+        if sent >= 0 {
+            (st, clients)
+        } else {
+            let _cl = UnixSock.close(next_fd);
+            let +cs2 = Daemon.Serve.fds_remove(clients, next_fd);
+            let +rt2 = Daemon.Broker.drop_client_state(st.rt, next_fd);
+            let (pub2, gc_paths) = Daemon.ImagePub.unpin_client(st.pub, next_fd);
+            let _u = Daemon.ImagePub.unlink_paths(gc_paths);
+            let +st2 = Daemon.Serve.Runtime { rt: rt2, pub: pub2, img_dir: st.img_dir };
+            Daemon.Serve.notify_handoff(rem.sat_sub(1), st2, cs2, next_fd)
+        }
+    }
+}
+
+fn Daemon.Serve.parse_proc_euid(+status_txt: String) -> i64 {
+    let +lines = status_txt.split("\n");
+    for found = -1; i in 0..lines.len() {
+        if found >= 0 {
+            found
+        } else {
+            let +ln = lines.get_str(i);
+            if ln.starts_with("Uid:") {
+                let +rest = ln.slice(4, ln.len()).trim();
+                let +parts = rest.split("\t");
+                let +tok = if parts.len() >= 2 { parts.get_str(1).trim() } else { parts.get_str(0).trim() };
+                match Daemon.Protocol.parse_u64_strict(tok) {
+                    Option::Some(v) => if v <= 9223372036854775807 { v.to_i64() } else { -1 },
+                    Option::None => -1,
+                }
+            } else {
+                found
+            }
+        }
+    }
+}
+
+fn Daemon.Serve.prune_owners(
+    +ledger: Daemon.Admit.Ledger,
+    +owners: Map<String, i64>,
+) -> Map<String, i64> {
+    for acc = Daemon.Serve.empty_owners(); i in 0..ledger.active.len() {
+        match ledger.active.get(i) {
+            Option::Some(r) => {
+                let +k = r.id.to_string();
+                match owners.get(k) {
+                    Option::Some(fd) => if fd >= 0 { acc.insert(k, fd) } else { acc },
+                    Option::None => acc,
+                }
+            },
+            Option::None => acc,
+        }
+    }
+}
+
+fn Daemon.Serve.receipt_cache_path(+db: String) -> String {
+    if db == ""
+        || db == ":memory:"
+        || db.starts_with("postgres://")
+        || db.starts_with("postgresql://")
+        || db.ends_with(".cache.db")
+    {
+        db
+    } else {
+        f"${db}.cache.db"
+    }
+}
+
+fn Daemon.Serve.record_receipt(
+    +db: String,
+    +root: String,
+    +cid: String,
+    +receipt: String,
+) -> bool needs { Sqlite } {
+    if db == ""
+        || db == ":memory:"
+        || db.starts_with("postgres://")
+        || db.starts_with("postgresql://")
+        || Db.Overlay.is_hex64(root) == false
+        || Db.Overlay.is_hex64(cid) == false
+        || Db.Overlay.is_hex64(receipt) == false
+    {
+        false
+    } else {
+        let +cp = Daemon.Serve.receipt_cache_path(db);
+        let +r1 = Core.Sql.run(
+            cp,
+            Core.Sql.create_table("image_receipts")
+                .col("root_hash", "TEXT", "NOT NULL")
+                .col("compiler_id", "TEXT", "NOT NULL")
+                .col("receipt", "TEXT", "NOT NULL")
+                .primary_key("root_hash, compiler_id"),
+        );
+        if r1.starts_with("ERROR") {
+            false
+        } else {
+            let +r2 = Core.Sql.run(
+                cp,
+                Core.Sql.insert_or_replace("image_receipts")
+                    .set("root_hash", root)
+                    .set("compiler_id", cid)
+                    .set("receipt", receipt),
+            );
+            r2.starts_with("ERROR") == false
+        }
+    }
+}
+
+/// Acquires the daemon flock, serves broker and image-publisher RPCs on sock_path, and cleans up on exit.
+@public fn Daemon.Serve.run(
+    +db_path: String,
+    +sock_path: String,
+    idle_ms: u64,
+    +server_compiler_id: String,
+) -> u64 needs { Fs, Sqlite, UnixSock, Clock, Arena } {
+    if db_path == "" || sock_path == "" || Fs.exists(db_path) == false {
+        1
+    } else {
+        let +di = UnixSock.stat_dev_ino(db_path);
+        if di == "" {
+            1
+        } else {
+            let +lock_path = Daemon.Broker.daemon_lock_path(sock_path);
+            let +lock_fd = UnixSock.flock_try(lock_path);
+            if lock_fd == -11 {
+                0
+            } else if lock_fd < 0 {
+                1
+            } else {
+                // WHY: Safe to unlink stale socket and sweep stale images while holding exclusive .daemon.lock.
+                let _rm_stale = UnixSock.unlink(sock_path);
+                let +img_dir = f"${sock_path}.images";
+                let _mk = Core.Fs.mkdir_ok(img_dir);
+                let _sw0 = Daemon.Serve.sweep_img_dir(img_dir);
+                let +lfd = UnixSock.listen(sock_path);
+                if lfd < 0 {
+                    let _ulk = UnixSock.flock_unlock(lock_fd);
+                    1
+                } else {
+                    let +now0 = Clock.now();
+                    let +st0 = Daemon.Serve.init_runtime(
+                        db_path, di, img_dir, idle_ms, server_compiler_id, now0, lock_fd,
+                    );
+                    let (end_st, end_cs) = Daemon.Serve.run_loop(100000000, st0, lfd, Daemon.Serve.empty_fds());
+                    let _cl_all = for n = 0; i in 0..end_cs.len() {
+                        match end_cs.get(i) {
+                            Option::Some(fd) => { let _c = UnixSock.close(fd); n.sat_add(1) },
+                            Option::None => n,
+                        }
+                    };
+                    let _cl_pub = Daemon.Serve.cleanup_pub_files(end_st.pub);
+                    let _sw1 = Daemon.Serve.sweep_img_dir(img_dir);
+                    // WHY: Unlink socket before closing lfd and unlocking lock_fd so no successor races.
+                    let _ul = UnixSock.unlink(sock_path);
+                    let _cl = UnixSock.close(lfd);
+                    let _ulk = UnixSock.flock_unlock(lock_fd);
+                    0
+                }
+            }
+        }
+    }
+}
+
+fn Daemon.Serve.run_loop(
+    rem: u64,
+    +st: Daemon.Serve.Runtime,
+    lfd: i64,
+    +clients: Vec<i64>,
+) -> (Daemon.Serve.Runtime, Vec<i64>) needs { Fs, Sqlite, UnixSock, Clock, Arena } {
+    if rem == 0 || st.rt.srv.stop_requested {
+        (st, clients)
+    } else {
+        let +now_ms = Clock.now();
+        if st.rt.srv.idle_timeout_ms > 0
+            && st.rt.srv.write_holder_fd < 0
+            && st.rt.ledger.active.len() == 0
+            && st.pub.store.leases.len() == 0
+            && now_ms.sat_sub(st.rt.srv.last_activity_ms) >= st.rt.srv.idle_timeout_ms
+        {
+            (st, clients)
+        } else {
+            let (st2, cs2) = Daemon.Serve.step(st, lfd, clients, now_ms);
+            Daemon.Serve.run_loop(rem.sat_sub(1), st2, lfd, cs2)
+        }
+    }
+}
+
+fn Daemon.Serve.self_uid() -> i64 needs { Fs, Arena } {
+    let +mk = Arena.mark();
+    let +raw = Core.Fs.read_or("/proc/self/status", "");
+    let +uid = Daemon.Serve.parse_proc_euid(raw);
+    let _r = Arena.reset(mk);
+    uid
+}
+
+fn Daemon.Serve.serve_client_one(
+    +st: Daemon.Serve.Runtime,
+    cfd: i64,
+    +clients: Vec<i64>,
+    my_uid: i64,
+    now_ms: u64,
+) -> (Daemon.Serve.Runtime, Vec<i64>) needs { Fs, Sqlite, UnixSock, Arena } {
+    let +frame = UnixSock.recv_frame(cfd, Daemon.Protocol.max_frame_bytes(), 250);
+    if frame == "TIMEOUT" {
+        (st, Daemon.Serve.fds_remove(clients, cfd).push(cfd))
+    } else if frame.starts_with("OK:") == false {
+        Daemon.Serve.drop_client(st, cfd, clients, st.rt.srv.write_holder_fd)
+    } else {
+        let +body = frame.slice(3, frame.len());
+        match Daemon.Protocol.decode_req(body) {
+            Option::None => {
+                let +mk_bad = Arena.mark();
+                let +bad = Daemon.Protocol.Response {
+                    proto: Daemon.Protocol.proto_major(),
+                    id: 0,
+                    ok: false,
+                    code: "BAD_REQ",
+                    compiler_id: Daemon.Broker.stamp_compiler_id(st.rt.server_compiler_id),
+                    served_snapshot: st.rt.srv.root_snapshot,
+                    payload: "malformed request",
+                };
+                let _s = UnixSock.send_frame(cfd, Daemon.Protocol.encode_resp(bad));
+                let _ab = Arena.reset(mk_bad);
+                Daemon.Serve.drop_client(st, cfd, clients, st.rt.srv.write_holder_fd)
+            },
+            Option::Some(req) => {
+                let +puid = UnixSock.peer_uid(cfd);
+                let +ppid = UnixSock.peer_pid(cfd);
+                let (st2, opt_resp) = Daemon.Serve.handle_request(st, cfd, puid, ppid, my_uid, req, now_ms);
+                let +sent = match opt_resp {
+                    Option::None => 0,
+                    Option::Some(resp) => {
+                        let +mk_s = Arena.mark();
+                        let +s = UnixSock.send_frame(cfd, Daemon.Protocol.encode_resp(resp));
+                        let _as = Arena.reset(mk_s);
+                        s
+                    },
+                };
+                if sent < 0 {
+                    Daemon.Serve.drop_client(st2, cfd, clients, st.rt.srv.write_holder_fd)
+                } else if st.rt.srv.write_holder_fd == cfd && st2.rt.srv.write_holder_fd != cfd {
+                    let +cs1 = Daemon.Serve.fds_remove(clients, cfd).push(cfd);
+                    Daemon.Serve.notify_handoff(128, st2, cs1, st.rt.srv.write_holder_fd)
+                } else {
+                    let +cs1 = Daemon.Serve.fds_remove(clients, cfd).push(cfd);
+                    (st2, cs1)
+                }
+            },
+        }
+    }
+}
+
+/// Executes one non-blocking poll, accept, dispatch, and observer/reap step of the composed daemon.
+@public fn Daemon.Serve.step(
+    +st: Daemon.Serve.Runtime,
+    lfd: i64,
+    +clients: Vec<i64>,
+    now_ms: u64,
+) -> (Daemon.Serve.Runtime, Vec<i64>) needs { Fs, Sqlite, UnixSock, Clock, Arena } {
+    let +ts_ms = if now_ms > 0 { now_ms } else { Clock.now() };
+    let +mk_obs = Arena.mark();
+    let +srv_probe = Daemon.Server.refresh_observer(st.rt.srv);
+    let +obs_changed = srv_probe.last_data_version != st.rt.srv.last_data_version
+        || srv_probe.root_snapshot != st.rt.srv.root_snapshot
+        || srv_probe.stop_requested != st.rt.srv.stop_requested;
+    let _ro = Arena.reset(mk_obs);
+    let +st1 = if obs_changed {
+        // WHY: Keep content-keyed st.pub intact on feature-branch writes; handle_root verifies Db.Identity.source("main").
+        let +srv1 = Daemon.Server.refresh_observer(st.rt.srv);
+        Daemon.Serve.Runtime {
+            rt: Daemon.Serve.with_srv(st.rt, srv1),
+            pub: st.pub,
+            img_dir: st.img_dir,
+        }
+    } else {
+        st
+    };
+    if st1.rt.srv.stop_requested {
+        (st1, clients)
+    } else {
+        let +poll_ms = if st1.rt.srv.idle_timeout_ms > 0 && st1.rt.srv.idle_timeout_ms < 250 {
+            st1.rt.srv.idle_timeout_ms
+        } else {
+            250
+        };
+        let +mk_p = Arena.mark();
+        let +rdy = UnixSock.poll_ready(Daemon.Serve.build_fds_csv(lfd, clients), poll_ms);
+        let _rp = Arena.reset(mk_p);
+        if rdy == -110 {
+            let +st_reap = if st1.rt.ledger.active.len() == 0 {
+                st1
+            } else {
+                let +mk_r = Arena.mark();
+                let +l_probe = Daemon.Admit.reap_dead(st1.rt.ledger);
+                let +reaped = l_probe.active.len() != st1.rt.ledger.active.len();
+                let _rr = Arena.reset(mk_r);
+                if reaped {
+                    let +l1 = Daemon.Admit.reap_dead(st1.rt.ledger);
+                    let +owners1 = Daemon.Serve.prune_owners(l1, st1.rt.ticket_owner);
+                    let +rt_r = Daemon.Broker.Runtime {
+                        srv: st1.rt.srv,
+                        ledger: l1,
+                        server_compiler_id: st1.rt.server_compiler_id,
+                        ticket_owner: owners1,
+                        lock_fd: st1.rt.lock_fd,
+                    };
+                    Daemon.Serve.Runtime { rt: rt_r, pub: st1.pub, img_dir: st1.img_dir }
+                } else {
+                    st1
+                }
+            };
+            (st_reap, clients)
+        } else if rdy == -4 || rdy < 0 {
+            (st1, clients)
+        } else if rdy == lfd {
+            let +cfd = UnixSock.accept(lfd, 0);
+            if cfd < 0 {
+                (st1, clients)
+            } else {
+                let +my_uid = Daemon.Serve.self_uid();
+                let +puid = UnixSock.peer_uid(cfd);
+                if puid >= 0 && my_uid >= 0 && puid == my_uid && clients.len() < 127 {
+                    (st1, clients.push(cfd))
+                } else {
+                    let _cl = UnixSock.close(cfd);
+                    (st1, clients)
+                }
+            }
+        } else {
+            let +my_uid = Daemon.Serve.self_uid();
+            Daemon.Serve.serve_client_one(st1, rdy, clients, my_uid, ts_ms)
+        }
+    }
+}
+
+fn Daemon.Serve.sweep_img_dir(+img_dir: String) -> u64 needs { Fs } {
+    let +entries = Core.Fs.dir_or_empty(img_dir);
+    for removed = 0; i in 0..entries.len() {
+        let +name = entries.get_str(i);
+        if name.starts_with("seg-") {
+            let _rm = Core.Fs.rm_quiet(f"${img_dir}/${name}");
+            removed.sat_add(1)
+        } else {
+            removed
+        }
+    }
+}
+
+fn Daemon.Serve.sync_published_receipt(+st: Daemon.Serve.Runtime) -> bool needs { Sqlite } {
+    if st.pub.current_root == "" || st.pub.store.segments.len() == 0 {
+        false
+    } else {
+        let idx = st.pub.store.segments.len().sat_sub(1);
+        match st.pub.store.segments.get(idx) {
+            Option::Some(seg) => Daemon.Serve.record_receipt(
+                st.rt.srv.db_path,
+                st.pub.current_root,
+                st.rt.server_compiler_id,
+                seg.receipt,
+            ),
+            Option::None => false,
+        }
+    }
+}
+
+fn Daemon.Serve.with_activity(+rt: Daemon.Broker.Runtime, now_ms: u64) -> Daemon.Broker.Runtime {
+    let +st = rt.srv;
+    let +srv2 = Daemon.Server.State {
+        db_path: st.db_path,
+        db_dev_ino: st.db_dev_ino,
+        last_data_version: st.last_data_version,
+        root_snapshot: st.root_snapshot,
+        root_receipt: st.root_receipt,
+        write_holder_fd: st.write_holder_fd,
+        write_waiters: st.write_waiters,
+        write_waiter_ids: st.write_waiter_ids,
+        active_tickets: st.active_tickets,
+        last_activity_ms: now_ms,
+        idle_timeout_ms: st.idle_timeout_ms,
+        stop_requested: st.stop_requested,
+    };
+    Daemon.Serve.with_srv(rt, srv2)
+}
+
+fn Daemon.Serve.with_srv(+rt: Daemon.Broker.Runtime, +srv: Daemon.Server.State) -> Daemon.Broker.Runtime {
+    Daemon.Broker.Runtime {
+        srv: srv,
+        ledger: rt.ledger,
+        server_compiler_id: rt.server_compiler_id,
+        ticket_owner: rt.ticket_owner,
+        lock_fd: rt.lock_fd,
+    }
+}
+
+law Daemon.Serve.idle_default_positive(idle_ms: u64) -> {
+    Daemon.Serve.effective_idle_ms(idle_ms) > 0
+}
+
+law Daemon.Serve.root_rpc_requires_matching_compiler(
+    req_cid: String,
+    srv_cid: String,
+    branch: String,
+    expect_snap: String,
+) -> {
+    Daemon.Serve.can_serve_root_req(req_cid, srv_cid, branch, expect_snap)
+        == (Db.Overlay.is_hex64(req_cid) && req_cid == srv_cid && branch == "main" && expect_snap != "")
+}
+

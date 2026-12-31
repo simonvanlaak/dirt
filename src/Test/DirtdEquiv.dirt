@@ -1,0 +1,851 @@
+struct Test.DirtdEquiv.Verdict {
+    exit_code: u64,
+    diagnostics: String,
+    cache_key: String,
+    snapshot: String,
+}
+
+fn Test.DirtdEquiv.check_frozen_ranges_and_tags() -> bool {
+    let +base = Ir.Image.base_addr();
+    let +maxa = Ir.Image.max_addr();
+    let +const_ok = base == 68719476736
+        && maxa == 137438953472
+        && Image.Contract.base_addr() == base
+        && Image.Contract.max_addr() == maxa
+        && Image.Contract.immortal_rc() == Ir.Image.immortal_rc()
+        && Image.Contract.layout_abi() == Ir.Image.layout_abi()
+        && Image.Contract.str_tag_hi() == Ir.Image.str_tag_hi();
+    let +range_rej = Ir.Image.valid_range(base.sat_sub(4096), 4096) == false
+        && Image.Contract.valid_base(base.sat_sub(4096)) == false
+        && Ir.Image.valid_range(maxa, 4096) == false
+        && Ir.Image.valid_range(maxa, 1) == false
+        && Image.Contract.valid_base(maxa) == false
+        && Ir.Image.valid_range(base, 0) == false
+        && Ir.Image.valid_range(base +| 4096, 0) == false
+        && Ir.Image.valid_range(maxa.sat_sub(4096), 8192) == false
+        && Ir.Image.valid_range(base, 68719476737) == false
+        && Ir.Image.valid_range(base, 18446744073709551615) == false
+        && Ir.Image.valid_range(base +| 1, 4096) == false
+        && Ir.Image.valid_range(base +| 16, 4096) == false
+        && Ir.Image.valid_range(base +| 4095, 4096) == false;
+    let +range_acc = Ir.Image.valid_range(base, 4096)
+        && Image.Contract.valid_range(base, 4096)
+        && Image.Contract.valid_base(base)
+        && Ir.Image.valid_range(base, 1)
+        && Ir.Image.valid_range(base, 68719476736)
+        && Ir.Image.valid_range(maxa.sat_sub(4096), 4096)
+        && Image.Contract.valid_base(maxa.sat_sub(4096))
+        && Ir.Image.page_addr(0) == base
+        && Ir.Image.page_addr(1) == base +| 4096
+        && Ir.Image.page_addr(16777215) == maxa.sat_sub(4096)
+        && Ir.Image.page_addr(16777216) == 0
+        && Ir.Image.page_addr(16777217) == 0;
+    let +str_addr_ok = Ir.Image.valid_str_payload_addr(base) == false
+        && Ir.Image.valid_str_payload_addr(base +| 4096) == false
+        && Ir.Image.valid_str_payload_addr(base +| 8192) == false
+        && Ir.Image.valid_str_payload_addr(maxa.sat_sub(4096)) == false
+        && Ir.Image.valid_str_payload_addr(base.sat_sub(16)) == false
+        && Ir.Image.valid_str_payload_addr(maxa) == false
+        && Ir.Image.valid_str_payload_addr(maxa +| 16) == false
+        && Ir.Image.valid_str_payload_addr(base +| 1) == false
+        && Ir.Image.valid_str_payload_addr(base +| 8) == false
+        && Ir.Image.valid_str_payload_addr(base +| 15) == false
+        && Ir.Image.valid_str_payload_addr(base +| 17) == false
+        && Ir.Image.valid_str_payload_addr(base +| 4095) == false
+        && Ir.Image.valid_str_payload_addr(base +| 4097) == false
+        && Ir.Image.valid_str_payload_addr(base +| 16)
+        && Image.Contract.valid_str_payload_addr(base +| 16)
+        && Ir.Image.valid_str_payload_addr(base +| 4080)
+        && Ir.Image.valid_str_payload_addr(base +| 4112)
+        && Ir.Image.valid_str_payload_addr(maxa.sat_sub(16));
+    let +lens = Core.Util.empty_u64s()
+        .push(0)
+        .push(1)
+        .push(4095)
+        .push(4096)
+        .push(65536)
+        .push(4294967295);
+    let +tag_rt = for ok = true; i in 0..lens.len() {
+        let +n = lens.get_u64(i);
+        let +t = Ir.Image.encode_str_tag(n);
+        ok && t == Image.Contract.encode_str_tag(n)
+            && Ir.Image.is_str_tag(t)
+            && Image.Contract.is_str_tag(t)
+            && Ir.Image.decode_str_len(t) == n
+            && Image.Contract.decode_str_len(t) == n
+    };
+    let +tag_bad = Ir.Image.encode_str_tag(4294967296) == 0
+        && Image.Contract.encode_str_tag(4294967296) == 0
+        && Ir.Image.encode_str_tag(4294967297) == 0
+        && Ir.Image.encode_str_tag(18446744073709551615) == 0
+        && Ir.Image.is_str_tag(0) == false
+        && Ir.Image.decode_str_len(0) == 0
+        && Ir.Image.is_str_tag(15084615963271757823) == false
+        && Ir.Image.is_str_tag(15084615967566725120) == false
+        && Ir.Image.decode_str_len(15084615967566725120) == 0
+        && Ir.Image.is_immortal_rc(0) == false
+        && Ir.Image.is_immortal_rc(4294967295) == false
+        && Ir.Image.is_immortal_rc(4294967296)
+        && Ir.Image.is_immortal_rc(18446744073709551615);
+    const_ok && range_rej && range_acc && str_addr_ok && tag_rt && tag_bad
+}
+
+fn Test.DirtdEquiv.check_overlay_oracle(
+    +base: Emit.Overlay.Base,
+    +delta: Emit.Overlay.Delta,
+    +names: Vec<String>,
+) -> bool {
+    let +oracle = Test.DirtdEquiv.cold_oracle_apply(base, delta, names);
+    for ok = true; i in 0..names.len() {
+        let +nm = names.get_str(i);
+        let +has_u = Emit.Overlay.has_unit(base, delta, nm);
+        let +exp_has = oracle.contains(nm);
+        let +get_ok = match Emit.Overlay.get_unit(base, delta, nm) {
+            Option::Some(u) => has_u && exp_has && f"${u.impl_hash}|${u.key}" == oracle.get_str(nm),
+            Option::None => has_u == false && exp_has == false,
+        };
+        ok && has_u == exp_has && get_ok
+    }
+}
+
+fn Test.DirtdEquiv.check_resp_ask_tk_rej() -> bool {
+    let +bad_resps = Core.Str.empty_strs()
+        .push("")
+        .push("1:11:11:22:OK0:0:0:")
+        .push("1:11:14:true2:OK0:0:0:")
+        .push("1:11:15:false2:OK0:0:0:")
+        .push("1:11:10:2:OK0:0:0:")
+        .push("1:11:12:012:OK0:0:0:")
+        .push("5:1junk1:11:12:OK0:0:0:")
+        .push("2:-11:11:12:OK0:0:0:")
+        .push("1:121:1234567890123456789011:12:OK0:0:0:")
+        .push("1:11:11:199:OK0:0:0:")
+        .push("1:11:11:12:OK0:0:0:Z")
+        .push(Daemon.Protocol.encode_resp(Daemon.Protocol.Response { proto: 0, id: 1, ok: true, code: "OK", compiler_id: "c", served_snapshot: "s", payload: "" }))
+        .push(Daemon.Protocol.encode_resp(Daemon.Protocol.Response { proto: 1, id: 1, ok: true, code: "UNKNOWN", compiler_id: "c", served_snapshot: "s", payload: "" }))
+        .push(Daemon.Protocol.encode_resp(Daemon.Protocol.Response { proto: 1, id: 1, ok: false, code: "ok", compiler_id: "c", served_snapshot: "s", payload: "" }))
+        .push(Daemon.Protocol.encode_resp(Daemon.Protocol.Response { proto: 1, id: 1, ok: false, code: "", compiler_id: "c", served_snapshot: "s", payload: "" }));
+    let +resp_rej = for ok = true; i in 0..bad_resps.len() {
+        ok && match Daemon.Protocol.decode_resp(bad_resps.get_str(i)) { Option::None => true, Option::Some(_r) => false }
+    };
+    let +bad_asks = Core.Str.empty_strs()
+        .push("")
+        .push(Daemon.Protocol.encode_ask(Daemon.Protocol.Ask { kind: "", est_mb: 1, cpus: 1, cgroup_path: "", client_pid: 1 }))
+        .push("5:check5:1junk1:10:1:9")
+        .push("5:check2:-11:10:1:9")
+        .push("5:check1:121:1234567890123456789010:1:9")
+        .push("5:check1:11:10:2:-1")
+        .push("5:check1:11:10:1:9x");
+    let +ask_rej = for ok = true; i in 0..bad_asks.len() {
+        ok && match Daemon.Protocol.decode_ask(bad_asks.get_str(i)) { Option::None => true, Option::Some(_a) => false }
+    };
+    let +bad_tks = Core.Str.empty_strs()
+        .push("")
+        .push("1:11:2")
+        .push("1:11:21:31:4")
+        .push("5:1junk1:21:3")
+        .push("1:12:-11:3")
+        .push("1:11:221:123456789012345678901")
+        .push("1:11:21:3x")
+        .push("1:11:299:3");
+    let +tk_rej = for ok = true; i in 0..bad_tks.len() {
+        ok && match Daemon.Protocol.decode_ticket(bad_tks.get_str(i)) { Option::None => true, Option::Some(_t) => false }
+    };
+    resp_rej && ask_rej && tk_rej
+}
+
+fn Test.DirtdEquiv.check_u64_and_req_rej() -> bool {
+    let +u64_valid = match Daemon.Protocol.parse_u64_strict("0") { Option::Some(v) => v == 0, Option::None => false }
+        && match Daemon.Protocol.parse_u64_strict("1") { Option::Some(v) => v == 1, Option::None => false }
+        && match Daemon.Protocol.parse_u64_strict("42") { Option::Some(v) => v == 42, Option::None => false }
+        && match Daemon.Protocol.parse_u64_strict("18446744073709551615") { Option::Some(v) => v == 18446744073709551615, Option::None => false };
+    let +bad_nums = Core.Str.empty_strs()
+        .push("")
+        .push("1junk")
+        .push("junk1")
+        .push(" 1")
+        .push("1 ")
+        .push("1\n")
+        .push("1\t")
+        .push("1:2")
+        .push("-1")
+        .push("+1")
+        .push("/")
+        .push(":")
+        .push("18446744073709551616")
+        .push("99999999999999999999")
+        .push("123456789012345678901");
+    let +u64_rej = for ok = true; i in 0..bad_nums.len() {
+        ok && match Daemon.Protocol.parse_u64_strict(bad_nums.get_str(i)) { Option::None => true, Option::Some(_v) => false }
+    };
+    let +tk_ovf_rej = match Daemon.Protocol.decode_ticket("20:184467440737095516161:21:3") { Option::None => true, Option::Some(_t) => false };
+    let +bad_reqs = Core.Str.empty_strs()
+        .push("")
+        .push("2:11:14:ping0:0:0:0:0:")
+        .push("999:abc")
+        .push(":abc")
+        .push("1junk:a")
+        .push("-1:a")
+        .push("18446744073709551620:ping0:0:0:0:0:0:0:")
+        .push("18446744073709551617:11:14:ping0:0:0:0:0:")
+        .push("1:11:118446744073709551620:ping0:0:0:0:0:")
+        .push("20:184467440737095516171:14:ping0:0:0:0:0:")
+        .push("1:120:184467440737095516164:ping0:0:0:0:0:")
+        .push("5:1junk1:14:ping0:0:0:0:0:")
+        .push("2:-11:14:ping0:0:0:0:0:")
+        .push("0:1:14:ping0:0:0:0:0:")
+        .push("21:1234567890123456789011:14:ping0:0:0:0:0:")
+        .push("1:15:1junk4:ping0:0:0:0:0:")
+        .push("1:12:-14:ping0:0:0:0:0:")
+        .push("1:121:1234567890123456789014:ping0:0:0:0:0:")
+        .push("1:11:14:ping0:0:0:0:")
+        .push("1:11:14:ping0:0:0:0:0:0:")
+        .push(Daemon.Protocol.encode_req(Daemon.Protocol.Request { proto: 0, id: 1, op: "ping", compiler_id: "c", db_dev_ino: "1:2", branch: "main", expect_snapshot: "s", payload: "" }))
+        .push(Daemon.Protocol.encode_req(Daemon.Protocol.Request { proto: 1, id: 1, op: "exec", compiler_id: "c", db_dev_ino: "1:2", branch: "main", expect_snapshot: "s", payload: "" }))
+        .push(Daemon.Protocol.encode_req(Daemon.Protocol.Request { proto: 1, id: 1, op: "PING", compiler_id: "c", db_dev_ino: "1:2", branch: "main", expect_snapshot: "s", payload: "" }))
+        .push(Daemon.Protocol.encode_req(Daemon.Protocol.Request { proto: 1, id: 1, op: "", compiler_id: "c", db_dev_ino: "1:2", branch: "main", expect_snapshot: "s", payload: "" }));
+    let +req_rej = for ok = true; i in 0..bad_reqs.len() {
+        ok && match Daemon.Protocol.decode_req(bad_reqs.get_str(i)) { Option::None => true, Option::Some(_r) => false }
+    };
+    u64_valid && u64_rej && tk_ovf_rej && req_rej
+}
+
+fn Test.DirtdEquiv.check_verdicts_equal(
+    +direct_cold: Test.DirtdEquiv.Verdict,
+    +daemon_warm: Test.DirtdEquiv.Verdict,
+) -> bool {
+    direct_cold.exit_code == daemon_warm.exit_code
+        && direct_cold.diagnostics == daemon_warm.diagnostics
+        && direct_cold.cache_key == daemon_warm.cache_key
+        && direct_cold.snapshot == daemon_warm.snapshot
+}
+
+fn Test.DirtdEquiv.cold_oracle_apply(
+    +base: Emit.Overlay.Base,
+    +delta: Emit.Overlay.Delta,
+    +names: Vec<String>,
+) -> Map<String, String> {
+    if delta.base_root != base.root {
+        Core.Str.empty_str_map()
+    } else {
+        let +m_base = for m = Core.Str.empty_str_map(); i in 0..names.len() {
+            let +nm = names.get_str(i);
+            if base.index.contains(nm) {
+                let +bs = base.index.get_u64(nm);
+                if bs > 0 && bs <= base.units.len() {
+                    match base.units.get(bs.sat_sub(1)) {
+                        Option::Some(u) => m.insert(nm, f"${u.impl_hash}|${u.key}"),
+                        Option::None => m,
+                    }
+                } else {
+                    m
+                }
+            } else {
+                m
+            }
+        };
+        let +m_up = for m = m_base; i in 0..names.len() {
+            let +nm = names.get_str(i);
+            if delta.upsert_idx.contains(nm) {
+                let +us = delta.upsert_idx.get_u64(nm);
+                if us > 0 && us <= delta.upserts.len() {
+                    match delta.upserts.get(us.sat_sub(1)) {
+                        Option::Some(u) => m.insert(nm, f"${u.impl_hash}|${u.key}"),
+                        Option::None => m,
+                    }
+                } else {
+                    m
+                }
+            } else {
+                m
+            }
+        };
+        for m = Core.Str.empty_str_map(); i in 0..names.len() {
+            let +nm = names.get_str(i);
+            if m_up.contains(nm) && delta.tombstones.contains(nm) == false {
+                m.insert(nm, m_up.get_str(nm))
+            } else {
+                m
+            }
+        }
+    }
+}
+
+fn Test.DirtdEquiv.mk_unit(+name: String, +impl_hash: String) -> Ir.Unit.RelocUnit {
+    let +u = Ir.Unit.empty(name);
+    Ir.Unit.RelocUnit {
+        key: Ir.Unit.unit_key("0.371.1|seed", 1, impl_hash, "", ""),
+        name: name,
+        kind: "fn",
+        iface_hash: f"iface:${name}",
+        impl_hash: impl_hash,
+        dep_hashes: u.dep_hashes,
+        spec_hashes: u.spec_hashes,
+        tok_kinds: u.tok_kinds,
+        tok_texts: u.tok_texts,
+        tok_lines: u.tok_lines,
+        tok_cols: u.tok_cols,
+        tok_offsets: u.tok_offsets,
+        ir_ops: u.ir_ops,
+        ir_tys: u.ir_tys,
+        ir_s1: u.ir_s1,
+        ir_s2: u.ir_s2,
+        ir_s3: u.ir_s3,
+        ir_a: u.ir_a,
+        ir_b: u.ir_b,
+        ir_c: u.ir_c,
+        ir_d: u.ir_d,
+        ir_lv: u.ir_lv,
+        ir_ln: u.ir_ln,
+        root: 0,
+        flags: 0,
+        ret_ty: "u64",
+        c_params: "",
+        smt_params: "",
+        smt_decls: "",
+        extra: "",
+        extra2: "",
+    }
+}
+
+fn Test.DirtdEquiv.probe_frozen(+img_path: String, base: u64, len: u64) -> String needs { Frozen } {
+    if Frozen.probe_immortal() == false {
+        "FALLBACK:OLD_BINARY"
+    } else if Image.Contract.valid_range(base, len) == false {
+        "FALLBACK:BAD_RANGE"
+    } else if Frozen.map_ro(img_path, base, len) == false {
+        "FALLBACK:MAP_COLLISION"
+    } else {
+        let +root = Frozen.open_root(base, len);
+        if root == 0 {
+            let _u = Frozen.unmap(base, len);
+            "FALLBACK:BAD_ROOT"
+        } else {
+            let +rc = Frozen.read_u64(base);
+            f"MAPPED:${rc.to_string()}:${root.to_string()}"
+        }
+    }
+}
+
+fn Test.DirtdEquiv.probe_rpc(+sock_path: String, +req_wire: String, my_uid: i64) -> String needs { UnixSock } {
+    let +fd = UnixSock.connect(sock_path);
+    if fd < 0 {
+        if fd == -2 {
+            "FALLBACK:ENOENT"
+        } else if fd == -111 {
+            "FALLBACK:ECONNREFUSED"
+        } else {
+            "FALLBACK:CONNECT_ERR"
+        }
+    } else {
+        let +puid = UnixSock.peer_uid(fd);
+        if puid < 0 || puid != my_uid {
+            let _cl = UnixSock.close(fd);
+            "FALLBACK:UID_MISMATCH"
+        } else {
+            let +sent = UnixSock.send_frame(fd, req_wire);
+            if sent < 0 {
+                let _cl = UnixSock.close(fd);
+                "FALLBACK:SEND_ERR"
+            } else {
+                let +raw = UnixSock.recv_frame(fd, Daemon.Protocol.max_frame_bytes(), 1000);
+                let _cl = UnixSock.close(fd);
+                if raw == "TIMEOUT" {
+                    "FALLBACK:TIMEOUT"
+                } else if raw == "EOF" {
+                    "FALLBACK:EOF"
+                } else if raw == "OVERSIZE" {
+                    "FALLBACK:OVERSIZE"
+                } else if raw.starts_with("ERR:") {
+                    "FALLBACK:RECV_ERR"
+                } else if raw.starts_with("OK:") {
+                    let +body = raw.slice(3, raw.len());
+                    if body == "" {
+                        "OK_EMPTY_FRAME"
+                    } else {
+                        match Daemon.Protocol.decode_resp(body) {
+                            Option::Some(resp) => f"RESP:${resp.code}:${resp.served_snapshot}",
+                            Option::None => "FALLBACK:BAD_FRAME",
+                        }
+                    }
+                } else {
+                    "FALLBACK:UNKNOWN_FRAME"
+                }
+            }
+        }
+    }
+}
+
+fn Test.DirtdEquiv.req_roundtrips(+req: Daemon.Protocol.Request) -> bool {
+    let +enc = Daemon.Protocol.encode_req(req);
+    let +rt_ok = match Daemon.Protocol.decode_req(enc) {
+        Option::Some(r) => r.proto == req.proto
+            && r.id == req.id
+            && r.op == req.op
+            && r.compiler_id == req.compiler_id
+            && r.db_dev_ino == req.db_dev_ino
+            && r.branch == req.branch
+            && r.expect_snapshot == req.expect_snapshot
+            && r.payload == req.payload,
+        Option::None => false,
+    };
+    let +trunc1 = match Daemon.Protocol.decode_req(enc.slice(0, enc.len().sat_sub(1))) { Option::None => true, Option::Some(_r) => false };
+    let +trunc_half = match Daemon.Protocol.decode_req(enc.slice(0, enc.len().wrap_div(2))) { Option::None => true, Option::Some(_r) => false };
+    let +trail_x = match Daemon.Protocol.decode_req(f"${enc}x") { Option::None => true, Option::Some(_r) => false };
+    let +trail_lp = match Daemon.Protocol.decode_req(f"${enc}0:") { Option::None => true, Option::Some(_r) => false };
+    let +trail_nl = match Daemon.Protocol.decode_req(f"${enc}\n") { Option::None => true, Option::Some(_r) => false };
+    rt_ok && trunc1 && trunc_half && trail_x && trail_lp && trail_nl
+}
+
+fn Test.DirtdEquiv.resp_roundtrips(+resp: Daemon.Protocol.Response) -> bool {
+    let +enc = Daemon.Protocol.encode_resp(resp);
+    let +rt_ok = match Daemon.Protocol.decode_resp(enc) {
+        Option::Some(r) => r.proto == resp.proto
+            && r.id == resp.id
+            && r.ok == resp.ok
+            && r.code == resp.code
+            && r.compiler_id == resp.compiler_id
+            && r.served_snapshot == resp.served_snapshot
+            && r.payload == resp.payload,
+        Option::None => false,
+    };
+    let +trunc1 = match Daemon.Protocol.decode_resp(enc.slice(0, enc.len().sat_sub(1))) { Option::None => true, Option::Some(_r) => false };
+    let +trunc_half = match Daemon.Protocol.decode_resp(enc.slice(0, enc.len().wrap_div(2))) { Option::None => true, Option::Some(_r) => false };
+    let +trail_x = match Daemon.Protocol.decode_resp(f"${enc}!") { Option::None => true, Option::Some(_r) => false };
+    let +trail_lp = match Daemon.Protocol.decode_resp(f"${enc}0:") { Option::None => true, Option::Some(_r) => false };
+    rt_ok && trunc1 && trunc_half && trail_x && trail_lp
+}
+
+law Test.DirtdEquiv.overlay_source_bounds(rm: bool, tomb: bool, us: u64, ul: u64, bs: u64, bl: u64) -> {
+    let src = Emit.Overlay.resolve_source(rm, tomb, us, ul, bs, bl);
+    src <= 2
+        && (src != 1 || (rm && tomb == false && us > 0 && us <= ul))
+        && (src != 2 || (rm && tomb == false && (us == 0 || us > ul) && bs > 0 && bs <= bl))
+        && (((us == 0 || us > ul) && (bs == 0 || bs > bl)) == false || src == 0)
+}
+
+law Test.DirtdEquiv.verdict_parity_exact(
+    e1: u64,
+    +d1: String,
+    +k1: String,
+    +s1: String,
+    e2: u64,
+    +d2: String,
+    +k2: String,
+    +s2: String,
+) -> {
+    Test.DirtdEquiv.check_verdicts_equal(
+        Test.DirtdEquiv.Verdict { exit_code: e1, diagnostics: d1, cache_key: k1, snapshot: s1 },
+        Test.DirtdEquiv.Verdict { exit_code: e2, diagnostics: d2, cache_key: k2, snapshot: s2 },
+    ) == (e1 == e2 && d1 == d2 && k1 == k2 && s1 == s2)
+}
+
+test Test.DirtdEquiv.chaos_fallback() {
+    let +req_wire = Daemon.Protocol.encode_req(Daemon.Protocol.Request {
+        proto: 1,
+        id: 1,
+        op: "root",
+        compiler_id: "0.371.1|seed",
+        db_dev_ino: "2049:10",
+        branch: "main",
+        expect_snapshot: "snap_v1",
+        payload: "",
+    });
+    let +good_wire = Daemon.Protocol.encode_resp(Daemon.Protocol.Response {
+        proto: 1,
+        id: 1,
+        ok: true,
+        code: "OK",
+        compiler_id: "0.371.1|seed",
+        served_snapshot: "snap_v1",
+        payload: "seg0",
+    });
+    let +r_enoent = provide { Test.DirtdEquiv.Mocks.FailConnectSock } { Test.DirtdEquiv.probe_rpc("/run/dirtd.sock", req_wire, 1000) };
+    let +r_stale = provide { Test.DirtdEquiv.Mocks.StaleSock } { Test.DirtdEquiv.probe_rpc("/run/dirtd.sock", req_wire, 1000) };
+    let +r_timeout = provide { Test.DirtdEquiv.Mocks.TimeoutSock } { Test.DirtdEquiv.probe_rpc("/run/dirtd.sock", req_wire, 1000) };
+    let +r_eof = provide { Test.DirtdEquiv.Mocks.Kill9MidFrameSock } { Test.DirtdEquiv.probe_rpc("/run/dirtd.sock", req_wire, 1000) };
+    let +r_oversize = provide { Test.DirtdEquiv.Mocks.OversizeSock } { Test.DirtdEquiv.probe_rpc("/run/dirtd.sock", req_wire, 1000) };
+    let +r_uid = provide { Test.DirtdEquiv.Mocks.OtherUidSock } { Test.DirtdEquiv.probe_rpc("/run/dirtd.sock", req_wire, 1000) };
+    let +r_neguid = provide { Test.DirtdEquiv.Mocks.NegUidSock } { Test.DirtdEquiv.probe_rpc("/run/dirtd.sock", req_wire, 1000) };
+    let +r_neguid_eq = provide { Test.DirtdEquiv.Mocks.NegUidSock } { Test.DirtdEquiv.probe_rpc("/run/dirtd.sock", req_wire, -1) };
+    let +r_nosock = provide { Test.DirtdEquiv.Mocks.EnosysSock } { Test.DirtdEquiv.probe_rpc("/run/dirtd.sock", req_wire, 1000) };
+    let +r_senderr = provide { Test.DirtdEquiv.Mocks.SendErrSock } { Test.DirtdEquiv.probe_rpc("/run/dirtd.sock", req_wire, 1000) };
+    let +r_recverr = provide { Test.DirtdEquiv.Mocks.RawRecvSock("ERR:104") } { Test.DirtdEquiv.probe_rpc("/run/dirtd.sock", req_wire, 1000) };
+    let +r_unknown = provide { Test.DirtdEquiv.Mocks.RawRecvSock("GARBAGE") } { Test.DirtdEquiv.probe_rpc("/run/dirtd.sock", req_wire, 1000) };
+    let +r_empty = provide { Test.DirtdEquiv.Mocks.EmptyOkSock } { Test.DirtdEquiv.probe_rpc("/run/dirtd.sock", req_wire, 1000) };
+    let +r_badbody = provide { Test.DirtdEquiv.Mocks.ValidRespSock("not_a_valid_resp") } { Test.DirtdEquiv.probe_rpc("/run/dirtd.sock", req_wire, 1000) };
+    let +r_good = provide { Test.DirtdEquiv.Mocks.ValidRespSock(good_wire) } { Test.DirtdEquiv.probe_rpc("/run/dirtd.sock", req_wire, 1000) };
+    let +base = Image.Contract.base_addr();
+    let +raddr = base +| 4096;
+    let +f_old = provide { Test.DirtdEquiv.Mocks.OldBinaryFrozen } { Test.DirtdEquiv.probe_frozen("/tmp/img", base, 8192) };
+    let +f_coll = provide { Test.DirtdEquiv.Mocks.CollisionFrozen } { Test.DirtdEquiv.probe_frozen("/tmp/img", base, 8192) };
+    let +f_badroot = provide { Test.DirtdEquiv.Mocks.BadRootFrozen } { Test.DirtdEquiv.probe_frozen("/tmp/img", base, 8192) };
+    let +f_badrange = provide { Test.DirtdEquiv.Mocks.GoodFrozen } { Test.DirtdEquiv.probe_frozen("/tmp/img", base.sat_sub(4096), 8192) };
+    let +f_good = provide { Test.DirtdEquiv.Mocks.GoodFrozen } { Test.DirtdEquiv.probe_frozen("/tmp/img", base, 8192) };
+    let +rpc_ok = r_enoent == "FALLBACK:ENOENT"
+        && r_stale == "FALLBACK:ECONNREFUSED"
+        && r_timeout == "FALLBACK:TIMEOUT"
+        && r_eof == "FALLBACK:EOF"
+        && r_oversize == "FALLBACK:OVERSIZE"
+        && r_uid == "FALLBACK:UID_MISMATCH"
+        && r_neguid == "FALLBACK:UID_MISMATCH"
+        && r_neguid_eq == "FALLBACK:UID_MISMATCH"
+        && r_nosock == "FALLBACK:CONNECT_ERR"
+        && r_senderr == "FALLBACK:SEND_ERR"
+        && r_recverr == "FALLBACK:RECV_ERR"
+        && r_unknown == "FALLBACK:UNKNOWN_FRAME"
+        && r_empty == "OK_EMPTY_FRAME"
+        && r_badbody == "FALLBACK:BAD_FRAME"
+        && r_good == "RESP:OK:snap_v1";
+    let +distinct_ok = r_eof != r_empty
+        && r_timeout != r_empty
+        && r_oversize != r_empty
+        && r_nosock != r_empty
+        && r_senderr != r_empty
+        && r_recverr != r_empty
+        && r_unknown != r_empty
+        && r_enoent != r_stale
+        && r_eof != r_timeout
+        && r_eof != r_oversize
+        && r_recverr != r_unknown;
+    let +exp_mapped = f"MAPPED:${Image.Contract.immortal_rc().to_string()}:${raddr.to_string()}";
+    let +frozen_ok = f_old == "FALLBACK:OLD_BINARY"
+        && f_coll == "FALLBACK:MAP_COLLISION"
+        && f_badroot == "FALLBACK:BAD_ROOT"
+        && f_badrange == "FALLBACK:BAD_RANGE"
+        && f_good == exp_mapped;
+    if rpc_ok == false {
+        1
+    } else if distinct_ok == false {
+        2
+    } else if frozen_ok == false {
+        3
+    } else {
+        0
+    }
+}
+
+test Test.DirtdEquiv.frozen_abi_bounds() {
+    let +img_ok = Test.DirtdEquiv.check_frozen_ranges_and_tags();
+    let +op_kind_ok = for ok = true; op in 0..60 {
+        let +slots_ok = for sok = true; slot in 0..4 {
+            sok && Ir.Unit.operand_kind(op, slot) <= 2
+        };
+        ok && slots_ok
+    };
+    let +reloc_ok = Ir.Unit.relocate_node(0, 0) == 0
+        && Ir.Unit.relocate_node(0, 1) == 0
+        && Ir.Unit.relocate_node(0, 4096) == 0
+        && Ir.Unit.relocate_node(0, 4294967295) == 0
+        && Ir.Unit.relocate_node(1, 0) == 1
+        && Ir.Unit.relocate_node(1, 100) == 101
+        && Ir.Unit.relocate_node(42, 4096) == 4138
+        && Ir.Unit.relocate_list(0, 0) == 0
+        && Ir.Unit.relocate_list(0, 1) == 0
+        && Ir.Unit.relocate_list(0, 4096) == 0
+        && Ir.Unit.relocate_list(0, 4294967295) == 0
+        && Ir.Unit.relocate_list(1, 0) == 1
+        && Ir.Unit.relocate_list(7, 256) == 263
+        && Ir.Unit.relocate_tok(0, 12) == 12
+        && Ir.Unit.relocate_tok(5, 100) == 105
+        && op_kind_ok;
+    let +k1 = Ir.Unit.unit_key("c1", 1, "i1", "d1", "s1");
+    let +key_ok = k1 == Ir.Unit.unit_key("c1", 1, "i1", "d1", "s1")
+        && k1 != Ir.Unit.unit_key("c2", 1, "i1", "d1", "s1")
+        && k1 != Ir.Unit.unit_key("c1", 2, "i1", "d1", "s1")
+        && k1 != Ir.Unit.unit_key("c1", 1, "i2", "d1", "s1")
+        && k1 != Ir.Unit.unit_key("c1", 1, "i1", "d2", "s1")
+        && k1 != Ir.Unit.unit_key("c1", 1, "i1", "d1", "s2");
+    let +admit_ok = Core.Admit.fits(1024, 0, 0, 4, 0, 1) == false
+        && Core.Admit.fits(1024, 0, 1, 4, 0, 0) == false
+        && Core.Admit.fits(0, 0, 1, 4, 0, 1) == false
+        && Core.Admit.fits(1024, 0, 1, 0, 0, 1) == false
+        && Core.Admit.fits(1024, 512, 512, 4, 2, 2)
+        && Daemon.Protocol.admit_fits(1024, 512, 512, 4, 2, 2)
+        && Core.Admit.fits(1024, 0, 1024, 4, 0, 4)
+        && Core.Admit.fits(1024, 512, 513, 4, 2, 2) == false
+        && Core.Admit.fits(1024, 512, 512, 4, 2, 3) == false
+        && Core.Admit.fits(1024, 1025, 1, 4, 0, 1) == false
+        && Core.Admit.fits(1024, 0, 1, 4, 5, 1) == false
+        && Core.Admit.fits(18446744073709551615, 18446744073709551610, 5, 18446744073709551615, 18446744073709551610, 5)
+        && Core.Admit.fits(18446744073709551615, 18446744073709551610, 6, 18446744073709551615, 18446744073709551610, 5) == false
+        && Core.Admit.fits(100, 10, 18446744073709551615, 4, 1, 1) == false;
+    if img_ok == false {
+        1
+    } else if reloc_ok == false {
+        2
+    } else if key_ok == false {
+        3
+    } else if admit_ok == false {
+        4
+    } else {
+        0
+    }
+}
+
+test Test.DirtdEquiv.overlay_vs_cold() {
+    let +empty_units = Core.Util.empty_u64s().map(|_x| Ir.Unit.empty(""));
+    let +base_units = empty_units
+        .push(Test.DirtdEquiv.mk_unit("A", "h_a_v1"))
+        .push(Test.DirtdEquiv.mk_unit("B", "h_b_v1"))
+        .push(Test.DirtdEquiv.mk_unit("C", "h_c_v1"))
+        .push(Test.DirtdEquiv.mk_unit("D", "h_d_v1"));
+    let +base_idx = Core.Util.empty_u64_map()
+        .insert("A", 1)
+        .insert("B", 2)
+        .insert("C", 3)
+        .insert("D", 4)
+        .insert("BadZeroBase", 0)
+        .insert("BadOobBase", 99)
+        .insert("BadZeroUpsert", 1)
+        .insert("BadOobUpsert", 1);
+    let +base_names = Core.Str.empty_strs().push("A").push("B").push("C").push("D");
+    let +base = Emit.Overlay.Base {
+        root: "root_v1",
+        abi: 1,
+        receipt: "rcpt_v1",
+        ordered_names: base_names,
+        units: base_units,
+        index: base_idx,
+    };
+    let +up_units = empty_units
+        .push(Test.DirtdEquiv.mk_unit("B", "h_b_v2"))
+        .push(Test.DirtdEquiv.mk_unit("D", "h_d_v2"))
+        .push(Test.DirtdEquiv.mk_unit("E", "h_e_v2"));
+    let +up_idx = Core.Util.empty_u64_map()
+        .insert("B", 1)
+        .insert("D", 2)
+        .insert("E", 3)
+        .insert("BadZeroUpsert", 0)
+        .insert("BadOobUpsert", 99)
+        .insert("BadOobUpsertNoBase", 99);
+    let +tombs = Core.Util.empty_u64_map().insert("C", 1).insert("D", 1);
+    let +reordered = Core.Str.empty_strs().push("D").push("E").push("B").push("A");
+    let +delta = Emit.Overlay.Delta {
+        base_root: "root_v1",
+        ordered_names: reordered,
+        upserts: up_units,
+        upsert_idx: up_idx,
+        tombstones: tombs,
+    };
+    let +probes = Core.Str.empty_strs()
+        .push("A")
+        .push("B")
+        .push("C")
+        .push("D")
+        .push("E")
+        .push("BadZeroBase")
+        .push("BadOobBase")
+        .push("BadZeroUpsert")
+        .push("BadOobUpsert")
+        .push("BadOobUpsertNoBase")
+        .push("Missing");
+    let +match_ok = Test.DirtdEquiv.check_overlay_oracle(base, delta, probes);
+    let +spot_ok = match Emit.Overlay.get_unit(base, delta, "A") { Option::Some(u) => u.impl_hash == "h_a_v1", Option::None => false }
+        && match Emit.Overlay.get_unit(base, delta, "B") { Option::Some(u) => u.impl_hash == "h_b_v2", Option::None => false }
+        && Emit.Overlay.has_unit(base, delta, "C") == false
+        && Emit.Overlay.has_unit(base, delta, "D") == false
+        && match Emit.Overlay.get_unit(base, delta, "E") { Option::Some(u) => u.impl_hash == "h_e_v2", Option::None => false }
+        && Emit.Overlay.has_unit(base, delta, "BadZeroBase") == false
+        && Emit.Overlay.has_unit(base, delta, "BadOobBase") == false
+        && match Emit.Overlay.get_unit(base, delta, "BadZeroUpsert") { Option::Some(u) => u.impl_hash == "h_a_v1", Option::None => false }
+        && match Emit.Overlay.get_unit(base, delta, "BadOobUpsert") { Option::Some(u) => u.impl_hash == "h_a_v1", Option::None => false }
+        && Emit.Overlay.has_unit(base, delta, "BadOobUpsertNoBase") == false;
+    let +order_ok = delta.ordered_names.len() == 4
+        && delta.ordered_names.get_str(0) == "D"
+        && delta.ordered_names.get_str(1) == "E"
+        && delta.ordered_names.get_str(2) == "B"
+        && delta.ordered_names.get_str(3) == "A";
+    let +newer_base = Emit.Overlay.Base {
+        root: "root_v2",
+        abi: 1,
+        receipt: "rcpt_v2",
+        ordered_names: base.ordered_names,
+        units: base.units,
+        index: base.index,
+    };
+    let +stale_ok = Test.DirtdEquiv.check_overlay_oracle(newer_base, delta, probes)
+        && for none_all = true; i in 0..probes.len() {
+            let +nm = probes.get_str(i);
+            none_all && Emit.Overlay.has_unit(newer_base, delta, nm) == false && match Emit.Overlay.get_unit(newer_base, delta, nm) { Option::None => true, Option::Some(_u) => false }
+        };
+    let +empty_delta_ok = Test.DirtdEquiv.check_overlay_oracle(base, Emit.Overlay.empty_delta("root_v1"), probes)
+        && Test.DirtdEquiv.check_overlay_oracle(base, Emit.Overlay.empty_delta("root_wrong"), probes)
+        && Test.DirtdEquiv.check_overlay_oracle(Emit.Overlay.empty_base(), delta, probes);
+    if match_ok == false {
+        1
+    } else if spot_ok == false {
+        2
+    } else if order_ok == false {
+        3
+    } else if stale_ok == false {
+        4
+    } else if empty_delta_ok == false {
+        5
+    } else {
+        0
+    }
+}
+
+test Test.DirtdEquiv.verdict_parity_examples() {
+    let +cold = Test.DirtdEquiv.Verdict {
+        exit_code: 0,
+        diagnostics: "gates: ok\n",
+        cache_key: "ck:0.371.1:abc",
+        snapshot: "snap_001",
+    };
+    let +warm_same = Test.DirtdEquiv.Verdict {
+        exit_code: 0,
+        diagnostics: "gates: ok\n",
+        cache_key: "ck:0.371.1:abc",
+        snapshot: "snap_001",
+    };
+    let +warm_diff_exit = Test.DirtdEquiv.Verdict {
+        exit_code: 1,
+        diagnostics: "gates: ok\n",
+        cache_key: "ck:0.371.1:abc",
+        snapshot: "snap_001",
+    };
+    let +warm_diff_diag = Test.DirtdEquiv.Verdict {
+        exit_code: 0,
+        diagnostics: "gates: ok",
+        cache_key: "ck:0.371.1:abc",
+        snapshot: "snap_001",
+    };
+    let +warm_diff_ck = Test.DirtdEquiv.Verdict {
+        exit_code: 0,
+        diagnostics: "gates: ok\n",
+        cache_key: "ck:0.371.1:def",
+        snapshot: "snap_001",
+    };
+    let +warm_diff_snap = Test.DirtdEquiv.Verdict {
+        exit_code: 0,
+        diagnostics: "gates: ok\n",
+        cache_key: "ck:0.371.1:abc",
+        snapshot: "snap_002",
+    };
+    if Test.DirtdEquiv.check_verdicts_equal(cold, warm_same) == false {
+        1
+    } else if Test.DirtdEquiv.check_verdicts_equal(cold, warm_diff_exit) {
+        2
+    } else if Test.DirtdEquiv.check_verdicts_equal(cold, warm_diff_diag) {
+        3
+    } else if Test.DirtdEquiv.check_verdicts_equal(cold, warm_diff_ck) {
+        4
+    } else if Test.DirtdEquiv.check_verdicts_equal(cold, warm_diff_snap) {
+        5
+    } else {
+        0
+    }
+}
+
+test Test.DirtdEquiv.wire_adversarial() {
+    let +ops = Core.Str.empty_strs()
+        .push("ping")
+        .push("root")
+        .push("admit")
+        .push("release")
+        .push("write_lock")
+        .push("write_unlock")
+        .push("status")
+        .push("stop")
+        .push("compact");
+    let +adv_req_ok = for ok = true; i in 0..ops.len() {
+        let +op = ops.get_str(i);
+        let +r_adv = Daemon.Protocol.Request {
+            proto: Daemon.Protocol.proto_major(),
+            id: i.wrap_add(100),
+            op: op,
+            compiler_id: "0.371.1|sha:a\tb\nc\r:éñ日本語",
+            db_dev_ino: "2049:999\t\n\r:0:",
+            branch: "feat\t1\n2\r3:0:99:injected",
+            expect_snapshot: "snap:1\t2\n3\r:日本語",
+            payload: "0:\t\n\r:utf8-éñ日本語:999:fake",
+        };
+        let +r_empty = Daemon.Protocol.Request {
+            proto: 1,
+            id: 0,
+            op: op,
+            compiler_id: "",
+            db_dev_ino: "",
+            branch: "",
+            expect_snapshot: "",
+            payload: "",
+        };
+        ok && Test.DirtdEquiv.req_roundtrips(r_adv) && Test.DirtdEquiv.req_roundtrips(r_empty)
+    };
+    let +codes = Core.Str.empty_strs()
+        .push("OK")
+        .push("DENIED")
+        .push("PROTO_MISMATCH")
+        .push("STALE")
+        .push("BUSY")
+        .push("BAD_REQ")
+        .push("ERR");
+    let +adv_resp_ok = for ok = true; i in 0..codes.len() {
+        let +cd = codes.get_str(i);
+        let +rp_t = Daemon.Protocol.Response {
+            proto: 1,
+            id: i.wrap_add(1),
+            ok: true,
+            code: cd,
+            compiler_id: "0.371.1|c\t\n\r:éñ",
+            served_snapshot: "snap\t\n\r:日本語",
+            payload: "0:\t\n\r:payload:éñ日本語",
+        };
+        let +rp_f = Daemon.Protocol.Response {
+            proto: 1,
+            id: 0,
+            ok: false,
+            code: cd,
+            compiler_id: "",
+            served_snapshot: "",
+            payload: "",
+        };
+        ok && Test.DirtdEquiv.resp_roundtrips(rp_t) && Test.DirtdEquiv.resp_roundtrips(rp_f)
+    };
+    let +ask = Daemon.Protocol.Ask {
+        kind: "check\t:éñ",
+        est_mb: 6144,
+        cpus: 4,
+        cgroup_path: "/sys/fs/cgroup/a\tb\nc\r:éñ日本語",
+        client_pid: 424242,
+    };
+    let +ask_enc = Daemon.Protocol.encode_ask(ask);
+    let +ask_ok = match Daemon.Protocol.decode_ask(ask_enc) {
+        Option::Some(a) => a.kind == ask.kind && a.est_mb == ask.est_mb && a.cpus == ask.cpus && a.cgroup_path == ask.cgroup_path && a.client_pid == ask.client_pid,
+        Option::None => false,
+    } && match Daemon.Protocol.decode_ask(ask_enc.slice(0, ask_enc.len().sat_sub(1))) { Option::None => true, Option::Some(_a) => false };
+    let +tk = Daemon.Protocol.Ticket { id: 18446744073709551615, granted_mb: 0, cpus: 64 };
+    let +tk_enc = Daemon.Protocol.encode_ticket(tk);
+    let +tk_ok = match Daemon.Protocol.decode_ticket(tk_enc) {
+        Option::Some(t) => t.id == tk.id && t.granted_mb == tk.granted_mb && t.cpus == tk.cpus,
+        Option::None => false,
+    } && match Daemon.Protocol.decode_ticket(tk_enc.slice(0, tk_enc.len().sat_sub(1))) { Option::None => true, Option::Some(_t) => false };
+    let +r1 = Daemon.Protocol.Request { proto: 1, id: 7, op: "root", compiler_id: "0.371.1|aaa", db_dev_ino: "1:2", branch: "main", expect_snapshot: "snapA", payload: "" };
+    let +r2 = Daemon.Protocol.Request { proto: 1, id: 7, op: "root", compiler_id: "0.371.1|bbb", db_dev_ino: "1:2", branch: "main", expect_snapshot: "snapA", payload: "" };
+    let +r3 = Daemon.Protocol.Request { proto: 1, id: 7, op: "root", compiler_id: "0.371.1|aaa", db_dev_ino: "1:2", branch: "main", expect_snapshot: "snapB", payload: "" };
+    let +ax7_ok = Daemon.Protocol.encode_req(r1) != Daemon.Protocol.encode_req(r2)
+        && Daemon.Protocol.encode_req(r1) != Daemon.Protocol.encode_req(r3)
+        && Daemon.Protocol.proto_compatible(1, 1)
+        && Daemon.Protocol.proto_compatible(0, 0) == false
+        && Daemon.Protocol.proto_compatible(1, 2) == false
+        && Daemon.Protocol.proto_compatible(2, 1) == false;
+    let +rej_ok = Test.DirtdEquiv.check_u64_and_req_rej() && Test.DirtdEquiv.check_resp_ask_tk_rej();
+    if adv_req_ok == false {
+        1
+    } else if adv_resp_ok == false {
+        2
+    } else if ask_ok == false {
+        3
+    } else if tk_ok == false {
+        4
+    } else if ax7_ok == false {
+        5
+    } else if rej_ok == false {
+        6
+    } else {
+        0
+    }
+}
+

@@ -39,6 +39,19 @@ fn Cli.Parse.canonical(+av: Vec<String>) -> Vec<String> {
     if ref {
         let h = Core.Str.empty_strs().push(av.get_str(0)).push(av.get_str(1)).push(av.get_str(4)).push(av.get_str(2)).push(av.get_str(3));
         Cli.Args.drop_prefix_loop(av.len(), av, 5, h)
+    } else if av.get_str(1) == "daemon" {
+        Cli.Parse.canonical_daemon(av)
+    } else { av }
+}
+
+fn Cli.Parse.canonical_daemon(+av: Vec<String>) -> Vec<String> {
+    if av.len() >= 3 && av.get_str(1) == "daemon" && av.get_str(2).starts_with("-") {
+        let sub_idx = Cli.Parse.find_daemon_sub(av.len(), av, 2);
+        if sub_idx > 2 {
+            let head = Core.Str.empty_strs().push(av.get_str(0)).push("daemon").push(av.get_str(sub_idx));
+            let mid = for acc = head; i in 2..sub_idx { acc.push(av.get_str(i)) };
+            Cli.Args.drop_prefix_loop(av.len(), av, sub_idx.wrap_add(1), mid)
+        } else { av }
     } else { av }
 }
 
@@ -57,6 +70,23 @@ fn Cli.Parse.constraints(+path: String, +flags: Vec<String>, n: u64) -> String {
     else if path == "find" && Cli.Parse.multiple_filters(flags, n) { "ConflictingFilters" }
     else if path == "patch" && Core.Args.has_flag(flags, "--old") != Core.Args.has_flag(flags, "--new") { "MissingFlag (--old and --new must be passed together)" }
     else { "" }
+}
+
+fn Cli.Parse.find_daemon_sub(rem: u64, +av: Vec<String>, i: u64) -> u64 {
+    if rem == 0 || i >= av.len() {
+        0
+    } else {
+        let tok = av.get_str(i);
+        if tok == "--db" || tok == "--socket" || tok == "--idle-ms" {
+            Cli.Parse.find_daemon_sub(rem.sat_sub(1), av, i.wrap_add(2))
+        } else if tok.starts_with("-") {
+            Cli.Parse.find_daemon_sub(rem.sat_sub(1), av, i.wrap_add(1))
+        } else if tok == "status" || tok == "stop" || tok == "compact" || tok == "serve" {
+            i
+        } else {
+            0
+        }
+    }
 }
 
 fn Cli.Parse.global(+av: Vec<String>) -> Cli.Contract.Input {

@@ -1,0 +1,231 @@
+fn Cli.DaemonHook.build_ask(+path: String, +g: Vec<String>) -> Daemon.Protocol.Ask needs { Env } {
+    let +mem_env = Env.get("DIRT_MAX_MEM_MB");
+    let +est_mb = if mem_env != "" {
+        Core.Str.str_to_u64(mem_env)
+    } else if path == "tee" {
+        256
+    } else {
+        1024
+    };
+    let +jobs_flag = Core.Args.flag_value(g, "--jobs");
+    let +jobs_env = Env.get("DIRT_TEST_JOBS");
+    let +raw_cpus = if jobs_flag != "" {
+        Core.Str.str_to_u64(jobs_flag)
+    } else if jobs_env != "" {
+        Core.Str.str_to_u64(jobs_env)
+    } else {
+        1
+    };
+    let +cpus = if raw_cpus == 0 { 1 } else { raw_cpus };
+    Daemon.Protocol.Ask { kind: path, est_mb: est_mb, cpus: cpus, cgroup_path: "", client_pid: 0 }
+}
+
+@register(CliCommand, "daemon compact")
+fn Cli.DaemonHook.cmd_compact(+c: Cli.Contract.Call) -> Cli.Contract.Result {
+    Cli.DaemonHook.unavailable(c)
+}
+
+@register(CliCommand, "daemon serve")
+fn Cli.DaemonHook.cmd_serve(+c: Cli.Contract.Call) -> Cli.Contract.Result {
+    Cli.DaemonHook.unavailable(c)
+}
+
+@register(CliCommand, "daemon status")
+fn Cli.DaemonHook.cmd_status(+c: Cli.Contract.Call) -> Cli.Contract.Result {
+    Cli.DaemonHook.unavailable(c)
+}
+
+@register(CliCommand, "daemon stop")
+fn Cli.DaemonHook.cmd_stop(+c: Cli.Contract.Call) -> Cli.Contract.Result {
+    Cli.DaemonHook.unavailable(c)
+}
+
+fn Cli.DaemonHook.combine_flags(+g: Vec<String>, +av: Vec<String>, +raw: Vec<String>) -> Vec<String> {
+    let +base = Cli.Args.drop_prefix_loop(g.len(), g, 0, av);
+    if Cli.Daemon.has_no_daemon_flag(raw) && Cli.Daemon.has_no_daemon_flag(base) == false {
+        base.push("--no-daemon")
+    } else {
+        base
+    }
+}
+
+fn Cli.DaemonHook.exec_with_hooks(
+    +s: Cli.Contract.Spec,
+    +av: Vec<String>,
+    +g: Vec<String>,
+    +raw: Vec<String>,
+    supervise: bool,
+    +q: Cli.Contract.Request,
+    +sock: String,
+    my_uid: i64,
+    +cid: String,
+    +dev_ino: String,
+    +db_path: String,
+    +branch: String,
+    want_admit: bool,
+    want_lock: bool,
+) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena, UnixSock } {
+    let +admit_opt = if want_admit {
+        let +ask = Cli.DaemonHook.build_ask(s.path, g);
+        Daemon.Client.admit(sock, my_uid, cid, dev_ino, branch, ask)
+    } else {
+        Option::None
+    };
+    let +no_cache = Core.Args.has_flag(av, "--no-cache") || Core.Args.has_flag(raw, "--no-cache");
+    let +warm_payload = if supervise && Cli.DaemonHook.wants_warm_root(s.path, no_cache, branch.starts_with("_m_")) {
+        match admit_opt {
+            Option::Some(lease) => Cli.DaemonHook.fetch_warm_root(lease.fd, db_path, cid, dev_ino),
+            Option::None => "",
+        }
+    } else {
+        ""
+    };
+    let write_fd = if want_lock {
+        match Daemon.Client.write_lock(sock, my_uid, cid, dev_ino, branch) {
+            Option::Some(fd) => fd,
+            Option::None => -1,
+        }
+    } else {
+        -1
+    };
+    let res = Cli.Resources.dispatch_body_with_warm(s, av, g, raw, q, supervise, warm_payload);
+    let _wu = if write_fd >= 0 { Daemon.Client.write_unlock(write_fd, cid, dev_ino) } else { false };
+    let _rel = match admit_opt {
+        Option::Some(lease) => Daemon.Client.release(lease, cid, dev_ino),
+        Option::None => false,
+    };
+    res
+}
+
+fn Cli.DaemonHook.fetch_warm_root(admit_fd: i64, +db_path: String, +cid: String, +dev_ino: String) -> String needs { Sqlite, UnixSock } {
+    if admit_fd < 0 || db_path == "" || cid == "" {
+        ""
+    } else {
+        // WHY: Daemon.ImagePub publishes main's source hash and Db.Overlay accepts it for any branch.
+        let +expect_snap = Db.Identity.source(db_path, "main");
+        if expect_snap == "" {
+            ""
+        } else {
+            match Daemon.Client.get_root_on_fd(admit_fd, cid, dev_ino, "main", expect_snap) {
+                Option::Some(p) => if p.len() == 0 || p.len() > 4096 { "" } else { p },
+                Option::None => "",
+            }
+        }
+    }
+}
+
+/// Returns true for resource-heavy commands that request an advisory daemon admission ticket.
+@public fn Cli.DaemonHook.is_heavy_admit_cmd(+path: String) -> bool {
+    path == "check"
+        || path == "check-only"
+        || path == "test"
+        || path == "build"
+        || path == "tee"
+}
+
+/// Returns true for branch-mutating commands that take an advisory daemon write lock.
+@public fn Cli.DaemonHook.is_write_cmd(+path: String) -> bool {
+    path == "tee"
+        || path == "tee-batch"
+        || path == "patch"
+        || path == "batch"
+        || path == "cp"
+        || path == "mv"
+        || path == "rm"
+        || path == "rebase"
+        || path == "restore"
+        || path == "reset"
+        || path == "checkpoint"
+        || path == "branch create"
+        || path == "branch rm"
+        || path == "branch prune"
+        || path == "refactor fstrings"
+        || path == "refactor public"
+}
+
+/// Runs a resolved CLI command with advisory daemon admission and branch write-lock hooks.
+@public fn Cli.DaemonHook.run_with_daemon(
+    +s: Cli.Contract.Spec,
+    +av: Vec<String>,
+    +g: Vec<String>,
+    +raw: Vec<String>,
+    supervise: bool,
+    +db_path: String,
+    +branch: String,
+    +exe_path: String,
+) -> (u64, String) needs { Fs, Process, Sqlite, Env, Http, Io, IoCap, Arena, UnixSock, Clock } {
+    if s.path.starts_with("daemon ") {
+        Cli.Execute.run_daemon(s, av, g)
+    } else {
+        let q = Cli.Parse.request(s, Cli.Parse.call(s, "", "", Core.Str.empty_strs(), Core.Str.empty_strs()), av, g, "", Core.Args.flag_value(g, "--branch"));
+        let +has_land = Core.Args.has_flag(av, "--land");
+        let +want_admit = Cli.DaemonHook.is_heavy_admit_cmd(s.path);
+        let +want_lock = Cli.DaemonHook.wants_write_lock(s.path, has_land);
+        if want_admit == false && want_lock == false {
+            Cli.Resources.dispatch_body(s, av, g, raw, q, supervise)
+        } else {
+            let +g_plus_av = Cli.DaemonHook.combine_flags(g, av, raw);
+            if Cli.DaemonHook.should_contact_daemon(Cli.Daemon.has_no_daemon_flag(g_plus_av) == false, false) == false {
+                Cli.Resources.dispatch_body(s, av, g, raw, q, supervise)
+            } else {
+                let +sess = Cli.Daemon.ensure_session(g_plus_av, db_path, exe_path);
+                if sess.ok && sess.uid >= 0 && sess.dev_ino != "" && sess.sock != "" {
+                    let +cid = Daemon.Client.compiler_id();
+                    Cli.DaemonHook.exec_with_hooks(s, av, g, raw, supervise, q, sess.sock, sess.uid, cid, sess.dev_ino, db_path, branch, want_admit, want_lock)
+                } else {
+                    Cli.Resources.dispatch_body(s, av, g, raw, q, supervise)
+                }
+            }
+        }
+    }
+}
+
+/// Returns true only when daemon mode is enabled and the command is not itself a `dirt daemon` management command.
+@public fn Cli.DaemonHook.should_contact_daemon(enabled: bool, is_daemon_cmd: bool) -> bool {
+    enabled && is_daemon_cmd == false
+}
+
+fn Cli.DaemonHook.unavailable(+c: Cli.Contract.Call) -> Cli.Contract.Result {
+    let _p = c.path;
+    Cli.Result.text(1, "DaemonUnavailable", "daemon unavailable (direct mode)")
+}
+
+/// Returns true when a command should fetch a warm frozen root payload over its admission fd.
+@public fn Cli.DaemonHook.wants_warm_root(+path: String, no_cache: bool, is_merge_cand: bool) -> bool {
+    (path == "check" || path == "check-only") && no_cache == false && is_merge_cand == false
+}
+
+/// Returns true when a command should hold an advisory daemon write lock (never with --land).
+@public fn Cli.DaemonHook.wants_write_lock(+path: String, has_land: bool) -> bool {
+    Cli.DaemonHook.is_write_cmd(path) && has_land == false
+}
+
+law Cli.DaemonHook.disabled_skips_daemon(enabled: bool, is_daemon_cmd: bool) -> {
+    Cli.DaemonHook.should_contact_daemon(enabled, is_daemon_cmd) == (enabled && is_daemon_cmd == false)
+}
+
+law Cli.DaemonHook.land_never_write_locked(+path: String) -> {
+    Cli.DaemonHook.wants_write_lock(path, true) == false
+}
+
+law Cli.DaemonHook.merge_and_reads_never_write_locked(+cmd: String) -> {
+    if cmd == "merge" || cmd == "cat" || cmd == "find" || cmd == "grep" || cmd == "status" {
+        Cli.DaemonHook.is_write_cmd(cmd) == false
+            && Cli.DaemonHook.is_heavy_admit_cmd(cmd) == false
+    } else {
+        true
+    }
+}
+
+law Cli.DaemonHook.read_cmds_never_take_write_lock(+cmd: String) -> {
+    if cmd == "cat" || cmd == "find" || cmd == "grep" || cmd == "status" {
+        Cli.DaemonHook.is_write_cmd(cmd) == false
+    } else {
+        true
+    }
+}
+
+law Cli.DaemonHook.warm_root_gate(+path: String, no_cache: bool, is_merge_cand: bool) -> {
+    Cli.DaemonHook.wants_warm_root(path, no_cache, is_merge_cand) == ((path == "check" || path == "check-only") && no_cache == false && is_merge_cand == false)
+}
+

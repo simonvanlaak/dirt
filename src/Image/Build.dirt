@@ -1,0 +1,531 @@
+/// Result of building relocatable units directly from a Dirt DB branch.
+@public struct Image.Build.BranchUnits {
+    snapshot_hash: String,
+    units: Vec<Ir.Unit.RelocUnit>,
+}
+
+/// Result of building and freezing a source program into a page-aligned image segment.
+@public struct Image.Build.SegmentResult {
+    units: Vec<Ir.Unit.RelocUnit>,
+    bytes: Vec<u64>,
+}
+
+/// Per-unit token slice extracted from a TokStream.
+@public struct Image.Build.TokSlice {
+    tok_kinds: Vec<u64>,
+    tok_texts: Vec<String>,
+    tok_lines: Vec<u64>,
+    tok_cols: Vec<u64>,
+    tok_offsets: Vec<u64>,
+}
+
+/// Attaches the [start..end) token span from ts onto a RelocUnit for zero-copy warm queries.
+@public fn Image.Build.attach_tokens(
+    +u: Ir.Unit.RelocUnit,
+    +ts: TokStream,
+    start: u64,
+    end: u64,
+) -> Ir.Unit.RelocUnit {
+    let +sl = Image.Build.slice_tokens(ts, start, end);
+    Ir.Unit.RelocUnit {
+        key: u.key,
+        name: u.name,
+        kind: u.kind,
+        iface_hash: u.iface_hash,
+        impl_hash: u.impl_hash,
+        dep_hashes: u.dep_hashes,
+        spec_hashes: u.spec_hashes,
+        tok_kinds: sl.tok_kinds,
+        tok_texts: sl.tok_texts,
+        tok_lines: sl.tok_lines,
+        tok_cols: sl.tok_cols,
+        tok_offsets: sl.tok_offsets,
+        ir_ops: u.ir_ops,
+        ir_tys: u.ir_tys,
+        ir_s1: u.ir_s1,
+        ir_s2: u.ir_s2,
+        ir_s3: u.ir_s3,
+        ir_a: u.ir_a,
+        ir_b: u.ir_b,
+        ir_c: u.ir_c,
+        ir_d: u.ir_d,
+        ir_lv: u.ir_lv,
+        ir_ln: u.ir_ln,
+        root: u.root,
+        flags: u.flags,
+        ret_ty: u.ret_ty,
+        c_params: u.c_params,
+        smt_params: u.smt_params,
+        smt_decls: u.smt_decls,
+        extra: u.extra,
+        extra2: u.extra2,
+    }
+}
+
+/// Builds an Emit.Overlay.Base index from a list of RelocUnits under the current image ABI.
+@public fn Image.Build.base_from_units(
+    +root: String,
+    +receipt: String,
+    +units: Vec<Ir.Unit.RelocUnit>,
+) -> Emit.Overlay.Base {
+    let +seed = Emit.Overlay.Base {
+        root: root,
+        abi: Ir.Image.layout_abi(),
+        receipt: receipt,
+        ordered_names: Core.Str.empty_strs(),
+        units: Image.Build.empty_units(),
+        index: Core.Util.empty_u64_map(),
+    };
+    for cur = seed; i in 0..units.len() {
+        match units.get(i) {
+            Option::Some(u) => Emit.Overlay.put_base(cur, u),
+            Option::None => cur,
+        }
+    }
+}
+
+/// Loads a Dirt DB branch snapshot and builds its pre-opt RelocUnits with multi_err=true for dirt check parity.
+@public fn Image.Build.build_branch_units(
+    +db: String,
+    +branch: String,
+    +compiler_id: String,
+) -> Option<Image.Build.BranchUnits> needs { Sqlite } {
+    Image.Build.build_branch_units_mode(db, branch, compiler_id, true)
+}
+
+/// Loads a Dirt DB branch snapshot and builds its pre-opt RelocUnits with the requested multi_err mode.
+@public fn Image.Build.build_branch_units_mode(
+    +db: String,
+    +branch: String,
+    +compiler_id: String,
+    multi_err: bool,
+) -> Option<Image.Build.BranchUnits> needs { Sqlite } {
+    let +ok_in = db != "" && branch != "" && Image.Build.can_build_image(compiler_id, false) && Db.Store.branch_exists(db, branch);
+    if ok_in == false {
+        Option::None
+    } else {
+        let +src = Db.Store.db_load_branch_src(db, branch);
+        if src == "" || src == "OK" || src.starts_with("ERROR") {
+            Option::None
+        } else {
+            let +snap_hash = Core.Hash.content_hash(src);
+            match Image.Build.build_units_from_src(src, compiler_id, snap_hash, false, multi_err) {
+                Option::None => Option::None,
+                Option::Some(units) => Option::Some(Image.Build.BranchUnits { snapshot_hash: snap_hash, units: units }),
+            }
+        }
+    }
+}
+
+/// Computes an Emit.Overlay.Delta from source against a base image for Emit.Build.lower_units.
+@public fn Image.Build.build_delta_from_src(
+    +src: String,
+    +base: Emit.Overlay.Base,
+    +compiler_id: String,
+    multi_err: bool,
+) -> Emit.Overlay.Delta {
+    let (s, ts) = Emit.Remote.parsed(src, false);
+    if ts.err != "" {
+        Emit.Overlay.empty_delta("")
+    } else {
+        let +memo = if compiler_id == "" {
+            Core.Str.empty_str_map()
+        } else {
+            Core.Str.empty_str_map().insert("$compiler_id", compiler_id)
+        };
+        let +syms = Image.Build.scan_syms(s, ts, memo);
+        let +sp = Emit.OverlayPlan.scan_spans(ts, syms);
+        if Image.Build.has_dup_unit_name(ts, sp) {
+            Emit.Overlay.empty_delta("")
+        } else {
+            let +scan = Emit.OverlayPlan.scan_with_abi(ts, syms, Ir.Image.layout_abi(), false, multi_err, memo, base);
+            let +present = for pm = Core.Util.empty_u64_map(); i in 0..sp.order.len() {
+                let +kp = sp.kw_pos.get_u64(i);
+                if Image.Build.is_unit_kind(ts, kp) {
+                    pm.insert(sp.order.get_str(i), 1)
+                } else {
+                    pm
+                }
+            };
+            let +d1 = for cur = Emit.Overlay.empty_delta(base.root); bnm in base.ordered_names {
+                if present.contains(bnm) == false {
+                    Emit.Overlay.put_tombstone(cur, bnm)
+                } else {
+                    cur
+                }
+            };
+            for cur = d1; i in 0..sp.order.len() {
+                let +nm = sp.order.get_str(i);
+                let +kp = sp.kw_pos.get_u64(i);
+                let +is_u = Image.Build.is_unit_kind(ts, kp);
+                let +ek = scan.keys.get_str(nm);
+                let +ih = scan.iface_hashes.get_str(nm);
+                let +mh = scan.impl_hashes.get_str(nm);
+                if is_u && Image.Build.unit_changed(base, nm, ek, ih, mh) {
+                    Emit.Overlay.put_upsert(cur, Image.Build.make_delta_upsert(ts, sp, i, nm, ek, ih, mh))
+                } else {
+                    cur
+                }
+            }
+        }
+    }
+}
+
+/// Builds pre-opt reusable units from source and freezes them into a fixed-address segment image.
+@public fn Image.Build.build_segment_from_src(
+    +src: String,
+    +compiler_id: String,
+    +root_hash: String,
+    +receipt: String,
+    base: u64,
+    multi_err: bool,
+) -> Option<Image.Build.SegmentResult> {
+    // WHY: Frozen base units always use run_opt=false ("opt0") to match Emit.Overlay.lower_units_inner.
+    match Image.Build.build_units_from_src(src, compiler_id, root_hash, false, multi_err) {
+        Option::None => Option::None,
+        Option::Some(units) => {
+            if Image.Build.strictly_sorted_unique(units) == false {
+                Option::None
+            } else {
+                match Image.Freeze.pack_segment(base, root_hash, receipt, units) {
+                    Option::None => Option::None,
+                    Option::Some(bytes) => Option::Some(Image.Build.SegmentResult { units: units, bytes: bytes }),
+                }
+            }
+        },
+    }
+}
+
+/// Lowers source into name-sorted RelocUnits; tok_* stores desugared Emit.Remote.parsed tokens for unit kinds.
+/// Warm reads must fall back to SQLite for raw source or non-unit kinds.
+@public fn Image.Build.build_units_from_src(
+    +src: String,
+    +compiler_id: String,
+    +root_hash: String,
+    run_opt: bool,
+    multi_err: bool,
+) -> Option<Vec<Ir.Unit.RelocUnit>> {
+    if Image.Build.can_build_image(compiler_id, false) == false {
+        Option::None
+    } else {
+        let (s, ts) = Emit.Remote.parsed(src, false);
+        if Image.Build.can_build_image(compiler_id, ts.err != "") == false {
+            Option::None
+        } else {
+            let +memo = Core.Str.empty_str_map().insert("$compiler_id", compiler_id);
+            let +lr = Emit.Build.lower_selected(s, ts, run_opt, multi_err, memo);
+            if Image.Build.can_build_image(compiler_id, lr.im.err != "") == false {
+                Option::None
+            } else {
+                match Image.Build.extract_all_units(ts, lr.im, lr.syms, root_hash, run_opt, multi_err, memo) {
+                    Option::None => Option::None,
+                    Option::Some(units) => if Image.Build.strictly_sorted_unique(units) { Option::Some(units) } else { Option::None },
+                }
+            }
+        }
+    }
+}
+
+fn Image.Build.can_build_image(+compiler_id: String, has_err: bool) -> bool {
+    compiler_id != "" && has_err == false
+}
+
+fn Image.Build.decl_index_map(+decls: IrDecls) -> Map<String, u64> {
+    for m = Core.Util.empty_u64_map(); i in 0..decls.names.len() {
+        let +nm = decls.names.get_str(i);
+        let +kd = decls.kinds.get_str(i);
+        if kd != "methods" && kd != "cite" && nm != "" && m.contains(nm) == false {
+            m.insert(nm, i.wrap_add(1))
+        } else {
+            m
+        }
+    }
+}
+
+fn Image.Build.empty_units() -> Vec<Ir.Unit.RelocUnit> {
+    Core.Util.empty_u64s().map(|_x| Ir.Unit.empty(""))
+}
+
+fn Image.Build.extract_all_units(
+    +ts: TokStream,
+    +im: IrMod,
+    +syms: SymTables,
+    +root_hash: String,
+    run_opt: bool,
+    multi_err: bool,
+    +memo: Map<String, String>,
+) -> Option<Vec<Ir.Unit.RelocUnit>> {
+    let +seed = Emit.Overlay.Base {
+        root: root_hash,
+        abi: Ir.Image.layout_abi(),
+        receipt: "",
+        ordered_names: Core.Str.empty_strs(),
+        units: Image.Build.empty_units(),
+        index: Core.Util.empty_u64_map(),
+    };
+    let +sp = Emit.OverlayPlan.scan_spans(ts, syms);
+    if Image.Build.has_dup_unit_name(ts, sp) {
+        Option::None
+    } else {
+        let +scan = Emit.OverlayPlan.scan_with_abi(ts, syms, Ir.Image.layout_abi(), run_opt, multi_err, memo, seed);
+        let +decl_idx = Image.Build.decl_index_map(im.decls);
+        let (raw, _seen, dup) = for (acc, seen, bad) = (Image.Build.empty_units(), Core.Util.empty_u64_map(), false); i in 0..sp.order.len() {
+            let +nm = sp.order.get_str(i);
+            let +is_u = Image.Build.is_unit_kind(ts, sp.kw_pos.get_u64(i));
+            if is_u == false {
+                (acc, seen, bad)
+            } else if seen.contains(nm) {
+                (acc, seen, true)
+            } else {
+                let +ek = scan.keys.get_str(nm);
+                let +slot = decl_idx.get_u64(nm);
+                if ek != "" && slot > 0 {
+                    let +st = sp.starts.get_u64(i);
+                    let +en = sp.ends.get_u64(i);
+                    let +ra = Emit.OverlayPlan.scan_refs(ts, st, en, nm, sp.ifaces, sp.impls, syms);
+                    let +u0 = Ir.Unit.extract_unit(
+                        im.arena,
+                        im.decls,
+                        slot.sat_sub(1),
+                        ek,
+                        scan.iface_hashes.get_str(nm),
+                        scan.impl_hashes.get_str(nm),
+                        ra.deps,
+                        ra.specs,
+                    );
+                    (acc.push(Image.Build.attach_tokens(u0, ts, st, en)), seen.insert(nm, 1), bad)
+                } else {
+                    (acc, seen.insert(nm, 1), bad)
+                }
+            }
+        };
+        if dup {
+            Option::None
+        } else {
+            Option::Some(Image.Build.sort_units(raw))
+        }
+    }
+}
+
+fn Image.Build.has_dup_unit_name(+ts: TokStream, +sp: Emit.OverlayPlan.SpanState) -> bool {
+    let (_seen, _units, dup) = for (seen, units, bad) = (Core.Util.empty_u64_map(), Core.Util.empty_u64_map(), false); i in 0..sp.order.len() {
+        let +nm = sp.order.get_str(i);
+        let +is_u = Image.Build.is_unit_kind(ts, sp.kw_pos.get_u64(i));
+        let +hit = bad || (is_u && seen.contains(nm)) || units.contains(nm);
+        (seen.insert(nm, 1), if is_u { units.insert(nm, 1) } else { units }, hit)
+    };
+    dup
+}
+
+fn Image.Build.is_unit_kind(+ts: TokStream, kp: u64) -> bool {
+    let +kw = ts.texts.get_str(kp);
+    ",fn,host_test,const,law,".contains(f",${kw},") && (kw != "fn" || ts.kinds.get_u64(kp.wrap_add(2)) != 8)
+}
+
+fn Image.Build.make_delta_upsert(
+    +ts: TokStream,
+    +sp: Emit.OverlayPlan.SpanState,
+    idx: u64,
+    +nm: String,
+    +ek: String,
+    +ih: String,
+    +mh: String,
+) -> Ir.Unit.RelocUnit {
+    let +st = sp.starts.get_u64(idx);
+    let +en = sp.ends.get_u64(idx);
+    let +kw = ts.texts.get_str(sp.kw_pos.get_u64(idx));
+    let +sl = Image.Build.slice_tokens(ts, st, en);
+    let +z = Ir.Unit.empty(nm);
+    Ir.Unit.RelocUnit {
+        key: ek,
+        name: nm,
+        kind: kw,
+        iface_hash: ih,
+        impl_hash: mh,
+        dep_hashes: z.dep_hashes,
+        spec_hashes: z.spec_hashes,
+        tok_kinds: sl.tok_kinds,
+        tok_texts: sl.tok_texts,
+        tok_lines: sl.tok_lines,
+        tok_cols: sl.tok_cols,
+        tok_offsets: sl.tok_offsets,
+        ir_ops: z.ir_ops,
+        ir_tys: z.ir_tys,
+        ir_s1: z.ir_s1,
+        ir_s2: z.ir_s2,
+        ir_s3: z.ir_s3,
+        ir_a: z.ir_a,
+        ir_b: z.ir_b,
+        ir_c: z.ir_c,
+        ir_d: z.ir_d,
+        ir_lv: z.ir_lv,
+        ir_ln: z.ir_ln,
+        root: 0,
+        flags: 0,
+        ret_ty: "",
+        c_params: "",
+        smt_params: "",
+        smt_decls: "",
+        extra: "",
+        extra2: "",
+    }
+}
+
+fn Image.Build.merge_unit_pass(
+    +names: Vec<String>,
+    +keys: Vec<String>,
+    +idxs: Vec<u64>,
+    w: u64,
+) -> Vec<u64> {
+    let +n = idxs.len();
+    let +step = w.wrap_mul(2);
+    let +chunks = n.wrap_add(step.sat_sub(1)).wrap_div(step);
+    for out = Core.Util.empty_u64s(); ci in 0..chunks {
+        let +lo = ci.wrap_mul(step);
+        let +mid0 = lo.wrap_add(w);
+        let +mid = if mid0 < n { mid0 } else { n };
+        let +hi0 = lo.wrap_add(step);
+        let +hi = if hi0 < n { hi0 } else { n };
+        let (o2, _i, _j) = for (acc, i, j) = (out, lo, mid); _k in lo..hi {
+            if i < mid && (j >= hi || Image.Build.unit_pair_le(names, keys, idxs.get_u64(i), idxs.get_u64(j))) {
+                (acc.push(idxs.get_u64(i)), i.wrap_add(1), j)
+            } else {
+                (acc.push(idxs.get_u64(j)), i, j.wrap_add(1))
+            }
+        };
+        o2
+    }
+}
+
+fn Image.Build.scan_syms(+s: String, +ts: TokStream, +memo: Map<String, String>) -> SymTables {
+    let +init_syms = Emit.Stream.init_syms(s, false, memo);
+    let +syms0 = Ir.Decls.collect_decls_loop(ts.kinds.len().wrap_add(2), ts, 0, init_syms, 0);
+    // WHY: Mark mutual-recursion $peers: keys so scan_with_abi produces the same canonical keys as lower_units.
+    let +wide = Ir.Reach.prune(Ir.Reach.edges(ts, syms0));
+    let +marked = Ir.Hermetic.noted(ts, Ir.Reach.marks(wide, syms0.struct_fields));
+    SymTables {
+        eff_ret: syms0.eff_ret,
+        eff_methods: syms0.eff_methods,
+        layer_eff: syms0.layer_eff,
+        layer_extern: syms0.layer_extern,
+        fn_ret: syms0.fn_ret,
+        fn_needs: syms0.fn_needs,
+        fn_export: syms0.fn_export,
+        struct_fields: marked,
+        enum_set: syms0.enum_set,
+        c_types: syms0.c_types,
+        c_effs: syms0.c_effs,
+        c_fwd: syms0.c_fwd,
+        wasm_fwd: syms0.wasm_fwd,
+        smt_sorts: syms0.smt_sorts,
+        smt_ctors: syms0.smt_ctors,
+        main_ret: syms0.main_ret,
+        err: syms0.err,
+    }
+}
+
+fn Image.Build.slice_len(ts_len: u64, start: u64, end: u64) -> u64 {
+    let +hi = if end <= ts_len { end } else { ts_len };
+    if start >= hi { 0 } else { hi.sat_sub(start) }
+}
+
+/// Extracts the [start..end) token span from a TokStream, clamped to stream bounds.
+@public fn Image.Build.slice_tokens(+ts: TokStream, start: u64, end: u64) -> Image.Build.TokSlice {
+    let +n = Image.Build.slice_len(ts.kinds.len(), start, end);
+    let +z = Image.Build.TokSlice {
+        tok_kinds: Core.Util.empty_u64s(),
+        tok_texts: Core.Str.empty_strs(),
+        tok_lines: Core.Util.empty_u64s(),
+        tok_cols: Core.Util.empty_u64s(),
+        tok_offsets: Core.Util.empty_u64s(),
+    };
+    for acc = z; i in 0..n {
+        let +p = start.wrap_add(i);
+        Image.Build.TokSlice {
+            tok_kinds: acc.tok_kinds.push(ts.kinds.get_u64(p)),
+            tok_texts: acc.tok_texts.push(ts.texts.get_str(p)),
+            tok_lines: acc.tok_lines.push(ts.lines.get_u64(p)),
+            tok_cols: acc.tok_cols.push(ts.cols.get_u64(p)),
+            tok_offsets: acc.tok_offsets.push(ts.offsets.get_u64(p)),
+        }
+    }
+}
+
+fn Image.Build.sort_units(+units: Vec<Ir.Unit.RelocUnit>) -> Vec<Ir.Unit.RelocUnit> {
+    let +n = units.len();
+    if n <= 1 {
+        units
+    } else {
+        let (names, keys, idxs0) = for (ns, ks, ix) = (Core.Str.empty_strs(), Core.Str.empty_strs(), Core.Util.empty_u64s()); i in 0..n {
+            match units.get(i) {
+                Option::Some(u) => (ns.push(u.name), ks.push(u.key), ix.push(i)),
+                Option::None => (ns.push(""), ks.push(""), ix.push(i)),
+            }
+        };
+        let (order, _w) = for (cur, w) = (idxs0, 1.to_u64()); _p in 0..32 {
+            if w >= n {
+                break (cur, w)
+            } else {
+                (Image.Build.merge_unit_pass(names, keys, cur, w), w.wrap_mul(2))
+            }
+        };
+        for out = Image.Build.empty_units(); i in 0..order.len() {
+            match units.get(order.get_u64(i)) {
+                Option::Some(u) => out.push(u),
+                Option::None => out,
+            }
+        }
+    }
+}
+
+fn Image.Build.strictly_sorted_unique(+units: Vec<Ir.Unit.RelocUnit>) -> bool {
+    let (ok, _prev) = for (good, prev) = (true, ""); i in 0..units.len() {
+        match units.get(i) {
+            Option::Some(u) => {
+                let +step_ok = u.name != "" && (i == 0 || Core.Str.str_lt(prev, u.name));
+                (good && step_ok, u.name)
+            },
+            Option::None => (false, prev),
+        }
+    };
+    ok
+}
+
+fn Image.Build.unit_changed(
+    +base: Emit.Overlay.Base,
+    +nm: String,
+    +ek: String,
+    +ih: String,
+    +mh: String,
+) -> bool {
+    let +bs = base.index.get_u64(nm);
+    if bs == 0 || bs > base.units.len() {
+        true
+    } else {
+        match base.units.get(bs.sat_sub(1)) {
+            Option::Some(bu) => bu.impl_hash != mh || bu.iface_hash != ih || (ek != "" && bu.key != ek),
+            Option::None => true,
+        }
+    }
+}
+
+fn Image.Build.unit_pair_le(+names: Vec<String>, +keys: Vec<String>, a: u64, b: u64) -> bool {
+    let +na = names.get_str(a);
+    let +nb = names.get_str(b);
+    if na != nb {
+        Core.Str.str_lt(nb, na) == false
+    } else {
+        Core.Str.str_lt(keys.get_str(b), keys.get_str(a)) == false
+    }
+}
+
+law Image.Build.empty_compiler_id_rejected(+compiler_id: String, has_err: bool) -> {
+    Image.Build.can_build_image(compiler_id, has_err) == (compiler_id != "" && has_err == false)
+}
+
+law Image.Build.slice_tokens_bounded(ts_len: u64, start: u64, end: u64) -> {
+    Image.Build.slice_len(ts_len, start, end) <= ts_len
+        && (start < end || Image.Build.slice_len(ts_len, start, end) == 0)
+        && (start > end || end > ts_len || Image.Build.slice_len(ts_len, start, end) == end.sat_sub(start))
+}
+
