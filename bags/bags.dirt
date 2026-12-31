@@ -68,6 +68,14 @@ enum Verify.Verdict {
     Unknown { reason: String }
 }
 
+enum Jwt.Fault {
+    Malformed, WrongAlgorithm, WeakKey, BadSignature, BadClaims,
+    Expired, NotYetValid, WrongIssuer, WrongAudience,
+    Unavailable { msg: String }
+}
+
+enum SigV4.Fault { BadUrl, BadInput { field: String }, Unavailable }
+
 struct UiAttr {
     k: String,
     v: String,
@@ -328,6 +336,25 @@ struct Verify.Graph.Space { states: Vec<Verify.Graph.State>, steps: Vec<Verify.G
 @public struct Cf.Provider.Observability {
     logs_percent:u64, traces_percent:u64, invocation_logs:bool, persist:bool
 }
+
+/// now and leeway are in seconds. issuer None skips the issuer check.
+/// audience None accepts only tokens without an aud claim.
+@public struct Jwt.Rules { now: u64, leeway: u64, issuer: Option<String>, audience: Option<String> }
+
+struct Jwt.Token.Parts { signed: String, claims: String, signature_hex: String }
+
+/// url is the exact percent-encoded URL to send. timestamp is UTC, like 20261224T120000Z.
+/// payload_sha256 is lowercase hex, or UNSIGNED-PAYLOAD for S3.
+@public struct SigV4.Request {
+    method: String, url: String, region: String, service: String, payload_sha256: String, timestamp: String
+}
+
+/// session_token is "" for long-term keys.
+@public struct SigV4.Credentials { access_key: String, secret_key: String, session_token: String }
+
+struct SigV4.Url.Parts { host: String, path: String, query: String }
+
+struct Jwt.Claims.Scan { names: Vec<String>, depth: u64, from: u64, last: String, skip: bool }
 
 error UiValidationErr {
     field: String,
@@ -6134,9 +6161,10 @@ const enc=new TextEncoder(), dec=new TextDecoder("utf-8",{fatal:true}), subtle=c
 const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,"0")).join("");
 const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");
 const raw=s=>Uint8Array.from(atob(s.replaceAll("-","+").replaceAll("_","/")),x=>x.charCodeAt(0));
+const algo={name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"};
+const rsaKey=(sign,pem)=>subtle.importKey(sign?"pkcs8":"spki",raw(pem.replace(/-----[^-]+-----|\s/g,"")),algo,false,[sign?"sign":"verify"]);
 async function jwt(sign,pem,input){
-  const algo={name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"};
-  const key=await subtle.importKey(sign?"pkcs8":"spki",raw(pem.replace(/-----[^-]+-----|\s/g,"")),algo,false,[sign?"sign":"verify"]);
+  const key=await rsaKey(sign,pem);
   if(sign){
     const data=b64(enc.encode('{"alg":"RS256","typ":"JWT"}'))+"."+b64(enc.encode(input));
     return data+"."+b64(await subtle.sign(algo,key,enc.encode(data)));
@@ -6296,6 +6324,14 @@ async function invoke(name,event,env,upload){
       try{return put(await jwt(op==="Crypto.jwt_sign_rs256",str(a),str(b)))}catch{return put("")}
     }
     try{
+      if(op.startsWith("Crypto.rsa_sha256_")){
+        const sign=op==="Crypto.rsa_sha256_sign",key=await rsaKey(sign,str(a));
+        if(key.algorithm.modulusLength<2048)return fail(op);
+        if(sign)return ok(put(hex(await subtle.sign(algo,key,bytes(b)))));
+        const sig=str(c);
+        if(!/^(?:[0-9a-f]{2})+$/.test(sig))return ok(0n);
+        return ok(await subtle.verify(algo,key,Uint8Array.from(sig.match(/../g),x=>parseInt(x,16)),bytes(b))?1n:0n);
+      }
       if(op==="Crypto.sha256_init"){
         if(hashes.size>=32)return fail(op);
         const stream=new crypto.DigestStream("SHA-256"),id=BigInt(next++);
@@ -6903,6 +6939,497 @@ fn Cf.Provider.Wire.switches(v:Cf.Provider.Observability)->(String,String,String
     (Cf.Provider.Wire.flag(v.logs_percent>0 || v.traces_percent>0),
      Cf.Provider.Wire.flag(v.logs_percent>0),Cf.Provider.Wire.flag(v.traces_percent>0),
      Cf.Provider.Wire.flag(v.logs_percent>0 && v.invocation_logs))
+}
+
+fn Url.unreserved(c: u64) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 46 || c == 95 || c == 126
+}
+
+fn Url.escape(c: u64) -> String {
+    let digits = "0123456789ABCDEF";
+    let hi = c.shr(4).bit_and(15);
+    let lo = c.bit_and(15);
+    "%".concat(digits.slice(hi, hi +| 1)).concat(digits.slice(lo, lo +| 1))
+}
+
+/// Percent-encode every byte outside the RFC 3986 unreserved set, for one path segment or query value.
+@public fn Url.encode(s: String) -> String {
+    (for out = StrBuf::new(); i in 0..s.len() {
+        let c = s.byte_at(i).to_u64();
+        out.push(if Url.unreserved(c) { s.slice(i, i +| 1) } else { Url.escape(c) })
+    }).finish()
+}
+
+fn Jwt.B64.digit(v: u64) -> u64 {
+    if v < 26 { v +% 65 } else if v < 52 { v +% 71 } else if v < 62 { v -% 4 } else if v == 62 { 45 } else { 95 }
+}
+
+fn Jwt.B64.value(c: u64) -> u64 {
+    if c >= 65 && c <= 90 { c -% 65 } else if c >= 97 && c <= 122 { c -% 71 } else if c >= 48 && c <= 57 { c +% 4 }
+    else if c == 45 { 62 } else if c == 95 { 63 } else { 64 }
+}
+
+fn Jwt.B64.char(c: u64) -> String {
+    let at = c -| 45;
+    "-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz".slice(at, at +| 1)
+}
+
+fn Jwt.B64.nibble(c: u64) -> u64 { if c < 58 { c -| 48 } else { c -| 87 } }
+
+fn Jwt.B64.hex_of(s: String) -> String {
+    let digits = "0123456789abcdef";
+    (for out = StrBuf::new(); i in 0..s.len() {
+        let c = s.byte_at(i).to_u64();
+        let hi = c.shr(4);
+        let lo = c.bit_and(15);
+        out.push(digits.slice(hi, hi +| 1)).push(digits.slice(lo, lo +| 1))
+    }).finish()
+}
+
+fn Jwt.B64.from_hex(hex: String) -> String {
+    // WHY: Three hex digits and two base64url digits both hold 12 bits.
+    let n = hex.len();
+    let at = |i| if i < n { Jwt.B64.nibble(hex.byte_at(i).to_u64()) } else { 0 };
+    (for out = StrBuf::new(); g in 0..n.wrap_add(2).wrap_div(3) {
+        let i = g *% 3;
+        let v = at(i).shl(8).bit_or(at(i +% 1).shl(4)).bit_or(at(i +% 2));
+        let next = out.push(Jwt.B64.char(Jwt.B64.digit(v.shr(6))));
+        if i +% 1 < n { next.push(Jwt.B64.char(Jwt.B64.digit(v.bit_and(63)))) } else { next }
+    }).finish()
+}
+
+fn Jwt.B64.to_hex(s: String) -> Option<String> {
+    let digits = "0123456789abcdef";
+    let n = s.len();
+    let rest = n.bit_and(3);
+    let (out, ok, last) = for (out, ok, held) = (StrBuf::new(), rest != 1, 0); i in 0..n {
+        let v = Jwt.B64.value(s.byte_at(i).to_u64());
+        if v > 63 { break (out, false, 0) } else if i.bit_and(1) == 0 {
+            let d = v.shr(2);
+            (out.push(digits.slice(d, d +| 1)), ok, v.bit_and(3))
+        } else {
+            let hi = held.shl(2).bit_or(v.shr(4));
+            let lo = v.bit_and(15);
+            let end = i +% 1 == n && rest == 2;
+            let next = out.push(digits.slice(hi, hi +| 1));
+            (if end { next } else { next.push(digits.slice(lo, lo +| 1)) }, ok, if end { lo } else { 0 })
+        }
+    };
+    // WHY: Bits left over after the last whole byte must be zero, or two texts would decode to the same bytes.
+    if ok && last == 0 { Some(out.finish()) } else { None }
+}
+
+fn Jwt.B64.text(s: String) -> Option<String> {
+    let hex = Jwt.B64.to_hex(s)?;
+    let (buf, ok) = for (b, ok) = (StrBuf::new(), true); i in 0..hex.len().shr(1) {
+        let hi = Jwt.B64.nibble(hex.byte_at(i *% 2).to_u64());
+        let lo = Jwt.B64.nibble(hex.byte_at(i *% 2 +% 1).to_u64());
+        let c = hi.shl(4).bit_or(lo);
+        // WHY: Json.Text.byte cannot make the bytes that UTF-8 never contains, so they are rejected first.
+        (b.push(Json.Text.byte(c)), ok && c != 192 && c != 193 && c <= 244)
+    };
+    let raw = buf.finish();
+    if ok && raw.is_valid_utf8() { Some(raw) } else { None }
+}
+
+fn Jwt.Claims.object(s: String) -> bool { Json.valid(s) && s.trim().starts_with("{") && Jwt.Claims.unique(Jwt.Claims.names(s)) }
+
+fn Jwt.Claims.has(doc: String, key: String) -> bool { match Json.get_raw(doc, key) { Some(_) => true, None => false } }
+
+fn Jwt.Claims.in_time(now: u64, leeway: u64, exp: u64, nbf: u64) -> bool { (now < exp || now -| exp < leeway) && nbf <= now +| leeway }
+
+fn Jwt.Claims.seconds(claims: String, key: String, missing: Option<u64>) -> Option<u64> {
+    match Json.get_raw(claims, key) { Some(_) => Json.get_u64(claims, key), None => missing }
+}
+
+fn Jwt.Claims.for_audience(claims: String, wanted: Option<String>) -> bool {
+    match Json.get_raw(claims, "aud") {
+        None => match wanted { Some(_) => false, None => true },
+        Some(raw) => match wanted {
+            None => false,
+            Some(name) => {
+                let all = if raw.starts_with("[") { Json.items(raw) } else { Vec::new().push(raw) };
+                let (found, ok) = for (found, ok) = (false, true); one in all {
+                    match Json.get_str("{\"v\":".concat(one).concat("}"), "v") {
+                        Some(v) => (found || v == name, ok),
+                        None => (found, false),
+                    }
+                };
+                found && ok
+            },
+        },
+    }
+}
+
+fn Jwt.Claims.accept(claims: String, rules: Jwt.Rules) -> Result<String, Jwt.Fault> {
+    if !Jwt.Claims.object(claims) { Err(Jwt.Fault::BadClaims) } else {
+        let exp = Jwt.Claims.seconds(claims, "exp", None);
+        let nbf = Jwt.Claims.seconds(claims, "nbf", Some(0));
+        let issued = match rules.issuer { None => true, Some(want) => Json.get_str(claims, "iss") == Some(want) };
+        match exp {
+            None => Err(Jwt.Fault::BadClaims),
+            Some(e) => match nbf {
+                None => Err(Jwt.Fault::BadClaims),
+                Some(s) => if !Jwt.Claims.in_time(rules.now, rules.leeway, e, 0) { Err(Jwt.Fault::Expired) }
+                    else if !Jwt.Claims.in_time(rules.now, rules.leeway, e, s) { Err(Jwt.Fault::NotYetValid) }
+                    else if !issued { Err(Jwt.Fault::WrongIssuer) }
+                    else if !Jwt.Claims.for_audience(claims, rules.audience) { Err(Jwt.Fault::WrongAudience) }
+                    else { Ok(claims) },
+            },
+        }
+    }
+}
+
+fn Jwt.Token.open(token: String, alg: String) -> Result<Jwt.Token.Parts, Jwt.Fault> {
+    let ps = token.split(".");
+    let head = match Jwt.B64.text(ps.get_str(0)) { Some(h) => h, None => "" };
+    if ps.len() != 3 || !Jwt.Claims.object(head) { Err(Jwt.Fault::Malformed) }
+    else if Json.get_str(head, "alg") != Some(alg) { Err(Jwt.Fault::WrongAlgorithm) }
+    // WHY: RFC 7515 requires rejection of critical extensions that the reader does not implement.
+    else if Jwt.Claims.has(head, "crit") { Err(Jwt.Fault::Malformed) }
+    else {
+        match Jwt.B64.to_hex(ps.get_str(2)) {
+            None => Err(Jwt.Fault::Malformed),
+            Some(sig) => Ok(Jwt.Token.Parts {
+                signed: ps.get_str(0).concat(".").concat(ps.get_str(1)), claims: ps.get_str(1), signature_hex: sig
+            }),
+        }
+    }
+}
+
+fn Jwt.Token.close(p: Jwt.Token.Parts, rules: Jwt.Rules) -> Result<String, Jwt.Fault> {
+    match Jwt.B64.text(p.claims) { Some(claims) => Jwt.Claims.accept(claims, rules), None => Err(Jwt.Fault::Malformed) }
+}
+
+fn Jwt.Token.body(alg: String, claims: String) -> String {
+    let head = "{\"alg\":\"".concat(alg).concat("\",\"typ\":\"JWT\"}");
+    Jwt.B64.from_hex(Jwt.B64.hex_of(head)).concat(".").concat(Jwt.B64.from_hex(Jwt.B64.hex_of(claims)))
+}
+
+/// Sign a JSON object with HMAC-SHA256. The secret needs 32 bytes or more.
+@public fn Jwt.sign_hs256(claims: String, secret: String) -> Result<String, Jwt.Fault> needs { Crypto } {
+    if secret.len() < 32 { Err(Jwt.Fault::WeakKey) }
+    else if !Jwt.Claims.object(claims) { Err(Jwt.Fault::BadClaims) }
+    else {
+        let signed = Jwt.Token.body("HS256", claims);
+        let mac = Crypto.hmac_sha256(secret, signed);
+        if mac.len() != 64 { Err(Jwt.Fault::Unavailable { msg: "HMAC-SHA256 failed" }) }
+        else { Ok(signed.concat(".").concat(Jwt.B64.from_hex(mac))) }
+    }
+}
+
+/// Sign a JSON object with RSASSA-PKCS1-v1_5 and SHA-256. The key is unencrypted PEM with 2048 bits or more.
+@public fn Jwt.sign_rs256(claims: String, private_pem: String) -> Result<String, Jwt.Fault> needs { Crypto } {
+    if !Jwt.Claims.object(claims) { Err(Jwt.Fault::BadClaims) } else {
+        let signed = Jwt.Token.body("RS256", claims);
+        match Crypto.rsa_sha256_sign(private_pem, signed) {
+            Ok(sig) => Ok(signed.concat(".").concat(Jwt.B64.from_hex(sig))),
+            Err(e) => Err(Jwt.Fault::Unavailable { msg: e.msg }),
+        }
+    }
+}
+
+/// Return the claims of a valid HS256 token. The exp claim is required.
+@public fn Jwt.verify_hs256(token: String, secret: String, rules: Jwt.Rules) -> Result<String, Jwt.Fault> needs { Crypto } {
+    if secret.len() < 32 { Err(Jwt.Fault::WeakKey) } else {
+        let p = Jwt.Token.open(token, "HS256")?;
+        if Crypto.hmac_sha256_verify(secret, p.signed, p.signature_hex) { Jwt.Token.close(p, rules) }
+        else { Err(Jwt.Fault::BadSignature) }
+    }
+}
+
+/// Return the claims of a valid RS256 token. The exp claim is required.
+@public fn Jwt.verify_rs256(token: String, public_pem: String, rules: Jwt.Rules) -> Result<String, Jwt.Fault> needs { Crypto } {
+    let p = Jwt.Token.open(token, "RS256")?;
+    match Crypto.rsa_sha256_verify(public_pem, p.signed, p.signature_hex) {
+        Ok(good) => if good { Jwt.Token.close(p, rules) } else { Err(Jwt.Fault::BadSignature) },
+        Err(e) => Err(Jwt.Fault::Unavailable { msg: e.msg }),
+    }
+}
+
+fn SigV4.Check.digit(c: u64) -> bool { c >= 48 && c <= 57 }
+
+fn SigV4.Check.unreserved(c: u64) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || SigV4.Check.digit(c) || c == 45 || c == 46 || c == 95 || c == 126
+}
+
+fn SigV4.Check.visible(c: u64) -> bool { c >= 33 && c <= 126 }
+
+fn SigV4.Check.name(s: String) -> bool {
+    for ok = s != ""; i in 0..s.len() { ok && SigV4.Check.unreserved(s.byte_at(i).to_u64()) }
+}
+
+fn SigV4.Check.token(s: String) -> bool {
+    for ok = true; i in 0..s.len() { ok && SigV4.Check.visible(s.byte_at(i).to_u64()) }
+}
+
+fn SigV4.Check.timestamp(s: String) -> bool {
+    for ok = s.len() == 16; i in 0..s.len() {
+        let c = s.byte_at(i).to_u64();
+        ok && (if i == 8 { c == 84 } else if i == 15 { c == 90 } else { SigV4.Check.digit(c) })
+    }
+}
+
+fn SigV4.Check.payload(s: String, service: String) -> bool {
+    if s == "UNSIGNED-PAYLOAD" { service == "s3" } else {
+        for ok = s.len() == 64; i in 0..s.len() {
+            let c = s.byte_at(i).to_u64();
+            ok && (SigV4.Check.digit(c) || (c >= 97 && c <= 102))
+        }
+    }
+}
+
+fn SigV4.Url.nibble(c: u64) -> u64 {
+    if c >= 48 && c <= 57 { c -% 48 } else if c >= 65 && c <= 70 { c -% 55 } else if c >= 97 && c <= 102 { c -% 87 } else { 16 }
+}
+
+fn SigV4.Url.escape(v: u64) -> String {
+    let digits = "0123456789ABCDEF";
+    let hi = v.shr(4).bit_and(15);
+    let lo = v.bit_and(15);
+    if SigV4.Check.unreserved(v) {
+        let at = v -| 45;
+        "-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~".slice(at, at +| 1)
+    } else { "%".concat(digits.slice(hi, hi +| 1)).concat(digits.slice(lo, lo +| 1)) }
+}
+
+fn SigV4.Url.canonical(s: String, keep: u64) -> Option<String> {
+    // WHY: Services decode and encode again before they sign, so equivalent spellings need one form here.
+    let (out, ok, skip) = for (out, ok, skip) = (StrBuf::new(), true, 0); i in 0..s.len() {
+        let c = s.byte_at(i).to_u64();
+        if !ok || skip > 0 { (out, ok, skip -| 1) } else if c == 37 {
+            let hi = if i +% 1 < s.len() { SigV4.Url.nibble(s.byte_at(i +% 1).to_u64()) } else { 16 };
+            let lo = if i +% 2 < s.len() { SigV4.Url.nibble(s.byte_at(i +% 2).to_u64()) } else { 16 };
+            (out.push(SigV4.Url.escape(hi.shl(4).bit_or(lo))), hi < 16 && lo < 16, 2)
+        } else if c == keep { (out.push(s.slice(i, i +| 1)), true, 0) }
+        else { (out.push(SigV4.Url.escape(c)), SigV4.Url.allowed(c, keep), 0) }
+    };
+    if ok && skip == 0 { Some(out.finish()) } else { None }
+}
+
+fn SigV4.Url.allowed(c: u64, keep: u64) -> bool {
+    // WHY: Services read a raw plus sign in a query as a space, so it must arrive as %2B or %20.
+    SigV4.Check.unreserved(c) || c == 33 || c == 36 || c == 38 || c == 39 || c == 40 || c == 41 || c == 42 || c == 44
+        || c == 58 || c == 59 || c == 61 || c == 64 || (c == 43 && keep == 47) || ((c == 47 || c == 63) && keep != 47)
+}
+
+fn SigV4.Url.cut(s: String, mark: u64) -> u64 {
+    for at = s.len(); i in 0..s.len() { if s.byte_at(i).to_u64() == mark { break i } else { at } }
+}
+
+fn SigV4.Url.split(url: String) -> Option<SigV4.Url.Parts> {
+    let rest = if url.starts_with("https://") { url.slice(8, url.len()) } else if url.starts_with("http://") { url.slice(7, url.len()) } else { "" };
+    let q = SigV4.Url.cut(rest, 63);
+    let front = rest.slice(0, q);
+    let p = SigV4.Url.cut(front, 47);
+    let host = front.slice(0, p);
+    let named = for ok = host != ""; i in 0..host.len() {
+        let c = host.byte_at(i).to_u64();
+        ok && (SigV4.Check.unreserved(c) || c == 58 || c == 91 || c == 93)
+    };
+    if !named { None } else {
+        Some(SigV4.Url.Parts {
+            host: host,
+            path: if p == front.len() { "/" } else { front.slice(p, front.len()) },
+            query: if q == rest.len() { "" } else { rest.slice(q +| 1, rest.len()) }
+        })
+    }
+}
+
+fn SigV4.Url.path(raw: String, service: String) -> Option<String> {
+    let once = SigV4.Url.canonical(raw, 47)?;
+    // WHY: HTTP clients remove dot segments after signing, and services other than S3 also merge slashes.
+    if once.concat("/").contains("/./") || once.concat("/").contains("/../") { None }
+    else if service == "s3" { Some(once) }
+    else if once.contains("//") { None }
+    else { Some(once.replace("%", "%25")) }
+}
+
+fn SigV4.Query.before(a: String, b: String) -> bool {
+    let n = if a.len() < b.len() { a.len() } else { b.len() };
+    let order = for order = 0; i in 0..n {
+        let x = a.byte_at(i).to_u64();
+        let y = b.byte_at(i).to_u64();
+        if x < y { break 1 } else if x > y { break 2 } else { order }
+    };
+    order == 1 || (order == 0 && a.len() < b.len())
+}
+
+fn SigV4.Query.insert(sorted: Vec<String>, item: String) -> Vec<String> {
+    let (out, placed) = for (out, placed) = (Vec::new(), false); one in sorted {
+        if !placed && SigV4.Query.before(item, one) { (out.push(item).push(one), true) } else { (out.push(one), placed) }
+    };
+    if placed { out } else { out.push(item) }
+}
+
+fn SigV4.Query.join(rows: Vec<String>) -> String {
+    for text = ""; row in rows { if text == "" { row } else { text.concat("&").concat(row) } }
+}
+
+fn SigV4.Query.canonical(raw: String) -> Option<String> {
+    let (rows, ok) = for (rows, ok) = (Vec::new(), true); one in raw.split("&") {
+        let at = SigV4.Url.cut(one, 61);
+        let name = SigV4.Url.canonical(one.slice(0, at), 0);
+        let value = SigV4.Url.canonical(one.slice(at +| 1, one.len()), 0);
+        if one == "" { (rows, ok) } else {
+            match name {
+                None => (rows, false),
+                Some(k) => match value {
+                    None => (rows, false),
+                    // WHY: The mark ! sorts before every encoded character, so names order before values.
+                    Some(v) => (SigV4.Query.insert(rows, k.concat("!").concat(v)), ok),
+                },
+            }
+        }
+    };
+    if !ok { None } else {
+        Some(SigV4.Query.join(rows).replace("!", "="))
+    }
+}
+
+fn SigV4.Check.request(r: SigV4.Request, c: SigV4.Credentials) -> String {
+    let upper = for ok = r.method != ""; i in 0..r.method.len() {
+        let b = r.method.byte_at(i).to_u64();
+        ok && b >= 65 && b <= 90
+    };
+    if !upper { "method" }
+    else if !SigV4.Check.name(r.region) { "region" }
+    else if !SigV4.Check.name(r.service) { "service" }
+    else if !SigV4.Check.timestamp(r.timestamp) { "timestamp" }
+    else if !SigV4.Check.payload(r.payload_sha256, r.service) { "payload_sha256" }
+    else if !SigV4.Check.name(c.access_key) { "access_key" }
+    else if c.secret_key == "" { "secret_key" }
+    else if !SigV4.Check.token(c.session_token) { "session_token" }
+    else { "" }
+}
+
+fn SigV4.chain(secret: String, date: String, region: String, service: String, text: String) -> String needs { Crypto } {
+    let day = Crypto.hmac_sha256("AWS4".concat(secret), date);
+    let place = if day == "" { "" } else { Crypto.hmac_sha256_hex_key(day, region) };
+    let use_for = if place == "" { "" } else { Crypto.hmac_sha256_hex_key(place, service) };
+    let key = if use_for == "" { "" } else { Crypto.hmac_sha256_hex_key(use_for, "aws4_request") };
+    if key == "" { "" } else { Crypto.hmac_sha256_hex_key(key, text) }
+}
+
+/// Return the header lines that sign the request, joined by newlines. Send them unchanged with the same URL.
+@public fn SigV4.headers(r: SigV4.Request, c: SigV4.Credentials) -> Result<String, SigV4.Fault> needs { Crypto } {
+    let bad = SigV4.Check.request(r, c);
+    if bad != "" { Err(SigV4.Fault::BadInput { field: bad }) } else {
+        match SigV4.Url.split(r.url) {
+            None => Err(SigV4.Fault::BadUrl),
+            Some(u) => match SigV4.Url.path(u.path, r.service) {
+                None => Err(SigV4.Fault::BadUrl),
+                Some(path) => match SigV4.Query.canonical(u.query) {
+                    None => Err(SigV4.Fault::BadUrl),
+                    Some(query) => SigV4.finish(r, c, u.host, r.method.concat("\n").concat(path).concat("\n").concat(query)),
+                },
+            },
+        }
+    }
+}
+
+fn SigV4.finish(r: SigV4.Request, c: SigV4.Credentials, host: String, start: String) -> Result<String, SigV4.Fault> needs { Crypto } {
+    let s3 = r.service == "s3";
+    let temporary = c.session_token != "";
+    let names = "host;".concat(if s3 { "x-amz-content-sha256;" } else { "" }).concat("x-amz-date")
+        .concat(if temporary { ";x-amz-security-token" } else { "" });
+    let hash = Crypto.sha256(f"${start}\nhost:${host}\n${SigV4.lines(r, c, ":")}\n${names}\n${r.payload_sha256}");
+    let date = r.timestamp.slice(0, 8);
+    let scope = f"${date}/${r.region}/${r.service}/aws4_request";
+    let sig = SigV4.chain(c.secret_key, date, r.region, r.service, f"AWS4-HMAC-SHA256\n${r.timestamp}\n${scope}\n${hash}");
+    if hash.len() != 64 || sig.len() != 64 { Err(SigV4.Fault::Unavailable) } else {
+        Ok(SigV4.lines(r, c, ": ").concat(f"Authorization: AWS4-HMAC-SHA256 Credential=${c.access_key}/${scope}, SignedHeaders=${names}, Signature=${sig}"))
+    }
+}
+
+fn Jwt.Claims.unset() -> Option<String> { None }
+
+/// Rules for this time in seconds. They skip the issuer check and refuse tokens that name an audience.
+@public fn Jwt.at(now: u64, leeway: u64) -> Jwt.Rules {
+    Jwt.Rules { now: now, leeway: leeway, issuer: Jwt.Claims.unset(), audience: Jwt.Claims.unset() }
+}
+
+/// Require this issuer and this audience.
+@public fn Jwt.expect(rules: Jwt.Rules, issuer: String, audience: String) -> Jwt.Rules {
+    Jwt.Rules { now: rules.now, leeway: rules.leeway, issuer: Some(issuer), audience: Some(audience) }
+}
+
+fn Test.Signing.is(r: Result<String, Jwt.Fault>, want: Jwt.Fault) -> bool { match r { Ok(_) => false, Err(got) => got == want } }
+
+fn Test.Signing.gives(r: Result<String, Jwt.Fault>, want: String) -> bool { match r { Ok(got) => got == want, Err(_) => false } }
+
+fn Test.Signing.at(now: u64) -> Jwt.Rules { Jwt.at(now, 0) }
+
+fn Test.Signing.forge(head: String, claims: String) -> String needs { Crypto } {
+    let signed = Jwt.B64.from_hex(Jwt.B64.hex_of(head)).concat(".").concat(Jwt.B64.from_hex(Jwt.B64.hex_of(claims)));
+    signed.concat(".").concat(Jwt.B64.from_hex(Crypto.hmac_sha256(Test.Signing.SECRET, signed)))
+}
+
+fn Test.Signing.check(claims: String, rules: Jwt.Rules) -> Result<String, Jwt.Fault> needs { Crypto } {
+    Jwt.verify_hs256(Test.Signing.forge("{\"alg\":\"HS256\"}", claims), Test.Signing.SECRET, rules)
+}
+
+fn Test.Signing.sign(url: String, service: String, secret: String, stamp: String) -> String needs { Crypto } {
+    let r = SigV4.Request {
+        method: "GET", url: url, region: "us-east-1", service: service, timestamp: stamp,
+        payload_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    };
+    match SigV4.headers(r, SigV4.Credentials { access_key: "AKIDEXAMPLE", secret_key: secret, session_token: "" }) {
+        Ok(s) => s.slice(s.len() -| 64, s.len()),
+        Err(f) => match f { SigV4.Fault::BadUrl => "url", SigV4.Fault::BadInput { field } => field, SigV4.Fault::Unavailable => "down" },
+    }
+}
+
+fn Jwt.Claims.names(doc: String) -> Vec<String> {
+    // WHY: In valid JSON the string before a colon at depth 1 is a top-level name.
+    let start = Jwt.Claims.Scan { names: Vec::new(), depth: 0, from: 0, last: "", skip: false };
+    let end = for z = start; i in 0..doc.len() {
+        let c = doc.byte_at(i).to_u64();
+        if z.from > 0 { Jwt.Claims.in_string(z, doc, i, c) } else { Jwt.Claims.outside(z, i, c) }
+    };
+    end.names
+}
+
+fn Jwt.Claims.unique(names: Vec<String>) -> bool {
+    // WHY: Readers disagree on which duplicate counts, so a token with one could mean two things.
+    let (seen, ok) = for (seen, ok) = (Map::new(), true); raw in names {
+        match Json.get_str("{\"v\":".concat(raw).concat("}"), "v") {
+            Some(name) => (seen.insert(name, 1), ok && !seen.contains(name)),
+            None => (seen, false),
+        }
+    };
+    ok
+}
+
+fn SigV4.lines(r: SigV4.Request, c: SigV4.Credentials, gap: String) -> String {
+    (if r.service == "s3" { f"x-amz-content-sha256${gap}${r.payload_sha256}\n" } else { "" })
+        .concat(f"x-amz-date${gap}${r.timestamp}\n")
+        .concat(if c.session_token != "" { f"x-amz-security-token${gap}${c.session_token}\n" } else { "" })
+}
+
+fn Test.Signing.token_headers(token: String) -> String needs { Crypto } {
+    let r = SigV4.Request {
+        method: "GET", url: "https://h/", region: "r", service: "ec2", timestamp: "20130524T000000Z",
+        payload_sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    };
+    match SigV4.headers(r, SigV4.Credentials { access_key: "A", secret_key: "s", session_token: token }) { Ok(s) => s, Err(_) => "" }
+}
+
+fn Jwt.Claims.in_string(z: Jwt.Claims.Scan, doc: String, i: u64, c: u64) -> Jwt.Claims.Scan {
+    let ends = !z.skip && c == 34;
+    Jwt.Claims.Scan {
+        names: z.names, depth: z.depth, from: if ends { 0 } else { z.from },
+        last: if ends { doc.slice(z.from -| 1, i +| 1) } else { z.last }, skip: !z.skip && c == 92
+    }
+}
+
+fn Jwt.Claims.outside(z: Jwt.Claims.Scan, i: u64, c: u64) -> Jwt.Claims.Scan {
+    let depth = if c == 123 || c == 91 { z.depth +| 1 } else if c == 125 || c == 93 { z.depth -| 1 } else { z.depth };
+    let named = c == 58 && z.depth == 1;
+    Jwt.Claims.Scan {
+        names: if named { z.names.push(z.last) } else { z.names }, depth: depth,
+        from: if c == 34 { i +| 1 } else { 0 }, last: z.last, skip: false
+    }
 }
 
 law Ui.Dom.diff_same_tag_and_key_reuses(same_tag: bool, same_key: bool) -> {
@@ -7930,6 +8457,32 @@ law Cf.Provider.Wire.signals(v:Cf.Provider.Observability)->{
     && ((s.3=="true")== (v.logs_percent>0 && v.invocation_logs))
 }
 
+law Jwt.B64.value_undoes_digit(v: u64) -> { if v < 64 { Jwt.B64.value(Jwt.B64.digit(v)) == v } else { true } }
+
+law Jwt.B64.digit_undoes_value(c: u64) -> {
+    if Jwt.B64.value(c) < 64 { Jwt.B64.digit(Jwt.B64.value(c)) == c } else { true }
+}
+
+law Jwt.Claims.never_before_start(now: u64, leeway: u64, exp: u64, nbf: u64) -> {
+    if Jwt.Claims.in_time(now, leeway, exp, nbf) { nbf -| leeway <= now } else { true }
+}
+
+law SigV4.Check.no_header_injection(c: u64) -> {
+    if SigV4.Check.visible(c) || SigV4.Check.unreserved(c) { c != 10 && c != 13 && c != 32 && c != 0 } else { true }
+}
+
+law Url.keeps_only_rfc3986_unreserved(c: u64) -> {
+    let letter = (c >= 65 && c < 91) || (c > 96 && c <= 122);
+    let mark = c == 45 || c == 46 || c == 95 || c == 126;
+    Url.unreserved(c) == (letter || mark || (c > 47 && c < 58))
+}
+
+law Jwt.Claims.ends_with_leeway(now: u64, leeway: u64, exp: u64, nbf: u64) -> {
+    let end = exp +| leeway;
+    let past_range = exp > 18446744073709551615 -| leeway;
+    if nbf <= now { Jwt.Claims.in_time(now, leeway, exp, nbf) == (past_range || now < end) } else { true }
+}
+
 host_test Test.Bags.selftest_ui_and_uidev() {
     let +btn = Ui.button("Save", UiTone::Primary, UiSize::Md, false, "save");
     let +html = Ui.Dom.render_html(btn);
@@ -8478,6 +9031,98 @@ host_test Test.Cf.observed_plan(){
         .wrap_add(assert(sent && rejected && rejected_trace,"apply exact host and reject invalid rates"))
         .wrap_add(assert(off.contains(r#""observability":{"enabled":false"#) && off.contains(r#""logs":{"enabled":false,"invocation_logs":false"#),"zero turns off both signals"))
         .wrap_add(assert(b.js.split("export default {").len()==2 && b.js.split("const dirtHandlers={").len()==2,"single handler export"))
+    }
+}
+
+const Test.Signing.SECRET: String = "0123456789abcdef0123456789abcdef";
+
+const Test.Signing.PEM: String = r#"-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxpzXMrBf5kCPeavUlSBX
+JiO+0F4ffFfLFnWmHjLlOiIEDvfWM7BG5PVy+dL7J/B64x6ntsGXpEEsWL85ZE0Q
+gQxWKMAozQ+EuDfJOFfxaypilXWUzxVODyooFQ4AfOd/4w7NuUxtRUfVi2Sf+zD6
+v5pV0NIGIi4cPR8hGfYP7RPyCOHb0yeM8g0Y0IOiseUw20hKjXa0w3edYQfCfiox
+RoJbNDVTIVs1nGSUSlxxP7I+Rccq7FTJ9bfBwVZ8wUNC9J2kk1+SYKTSww1Qy7Uc
+GmFphAJJQpgDa6ev+QfZ9+9ZkSAtGXlTjJ7brmoxTO5oQlZdX5Mcbsuhe5TiWQFR
+ZQIDAQAB
+-----END PUBLIC KEY-----
+"#;
+
+const Test.Signing.RS: String = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjIwMDAsIm4iOiLDqfCfmIAifQ.h2T5eAhnXkXE2a2xBspjR_8M2B_L5TsLxnvsFbwwjqKbt4eY4CRDOPhKTYYIFgPnHiGn_Gt_LzqcFaXBCv6SZHOfCoVXQDBs74hIxTH5WxlBdV-klOCrsha-MihVko0WqbaTJ6Gl0Nqzy5nzup3mrxR9_P4RvK4gmPpx1AI5556v_FCJkyNCUb4rdx4cSApKqjb3XZ23tqUV1tJFyznaiG7hqiRHoi4xKDaIu-hkCY3VtINql90yAUNvU0e23K-ray7MOeSkc4XTeOqGm-r2Q0UV9d-R2elKlKF1kQRO34weJI_EkklN22pfyx5JFzVq2E-Iu2lufQyQU5C_PhU8Iw";
+
+host_test Test.Signing.selftest_jwt_tokens() {
+    provide { RealCrypto } {
+        let claims = "{\"exp\":2000,\"n\":\"é😀\"}";
+        let hs = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjIwMDAsIm4iOiLDqfCfmIAifQ.oz0kF4F_enANsBe9aPxbq2D4tA-Ojk5nkhNq4u7pwBE";
+        let key = Test.Signing.SECRET;
+        let now = Test.Signing.at(1000);
+        let edges = Vec::new().push(hs.concat("=")).push(hs.concat(".")).push(hs.concat(" ")).push(hs.replace(".", "")).push("..").push("")
+            .push("eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjIwMDAsIm4iOiL_In0.tBULkZwPEQtKX5HJf8z91OIsB6tHP_C2hncWvM7PLlE").push("eyJhbGciOiJIUzI1NiJ9.eyJleHAiOjIwMDAsIm4iOiLAgCJ9.yunpaqPWYwPM5_1lsBaKo2xwDfpoJEvXj9kyrNqm-nc").push(hs.slice(0, hs.len() -| 1).concat("F"));
+        let closed = for ok = true; t in edges { ok && Test.Signing.is(Jwt.verify_hs256(t, key, now), Jwt.Fault::Malformed) };
+        assert(Test.Signing.gives(Jwt.sign_hs256(claims, key), hs) && Test.Signing.gives(Jwt.verify_hs256(hs, key, now), claims), "HS256 matches Python hmac")
+            .wrap_add(assert(Test.Signing.gives(Jwt.verify_rs256(Test.Signing.RS, Test.Signing.PEM, now), claims), "RS256 matches OpenSSL"))
+            .wrap_add(assert(closed, "malformed, padded, noncanonical and non-UTF-8 tokens"))
+            .wrap_add(assert(Test.Signing.is(Jwt.verify_hs256(hs.concat("AB"), key, now), Jwt.Fault::Malformed) && Test.Signing.is(Jwt.verify_hs256(hs.slice(0, hs.len() -| 3), key, now), Jwt.Fault::BadSignature), "changed signature length"))
+            .wrap_add(assert(Test.Signing.is(Jwt.verify_rs256(Test.Signing.RS.replace("RXhwIjoyMDAw", "RXhwIjozMDAw").slice(0, Test.Signing.RS.len() -| 4).concat("AAAA"), Test.Signing.PEM, now), Jwt.Fault::BadSignature), "changed RSA signature"))
+            .wrap_add(assert(Test.Signing.is(Jwt.verify_hs256(hs, key.slice(0, 31), now), Jwt.Fault::WeakKey) && Test.Signing.is(Jwt.sign_hs256(claims, "short"), Jwt.Fault::WeakKey), "short secrets"))
+            .wrap_add(assert(Test.Signing.is(Jwt.sign_hs256("[1]", key), Jwt.Fault::BadClaims), "claims must be an object"))
+    }
+}
+
+host_test Test.Signing.selftest_jwt_headers() {
+    provide { RealCrypto } {
+        let key = Test.Signing.SECRET;
+        let now = Test.Signing.at(1000);
+        let body = "{\"exp\":2000}";
+        let wrong = r#"{"alg":"none"}|{"alg":"hs256"}|{"alg":"RS256"}|{"typ":"JWT"}|{"x":{"alg":"HS256"}}|{"alg":["HS256"]}"#.split("|");
+        let broken = r#"[]||{"alg":"HS256"}x|{"alg":"HS256","crit":["exp"]}|{"alg":"HS256","crit":null}|{"alg":"none","alg":"HS256"}|{"alg":"HS256","alg":"HS256"}"#.split("|");
+        let a = for ok = true; h in wrong { ok && Test.Signing.is(Jwt.verify_hs256(Test.Signing.forge(h, body), key, now), Jwt.Fault::WrongAlgorithm) };
+        let b = for ok = true; h in broken { ok && Test.Signing.is(Jwt.verify_hs256(Test.Signing.forge(h, body), key, now), Jwt.Fault::Malformed) };
+        let swapped = Jwt.verify_rs256(Test.Signing.forge("{\"alg\":\"HS256\"}", body), Test.Signing.PEM, now);
+        assert(a, "only the requested algorithm").wrap_add(assert(b, "broken and critical headers"))
+            .wrap_add(assert(Test.Signing.is(swapped, Jwt.Fault::WrongAlgorithm), "HMAC token against an RSA key"))
+            .wrap_add(assert(Test.Signing.is(Jwt.verify_hs256(Test.Signing.RS, key, now), Jwt.Fault::WrongAlgorithm), "RSA token against a secret"))
+    }
+}
+
+host_test Test.Signing.selftest_jwt_claims() {
+    provide { RealCrypto } {
+        let at = Test.Signing.at(1000);
+        let me = Jwt.expect(Jwt.at(1000, 5), "me", "x");
+        let bad = r#"{}|{"exp":"2000"}|{"exp":-1}|{"exp":1e9}|{"exp":null}|{"exp":99999999999999999999999}|{"exp":2000,"nbf":"x"}|[1]|{"exp":2000,"exp":1000}|{"exp":2000,"\u0065xp":3000}|{"exp":2000,"a":1,"b":{},"a":1}|{"exp":2000"#.split("|");
+        let shape = for ok = true; c in bad { ok && Test.Signing.is(Test.Signing.check(c, at), Jwt.Fault::BadClaims) };
+        let others = r#"{"exp":2000,"iss":"me"}|{"exp":2000,"iss":"me","aud":["y","xx"]}|{"exp":2000,"iss":"me","aud":{"x":"x"}}|{"exp":2000,"iss":"me","aud":["x",42]}|{"exp":2000,"iss":"me","aud":[["x"]]}"#.split("|");
+        let aud = for ok = true; c in others { ok && Test.Signing.is(Test.Signing.check(c, me), Jwt.Fault::WrongAudience) };
+        let good = r#"{"exp":996,"nbf":1005,"iss":"me","aud":["y","x"],"n":{"exp":1,"n":[{"iss":":\""}]},"v":"\",\"exp\":"}"#;
+        assert(shape, "exp is required and times are whole seconds")
+            .wrap_add(assert(Test.Signing.is(Test.Signing.check(r#"{"exp":1000}"#, at), Jwt.Fault::Expired) && Test.Signing.gives(Test.Signing.check(r#"{"exp":1001}"#, at), r#"{"exp":1001}"#), "expiry boundary"))
+            .wrap_add(assert(Test.Signing.is(Test.Signing.check(r#"{"exp":2000,"nbf":1001}"#, at), Jwt.Fault::NotYetValid), "start boundary"))
+            .wrap_add(assert(aud && Test.Signing.is(Test.Signing.check(r#"{"exp":2000,"aud":"x"}"#, at), Jwt.Fault::WrongAudience), "audience must match, or be absent when none is expected"))
+            .wrap_add(assert(Test.Signing.is(Test.Signing.check(r#"{"exp":2000,"iss":"you","aud":"x"}"#, me), Jwt.Fault::WrongIssuer), "issuer"))
+            .wrap_add(assert(Test.Signing.gives(Test.Signing.check(good, me), good), "leeway, issuer and audience list"))
+    }
+}
+
+host_test Test.Signing.selftest_sigv4() {
+    provide { RealCrypto } {
+        let s3 = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+        let day = "20130524T000000Z";
+        let host = "https://examplebucket.s3.amazonaws.com/";
+        let vanilla = Test.Signing.sign("https://example.amazonaws.com/", "service", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "20150830T123600Z");
+        let urls = "h/|ftp://h/|https://|https:///x|https://u@h/|https://h/a b|https://h/é|https://h/#f|https://h/%|https://h/%zz|https://h/?a+b".split("|");
+        let closed = for ok = true; u in urls { ok && Test.Signing.sign(u, "s3", s3, day) == "url" };
+        let dots = "https://h/a/../b|https://h/..|https://h/a//b|https://h/%2e%2E/a".split("|");
+        let plain = for ok = true; u in dots { ok && Test.Signing.sign(u, "ec2", s3, day) == "url" };
+        assert_eq(vanilla, "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31", "AWS get-vanilla")
+            .wrap_add(assert_eq(Test.Signing.sign(host.concat("?lifecycle"), "s3", s3, day), "fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543", "AWS S3 lifecycle"))
+            .wrap_add(assert_eq(Test.Signing.sign(host.concat("?prefix=J&max-keys=2"), "s3", s3, day), "34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7", "AWS S3 list, sorted query"))
+            .wrap_add(assert_eq(Test.Signing.sign("https://h.example.com:8080/a%2Fb%20c/d?k=%2F&k-1=&k=", "s3", s3, day), "76b4eb8ab16568e7309521541bf77e3a47c477856d8bc3f4d16da752f3026f69", "botocore s3"))
+            .wrap_add(assert_eq(Test.Signing.sign("https://h.example.com:8080/a%2Fb%20c/d?k=%2F&k-1=&k=", "execute-api", s3, day), "44901bb0548056490bd1fe30cd6d18edccf4c2231beb61134d8ffb69f7ee10ab", "botocore execute-api"))
+            .wrap_add(assert(closed && plain, "ambiguous URLs"))
+            .wrap_add(assert(Test.Signing.sign("https://h/a//b", "s3", s3, day).len() == 64 && Test.Signing.sign("https://h/a/%2E./b", "s3", s3, day) == "url", "S3 paths"))
+            .wrap_add(assert(Test.Signing.token_headers("abc:def").contains("x-amz-security-token: abc:def
+"), "header values stay unchanged"))
+            .wrap_add(assert(Test.Signing.sign(host, "a/b", s3, day) == "service" && Test.Signing.sign(host, "s3", "", day) == "secret_key" && Test.Signing.sign(host, "s3", s3, "20130524") == "timestamp", "invalid fields"))
+            .wrap_add(assert_eq(Url.encode("a b+c/é~"), "a%20b%2Bc%2F%C3%A9~", "strict percent encoding"))
     }
 }
 

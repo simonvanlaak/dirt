@@ -1,7 +1,7 @@
 DIRT_BAG_V1
 PKG:@dirt/cf-host
-VER:0.1.3
-ROOT:5ab46336ec06ef40fb52a1798f6aed86ee53dd7ddb2b38fe7f2b4aded6cf0192
+VER:0.1.4
+ROOT:8b35675153565280fcaacda83ee2e3651ff157eaffd6411057b874eb15f09a1f
 NEEDS:Http,HttpClient,DbPool,Clock,Env,Crypto,Async
 FFI:
 ---BODY---
@@ -11,9 +11,10 @@ const enc=new TextEncoder(), dec=new TextDecoder("utf-8",{fatal:true}), subtle=c
 const hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,"0")).join("");
 const b64=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");
 const raw=s=>Uint8Array.from(atob(s.replaceAll("-","+").replaceAll("_","/")),x=>x.charCodeAt(0));
+const algo={name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"};
+const rsaKey=(sign,pem)=>subtle.importKey(sign?"pkcs8":"spki",raw(pem.replace(/-----[^-]+-----|\s/g,"")),algo,false,[sign?"sign":"verify"]);
 async function jwt(sign,pem,input){
-  const algo={name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"};
-  const key=await subtle.importKey(sign?"pkcs8":"spki",raw(pem.replace(/-----[^-]+-----|\s/g,"")),algo,false,[sign?"sign":"verify"]);
+  const key=await rsaKey(sign,pem);
   if(sign){
     const data=b64(enc.encode('{"alg":"RS256","typ":"JWT"}'))+"."+b64(enc.encode(input));
     return data+"."+b64(await subtle.sign(algo,key,enc.encode(data)));
@@ -173,6 +174,14 @@ async function invoke(name,event,env,upload){
       try{return put(await jwt(op==="Crypto.jwt_sign_rs256",str(a),str(b)))}catch{return put("")}
     }
     try{
+      if(op.startsWith("Crypto.rsa_sha256_")){
+        const sign=op==="Crypto.rsa_sha256_sign",key=await rsaKey(sign,str(a));
+        if(key.algorithm.modulusLength<2048)return fail(op);
+        if(sign)return ok(put(hex(await subtle.sign(algo,key,bytes(b)))));
+        const sig=str(c);
+        if(!/^(?:[0-9a-f]{2})+$/.test(sig))return ok(0n);
+        return ok(await subtle.verify(algo,key,Uint8Array.from(sig.match(/../g),x=>parseInt(x,16)),bytes(b))?1n:0n);
+      }
       if(op==="Crypto.sha256_init"){
         if(hashes.size>=32)return fail(op);
         const stream=new crypto.DigestStream("SHA-256"),id=BigInt(next++);

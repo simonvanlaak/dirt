@@ -56,6 +56,12 @@ for name in traversal closed; do
   dirt test --only "$test_name" | tee "$work/$name.log"
   grep -Fxq "host_test_pass: $test_name" "$work/$name.log"
 done
+# @dirt/jwt reads claims with @dirt/json, so a change here can break token checks.
+for name in jwt_tokens jwt_headers jwt_claims sigv4; do
+  test_name="Test.Signing.selftest_$name"
+  dirt test --only "$test_name" | tee "$work/$name.log"
+  grep -Fxq "host_test_pass: $test_name" "$work/$name.log"
+done
 
 export DIRT_DB=$source_db
 

@@ -1,0 +1,274 @@
+DIRT_BAG_V1
+PKG:@dirt/jwt
+VER:0.1.0
+ROOT:544401991420f85e27288fbe8d0d7b02787a0936e0fb9a9b079921e0919ba73d
+NEEDS:Crypto
+FFI:
+DEPS:@dirt/json
+---BODY---
+enum Jwt.Fault {
+    Malformed, WrongAlgorithm, WeakKey, BadSignature, BadClaims,
+    Expired, NotYetValid, WrongIssuer, WrongAudience,
+    Unavailable { msg: String }
+}
+
+/// now and leeway are in seconds. issuer None skips the issuer check.
+/// audience None accepts only tokens without an aud claim.
+@public struct Jwt.Rules { now: u64, leeway: u64, issuer: Option<String>, audience: Option<String> }
+
+fn Jwt.Claims.unset() -> Option<String> { None }
+
+/// Rules for this time in seconds. They skip the issuer check and refuse tokens that name an audience.
+@public fn Jwt.at(now: u64, leeway: u64) -> Jwt.Rules {
+    Jwt.Rules { now: now, leeway: leeway, issuer: Jwt.Claims.unset(), audience: Jwt.Claims.unset() }
+}
+
+/// Require this issuer and this audience.
+@public fn Jwt.expect(rules: Jwt.Rules, issuer: String, audience: String) -> Jwt.Rules {
+    Jwt.Rules { now: rules.now, leeway: rules.leeway, issuer: Some(issuer), audience: Some(audience) }
+}
+
+struct Jwt.Token.Parts { signed: String, claims: String, signature_hex: String }
+
+fn Jwt.B64.digit(v: u64) -> u64 {
+    if v < 26 { v +% 65 } else if v < 52 { v +% 71 } else if v < 62 { v -% 4 } else if v == 62 { 45 } else { 95 }
+}
+
+fn Jwt.B64.value(c: u64) -> u64 {
+    if c >= 65 && c <= 90 { c -% 65 } else if c >= 97 && c <= 122 { c -% 71 } else if c >= 48 && c <= 57 { c +% 4 }
+    else if c == 45 { 62 } else if c == 95 { 63 } else { 64 }
+}
+
+law Jwt.B64.value_undoes_digit(v: u64) -> { if v < 64 { Jwt.B64.value(Jwt.B64.digit(v)) == v } else { true } }
+
+law Jwt.B64.digit_undoes_value(c: u64) -> {
+    if Jwt.B64.value(c) < 64 { Jwt.B64.digit(Jwt.B64.value(c)) == c } else { true }
+}
+
+fn Jwt.B64.char(c: u64) -> String {
+    let at = c -| 45;
+    "-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz".slice(at, at +| 1)
+}
+
+fn Jwt.B64.nibble(c: u64) -> u64 { if c < 58 { c -| 48 } else { c -| 87 } }
+
+fn Jwt.B64.hex_of(s: String) -> String {
+    let digits = "0123456789abcdef";
+    (for out = StrBuf::new(); i in 0..s.len() {
+        let c = s.byte_at(i).to_u64();
+        let hi = c.shr(4);
+        let lo = c.bit_and(15);
+        out.push(digits.slice(hi, hi +| 1)).push(digits.slice(lo, lo +| 1))
+    }).finish()
+}
+
+fn Jwt.B64.from_hex(hex: String) -> String {
+    // WHY: Three hex digits and two base64url digits both hold 12 bits.
+    let n = hex.len();
+    let at = |i| if i < n { Jwt.B64.nibble(hex.byte_at(i).to_u64()) } else { 0 };
+    (for out = StrBuf::new(); g in 0..n.wrap_add(2).wrap_div(3) {
+        let i = g *% 3;
+        let v = at(i).shl(8).bit_or(at(i +% 1).shl(4)).bit_or(at(i +% 2));
+        let next = out.push(Jwt.B64.char(Jwt.B64.digit(v.shr(6))));
+        if i +% 1 < n { next.push(Jwt.B64.char(Jwt.B64.digit(v.bit_and(63)))) } else { next }
+    }).finish()
+}
+
+fn Jwt.B64.to_hex(s: String) -> Option<String> {
+    let digits = "0123456789abcdef";
+    let n = s.len();
+    let rest = n.bit_and(3);
+    let (out, ok, last) = for (out, ok, held) = (StrBuf::new(), rest != 1, 0); i in 0..n {
+        let v = Jwt.B64.value(s.byte_at(i).to_u64());
+        if v > 63 { break (out, false, 0) } else if i.bit_and(1) == 0 {
+            let d = v.shr(2);
+            (out.push(digits.slice(d, d +| 1)), ok, v.bit_and(3))
+        } else {
+            let hi = held.shl(2).bit_or(v.shr(4));
+            let lo = v.bit_and(15);
+            let end = i +% 1 == n && rest == 2;
+            let next = out.push(digits.slice(hi, hi +| 1));
+            (if end { next } else { next.push(digits.slice(lo, lo +| 1)) }, ok, if end { lo } else { 0 })
+        }
+    };
+    // WHY: Bits left over after the last whole byte must be zero, or two texts would decode to the same bytes.
+    if ok && last == 0 { Some(out.finish()) } else { None }
+}
+
+fn Jwt.B64.text(s: String) -> Option<String> {
+    let hex = Jwt.B64.to_hex(s)?;
+    let (buf, ok) = for (b, ok) = (StrBuf::new(), true); i in 0..hex.len().shr(1) {
+        let hi = Jwt.B64.nibble(hex.byte_at(i *% 2).to_u64());
+        let lo = Jwt.B64.nibble(hex.byte_at(i *% 2 +% 1).to_u64());
+        let c = hi.shl(4).bit_or(lo);
+        // WHY: Json.Text.byte cannot make the bytes that UTF-8 never contains, so they are rejected first.
+        (b.push(Json.Text.byte(c)), ok && c != 192 && c != 193 && c <= 244)
+    };
+    let raw = buf.finish();
+    if ok && raw.is_valid_utf8() { Some(raw) } else { None }
+}
+
+fn Jwt.Claims.object(s: String) -> bool { Json.valid(s) && s.trim().starts_with("{") && Jwt.Claims.unique(Jwt.Claims.names(s)) }
+
+struct Jwt.Claims.Scan { names: Vec<String>, depth: u64, from: u64, last: String, skip: bool }
+
+fn Jwt.Claims.in_string(z: Jwt.Claims.Scan, doc: String, i: u64, c: u64) -> Jwt.Claims.Scan {
+    let ends = !z.skip && c == 34;
+    Jwt.Claims.Scan {
+        names: z.names, depth: z.depth, from: if ends { 0 } else { z.from },
+        last: if ends { doc.slice(z.from -| 1, i +| 1) } else { z.last }, skip: !z.skip && c == 92
+    }
+}
+
+fn Jwt.Claims.outside(z: Jwt.Claims.Scan, i: u64, c: u64) -> Jwt.Claims.Scan {
+    let depth = if c == 123 || c == 91 { z.depth +| 1 } else if c == 125 || c == 93 { z.depth -| 1 } else { z.depth };
+    let named = c == 58 && z.depth == 1;
+    Jwt.Claims.Scan {
+        names: if named { z.names.push(z.last) } else { z.names }, depth: depth,
+        from: if c == 34 { i +| 1 } else { 0 }, last: z.last, skip: false
+    }
+}
+
+fn Jwt.Claims.names(doc: String) -> Vec<String> {
+    // WHY: In valid JSON the string before a colon at depth 1 is a top-level name.
+    let start = Jwt.Claims.Scan { names: Vec::new(), depth: 0, from: 0, last: "", skip: false };
+    let end = for z = start; i in 0..doc.len() {
+        let c = doc.byte_at(i).to_u64();
+        if z.from > 0 { Jwt.Claims.in_string(z, doc, i, c) } else { Jwt.Claims.outside(z, i, c) }
+    };
+    end.names
+}
+
+fn Jwt.Claims.unique(names: Vec<String>) -> bool {
+    // WHY: Readers disagree on which duplicate counts, so a token with one could mean two things.
+    let (seen, ok) = for (seen, ok) = (Map::new(), true); raw in names {
+        match Json.get_str("{\"v\":".concat(raw).concat("}"), "v") {
+            Some(name) => (seen.insert(name, 1), ok && !seen.contains(name)),
+            None => (seen, false),
+        }
+    };
+    ok
+}
+
+fn Jwt.Claims.has(doc: String, key: String) -> bool { match Json.get_raw(doc, key) { Some(_) => true, None => false } }
+
+fn Jwt.Claims.in_time(now: u64, leeway: u64, exp: u64, nbf: u64) -> bool { (now < exp || now -| exp < leeway) && nbf <= now +| leeway }
+
+law Jwt.Claims.ends_with_leeway(now: u64, leeway: u64, exp: u64, nbf: u64) -> {
+    let end = exp +| leeway;
+    let past_range = exp > 18446744073709551615 -| leeway;
+    if nbf <= now { Jwt.Claims.in_time(now, leeway, exp, nbf) == (past_range || now < end) } else { true }
+}
+
+law Jwt.Claims.never_before_start(now: u64, leeway: u64, exp: u64, nbf: u64) -> {
+    if Jwt.Claims.in_time(now, leeway, exp, nbf) { nbf -| leeway <= now } else { true }
+}
+
+fn Jwt.Claims.seconds(claims: String, key: String, missing: Option<u64>) -> Option<u64> {
+    match Json.get_raw(claims, key) { Some(_) => Json.get_u64(claims, key), None => missing }
+}
+
+fn Jwt.Claims.for_audience(claims: String, wanted: Option<String>) -> bool {
+    match Json.get_raw(claims, "aud") {
+        None => match wanted { Some(_) => false, None => true },
+        Some(raw) => match wanted {
+            None => false,
+            Some(name) => {
+                let all = if raw.starts_with("[") { Json.items(raw) } else { Vec::new().push(raw) };
+                let (found, ok) = for (found, ok) = (false, true); one in all {
+                    match Json.get_str("{\"v\":".concat(one).concat("}"), "v") {
+                        Some(v) => (found || v == name, ok),
+                        None => (found, false),
+                    }
+                };
+                found && ok
+            },
+        },
+    }
+}
+
+fn Jwt.Claims.accept(claims: String, rules: Jwt.Rules) -> Result<String, Jwt.Fault> {
+    if !Jwt.Claims.object(claims) { Err(Jwt.Fault::BadClaims) } else {
+        let exp = Jwt.Claims.seconds(claims, "exp", None);
+        let nbf = Jwt.Claims.seconds(claims, "nbf", Some(0));
+        let issued = match rules.issuer { None => true, Some(want) => Json.get_str(claims, "iss") == Some(want) };
+        match exp {
+            None => Err(Jwt.Fault::BadClaims),
+            Some(e) => match nbf {
+                None => Err(Jwt.Fault::BadClaims),
+                Some(s) => if !Jwt.Claims.in_time(rules.now, rules.leeway, e, 0) { Err(Jwt.Fault::Expired) }
+                    else if !Jwt.Claims.in_time(rules.now, rules.leeway, e, s) { Err(Jwt.Fault::NotYetValid) }
+                    else if !issued { Err(Jwt.Fault::WrongIssuer) }
+                    else if !Jwt.Claims.for_audience(claims, rules.audience) { Err(Jwt.Fault::WrongAudience) }
+                    else { Ok(claims) },
+            },
+        }
+    }
+}
+
+fn Jwt.Token.open(token: String, alg: String) -> Result<Jwt.Token.Parts, Jwt.Fault> {
+    let ps = token.split(".");
+    let head = match Jwt.B64.text(ps.get_str(0)) { Some(h) => h, None => "" };
+    if ps.len() != 3 || !Jwt.Claims.object(head) { Err(Jwt.Fault::Malformed) }
+    else if Json.get_str(head, "alg") != Some(alg) { Err(Jwt.Fault::WrongAlgorithm) }
+    // WHY: RFC 7515 requires rejection of critical extensions that the reader does not implement.
+    else if Jwt.Claims.has(head, "crit") { Err(Jwt.Fault::Malformed) }
+    else {
+        match Jwt.B64.to_hex(ps.get_str(2)) {
+            None => Err(Jwt.Fault::Malformed),
+            Some(sig) => Ok(Jwt.Token.Parts {
+                signed: ps.get_str(0).concat(".").concat(ps.get_str(1)), claims: ps.get_str(1), signature_hex: sig
+            }),
+        }
+    }
+}
+
+fn Jwt.Token.close(p: Jwt.Token.Parts, rules: Jwt.Rules) -> Result<String, Jwt.Fault> {
+    match Jwt.B64.text(p.claims) { Some(claims) => Jwt.Claims.accept(claims, rules), None => Err(Jwt.Fault::Malformed) }
+}
+
+fn Jwt.Token.body(alg: String, claims: String) -> String {
+    let head = "{\"alg\":\"".concat(alg).concat("\",\"typ\":\"JWT\"}");
+    Jwt.B64.from_hex(Jwt.B64.hex_of(head)).concat(".").concat(Jwt.B64.from_hex(Jwt.B64.hex_of(claims)))
+}
+
+/// Sign a JSON object with HMAC-SHA256. The secret needs 32 bytes or more.
+@public fn Jwt.sign_hs256(claims: String, secret: String) -> Result<String, Jwt.Fault> needs { Crypto } {
+    if secret.len() < 32 { Err(Jwt.Fault::WeakKey) }
+    else if !Jwt.Claims.object(claims) { Err(Jwt.Fault::BadClaims) }
+    else {
+        let signed = Jwt.Token.body("HS256", claims);
+        let mac = Crypto.hmac_sha256(secret, signed);
+        if mac.len() != 64 { Err(Jwt.Fault::Unavailable { msg: "HMAC-SHA256 failed" }) }
+        else { Ok(signed.concat(".").concat(Jwt.B64.from_hex(mac))) }
+    }
+}
+
+/// Sign a JSON object with RSASSA-PKCS1-v1_5 and SHA-256. The key is unencrypted PEM with 2048 bits or more.
+@public fn Jwt.sign_rs256(claims: String, private_pem: String) -> Result<String, Jwt.Fault> needs { Crypto } {
+    if !Jwt.Claims.object(claims) { Err(Jwt.Fault::BadClaims) } else {
+        let signed = Jwt.Token.body("RS256", claims);
+        match Crypto.rsa_sha256_sign(private_pem, signed) {
+            Ok(sig) => Ok(signed.concat(".").concat(Jwt.B64.from_hex(sig))),
+            Err(e) => Err(Jwt.Fault::Unavailable { msg: e.msg }),
+        }
+    }
+}
+
+/// Return the claims of a valid HS256 token. The exp claim is required.
+@public fn Jwt.verify_hs256(token: String, secret: String, rules: Jwt.Rules) -> Result<String, Jwt.Fault> needs { Crypto } {
+    if secret.len() < 32 { Err(Jwt.Fault::WeakKey) } else {
+        let p = Jwt.Token.open(token, "HS256")?;
+        if Crypto.hmac_sha256_verify(secret, p.signed, p.signature_hex) { Jwt.Token.close(p, rules) }
+        else { Err(Jwt.Fault::BadSignature) }
+    }
+}
+
+/// Return the claims of a valid RS256 token. The exp claim is required.
+@public fn Jwt.verify_rs256(token: String, public_pem: String, rules: Jwt.Rules) -> Result<String, Jwt.Fault> needs { Crypto } {
+    let p = Jwt.Token.open(token, "RS256")?;
+    match Crypto.rsa_sha256_verify(public_pem, p.signed, p.signature_hex) {
+        Ok(good) => if good { Jwt.Token.close(p, rules) } else { Err(Jwt.Fault::BadSignature) },
+        Err(e) => Err(Jwt.Fault::Unavailable { msg: e.msg }),
+    }
+}

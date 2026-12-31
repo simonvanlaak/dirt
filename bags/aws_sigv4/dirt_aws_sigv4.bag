@@ -1,0 +1,224 @@
+DIRT_BAG_V1
+PKG:@dirt/aws-sigv4
+VER:0.1.0
+ROOT:2af694055cbb1b88d124af12c7e9f7dd522dc252deec8c47a7b0f1ea6d152bf7
+NEEDS:Crypto
+FFI:
+---BODY---
+enum SigV4.Fault { BadUrl, BadInput { field: String }, Unavailable }
+
+/// url is the exact percent-encoded URL to send. timestamp is UTC, like 20261224T120000Z.
+/// payload_sha256 is lowercase hex, or UNSIGNED-PAYLOAD for S3.
+@public struct SigV4.Request {
+    method: String, url: String, region: String, service: String, payload_sha256: String, timestamp: String
+}
+
+/// session_token is "" for long-term keys.
+@public struct SigV4.Credentials { access_key: String, secret_key: String, session_token: String }
+
+struct SigV4.Url.Parts { host: String, path: String, query: String }
+
+fn SigV4.Check.digit(c: u64) -> bool { c >= 48 && c <= 57 }
+
+fn SigV4.Check.unreserved(c: u64) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || SigV4.Check.digit(c) || c == 45 || c == 46 || c == 95 || c == 126
+}
+
+fn SigV4.Check.visible(c: u64) -> bool { c >= 33 && c <= 126 }
+
+law SigV4.Check.no_header_injection(c: u64) -> {
+    if SigV4.Check.visible(c) || SigV4.Check.unreserved(c) { c != 10 && c != 13 && c != 32 && c != 0 } else { true }
+}
+
+fn SigV4.Check.name(s: String) -> bool {
+    for ok = s != ""; i in 0..s.len() { ok && SigV4.Check.unreserved(s.byte_at(i).to_u64()) }
+}
+
+fn SigV4.Check.token(s: String) -> bool {
+    for ok = true; i in 0..s.len() { ok && SigV4.Check.visible(s.byte_at(i).to_u64()) }
+}
+
+fn SigV4.Check.timestamp(s: String) -> bool {
+    for ok = s.len() == 16; i in 0..s.len() {
+        let c = s.byte_at(i).to_u64();
+        ok && (if i == 8 { c == 84 } else if i == 15 { c == 90 } else { SigV4.Check.digit(c) })
+    }
+}
+
+fn SigV4.Check.payload(s: String, service: String) -> bool {
+    if s == "UNSIGNED-PAYLOAD" { service == "s3" } else {
+        for ok = s.len() == 64; i in 0..s.len() {
+            let c = s.byte_at(i).to_u64();
+            ok && (SigV4.Check.digit(c) || (c >= 97 && c <= 102))
+        }
+    }
+}
+
+fn SigV4.Url.nibble(c: u64) -> u64 {
+    if c >= 48 && c <= 57 { c -% 48 } else if c >= 65 && c <= 70 { c -% 55 } else if c >= 97 && c <= 102 { c -% 87 } else { 16 }
+}
+
+fn SigV4.Url.escape(v: u64) -> String {
+    let digits = "0123456789ABCDEF";
+    let hi = v.shr(4).bit_and(15);
+    let lo = v.bit_and(15);
+    if SigV4.Check.unreserved(v) {
+        let at = v -| 45;
+        "-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~".slice(at, at +| 1)
+    } else { "%".concat(digits.slice(hi, hi +| 1)).concat(digits.slice(lo, lo +| 1)) }
+}
+
+fn SigV4.Url.canonical(s: String, keep: u64) -> Option<String> {
+    // WHY: Services decode and encode again before they sign, so equivalent spellings need one form here.
+    let (out, ok, skip) = for (out, ok, skip) = (StrBuf::new(), true, 0); i in 0..s.len() {
+        let c = s.byte_at(i).to_u64();
+        if !ok || skip > 0 { (out, ok, skip -| 1) } else if c == 37 {
+            let hi = if i +% 1 < s.len() { SigV4.Url.nibble(s.byte_at(i +% 1).to_u64()) } else { 16 };
+            let lo = if i +% 2 < s.len() { SigV4.Url.nibble(s.byte_at(i +% 2).to_u64()) } else { 16 };
+            (out.push(SigV4.Url.escape(hi.shl(4).bit_or(lo))), hi < 16 && lo < 16, 2)
+        } else if c == keep { (out.push(s.slice(i, i +| 1)), true, 0) }
+        else { (out.push(SigV4.Url.escape(c)), SigV4.Url.allowed(c, keep), 0) }
+    };
+    if ok && skip == 0 { Some(out.finish()) } else { None }
+}
+
+fn SigV4.Url.allowed(c: u64, keep: u64) -> bool {
+    // WHY: Services read a raw plus sign in a query as a space, so it must arrive as %2B or %20.
+    SigV4.Check.unreserved(c) || c == 33 || c == 36 || c == 38 || c == 39 || c == 40 || c == 41 || c == 42 || c == 44
+        || c == 58 || c == 59 || c == 61 || c == 64 || (c == 43 && keep == 47) || ((c == 47 || c == 63) && keep != 47)
+}
+
+fn SigV4.Url.cut(s: String, mark: u64) -> u64 {
+    for at = s.len(); i in 0..s.len() { if s.byte_at(i).to_u64() == mark { break i } else { at } }
+}
+
+fn SigV4.Url.split(url: String) -> Option<SigV4.Url.Parts> {
+    let rest = if url.starts_with("https://") { url.slice(8, url.len()) } else if url.starts_with("http://") { url.slice(7, url.len()) } else { "" };
+    let q = SigV4.Url.cut(rest, 63);
+    let front = rest.slice(0, q);
+    let p = SigV4.Url.cut(front, 47);
+    let host = front.slice(0, p);
+    let named = for ok = host != ""; i in 0..host.len() {
+        let c = host.byte_at(i).to_u64();
+        ok && (SigV4.Check.unreserved(c) || c == 58 || c == 91 || c == 93)
+    };
+    if !named { None } else {
+        Some(SigV4.Url.Parts {
+            host: host,
+            path: if p == front.len() { "/" } else { front.slice(p, front.len()) },
+            query: if q == rest.len() { "" } else { rest.slice(q +| 1, rest.len()) }
+        })
+    }
+}
+
+fn SigV4.Url.path(raw: String, service: String) -> Option<String> {
+    let once = SigV4.Url.canonical(raw, 47)?;
+    // WHY: HTTP clients remove dot segments after signing, and services other than S3 also merge slashes.
+    if once.concat("/").contains("/./") || once.concat("/").contains("/../") { None }
+    else if service == "s3" { Some(once) }
+    else if once.contains("//") { None }
+    else { Some(once.replace("%", "%25")) }
+}
+
+fn SigV4.Query.before(a: String, b: String) -> bool {
+    let n = if a.len() < b.len() { a.len() } else { b.len() };
+    let order = for order = 0; i in 0..n {
+        let x = a.byte_at(i).to_u64();
+        let y = b.byte_at(i).to_u64();
+        if x < y { break 1 } else if x > y { break 2 } else { order }
+    };
+    order == 1 || (order == 0 && a.len() < b.len())
+}
+
+fn SigV4.Query.insert(sorted: Vec<String>, item: String) -> Vec<String> {
+    let (out, placed) = for (out, placed) = (Vec::new(), false); one in sorted {
+        if !placed && SigV4.Query.before(item, one) { (out.push(item).push(one), true) } else { (out.push(one), placed) }
+    };
+    if placed { out } else { out.push(item) }
+}
+
+fn SigV4.Query.join(rows: Vec<String>) -> String {
+    for text = ""; row in rows { if text == "" { row } else { text.concat("&").concat(row) } }
+}
+
+fn SigV4.Query.canonical(raw: String) -> Option<String> {
+    let (rows, ok) = for (rows, ok) = (Vec::new(), true); one in raw.split("&") {
+        let at = SigV4.Url.cut(one, 61);
+        let name = SigV4.Url.canonical(one.slice(0, at), 0);
+        let value = SigV4.Url.canonical(one.slice(at +| 1, one.len()), 0);
+        if one == "" { (rows, ok) } else {
+            match name {
+                None => (rows, false),
+                Some(k) => match value {
+                    None => (rows, false),
+                    // WHY: The mark ! sorts before every encoded character, so names order before values.
+                    Some(v) => (SigV4.Query.insert(rows, k.concat("!").concat(v)), ok),
+                },
+            }
+        }
+    };
+    if !ok { None } else {
+        Some(SigV4.Query.join(rows).replace("!", "="))
+    }
+}
+
+fn SigV4.Check.request(r: SigV4.Request, c: SigV4.Credentials) -> String {
+    let upper = for ok = r.method != ""; i in 0..r.method.len() {
+        let b = r.method.byte_at(i).to_u64();
+        ok && b >= 65 && b <= 90
+    };
+    if !upper { "method" }
+    else if !SigV4.Check.name(r.region) { "region" }
+    else if !SigV4.Check.name(r.service) { "service" }
+    else if !SigV4.Check.timestamp(r.timestamp) { "timestamp" }
+    else if !SigV4.Check.payload(r.payload_sha256, r.service) { "payload_sha256" }
+    else if !SigV4.Check.name(c.access_key) { "access_key" }
+    else if c.secret_key == "" { "secret_key" }
+    else if !SigV4.Check.token(c.session_token) { "session_token" }
+    else { "" }
+}
+
+fn SigV4.chain(secret: String, date: String, region: String, service: String, text: String) -> String needs { Crypto } {
+    let day = Crypto.hmac_sha256("AWS4".concat(secret), date);
+    let place = if day == "" { "" } else { Crypto.hmac_sha256_hex_key(day, region) };
+    let use_for = if place == "" { "" } else { Crypto.hmac_sha256_hex_key(place, service) };
+    let key = if use_for == "" { "" } else { Crypto.hmac_sha256_hex_key(use_for, "aws4_request") };
+    if key == "" { "" } else { Crypto.hmac_sha256_hex_key(key, text) }
+}
+
+/// Return the header lines that sign the request, joined by newlines. Send them unchanged with the same URL.
+@public fn SigV4.headers(r: SigV4.Request, c: SigV4.Credentials) -> Result<String, SigV4.Fault> needs { Crypto } {
+    let bad = SigV4.Check.request(r, c);
+    if bad != "" { Err(SigV4.Fault::BadInput { field: bad }) } else {
+        match SigV4.Url.split(r.url) {
+            None => Err(SigV4.Fault::BadUrl),
+            Some(u) => match SigV4.Url.path(u.path, r.service) {
+                None => Err(SigV4.Fault::BadUrl),
+                Some(path) => match SigV4.Query.canonical(u.query) {
+                    None => Err(SigV4.Fault::BadUrl),
+                    Some(query) => SigV4.finish(r, c, u.host, r.method.concat("\n").concat(path).concat("\n").concat(query)),
+                },
+            },
+        }
+    }
+}
+
+fn SigV4.lines(r: SigV4.Request, c: SigV4.Credentials, gap: String) -> String {
+    (if r.service == "s3" { f"x-amz-content-sha256${gap}${r.payload_sha256}\n" } else { "" })
+        .concat(f"x-amz-date${gap}${r.timestamp}\n")
+        .concat(if c.session_token != "" { f"x-amz-security-token${gap}${c.session_token}\n" } else { "" })
+}
+
+fn SigV4.finish(r: SigV4.Request, c: SigV4.Credentials, host: String, start: String) -> Result<String, SigV4.Fault> needs { Crypto } {
+    let s3 = r.service == "s3";
+    let temporary = c.session_token != "";
+    let names = "host;".concat(if s3 { "x-amz-content-sha256;" } else { "" }).concat("x-amz-date")
+        .concat(if temporary { ";x-amz-security-token" } else { "" });
+    let hash = Crypto.sha256(f"${start}\nhost:${host}\n${SigV4.lines(r, c, ":")}\n${names}\n${r.payload_sha256}");
+    let date = r.timestamp.slice(0, 8);
+    let scope = f"${date}/${r.region}/${r.service}/aws4_request";
+    let sig = SigV4.chain(c.secret_key, date, r.region, r.service, f"AWS4-HMAC-SHA256\n${r.timestamp}\n${scope}\n${hash}");
+    if hash.len() != 64 || sig.len() != 64 { Err(SigV4.Fault::Unavailable) } else {
+        Ok(SigV4.lines(r, c, ": ").concat(f"Authorization: AWS4-HMAC-SHA256 Credential=${c.access_key}/${scope}, SignedHeaders=${names}, Signature=${sig}"))
+    }
+}
