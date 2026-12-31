@@ -64,6 +64,30 @@ host_test Test.DepEdges.selftest_impl_upward_propagation() {
     }
 }
 
+host_test Test.DepEdges.selftest_incr_slice_layer_bodies() {
+    provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
+        let +dir = Core.Text.first_out_line(Core.Proc.run_out("mktemp", "-d", "/tmp/apparent-dev-dirt-layerslice-XXXXXX", "", "", ""));
+        if dir.starts_with("/tmp/apparent-dev-dirt-layerslice-") == false { assert(false, "a job folder was made") } else {
+            let +db = dir.concat("/fixture.db");
+            let _init = Db.Store.db_init(db);
+            let _seed = Db.Vcs.db_branch_create(db, "seed");
+            let +base = "@@tee\nfn Emit.Build.compile_dirt_source(x: u64) -> u64 { x }\neffect Tick { @infallible fn at(x: u64) -> u64; }\nfn App.deep(x: u64) -> u64 { x }\nfn App.help(x: u64) -> u64 { App.deep(x) }\nlayer App.Ticks : Tick { fn at(x: u64) -> u64 { App.help(x) } }\nfn App.seven() -> u64 { 7 }\nconst App.SEVEN: u64 = App.seven();\nfn App.step(x: u64) -> u64 { x +% 1 }\n";
+            let _s = Db.Store.db_batch_core(db, "seed", base, "seed", false, false);
+            let _pm = Core.Sql.run_tx(db, Db.Merge.promote_tx_ex("seed", "seed", "_m0_seed", Db.Compact.has_defs_blobs(db), Db.Compact.has_cov_edges(db)));
+            let _snap = Db.Inspect.db_save_check_snap(db, "main");
+            let _dev = Db.Vcs.db_branch_create(db, "dev");
+            let _edit = Db.Store.db_tee_src_core(db, "dev", "App.step", "fn App.step(x: u64) -> u64 { 1 +% x }", "body");
+            let +slice = Db.Inspect.db_check_incr_slice(db, "dev");
+            let (ok, im, _syms) = Db.Build.try_incr_lower(db, "dev", true);
+            let _rm = Core.Proc.run_out("rm", "-rf", "--", dir, "", "");
+            assert(slice.contains("App.Ticks") && slice.contains("fn App.help") && slice.contains("fn App.deep"), f"a kept layer brings what its body calls: ${slice}")
+                .wrap_add(assert(slice.contains("fn App.seven"), f"a kept constant brings what its value calls: ${slice}"))
+                .wrap_add(assert(slice.contains("fn App.step") && slice.contains("compile_dirt_source") == false, f"the slice has the edit and leaves unrelated functions out: ${slice}"))
+                .wrap_add(assert(ok && im.err == "", f"an edit away from the layer is checked incrementally: ${im.err}"))
+        }
+    }
+}
+
 host_test Test.DepEdges.selftest_incr_slice_register_and_dispatch() {
     provide { RealFs, RealProcess, RealSqlite, RealEnv, RealIo } {
         let +db = "/tmp/dt_slice3_incr.db";
