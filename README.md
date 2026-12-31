@@ -18,7 +18,7 @@ dirt guide skill        # Compact (<4KB) agent skill & EBNF grammar
 
 The installer verifies the [release](https://github.com/simonvanlaak/dirt/releases) against `SHA256SUMS` and places `dirt` in `~/.local/bin` or `$DIRT_INSTALL_DIR`. To install the optional agent skill, run `dirt guide skill --install` or `npx skills add simonvanlaak/dirt`.
 
-Database projects need `libsqlite3`. Dirt compiles and proves laws without Clang, GCC, or Z3. Optional features use Git for mirrors and Git-based bags, `libssl` and `libcrypto` for HTTPS and RS256, `libpq` for Postgres, and `libz` for archives.
+Database projects need `libsqlite3`. Dirt compiles and proves laws without Clang, GCC, or Z3. Cryptography and TLS come from a [static AWS-LC image](vendor/crypto/README.md) inside the programs that use them. Optional features use Git for mirrors and Git-based bags, `libcurl` for streamed HTTP responses, `libpq` for Postgres, and `libz` for archives.
 
 ### Compile a standalone file
 

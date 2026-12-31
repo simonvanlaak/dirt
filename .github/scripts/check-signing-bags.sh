@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compare @dirt/jwt RS256 with OpenSSL, and check that both signing bags fail closed without libcrypto.
+# Compare @dirt/jwt RS256 with OpenSSL, and check that both signing bags fail closed without the crypto image.
 # Run from the repository root with the bootstrapped compiler on PATH.
 set -euo pipefail
 
@@ -55,8 +55,12 @@ printf '%s.%s' "$hs" "$(printf '%s' "$hs" | openssl dgst -sha256 -hmac 012345678
 dirt app.dirt app
 diff <(printf '%s\n' "$(cat rs256)" "$claims" "$(cat hs256)" "$claims" signed) <(./app)
 
-# An empty file named libcrypto.so.3 stands in for a missing library.
-mkdir broken
-: > broken/libcrypto.so.3
-diff <(printf '%s\n' Unavailable Unavailable Unavailable BadSignature Unavailable) <(LD_LIBRARY_PATH="$work/broken" ./app)
+# Break the magic at the start of the embedded image, so the runtime finds no image.
+python3 - <<'PY'
+b = bytearray(open("app", "rb").read())
+b[b.rindex(b"DIRTCRY1")] ^= 1
+open("broken", "wb").write(b)
+PY
+chmod +x broken
+diff <(printf '%s\n' Unavailable Unavailable Unavailable BadSignature Unavailable) <(./broken)
 echo "signing bags: ok"
