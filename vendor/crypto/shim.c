@@ -16,12 +16,14 @@
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
+#include <wchar.h>
 
 static long sys(long n, long a, long b, long c, long d, long e, long f) {
   long r;
@@ -43,6 +45,26 @@ _Noreturn void abort(void) {
 }
 void __cxa_pure_virtual(void) { abort(); }
 
+// musl keeps the locale and the lock owner in the thread block. The image has no
+// thread block of its own, so these replace the musl functions that read it.
+char *strerror(int e) { (void)e; return (char *)"system error"; }
+size_t wcrtomb(char *restrict s, wchar_t c, mbstate_t *restrict st) {
+  (void)s, (void)c, (void)st;
+  errno = EILSEQ;
+  return (size_t)-1;
+}
+size_t mbrtowc(wchar_t *restrict c, const char *restrict s, size_t n, mbstate_t *restrict st) {
+  (void)c, (void)s, (void)n, (void)st;
+  errno = EILSEQ;
+  return (size_t)-1;
+}
+int __lockfile(FILE *f) { (void)f; return 0; }
+void __unlockfile(FILE *f) { (void)f; }
+int fputc(int c, FILE *f) {
+  unsigned char b = (unsigned char)c;
+  return fwrite(&b, 1, 1, f) == 1 ? b : EOF;
+}
+
 int clock_gettime(clockid_t id, struct timespec *ts) {
   long r = sys(SYS_clock_gettime, id, (long)ts, 0, 0, 0, 0);
   if (r < 0) { errno = (int)-r; return -1; }
@@ -50,7 +72,7 @@ int clock_gettime(clockid_t id, struct timespec *ts) {
 }
 time_t time(time_t *out) {
   struct timespec ts = {0, 0};
-  clock_gettime(CLOCK_REALTIME, &ts);
+  if (clock_gettime(CLOCK_REALTIME, &ts) != 0) abort();  // certificate dates need a real clock
   if (out) *out = ts.tv_sec;
   return ts.tv_sec;
 }
@@ -98,7 +120,7 @@ void *malloc(size_t n) {
     return h + 1;
   }
   size_t sz = (size_t)1 << c;
-  if ((size_t)(chunk_end - chunk_at) < sz) {
+  if (!chunk_at || (size_t)(chunk_end - chunk_at) < sz) {
     uint8_t *p = map_pages(CHUNK);
     if (!p) { errno = ENOMEM; return NULL; }
     chunk_at = p;
@@ -188,15 +210,32 @@ static int kdf_scrypt(const struct kdf *k, uint8_t *out, uint64_t out_len, uint6
 
 static int readable(const char *p) { return sys(SYS_access, (long)p, R_OK, 0, 0, 0, 0) == 0; }
 
-// SSL_CERT_FILE and SSL_CERT_DIR win. Otherwise /etc/ssl is used, or the bundle
-// of a distribution that keeps its roots elsewhere. No roots means no peer
-// verifies.
+// True if the directory has a certificate under its subject hash, such as 002c0b4f.0.
+static int hashed_dir(const char *path) {
+  char buf[4096] __attribute__((aligned(8)));
+  long n, fd = sys(SYS_open, (long)path, O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0, 0);
+  int found = 0;
+  if (fd < 0) return 0;
+  while (!found && (n = sys(SYS_getdents64, fd, (long)buf, sizeof(buf), 0, 0, 0)) > 0) {
+    for (long at = 0; at < n && !found; at += *(unsigned short *)(buf + at + 16)) {
+      const char *name = buf + at + 19;
+      found = strlen(name) == 10 && strcmp(name + 8, ".0") == 0;
+    }
+  }
+  sys(SYS_close, fd, 0, 0, 0, 0, 0);
+  return found;
+}
+
+// SSL_CERT_FILE and SSL_CERT_DIR win. Otherwise /etc/ssl is used, which AWS-LC
+// reads one root at a time, or else the bundle of the distribution. No roots
+// means no peer verifies.
 static int default_roots(SSL_CTX *ctx) {
-  static const char *const other[] = {"/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem",
+  static const char *const other[] = {"/etc/ssl/certs/ca-certificates.crt",
+                                      "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem",
                                       "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem"};
   if (!SSL_CTX_set_default_verify_paths(ctx)) return 0;
   if (getenv("SSL_CERT_FILE") || getenv("SSL_CERT_DIR") || readable("/etc/ssl/cert.pem") ||
-      readable("/etc/ssl/certs/ca-certificates.crt")) {
+      hashed_dir("/etc/ssl/certs")) {
     return 1;
   }
   for (size_t i = 0; i < sizeof(other) / sizeof(other[0]); i++) {

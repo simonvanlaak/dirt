@@ -69,9 +69,11 @@ for lib in "$libc" "$zigc" "$rt"; do [ -f "$lib" ] || { echo "error: zig did not
 "$zig" objcopy -O binary image.elf image.bin
 
 # fs-relative access would read or write the thread block of the host process.
-if objdump -d --no-show-raw-insn image.elf | grep -q '%fs:'; then
+objdump -d --no-show-raw-insn image.elf > image.dis
+[ "$(grep -c '%rsp' image.dis)" -gt 1000 ] || { echo "error: the disassembly is incomplete" >&2; exit 1; }
+if grep -q '%fs:' image.dis; then
   echo "error: the image uses thread-local storage" >&2
-  objdump -d --no-show-raw-insn image.elf | awk '/^[0-9a-f]+ </{f=$2} /%fs:/{print f}' | sort | uniq -c >&2
+  awk '/^[0-9a-f]+ </{f=$2} /%fs:/{print f}' image.dis | sort | uniq -c >&2
   exit 1
 fi
 [ "$(head -c 8 image.bin)" = DIRTCRY1 ] || { echo "error: the image table is not first" >&2; exit 1; }
