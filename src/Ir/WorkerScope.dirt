@@ -59,7 +59,13 @@ fn Ir.WorkerScope.effect(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ct
             }
         } else if async_worker && s2 == "yield_now" { Ir.Worker.host_call(fuel.sat_sub(1),ar,a,syms,ctx,depth,"Async.yield_now") }
         else if ctx.providers.contains("$worker") && ln == "Real".concat(s1) && syms.layer_extern.get_u64(ln) == 1 {
-            Ir.Worker.host_call(fuel.sat_sub(1),ar,a,syms,ctx,depth,s1.concat(".").concat(s2))
+            let +req = Ir.WorkerScope.effective_reqs(ln, syms.struct_fields.get_str("$layer_needs:".concat(ln)));
+            let +req_err = Ir.WorkerScope.req_err(ln, req, ctx.providers, syms.layer_extern);
+            if req_err != "" {
+                Ir.Bin.set_err(ctx, req_err)
+            } else {
+                Ir.Worker.host_call(fuel.sat_sub(1),ar,a,syms,ctx,depth,s1.concat(".").concat(s2))
+            }
         } else if ln != "" && (ctx.fn_idx.contains(cn) || (discover && ctx.fn_idx.contains(base))) {
             let +fidx = ctx.fn_idx.get_u64(cn).sat_sub(1);
             let +captured = Ir.WasmMod.load_captures(ctx,ln,syms);
@@ -71,13 +77,63 @@ fn Ir.WorkerScope.effect(fuel: u64, +ar: IrArena, nid: u64, +syms: SymTables, ct
     }
 }
 
-fn Ir.WorkerScope.enter(ctx:DirectCtx,+name:String,+syms:SymTables)->DirectCtx {
+fn Ir.WorkerScope.effective_reqs(+ln: String, +req0: String) -> String {
+    if (ln == "RealHttp" || ln == "RealHttpClient") && f",${req0},".contains(",Tls,") == false {
+        if req0 == "" { "Tls" } else { req0.concat(",Tls") }
+    } else {
+        req0
+    }
+}
+
+fn Ir.WorkerScope.enter(ctx: DirectCtx, +name: String, +syms: SymTables) -> DirectCtx {
     let +parts = name.split("@");
     let +p = for out = ctx.providers; i in 1..parts.len() {
         let +layer = parts.get_str(i);
-        out.insert(syms.layer_eff.get_str(layer),layer)
+        let +req = syms.struct_fields.get_str("$layer_needs:".concat(layer));
+        let +m = out.insert(syms.layer_eff.get_str(layer), layer);
+        if req == "" { m } else { m.insert("$requires:".concat(layer), req) }
     };
-    Ir.Bin.with_providers(ctx,p)
+    Ir.Bin.with_providers(ctx, p)
+}
+
+fn Ir.WorkerScope.req_err(+layer: String, +reqs: String, +providers: Map<String, String>, +layer_extern: Map<String, u64>) -> String {
+    if reqs == "" {
+        ""
+    } else if reqs.contains(",") == false {
+        Ir.WorkerScope.req_err_one(layer, reqs, providers, layer_extern)
+    } else {
+        Ir.WorkerScope.req_err_loop(reqs.len().wrap_add(2), layer, reqs, 0, providers, layer_extern)
+    }
+}
+
+fn Ir.WorkerScope.req_err_loop(rem: u64, +layer: String, +reqs: String, idx: u64, +providers: Map<String, String>, +layer_extern: Map<String, u64>) -> String {
+    let +rlen = reqs.len();
+    if rem == 0 || idx >= rlen {
+        ""
+    } else {
+        let +end = Core.Str.scan_csv_item(rem, reqs, idx);
+        let +dep = if idx == 0 && end == rlen { reqs } else { reqs.slice(idx, end) };
+        let +err = Ir.WorkerScope.req_err_one(layer, dep, providers, layer_extern);
+        if err != "" || end >= rlen {
+            err
+        } else {
+            Ir.WorkerScope.req_err_loop(rem.sat_sub(1), layer, reqs, end.wrap_add(1), providers, layer_extern)
+        }
+    }
+}
+
+fn Ir.WorkerScope.req_err_one(+layer: String, +dep: String, +providers: Map<String, String>, +layer_extern: Map<String, u64>) -> String {
+    if dep == "" {
+        ""
+    } else {
+        let +want = "Real".concat(dep);
+        let +got = providers.get_str(dep);
+        if got == want && layer_extern.get_u64(got) == 1 {
+            ""
+        } else {
+            f"UnsupportedWorkerEffect: ${layer} requires extern ${want} on cf-worker (got '${got}')"
+        }
+    }
 }
 
 fn Ir.WorkerScope.resolve(rem:u64,+providers:Map<String,String>,todo:Vec<String>,i:u64,used:Map<String,u64>,+out:String)->String {
@@ -103,7 +159,43 @@ fn Ir.WorkerScope.specialize(+name:String,+providers:Map<String,String>)->String
     }
 }
 
+law Ir.WorkerScope.effective_reqs_http(+req0: String) -> {
+    f",${Ir.WorkerScope.effective_reqs(\"RealHttpClient\", req0)},".contains(",Tls,")
+        && f",${Ir.WorkerScope.effective_reqs(\"RealHttp\", req0)},".contains(",Tls,")
+}
+
 law Ir.WorkerScope.pure_name(+name:String)->{
     Ir.WorkerScope.specialize(name,Core.Str.empty_str_map()) == name
+}
+
+law Ir.WorkerScope.req_err_empty(+layer: String) -> {
+    Ir.WorkerScope.req_err(layer, "", Core.Str.empty_str_map(), Core.Util.empty_u64_map()) == ""
+}
+
+law Ir.WorkerScope.req_err_pair_second_bad(+layer: String, +prov_b: String) -> {
+    let +p = Core.Str.empty_str_map().insert("A", "RealA").insert("B", prov_b);
+    let +e = Core.Util.empty_u64_map().insert("RealA", 1).insert("RealB", 1);
+    prov_b == "RealB" || Ir.WorkerScope.req_err(layer, "A,B", p, e).starts_with("UnsupportedWorkerEffect: ")
+}
+
+law Ir.WorkerScope.req_err_pair_second_ok(+layer: String) -> {
+    let +p = Core.Str.empty_str_map().insert("A", "RealA").insert("B", "RealB");
+    let +e = Core.Util.empty_u64_map().insert("RealA", 1).insert("RealB", 1);
+    Ir.WorkerScope.req_err(layer, "A,B", p, e) == ""
+}
+
+law Ir.WorkerScope.req_err_single_ok(+layer: String, +dep: String) -> {
+    let +want = "Real".concat(dep);
+    dep == "" || dep.contains(",") || Ir.WorkerScope.req_err(layer, dep, Core.Str.empty_str_map().insert(dep, want), Core.Util.empty_u64_map().insert(want, 1)) == ""
+}
+
+law Ir.WorkerScope.req_err_single_reject(+layer: String, +dep: String, +prov: String) -> {
+    let +want = "Real".concat(dep);
+    dep == "" || dep.contains(",") || prov == want || Ir.WorkerScope.req_err(layer, dep, Core.Str.empty_str_map().insert(dep, prov), Core.Util.empty_u64_map().insert(want, 1)).starts_with("UnsupportedWorkerEffect: ")
+}
+
+law Ir.WorkerScope.req_err_single_reject_non_extern(+layer: String, +dep: String) -> {
+    let +want = "Real".concat(dep);
+    dep == "" || dep.contains(",") || Ir.WorkerScope.req_err(layer, dep, Core.Str.empty_str_map().insert(dep, want), Core.Util.empty_u64_map()).starts_with("UnsupportedWorkerEffect: ")
 }
 

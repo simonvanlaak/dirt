@@ -125,3 +125,87 @@ printf '%s\n' 'fn Lib.has(+p: String) -> bool needs { Fs, HttpClient } {' '    m
     }
 }
 
+host_test Rt.ConsumerSql.selftest_provide_order() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +bin = Env.get("DIRT_BRANCH_BIN");
+        let +probe = r#"import os,subprocess as sp,sys,tempfile
+with tempfile.TemporaryDirectory(prefix="apparent-dev-provorder-",dir="/tmp") as tmp:
+ os.chdir(tmp)
+ def cli(*args,src=None,fail=False):
+  p=sp.run([sys.argv[1],*args],input=src,text=True,stdout=sp.PIPE,stderr=sp.STDOUT)
+  assert (p.returncode!=0)==fail,p.stdout
+  return p.stdout
+ cli('init')
+ cli('branch','create','consumer')
+ # 1. Reversed 5-layer chain, shadowing, unaffected computed arg barriers, and pure-layer shadowing in a law
+ src='''effect MyDb { fn read()->String; }
+layer LiveDb : MyDb needs { HttpClient } { fn read()->String { match HttpClient.request_ex("GET","invalid","","",100,0){Err(_)=>"handled",Ok(_)=>"unexpected"} } }
+effect View { fn show()->String; }
+layer Display(prefix:String) : View needs { MyDb, Clock } { fn show()->String { prefix.concat(MyDb.read()).concat(Clock.now().to_string()) } }
+effect E { fn tag()->String; }
+layer E1 : E { fn tag()->String { "e1" } }
+layer E2 : E { fn tag()->String { "e2" } }
+effect G { fn g()->String; }
+layer G1 : G { fn g()->String { "g1" } }
+layer E3 : E needs { G } { fn tag()->String { "e3" } }
+effect S { fn s()->String; }
+layer SP(p:String) : S { fn s()->String { p } }
+effect F { fn f()->String; }
+layer F1 : F { fn f()->String { "f1" } }
+layer SF(p:String) : S needs { F } { fn s()->String { p } }
+effect D { fn wrap()->String; }
+layer D1 : D needs { E } { fn wrap()->String { "d(".concat(E.tag()).concat(")") } }
+law shadow_pure_law(x: String) -> { provide { E1, E2 } { E.tag().concat(x) == "e2".concat(x) } }
+fn render()->String needs { MyDb, Clock } { provide { Display("ok:") } { View.show() } }
+fn main()->String {
+  let +s1 = provide { LiveDb, RealHttpClient, RealTls, FixedClock(42) } { render() };
+  let +s2 = provide { D1, E1, E2 } { D.wrap().concat("|").concat(E.tag()) };
+  let +s3 = provide { E1 } { provide { SP(E.tag()), RealHttpClient, RealTls } { S.s() } };
+  let +s4 = provide { E1 } { provide { RealHttpClient, RealTls, SP(E.tag()) } { S.s() } };
+  f"${s1}|${s2}|${s3}|${s4}"
+}'''
+ cli('-b','consumer','tee','--msg','order',src=src)
+ cli('-b','consumer','check')
+ cli('-b','consumer','build','app')
+ out=sp.check_output(['./app'],text=True).strip()
+ assert out=="ok:handled42|d(e2)|e2|e1|e1",out
+ # 2. B2: Reordering across computed/effectful layer arguments fails closed with ProvideOrderConflict
+ for body in [
+  'provide { E1 } { provide { E3, SP(E.tag()), G1 } { S.s() } }',
+  'provide { E1 } { provide { SF(E.tag()), E2, F1 } { S.s() } }',
+ ]:
+  cli('-b','consumer','tee','--no-check','--msg','arg_conflict',src='fn main()->String { '+body+' }')
+  err_b2=cli('-b','consumer','build','bad_b2',fail=True)
+  assert 'ProvideOrderConflict' in err_b2,err_b2
+ # 3. Layered override and outer-broken cycle with Diverge pass check and run cleanly
+ cyc='''layer E4 : E needs { D, Diverge } { fn tag()->String { "e4" } }
+effect CyA { fn a()->String; }
+effect CyB { fn b()->String; }
+layer LA : CyA needs { CyB, Diverge } { fn a()->String { "a:".concat(CyB.b()) } }
+layer LB : CyB needs { CyA, Diverge } { fn b()->String { "b" } }
+layer BaseA : CyA { fn a()->String { "base" } }
+effect Z { fn z()->String; }
+layer Z1 : Z needs { CyA } { fn z()->String { CyA.a() } }
+fn main()->String needs { Diverge } {
+  let +s5 = provide { E1, D1, E4 } { E.tag() };
+  let +s6 = provide { BaseA } { provide { LA, LB } { CyA.a() } };
+  f"${s5}|${s6}"
+}'''
+ cli('-b','consumer','tee','--msg','override_and_outer',src=cyc)
+ cli('-b','consumer','build','app2')
+ out2=sp.check_output(['./app2'],text=True).strip()
+ assert out2=="e4|a:b",out2
+ # 4. Mutual cycle without outer provider fails with CyclicLayerDependency and lists all unplaced layers (N4)
+ cli('-b','consumer','tee','--no-check','--msg','cycle',src='fn main()->String needs { Diverge } { provide { Z1, LA, LB } { Z.z() } }')
+ err=cli('-b','consumer','build','bad_cycle',fail=True)
+ assert 'CyclicLayerDependency' in err and 'LA' in err and 'LB' in err,err
+ # 5. Missing root capability still fails with MissingCapability naming root missing layer
+ cli('-b','consumer','tee','--no-check','--msg','missing',src='fn main()->String { provide { LiveDb, RealHttpClient } { MyDb.read() } }')
+ err2=cli('-b','consumer','build','bad_miss',fail=True)
+ assert 'MissingCapability' in err2 and 'RealHttpClient' in err2 and 'Tls' in err2,err2
+"#;
+        let +out = Core.Proc.run_out("python3", "-c", probe, bin, "", "");
+        assert(out.starts_with("0\n"), out)
+    }
+}
+

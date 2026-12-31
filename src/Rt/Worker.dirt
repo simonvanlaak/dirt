@@ -371,3 +371,94 @@ fn main()->u64 {
     }
 }
 
+host_test Rt.Worker.selftest_tls_guard() {
+    provide { RealProcess, RealEnv, RealIo } {
+        let +bin = Env.get("DIRT_BRANCH_BIN");
+        let +probe = r#"import os,subprocess as sp,sys,tempfile
+with tempfile.TemporaryDirectory(prefix="apparent-dev-worker-tls-",dir="/tmp") as tmp:
+ os.chdir(tmp)
+ def cli(*args,src=None,fail=False):
+  p=sp.run([sys.argv[1],*args],input=src,text=True,stdout=sp.PIPE,stderr=sp.STDOUT)
+  assert (p.returncode!=0)==fail,p.stdout
+  return p.stdout
+ cli('init')
+ cli('branch','create','consumer')
+ base='''@export fn edge_scheduled(input:String)->String { input }
+fn fetch(url:String)->String needs { HttpClient } { match HttpClient.get_tls(url) { Ok(r)=>r, Err(e)=>e.msg } }
+layer CustomTls : Tls {
+ fn connect(fd:u64,host:String,verify:bool)->Result<u64,TlsErr> { Err(TlsErr { msg:"custom" }) }
+ fn listen_ctx(c:String,k:String)->Result<u64,TlsErr> { Err(TlsErr { msg:"custom" }) }
+ fn accept(ctx:u64,fd:u64)->Result<u64,TlsErr> { Err(TlsErr { msg:"custom" }) }
+ fn write(h:u64,data:Bytes)->Result<u64,TlsErr> { Err(TlsErr { msg:"custom" }) }
+ fn read(h:u64,max_bytes:u64)->Result<Bytes,TlsErr> { Err(TlsErr { msg:"custom" }) }
+ fn close(h:u64)->Result<bool,TlsErr> { Ok(true) }
+ fn close_ctx(ctx:u64)->Result<bool,TlsErr> { Ok(true) }
+}
+'''
+ # 1. Direct, indirect, and reversed RealTls + RealHttpClient succeed
+ cli('-b','consumer','tee','--msg','ok',src=base+'@export fn edge_fetch(url:String)->String { provide { RealHttpClient, RealTls } { fetch(url) } }')
+ cli('-b','consumer','build','--target','cf-worker','ok_out')
+ # 2. Direct FailTls + RealHttpClient rejected
+ cli('-b','consumer','tee','--msg','fail_direct',src=base+'@export fn edge_fetch(url:String)->String { provide { FailTls, RealHttpClient } { match HttpClient.get_tls(url) { Ok(r)=>r, Err(e)=>e.msg } } }')
+ err=cli('-b','consumer','build','--target','cf-worker','bad1',fail=True)
+ assert 'UnsupportedWorkerEffect: RealHttpClient requires extern RealTls on cf-worker' in err and 'FailTls' in err,err
+ # 3. Indirect reversed RealHttpClient + FailTls through helper fn rejected
+ cli('-b','consumer','tee','--msg','fail_indirect',src=base+'@export fn edge_fetch(url:String)->String { provide { RealHttpClient, FailTls } { fetch(url) } }')
+ err2=cli('-b','consumer','build','--target','cf-worker','bad2',fail=True)
+ assert 'UnsupportedWorkerEffect: RealHttpClient requires extern RealTls on cf-worker' in err2 and 'FailTls' in err2,err2
+ # 4. CustomTls + RealHttpClient rejected
+ cli('-b','consumer','tee','--msg','custom',src=base+'@export fn edge_fetch(url:String)->String { provide { CustomTls, RealHttpClient } { fetch(url) } }')
+ err3=cli('-b','consumer','build','--target','cf-worker','bad3',fail=True)
+ assert 'UnsupportedWorkerEffect: RealHttpClient requires extern RealTls on cf-worker' in err3 and 'CustomTls' in err3,err3
+ # 5. Inner FailTls shadowing outer RealTls rejected
+ cli('-b','consumer','tee','--msg','shadow',src=base+'@export fn edge_fetch(url:String)->String { provide { RealTls, RealHttpClient } { provide { FailTls } { fetch(url) } } }')
+ err4=cli('-b','consumer','build','--target','cf-worker','bad4',fail=True)
+ assert 'UnsupportedWorkerEffect: RealHttpClient requires extern RealTls on cf-worker' in err4 and 'FailTls' in err4,err4
+ # 6. Pure CustomTls called directly in WASM without RealHttpClient still works
+ cli('-b','consumer','tee','--msg','pure_tls',src=base+'@export fn edge_fetch(url:String)->String { provide { CustomTls } { match Tls.connect(0,url,true) { Ok(_)=>"ok", Err(e)=>e.msg } } }')
+ cli('-b','consumer','build','--target','cf-worker','pure_out')
+ # 7. Non-extern user layer named RealTls + RealHttpClient rejected (B1)
+ spoof='''@export fn edge_scheduled(input:String)->String { input }
+error TlsErr { msg: String }
+effect Tls {
+ fn connect(fd:u64,host:String,verify:bool)->Result<u64,TlsErr>;
+ fn listen_ctx(c:String,k:String)->Result<u64,TlsErr>;
+ fn accept(ctx:u64,fd:u64)->Result<u64,TlsErr>;
+ fn write(h:u64,data:Bytes)->Result<u64,TlsErr>;
+ fn read(h:u64,max_bytes:u64)->Result<Bytes,TlsErr>;
+ fn close(h:u64)->Result<bool,TlsErr>;
+ fn close_ctx(ctx:u64)->Result<bool,TlsErr>;
+}
+layer RealTls : Tls {
+ fn connect(fd:u64,host:String,verify:bool)->Result<u64,TlsErr> { Err(TlsErr { msg:"spoof" }) }
+ fn listen_ctx(c:String,k:String)->Result<u64,TlsErr> { Err(TlsErr { msg:"spoof" }) }
+ fn accept(ctx:u64,fd:u64)->Result<u64,TlsErr> { Err(TlsErr { msg:"spoof" }) }
+ fn write(h:u64,data:Bytes)->Result<u64,TlsErr> { Err(TlsErr { msg:"spoof" }) }
+ fn read(h:u64,max_bytes:u64)->Result<Bytes,TlsErr> { Err(TlsErr { msg:"spoof" }) }
+ fn close(h:u64)->Result<bool,TlsErr> { Ok(true) }
+ fn close_ctx(ctx:u64)->Result<bool,TlsErr> { Ok(true) }
+}
+fn fetch(url:String)->String needs { HttpClient } { match HttpClient.get_tls(url) { Ok(r)=>r, Err(e)=>e.msg } }
+@export fn edge_fetch(url:String)->String { provide { RealTls, RealHttpClient } { fetch(url) } }
+'''
+ cli('branch','create','spoof')
+ cli('-b','spoof','tee','--msg','spoof',src=spoof)
+ err5=cli('-b','spoof','build','--target','cf-worker','bad5',fail=True)
+ assert 'UnsupportedWorkerEffect: RealHttpClient requires extern RealTls on cf-worker' in err5,err5
+ # 8. Redeclared extern RealHttpClient without needs { Tls } + FailTls still rejected (N3)
+ redecl='''@export fn edge_scheduled(input:String)->String { input }
+error HttpErr { msg: String }
+effect HttpClient { fn get_tls(url:String)->Result<String,HttpErr>; }
+extern layer RealHttpClient : HttpClient { }
+@export fn edge_fetch(url:String)->String { provide { FailTls, RealHttpClient } { match HttpClient.get_tls(url) { Ok(r)=>r, Err(e)=>e.msg } } }
+'''
+ cli('branch','create','redecl')
+ cli('-b','redecl','tee','--msg','redecl',src=redecl)
+ err6=cli('-b','redecl','build','--target','cf-worker','bad6',fail=True)
+ assert 'UnsupportedWorkerEffect: RealHttpClient requires extern RealTls on cf-worker' in err6 and 'FailTls' in err6,err6
+"#;
+        let +out = Core.Proc.run_out("python3", "-c", probe, bin, "", "");
+        assert(out.starts_with("0\n"), out)
+    }
+}
+

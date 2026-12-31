@@ -311,6 +311,79 @@ fn Ir.LowReg.dispatch_nonempty(
     }
 }
 
+fn Ir.LowReg.emit_ordered_provide(
+    fuel: u64,
+    +ts: TokStream,
+    +items: Vec<u64>,
+    +order: Vec<u64>,
+    idx: u64,
+    body_pos: u64,
+    +syms: SymTables,
+    +vtypes: Map<String, String>,
+    ar: IrArena,
+    ds: IrDecls,
+    counter: u64,
+) -> IrLowRes {
+    if fuel == 0 {
+        Ir.Arena.low_err(ar, ds, body_pos, counter, "FuelExhausted")
+    } else if idx >= order.len() {
+        let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, body_pos, syms, vtypes, ar, ds, counter, 0, "", 1);
+        if br.err != "" {
+            br
+        } else if ts.kinds.get_u64(br.pos) != 7 {
+            Ir.Arena.low_err(br.arena, br.decls, br.pos, br.counter, "SyntaxError")
+        } else {
+            Ir.Arena.low_ok(br.arena, br.decls, br.node, br.pos.wrap_add(1), br.ty, br.counter)
+        }
+    } else {
+        let +lpos = items.get_u64(order.get_u64(idx));
+        let +lname = ts.texts.get_str(lpos);
+        let +ename = syms.layer_eff.get_str(lname);
+        let +is_ext = if syms.struct_fields.contains("$ffi_lib:".concat(lname)) { 2 } else { syms.layer_extern.get_u64(lname) };
+        let +caps = syms.struct_fields.get_str("$layer_needs:".concat(lname));
+        if Check.Types.check_effs_allowed(caps.len().wrap_add(2), caps, 0, vtypes) == false {
+            Ir.Arena.low_err(ar, ds, lpos, counter, Core.Fmt.fmt_diag("MissingCapability", ts, lpos, f"layer ${lname} requires {${caps}}", "provide prerequisites or declare them in needs"))
+        } else if ename == "" {
+            Ir.Arena.low_err(ar, ds, lpos, counter, Core.Fmt.fmt_diag("UnknownLayer", ts, lpos, f"unknown layer '${lname}' in provide", f"declare 'layer ${lname} : Effect { ... }' or use a std layer (RealFs, ScopedFs, MemFs, RealHttp, MemHttp, ...)"))
+        } else if vtypes.get_str("$in_law") == "1" && is_ext != 0 {
+            Ir.Arena.low_err(ar, ds, lpos, counter, "ExternLayerInPure")
+        } else if is_ext != 0 && vtypes.get_str("$is_entry") != "1" {
+            Ir.Arena.low_err(ar, ds, lpos, counter, Core.Fmt.fmt_diag("ExternLayerOutsideEntrypoint", ts, lpos, f"extern layer '${lname}' cannot be provided outside main, host_test, or @export", f"extern layer '${lname}' can only be provided in main, host_test, or @export; add 'needs { ${ename} }' to this function instead"))
+        } else {
+            let +mlist = syms.eff_methods.get_str(ename);
+            let +pr = Ir.LowReg.emit_provide_setup(mlist.len().wrap_add(2), mlist, 0, ename, lname, is_ext, counter, "", "");
+            if pr.err != "" {
+                Ir.Arena.low_err(ar, ds, lpos, counter, pr.err)
+            } else {
+                let +lptys = syms.struct_fields.get_str("$lptys:".concat(lname));
+                let +is_opt = syms.struct_fields.get_str("$lopt:".concat(lname)) == "1";
+                let +has_args = ts.kinds.get_u64(lpos.wrap_add(1)) == 4;
+                let +arg_r = if has_args {
+                    Ir.Low.args(fuel.sat_sub(1), ts, lpos.wrap_add(2), syms, vtypes, ar, ds, pr.counter, 0, lptys)
+                } else if lptys != "" && is_opt == false {
+                    Ir.Arena.low_err(ar, ds, lpos, pr.counter, Core.Fmt.fmt_diag("ArityMismatch", ts, lpos, f"layer '${lname}' requires arguments (${lptys})", f"pass arguments: provide { ${lname}(...) } { ... }"))
+                } else {
+                    Ir.Arena.low_ok(ar, ds, 0, lpos.wrap_add(1), "", pr.counter)
+                };
+                if arg_r.err != "" {
+                    arg_r
+                } else {
+                    let +prev_unw = vtypes.get_str("$prov_unwind");
+                    let +nvt = vtypes.insert("$eff:".concat(ename), "1").insert("$tail", "0").insert("$prov_unwind", pr.expr.concat(prev_unw));
+                    let +arg_list = arg_r.node;
+                    let +br = Ir.LowReg.emit_ordered_provide(fuel.sat_sub(1), ts, items, order, idx.wrap_add(1), body_pos, syms, nvt, arg_r.arena, arg_r.decls, arg_r.counter);
+                    if br.err != "" {
+                        br
+                    } else {
+                        let (ar1, nid) = Ir.Arena.push(br.arena, 32, br.ty, ename, lname, mlist, br.node, arg_list, 0, is_ext);
+                        Ir.Arena.low_ok(ar1, br.decls, nid, br.pos, br.ty, br.counter)
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn Ir.LowReg.emit_provide_setup(
     rem: u64,
     +mlist: String,
@@ -451,63 +524,59 @@ fn Ir.LowReg.provide_layers(
     if fuel == 0 {
         Ir.Arena.low_err(ar, ds, lpos, counter, "FuelExhausted")
     } else {
-        let +lname = ts.texts.get_str(lpos);
-        let +ename = syms.layer_eff.get_str(lname);
-        let +is_ext = if syms.struct_fields.contains("$ffi_lib:".concat(lname)) { 2 } else { syms.layer_extern.get_u64(lname) };
-        let +caps = syms.struct_fields.get_str("$layer_needs:".concat(lname));
-        if Check.Types.check_effs_allowed(caps.len().wrap_add(2), caps, 0, vtypes) == false {
-            Ir.Arena.low_err(ar, ds, lpos, counter, Core.Fmt.fmt_diag("MissingCapability", ts, lpos, f"layer ${lname} requires {${caps}}", "provide prerequisites first or declare them in needs"))
-        } else if ename == "" {
-            Ir.Arena.low_err(ar, ds, lpos, counter, Core.Fmt.fmt_diag("UnknownLayer", ts, lpos, f"unknown layer '${lname}' in provide", f"declare 'layer ${lname} : Effect { ... }' or use a std layer (RealFs, ScopedFs, MemFs, RealHttp, MemHttp, ...)"))
-        } else if vtypes.get_str("$in_law") == "1" && is_ext != 0 {
-            Ir.Arena.low_err(ar, ds, lpos, counter, "ExternLayerInPure")
-        } else if is_ext != 0 && vtypes.get_str("$is_entry") != "1" {
-            Ir.Arena.low_err(ar, ds, lpos, counter, Core.Fmt.fmt_diag("ExternLayerOutsideEntrypoint", ts, lpos, f"extern layer '${lname}' cannot be provided outside main, host_test, or @export", f"extern layer '${lname}' can only be provided in main, host_test, or @export; add 'needs { ${ename} }' to this function instead"))
+        let +scan = Ir.LowProvide.scan(fuel.sat_sub(1), ts, lpos, Core.Util.empty_u64s());
+        if scan.err != "" {
+            Ir.Arena.low_err(ar, ds, scan.err_pos, counter, scan.err)
         } else {
-            let +mlist = syms.eff_methods.get_str(ename);
-            let +pr = Ir.LowReg.emit_provide_setup(mlist.len().wrap_add(2), mlist, 0, ename, lname, is_ext, counter, "", "");
-            if pr.err != "" {
-                Ir.Arena.low_err(ar, ds, lpos, counter, pr.err)
+            let +n = scan.items.len();
+            if n <= 1 {
+                let +ord = if n == 1 { Core.Util.empty_u64s().push(0) } else { Core.Util.empty_u64s() };
+                Ir.LowReg.emit_ordered_provide(fuel.sat_sub(1), ts, scan.items, ord, 0, scan.body_pos, syms, vtypes, ar, ds, counter)
             } else {
-                let +lptys = syms.struct_fields.get_str("$lptys:".concat(lname));
-                let +is_opt = syms.struct_fields.get_str("$lopt:".concat(lname)) == "1";
-                let +has_args = ts.kinds.get_u64(lpos.wrap_add(1)) == 4;
-                let +arg_r = if has_args {
-                    Ir.Low.args(fuel.sat_sub(1), ts, lpos.wrap_add(2), syms, vtypes, ar, ds, pr.counter, 0, lptys)
-                } else if lptys != "" && is_opt == false {
-                    Ir.Arena.low_err(ar, ds, lpos, pr.counter, Core.Fmt.fmt_diag("ArityMismatch", ts, lpos, f"layer '${lname}' requires arguments (${lptys})", f"pass arguments: provide { ${lname}(...) } { ... }"))
-                } else {
-                    Ir.Arena.low_ok(ar, ds, 0, lpos.wrap_add(1), "", pr.counter)
+                let (effs, needs, unk_pos) = for (es, ns, up) = (Core.Str.empty_strs(), Core.Str.empty_strs(), n); i in 0..n {
+                    let +p = scan.items.get_u64(i);
+                    let +ln = ts.texts.get_str(p);
+                    let +en = syms.layer_eff.get_str(ln);
+                    let +caps = syms.struct_fields.get_str("$layer_needs:".concat(ln));
+                    let +nu = if up < n || en != "" { up } else { i };
+                    (es.push(en), ns.push(caps), nu)
                 };
-                if arg_r.err != "" {
-                    arg_r
+                if unk_pos < n {
+                    let +p = scan.items.get_u64(unk_pos);
+                    let +ln = ts.texts.get_str(p);
+                    Ir.Arena.low_err(ar, ds, p, counter, Core.Fmt.fmt_diag("UnknownLayer", ts, p, f"unknown layer '${ln}' in provide", f"declare 'layer ${ln} : Effect { ... }' or use a std layer (RealFs, ScopedFs, MemFs, RealHttp, MemHttp, ...)"))
                 } else {
-                    let +prev_unw = vtypes.get_str("$prov_unwind");
-                    let +nvt = vtypes.insert("$eff:".concat(ename), "1").insert("$tail", "0").insert("$prov_unwind", pr.expr.concat(prev_unw));
-                    let +nxt = arg_r.pos;
-                    let +arg_list = arg_r.node;
-                    if ts.kinds.get_u64(nxt) == 10 && ts.kinds.get_u64(nxt.wrap_add(1)) != 7 {
-                        let +br = Ir.LowReg.provide_layers(fuel.sat_sub(1), ts, nxt.wrap_add(1), syms, nvt, arg_r.arena, arg_r.decls, arg_r.counter);
-                        if br.err != "" {
-                            br
-                        } else {
-                            let (ar1, nid) = Ir.Arena.push(br.arena, 32, br.ty, ename, lname, mlist, br.node, arg_list, 0, is_ext);
-                            Ir.Arena.low_ok(ar1, br.decls, nid, br.pos, br.ty, br.counter)
-                        }
-                    } else {
-                        let +p_rb = if ts.kinds.get_u64(nxt) == 10 { nxt.wrap_add(1) } else { nxt };
-                        if ts.kinds.get_u64(p_rb) == 7 && ts.kinds.get_u64(p_rb.wrap_add(1)) == 6 {
-                            let +br = Ir.Low.expr(fuel.sat_sub(1), 0, ts, p_rb.wrap_add(2), syms, nvt, arg_r.arena, arg_r.decls, arg_r.counter, 0, "", 1);
-                            if br.err != "" {
-                                br
-                            } else if ts.kinds.get_u64(br.pos) != 7 {
-                                Ir.Arena.low_err(br.arena, br.decls, br.pos, br.counter, "SyntaxError")
-                            } else {
-                                let (ar1, nid) = Ir.Arena.push(br.arena, 32, br.ty, ename, lname, mlist, br.node, arg_list, 0, is_ext);
-                                Ir.Arena.low_ok(ar1, br.decls, nid, br.pos.wrap_add(1), br.ty, br.counter)
+                    let +ord = Ir.LowProvide.order(effs, needs, vtypes);
+                    if ord.len() < n {
+                        let +placed = for m = Core.Util.empty_u64_map(); k in ord { m.insert(k.to_string(), 1) };
+                        let (bad, unplaced) = for (b, names) = (n, StrBuf::new()); i in 0..n {
+                            if placed.contains(i.to_string()) { (b, names) } else {
+                                let +ln = ts.texts.get_str(scan.items.get_u64(i));
+                                let +nb = if b < n { b } else { i };
+                                let +nn = if names.len() == 0 { names.push(ln) } else { names.push(", ").push(ln) };
+                                (nb, nn)
                             }
+                        };
+                        let +p = scan.items.get_u64(bad);
+                        Ir.Arena.low_err(ar, ds, p, counter, Core.Fmt.fmt_diag("CyclicLayerDependency", ts, p, f"cannot order layers in provide block (unplaced: ${unplaced.finish()})", "break the cycle, provide one effect in an outer provide block, or place a base layer before a same-effect wrapper"))
+                    } else {
+                        let +barriers = for bs = Core.Util.empty_u64s(); i in 0..n {
+                            let +p = scan.items.get_u64(i);
+                            if ts.kinds.get_u64(p.wrap_add(1)) == 4 {
+                                let +end = Ir.LowProvide.skip_parens(ts.kinds.len().wrap_add(1), ts, p.wrap_add(2), 1);
+                                let +has_c = Ir.LowProvide.arg_has_call(end.sat_sub(p), ts, p.wrap_add(2), end.sat_sub(1));
+                                bs.push(if has_c { 1 } else { 0 })
+                            } else {
+                                bs.push(0)
+                            }
+                        };
+                        let +bad_b = Ir.LowProvide.barrier_conflict(n, 0, ord, barriers);
+                        if bad_b < n {
+                            let +p = scan.items.get_u64(bad_b);
+                            let +ln = ts.texts.get_str(p);
+                            Ir.Arena.low_err(ar, ds, p, counter, Core.Fmt.fmt_diag("ProvideOrderConflict", ts, p, f"layer '${ln}' has a computed or effectful argument that cannot be reordered across other layers", "order prerequisites before layers with computed arguments, or bind the argument in a 'let' first"))
                         } else {
-                            Ir.Arena.low_err(arg_r.arena, arg_r.decls, nxt, arg_r.counter, Core.Fmt.fmt_diag("SyntaxError", ts, nxt, "expected ',' or '} {' in provide layer list", "use provide { LayerA, LayerB(arg) } { ... }"))
+                            Ir.LowReg.emit_ordered_provide(fuel.sat_sub(1), ts, scan.items, ord, 0, scan.body_pos, syms, vtypes, ar, ds, counter)
                         }
                     }
                 }
