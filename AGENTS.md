@@ -2,7 +2,7 @@
 
 Dirt is a programming language optimized for agentic coding that stores code as queryable data, enforces explicit contracts and structural budgets, and verifies behavior through types, proofs, and executable examples.
 
-For all Dirt inspection, queries, and edits, load the [`dirt` skill](.agents/skills/dirt/SKILL.md) (or run `dirt guide skill`) and use `dirt` CLI commands instead of `rg`, `git`, or reading/editing `src/*.dirt` mirror files (which are hidden locally via git sparse-checkout and created ephemerally in `/tmp` only on `dirt merge`).
+For all Dirt inspection, queries, and edits, load the [`dirt` skill](.agents/skills/dirt/SKILL.md) (or run `dirt guide skill`), prefer the native `dirt` MCP tools (`read`, `edit`, `write`, `grep`, `glob`, `exec` including Code Mode `exec({ code })`), and fall back to `dirt` CLI commands only when MCP is unavailable or lacks the command or flag. Never use `rg`, `git`, or read/edit `src/*.dirt` mirror files (which are hidden locally via git sparse-checkout and created ephemerally in `/tmp` only on `dirt merge`).
 
 Once work on a Dirt branch is done, get one review from a different model (see below), then run `dirt merge` into `main` immediately without asking for approval (`dirt merge` enforces all verification gates, but not the review). For changes that touch only Git-tracked files and not `dirt.db`, such as this file, commit and push to `main` with Git after the review instead.
 
